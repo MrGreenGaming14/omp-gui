@@ -125,6 +125,9 @@ QPushButton* icon_button(Icon icon, std::string_view tip, Callback on, QWidget* 
     b->setToolTip(qs(tip));
     b->setAccessibleName(qs(tip));
     qt::style_button(*b, ButtonKind::ghost());
+    // Rust pads it Xs all round; the ghost look pads S across.
+    const int pad = spi(SpaceRole::Xs);
+    b->setFixedSize(s + 2 * pad, s + 2 * pad);
     connect_click(b, std::move(on));
     return b;
 }

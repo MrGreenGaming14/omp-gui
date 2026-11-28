@@ -224,8 +224,10 @@ void AppView::place_overlays() {
     const int w = std::min(width(), px(theme::width(theme::LayoutRole::WindowWidth)));
     const int h = std::min(height() - top, px(theme::width(theme::LayoutRole::WindowHeight)));
     overlay_->setGeometry((width() - w) / 2, top, w, std::max(0, h));
+    // The palette hangs Xl * 5 below the top, as tall as its rows.
+    const int ptop = px(theme::sp(theme::SpaceRole::Xl) * 5.0F);
     const int pw = std::min(width(), px(theme::width(theme::LayoutRole::PopupWidth)));
-    palette_->setGeometry((width() - pw) / 2, top, pw, std::max(0, height() - 2 * top));
+    palette_->setGeometry((width() - pw) / 2, ptop, pw, std::clamp(palette_->sizeHint().height(), 0, std::max(0, height() - ptop)));
 }
 
 void AppView::render(const App& app) {

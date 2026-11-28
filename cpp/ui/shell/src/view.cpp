@@ -235,12 +235,29 @@ class Edge final : public QWidget {
         send_(layout::msg::DragMove{static_cast<float>(frame_->mapFromGlobal(e->globalPosition().toPoint()).x())});
     }
     void mouseReleaseEvent(QMouseEvent*) override { send_(layout::msg::DragEnd{}); }
+    // Drawn as the 1px divider down its middle (Rust `splitter_edge`).
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.fillRect(width() / 2, 0, 1, height(), kit::qt::qcolor(kit::theme::tokens()->color(kit::theme::ColorRole::Line)));
+    }
 
   private:
     ShellView* frame_;
     layout::Pane pane_;
     std::function<void(layout::Message)> send_;
 };
+
+// A 1px horizontal divider (`rule::horizontal(1).style(style::rule)`).
+QWidget* hrule(std::string_view name) {
+    auto* r = new QFrame;
+    static int serial = 0;
+    r->setObjectName(QStringLiteral("hrule-%1").arg(++serial));
+    r->setAccessibleName(qs(name));
+    r->setFixedHeight(1);
+    r->setStyleSheet(QStringLiteral("#%1 { background: %2; border: none; }")
+                         .arg(r->objectName(), qs(kit::qt::css(kit::theme::tokens()->color(kit::theme::ColorRole::Line)))));
+    return r;
+}
 
 void clear(QLayout* l) {
     while (auto* item = l->takeAt(0)) {
@@ -366,7 +383,10 @@ void ShellView::render(const layout::State& state) {
         auto* center = new QWidget;
         center->setAccessibleName(QStringLiteral("center"));
         auto* col = column(center);
-        if (state.project_tabs()) col->addWidget(build_project_tabs(state));
+        if (state.project_tabs()) {
+            col->addWidget(build_project_tabs(state));
+            col->addWidget(hrule("project tabs rule"));
+        }
         col->addWidget(build_topbar(state));
         center_slot_ = surface(Surface::Ground, "center slot");
         auto* slot = column(center_slot_);
@@ -556,10 +576,13 @@ QWidget* ShellView::build_sidebar(const layout::State& frame) {
     auto* scroll = new QScrollArea;
     scroll->setAccessibleName(QStringLiteral("sidebar scroll"));
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->viewport()->setAutoFillBackground(false);
     scroll->setWidgetResizable(true);
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidget(lists);
+    // `setWidget` turns the fill on; the sidebar's own surface shows through.
+    lists->setAutoFillBackground(false);
     col->addWidget(scroll, 1);
 
     // Footer: a rule, then updates, usage (meter and label trailing), configs, settings.
@@ -684,6 +707,7 @@ QWidget* ShellView::build_panel(const layout::State& frame) {
     bl->addWidget(kw::icon_button(is_full ? Icon::Minimize : Icon::Maximize, is_full ? "Restore panel" : "Fill window",
                                   [this] { send(layout::msg::ToggleFull{layout::Pane::Panel}); }));
     col->addWidget(bar);
+    col->addWidget(hrule("panel tabs rule"));
 
     panel_slot_ = new QWidget;
     panel_slot_->setAccessibleName(QStringLiteral("panel body"));
@@ -719,7 +743,9 @@ PaletteView::PaletteView(QWidget* parent) : QWidget(parent) {
     setAttribute(Qt::WA_StyledBackground);
     kit::qt::style_container(*this, Surface::Popup);
     setFixedWidth(px(kit::theme::width(kit::theme::LayoutRole::PopupWidth)));
+    // Inset past the 1px border so children never paint over it.
     auto* col = column(this);
+    col->setContentsMargins(1, 1, 1, 1);
     auto* search = new QWidget;
     search->setAccessibleName(QStringLiteral("palette search"));
     auto* sl = row(search, spx(SpaceRole::S));
@@ -729,10 +755,13 @@ PaletteView::PaletteView(QWidget* parent) : QWidget(parent) {
     input_->setObjectName(qs(palette::INPUT_ID));
     input_->setAccessibleName(QStringLiteral("Type a command"));
     input_->setFrame(false);
+    input_->setFont(kit::qt::font(TextRole::Body));
+    input_->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; padding: %1px 0; }").arg(spx(SpaceRole::S)));
     input_->installEventFilter(this);
     connect(input_, &QLineEdit::textEdited, this, [this](const QString& t) { emit message(palette::msg::QueryChanged{t.toStdString()}); });
     sl->addWidget(input_, 1);
     col->addWidget(search);
+    col->addWidget(hrule("palette rule"));
     scroll_ = new QScrollArea;
     scroll_->setObjectName(qs(palette::LIST_ID));
     scroll_->setAccessibleName(QStringLiteral("palette results"));
@@ -741,10 +770,14 @@ PaletteView::PaletteView(QWidget* parent) : QWidget(parent) {
     list_ = new QWidget;
     list_->setAccessibleName(QStringLiteral("palette rows"));
     rows_ = column(list_);
+    rows_->setContentsMargins(spx(SpaceRole::Xs), 0, spx(SpaceRole::Xs), spx(SpaceRole::Xs));
     scroll_->setWidget(list_);
+    scroll_->viewport()->setAutoFillBackground(false);
+    list_->setAutoFillBackground(false);
     connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int v) { emit message(palette::msg::Scrolled{static_cast<float>(v)}); });
     col->addWidget(scroll_);
+    col->addStretch(1);
 }
 
 bool PaletteView::eventFilter(QObject* watched, QEvent* event) {
@@ -779,6 +812,7 @@ void PaletteView::render(const palette::State& state) {
             auto* head = kw::label(c.section, TextRole::Caption, Tone::Muted);
             head->setFixedHeight(px(palette::HEADER_HEIGHT));
             head->setAlignment(Qt::AlignBottom | Qt::AlignLeft);
+            head->setContentsMargins(spx(SpaceRole::M) - spx(SpaceRole::Xs), 0, 0, spx(SpaceRole::S));
             rows_->addWidget(head);
         }
         // Matched runs in bold.
@@ -790,18 +824,20 @@ void PaletteView::render(const palette::State& state) {
         QWidget* w = nullptr;
         QHBoxLayout* content = nullptr;
         if (c.enabled) {
-            auto* button = new QPushButton;
+            auto* button = new kit::LayoutButton;
             button->setAccessibleName(qs(c.title));
             button->setObjectName(QStringLiteral("palette row"));
             kit::qt::style_button(*button, kit::ButtonKind::row(state.selected() == i));
             connect(button, &QPushButton::clicked, this, [this, i] { emit message(palette::msg::Activate{i}); });
-            content = row(button, spx(SpaceRole::S));
+            content = row(button, spx(SpaceRole::M));
+            content->setContentsMargins(spx(SpaceRole::S), 0, spx(SpaceRole::S), 0);
             w = button;
         } else {
             // A row that can't run is static text, so it never reads as a broken control.
             w = new QWidget;
             w->setAccessibleName(qs(c.title));
-            content = row(w, spx(SpaceRole::S));
+            content = row(w, spx(SpaceRole::M));
+            content->setContentsMargins(spx(SpaceRole::S), 0, spx(SpaceRole::S), 0);
         }
         auto* title = kw::label(c.title, TextRole::Body, c.enabled ? Tone::Normal : Tone::Muted);
         title->setTextFormat(Qt::RichText);
