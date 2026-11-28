@@ -6,6 +6,7 @@
 #include <format>
 #include <system_error>
 
+#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/time.hpp"
 #include "process.hpp"
@@ -55,8 +56,19 @@ Result<fs::path> toplevel(const fs::path& dir) {
 const GitWorktree WORKTREE;
 const GitClone CLONE;
 
-// The backends to try, in order.
-std::vector<const CheckoutBackend*> backends() { return {&WORKTREE, &CLONE}; }
+#ifdef LOA_SANDBOX_OVNFS
+const Ovnfs OVNFS;
+#endif
+
+// The backends to try, in order. An installed ovnfs is authoritative: its failure must not
+// silently degrade to another isolation mechanism. ovnfs is a Linux filesystem: Windows always
+// isolates with a worktree.
+std::vector<const CheckoutBackend*> backends() {
+#if defined(LOA_SANDBOX_OVNFS) && !defined(_WIN32)
+    if (runtime::exec::which("ovnfs")) return {&OVNFS};
+#endif
+    return {&WORKTREE, &CLONE};
+}
 
 // Replaces `dst` with a copy of `src` (a file, symlink or directory tree).
 Result<> copy_entry(const fs::path& src, const fs::path& dst) {
@@ -148,6 +160,34 @@ Result<> GitClone::remove(const fs::path&, std::string_view, const fs::path& che
     fs::remove_all(checkout, ec);
     return io(ec, checkout.string());
 }
+
+#ifdef LOA_SANDBOX_OVNFS
+Result<fs::path> Ovnfs::create(const fs::path& repo, std::string_view name) const {
+    detail::Spawn spec;
+    spec.program = "ovnfs";
+    spec.args = {"new", "--name", std::string(name)};
+    spec.cwd = repo;
+    auto out = output(spec);
+    if (!out) return std::unexpected(out.error());
+    fs::path root = detail::lossy_trim(*out);
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) {
+        (void)remove(repo, name, root);
+        return std::unexpected(error::isolation("ovnfs returned no checkout directory"));
+    }
+    return root;
+}
+
+Result<> Ovnfs::remove(const fs::path& repo, std::string_view name, const fs::path&) const {
+    detail::Spawn spec;
+    spec.program = "ovnfs";
+    spec.args = {"rm", std::string(name)};
+    spec.cwd = repo;
+    auto out = output(spec);
+    if (!out) return std::unexpected(out.error());
+    return {};
+}
+#endif
 
 std::string_view backend_name() { return backends().front()->name(); }
 

@@ -11,6 +11,6 @@ namespace loa::view {
 
 // Semver version of this presentation API. Bump it whenever `api.txt` changes:
 // major for removals and changes, minor for additions.
-inline constexpr std::string_view VERSION = "4.0.0";
+inline constexpr std::string_view VERSION = "4.1.0";
 
 } // namespace loa::view

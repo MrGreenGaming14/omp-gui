@@ -18,7 +18,9 @@
 
 namespace loa::view::panel {
 
+using loa::contracts::McpHttp;
 using loa::contracts::McpServerSpec;
+using loa::contracts::McpStdio;
 using loa::contracts::McpTransport;
 
 // What the diff pane asks: open this path, the new one, or the old one of a deleted file.

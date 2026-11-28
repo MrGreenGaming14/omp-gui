@@ -3,7 +3,7 @@
 // The frame broadcast of a pixel surface (Rust `tokio::sync::broadcast` of
 // `Arc<Frame>`) on Asio channels. Includes Asio: only backends and viewers.
 
-#include <asio/experimental/channel.hpp>
+#include <asio/experimental/concurrent_channel.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -39,7 +39,8 @@ class FrameReceiver {
     std::size_t capacity_;
     std::uint64_t lagged_ = 0;
     bool closed_ = false;
-    asio::experimental::channel<void(asio::error_code)> signal_;
+    // Senders run on any thread, so the wake-up channel must be the thread-safe one.
+    asio::experimental::concurrent_channel<void(asio::error_code)> signal_;
 };
 
 // The sending side: every frame goes to every live receiver.

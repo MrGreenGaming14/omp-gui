@@ -1,4 +1,4 @@
-version = 4.0.0
+version = 4.1.0
 class loa::view::panel::port::FileSystem
   virtual ~FileSystem() = default
   [[nodiscard]] virtual std::expected<std::vector<Entry>, std::string> list(const std::filesystem::path& dir) const = 0
@@ -211,7 +211,7 @@ enum class loa::view::theme::Icon : std::uint8_t
   TriangleAlert
   Wrench
   X
-loa::view: inline constexpr std::string_view VERSION = "4.0.0"
+loa::view: inline constexpr std::string_view VERSION = "4.1.0"
 loa::view::panel: [[nodiscard]] std::string_view label(AuditAction action) noexcept
 loa::view::panel: [[nodiscard]] std::string_view label(ImportSource source) noexcept
 loa::view::panel: using AgentsIntent = std::variant<agents_intent::OpenSubagent, agents_intent::DetachTranscript, agents_intent::Cancel>
@@ -221,7 +221,9 @@ loa::view::panel: using ImportOutcome = std::variant<import_outcome::Imported, i
 loa::view::panel: using ServerStatus = std::variant<server_status::Running, server_status::Starting, server_status::Stopped, server_status::Error>
 loa::view::panel: using SessionTreeIntent = std::variant<session_tree_intent::Rewind, session_tree_intent::Fork, session_tree_intent::Open>
 loa::view::panel: using ToolsIntent = std::variant<tools_intent::ProjectSelected, tools_intent::SetToolsEnabled, tools_intent::Server, tools_intent::AddServer, tools_intent::AddHost, tools_intent::SaveHostLimits, tools_intent::ImportServers, tools_intent::AnswerPrompt, tools_intent::ScanImports, tools_intent::ImportSshHosts, tools_intent::RemoveHost, tools_intent::OpenTerminal, tools_intent::LoadAudit>
+loa::view::panel: using loa::contracts::McpHttp
 loa::view::panel: using loa::contracts::McpServerSpec
+loa::view::panel: using loa::contracts::McpStdio
 loa::view::panel: using loa::contracts::McpTransport
 loa::view::session: using loa::contracts::Answer
 loa::view::session: using loa::contracts::Attachment
@@ -262,11 +264,14 @@ loa::view::shell: using Intent = std::variant<intent::Sidebar, intent::CloseProj
 loa::view::shell: using SidebarIntent = std::variant<sidebar_intent::NewSession, sidebar_intent::OpenSession, sidebar_intent::OpenProject, sidebar_intent::OpenPeers, sidebar_intent::OpenTools, sidebar_intent::OpenUpdates, sidebar_intent::OpenUsage, sidebar_intent::OpenConfigs, sidebar_intent::OpenSettings, sidebar_intent::SetPinned, sidebar_intent::SetProjectPinned, sidebar_intent::DeleteSession, sidebar_intent::NewProject, sidebar_intent::NewSessionIn, sidebar_intent::DeleteProject, sidebar_intent::MoveSession>
 loa::view::shell: using loa::contracts::SessionSummary
 loa::view::surface: inline constexpr std::string_view DOCUMENT_SERVER = "docs"
+loa::view::surface: namespace input = loa::contracts::surface::input
 loa::view::surface: using BrowserStatus = std::variant<browser_status::Ready, browser_status::Missing>
 loa::view::surface: using Intent = std::variant<intent::OpenBrowser, intent::OpenDocument, intent::OpenVm, intent::Open, intent::Close, intent::EncodingUnsupported, intent::SetVideo, intent::SetCapture>
 loa::view::surface: using loa::contracts::surface::Document
 loa::view::surface: using loa::contracts::surface::Encoding
 loa::view::surface: using loa::contracts::surface::Frame
+loa::view::surface: using loa::contracts::surface::FrameReceiver
+loa::view::surface: using loa::contracts::surface::FrameSender
 loa::view::surface: using loa::contracts::surface::Input
 loa::view::surface: using loa::contracts::surface::InputEvent
 loa::view::surface: using loa::contracts::surface::Modifiers
@@ -282,6 +287,7 @@ loa::view::surface::port: using NewDecoder = std::function<std::unique_ptr<Frame
 loa::view::surface::port: using OpenedDocument = std::variant<opened_document::Image, opened_document::Paged>
 loa::view::terminal::port: template <typename T = void> using Result = std::expected<T, Error>
 loa::view::terminal::port: using ChannelRead = std::variant<channel_read::Data, channel_read::Closed>
+loa::view::terminal::port: using loa::contracts::Awaitable
 struct loa::view::panel::AuditRow
   std::string when
   std::string session

@@ -1,4 +1,5 @@
 option(LOA_SANDBOX_VM "Build the Firecracker and qemu sandbox providers (Rust feature `vm`)" ON)
+option(LOA_SANDBOX_OVNFS "Build the ovnfs isolated checkout backend (Rust feature `ovnfs`)" OFF)
 
 find_package(LibArchive REQUIRED)
 
@@ -21,6 +22,9 @@ target_link_libraries(loa_sandbox PUBLIC loa::contracts loa::core loa::runtime P
 if(LOA_SANDBOX_VM)
   target_compile_definitions(loa_sandbox PUBLIC LOA_SANDBOX_VM)
 endif()
+if(LOA_SANDBOX_OVNFS)
+  target_compile_definitions(loa_sandbox PUBLIC LOA_SANDBOX_OVNFS)
+endif()
 
 # The exec stub: speaks the stub protocol on stdin/stdout. It needs only the wire protocol and
 # the process helper, which is all the linker takes from the library.
@@ -33,6 +37,7 @@ loa_add_test(sandbox
   SOURCES
     tests/proto_test.cpp
     tests/sandbox_test.cpp
+    tests/ovnfs_test.cpp
     tests/units_test.cpp
   LINK loa::sandbox LibArchive::LibArchive)
 add_dependencies(loa_sandbox_tests loa-sandbox-stub)

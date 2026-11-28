@@ -8,11 +8,12 @@
 #include <string>
 
 #include "loa/p2p/transport.hpp"
+#include "loa/settings/app/schema.hpp"
 
 namespace loa::p2p {
 
-// The default UDP port of a node.
-inline constexpr std::uint16_t DEFAULT_PORT = 31415;
+// The default UDP port of a node (re-exported from settings, like Rust `loa_p2p::DEFAULT_PORT`).
+using loa::settings::app::DEFAULT_PORT;
 
 // Only explicitly configured relays may carry peer traffic.
 struct RelayConfig {

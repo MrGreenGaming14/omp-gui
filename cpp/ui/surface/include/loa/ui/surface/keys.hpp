@@ -19,8 +19,7 @@ namespace loa::ui::surface {
 using loa::view::surface::Input;
 using loa::view::surface::Modifiers;
 using loa::view::surface::MouseButton;
-// The contract's input kinds (`input::Key`, `input::Text`, …).
-namespace input = loa::contracts::surface::input;
+namespace input = loa::view::surface::input;
 
 // Pixels one wheel line scrolls.
 inline constexpr float LINE_PX = 40.0F;

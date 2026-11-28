@@ -59,7 +59,7 @@ std::expected<McpTransport, std::string_view> parse_stdio(std::string_view line)
         env[w.substr(0, eq)] = w.substr(eq + 1);
     }
     if (i == words->size()) return std::unexpected(env.empty() ? EMPTY : NO_COMMAND);
-    loa::contracts::McpStdio s{(*words)[i], {words->begin() + static_cast<std::ptrdiff_t>(i) + 1, words->end()}, std::move(env)};
+    loa::view::panel::McpStdio s{(*words)[i], {words->begin() + static_cast<std::ptrdiff_t>(i) + 1, words->end()}, std::move(env)};
     return McpTransport{std::move(s)};
 }
 
@@ -196,7 +196,7 @@ std::expected<McpServerSpec, Errors> AddServerForm::validate(std::span<const std
         transport = t ? decltype(transport)(std::move(*t)) : std::unexpected(std::pair{FieldId{"command"}, t.error()});
     } else {
         auto u = validate_url(values.get("url"));
-        transport = u ? decltype(transport)(McpTransport{loa::contracts::McpHttp{std::string(*u), {}}})
+        transport = u ? decltype(transport)(McpTransport{loa::view::panel::McpHttp{std::string(*u), {}}})
                       : std::unexpected(std::pair{FieldId{"url"}, u.error()});
     }
     if (!name_error && transport) return McpServerSpec{std::string(name), std::move(*transport)};

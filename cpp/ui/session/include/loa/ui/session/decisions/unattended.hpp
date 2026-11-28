@@ -68,7 +68,7 @@ struct Unattended {
     [[nodiscard]] std::optional<std::int64_t> timeout_ms(DecisionKind kind) const;
     // The default answer this policy gives `decision`, recorded with `by`; `nullopt` when its
     // kind waits or the configured answer doesn't fit (a hand-edited value).
-    [[nodiscard]] std::optional<loa::contracts::Answer> answer(const Decision& decision, std::string_view by) const;
+    [[nodiscard]] std::optional<Answer> answer(const Decision& decision, std::string_view by) const;
     void update(const unattended::Message& message);
 
     friend bool operator==(const Unattended&, const Unattended&) = default;

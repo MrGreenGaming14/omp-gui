@@ -11,13 +11,13 @@
 #include <string_view>
 #include <vector>
 
-#include "loa/contracts/harness.hpp"
 #include "loa/core/dom.hpp"
 #include "loa/core/schema.hpp"
+#include "loa/view/session.hpp"
 
 namespace loa::ui::session::decisions {
 
-using loa::contracts::Answer;
+using loa::view::session::Answer;
 using loa::core::DecisionKind;
 using loa::core::DecisionStatus;
 using loa::core::NodeId;

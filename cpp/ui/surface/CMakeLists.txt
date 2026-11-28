@@ -23,7 +23,7 @@ add_library(loa_ui_surface STATIC
 add_library(loa::ui_surface ALIAS loa_ui_surface)
 set_target_properties(loa_ui_surface PROPERTIES AUTOMOC ON)
 target_include_directories(loa_ui_surface PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(loa_ui_surface PUBLIC loa::ui_kit loa::view loa::contracts loa::runtime Qt6::Core Qt6::Gui Qt6::Widgets)
+target_link_libraries(loa_ui_surface PUBLIC loa::ui_kit loa::view loa::runtime Qt6::Core Qt6::Gui Qt6::Widgets)
 if(LOA_REMOTE_VIDEO)
   target_compile_definitions(loa_ui_surface PUBLIC LOA_REMOTE_VIDEO)
 endif()

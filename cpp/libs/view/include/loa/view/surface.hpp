@@ -37,6 +37,9 @@ using loa::contracts::surface::SurfaceError;
 using loa::contracts::surface::SurfaceInfo;
 using loa::contracts::surface::SurfaceMode;
 using loa::contracts::surface::SurfaceUri;
+using loa::contracts::surface::FrameReceiver;
+// The contract's input kinds (`input::Key`, `input::Text`, …).
+namespace input = loa::contracts::surface::input;
 
 // Server name of the built-in document surfaces.
 inline constexpr std::string_view DOCUMENT_SERVER = "docs";

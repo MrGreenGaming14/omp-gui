@@ -9,6 +9,7 @@
 
 #include <QWidget>
 
+#include "loa/ui/kit/widgets.hpp"
 #include "loa/ui/terminal/palette.hpp"
 #include "loa/ui/terminal/state.hpp"
 #include "loa/view/theme.hpp"
@@ -19,12 +20,7 @@ class QVBoxLayout;
 namespace loa::ui::terminal {
 
 // The kit `PanelPane` of the terminal tab.
-struct PanelPane {
-    std::string_view id;
-    std::string_view title;
-    loa::view::theme::Icon icon;
-};
-inline constexpr PanelPane TERMINAL_PANE{"terminal", "Terminal", loa::view::theme::Icon::Terminal};
+inline constexpr loa::ui::kit::widgets::PanelPane TERMINAL_PANE{"terminal", "Terminal", loa::view::theme::Icon::Terminal};
 
 // The grid metrics of a monospaced `font` (cell width from a sample run, line height 1.25).
 [[nodiscard]] Metrics measure(const QFont& font);
