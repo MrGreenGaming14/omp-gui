@@ -660,10 +660,18 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
             auto* content = new QWidget;
             auto* row = hbox(content, SpaceRole::S);
             row->addWidget(kit::widgets::label(label, TextRole::Body, Tone::Normal));
-            if (r.detail) row->addWidget(kit::widgets::label(*r.detail, TextRole::Caption, Tone::Muted));
-            row->addStretch(1);
+            if (r.detail) {
+                // Rust wraps a long detail beside the label, inside the menu's fixed width.
+                auto* detail = kit::widgets::label(*r.detail, TextRole::Caption, Tone::Muted);
+                detail->setWordWrap(true);
+                row->addWidget(detail, 1);
+            } else {
+                row->addStretch(1);
+            }
             if (current == i) row->addWidget(pixmap_label(kit::icon(Icon::Check, theme::text_size(TextRole::Body)), "current"));
             b = button(content, ButtonKind::row(false), label);
+            const auto s = px(theme::sp(SpaceRole::S));
+            b->layout()->setContentsMargins(s, s, s, s);
         }
         b->setEnabled(r.enabled);
         connect(b, &QPushButton::clicked, this, [this, picker, i] { send(msg::Pick{picker, i}); });
@@ -677,7 +685,7 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
     }
     const auto role = picker == PickerId::Access || picker == PickerId::Folder ? theme::LayoutRole::ListWidth : theme::LayoutRole::NavWidth;
     const auto w = theme::width(role) / (picker == PickerId::Mode ? 1.5F : 1.0F);
-    box->setMinimumWidth(px(w));
+    box->setFixedWidth(px(w));
     return box;
 }
 
