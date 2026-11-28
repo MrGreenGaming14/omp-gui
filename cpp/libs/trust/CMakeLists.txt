@@ -24,6 +24,6 @@ else()
   target_link_libraries(loa_trust PRIVATE PkgConfig::LIBSECRET)
 endif()
 
-loa_add_test(trust SOURCES tests/grants.cpp tests/key.cpp tests/keystore.cpp
+loa_add_test(trust SOURCES tests/format_golden.cpp tests/grants.cpp tests/key.cpp tests/keystore.cpp
   LINK loa::trust loa::bus loa::core loa::runtime SQLite::SQLite3)
 target_compile_definitions(loa_trust_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

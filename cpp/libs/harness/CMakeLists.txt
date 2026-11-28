@@ -113,6 +113,7 @@ target_sources(loa_harness_tests PRIVATE
   tests/opencode/driver_test.cpp
   tests/opencode/event_test.cpp
   tests/opencode/mapper_test.cpp
+  tests/opencode/native_golden_test.cpp
   tests/opencode/native_test.cpp
   tests/opencode/session_test.cpp
   tests/acp/acp_test.cpp)

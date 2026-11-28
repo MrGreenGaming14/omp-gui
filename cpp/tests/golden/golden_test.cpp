@@ -87,22 +87,33 @@ TEST_CASE("every MANIFEST entry matches its length and sha256") {
     }
 }
 
+// Rows under `../../libs/harness/tests/fixtures/` pin the Rust harness fixtures where the harness tests read them.
+constexpr std::string_view HARNESS_FIXTURES = "../../libs/harness/tests/fixtures";
+
+static std::set<std::string> files_under(const std::filesystem::path& root, const std::filesystem::path& dir) {
+    std::set<std::string> out;
+    for (const auto& f : std::filesystem::recursive_directory_iterator(dir)) {
+        if (f.is_regular_file()) out.insert(f.path().lexically_relative(root).generic_string());
+    }
+    return out;
+}
+
 TEST_CASE("MANIFEST lists every fixture file exactly once") {
     const std::filesystem::path root = LOA_GOLDEN_DIR;
     // Harness files next to the fixtures, not fixtures themselves.
     const std::set<std::string> harness{"CMakeLists.txt", "MANIFEST.md", "README.md", "golden_test.cpp"};
-    std::set<std::string> listed;
+    std::set<std::string> listed, listed_harness;
     for (const auto& e : read_manifest(root / "MANIFEST.md")) {
         CAPTURE(e.path);
         CHECK(listed.insert(e.path).second);
+        if (e.path.starts_with(HARNESS_FIXTURES)) listed_harness.insert(e.path);
     }
+    std::erase_if(listed, [](const std::string& p) { return p.starts_with(HARNESS_FIXTURES); });
     std::set<std::string> on_disk;
-    for (const auto& f : std::filesystem::recursive_directory_iterator(root)) {
-        if (!f.is_regular_file()) continue;
-        const auto rel = f.path().lexically_relative(root).generic_string();
+    for (const auto& rel : files_under(root, root))
         if (!harness.contains(rel)) on_disk.insert(rel);
-    }
     CHECK(listed == on_disk);
+    CHECK(listed_harness == files_under(root, root / HARNESS_FIXTURES));
 }
 
 TEST_CASE("remote_audit SQL executes and sqlite stores the Rust statements") {

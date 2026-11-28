@@ -1,0 +1,7 @@
+{"method":"open_url","id":"7","url":"https://auth.example/authorize?x=1&y=2","launchUrl":"http://127.0.0.1:5555/l","instructions":"Sign in"}
+{"method":"open_url","id":"7b","url":"https://a","launchUrl":null,"instructions":null}
+{"method":"notify","id":"9","message":"Waiting for browser…","notifyType":"info"}
+{"method":"notify","id":"9b","message":"x","notifyType":null}
+{"method":"input","id":"8","title":"Paste the callback URL","placeholder":"http://","timeout":600000}
+{"method":"input","id":"8b","title":"t","placeholder":null,"timeout":null}
+{"method":"cancel","id":"10","targetId":"8"}

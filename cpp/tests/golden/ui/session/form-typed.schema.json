@@ -1,0 +1,1 @@
+{"properties":{"b":{"type":"string","default":"main"},"r":{"type":"integer"},"x":{"type":"number"},"f":{"type":"boolean"},"t":{"type":"array","items":{"enum":["a","b"]},"default":["b"]},"n":{"type":["string","null"]}},"required":["b","x","t"]}

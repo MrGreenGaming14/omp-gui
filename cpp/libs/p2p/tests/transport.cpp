@@ -241,7 +241,10 @@ TEST_CASE("quic bind refuses a malformed relay URL") {
 // `ADDR <addr>`, and with `dial <key> <addr>` dials one and prints `RUST DIAL OK`.
 TEST_CASE("interop: a C++ node and a Rust node exchange omp/control/1 both ways") {
     const char* rust = std::getenv("LOA_P2P_RUST_NODE");
-    if (!rust) return;
+    if (!rust) {
+        MESSAGE("SKIPPED: Rust interop over iroh QUIC; set LOA_P2P_RUST_NODE (docs/cpp-port/RECIPE.md)");
+        return;
+    }
     const wire::ControlFrame hello{wire::Control(wire::Hello{"0.1.0", {{"omp/control", 1}}, "cpp"})};
 
     // C++ dials Rust.

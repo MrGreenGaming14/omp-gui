@@ -35,6 +35,7 @@ loa_add_test(mcp
     tests/central_test.cpp
     tests/client_test.cpp
     tests/fake.cpp
+    tests/format_golden_test.cpp
     tests/import_test.cpp
     tests/spec_test.cpp
     tests/toolkit_test.cpp

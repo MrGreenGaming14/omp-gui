@@ -1,0 +1,34 @@
+[package]
+name = "loa-format-golden-gen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone generator over the Rust crates; run it from a checkout that still has `crates/`
+# (see cpp/tests/golden/README.md).
+[workspace]
+
+[dependencies]
+loa-bus = { path = "../../../crates/loa-bus" }
+loa-contracts = { path = "../../../crates/loa-contracts" }
+loa-core = { path = "../../../crates/loa-core" }
+loa-harness = { path = "../../../crates/loa-harness" }
+loa-mcp = { path = "../../../crates/loa-mcp" }
+loa-p2p = { path = "../../../crates/loa-p2p" }
+loa-projects = { path = "../../../crates/loa-projects" }
+loa-remote = { path = "../../../crates/loa-remote" }
+loa-settings = { path = "../../../crates/loa-settings" }
+loa-trust = { path = "../../../crates/loa-trust" }
+async-trait = "0.1"
+iroh = { version = "*", default-features = false }
+keyring = "4.2"
+keyring-core = "1.0.1"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+semver = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }

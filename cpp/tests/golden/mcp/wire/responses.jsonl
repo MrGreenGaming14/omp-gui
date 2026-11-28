@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","title":"Echo","description":"The echo tool","inputSchema":{"type":"object","properties":{"text":{"type":"string","description":"what to say ✓"}},"required":["text"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"fail","description":"The fail tool","inputSchema":{}},{"name":"shot","description":"The shot tool","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false,"destructiveHint":true}},{"name":"titled","title":"Only a title","description":"The titled tool","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":false,"destructiveHint":false}}]}}
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"hi \"there\"\nline ✓"}],"isError":false}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"stale tag"},{"type":"image","data":"iVBORw0KGgpoaQ==","mimeType":"image/png"}],"isError":true}}
+{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"boom: no such file"}],"isError":true}}
+{"jsonrpc":"2.0","id":5,"result":{"content":[],"isError":false}}
+{"jsonrpc":"2.0","id":"six","error":{"code":-32602,"message":"unknown tool: nope"}}

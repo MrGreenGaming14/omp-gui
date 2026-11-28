@@ -26,6 +26,7 @@ if(NOT DEFINED LOA_CORE_TESTKIT OR LOA_CORE_TESTKIT)
       tests/store_test.cpp
       tests/service_test.cpp
       tests/golden_test.cpp
+      tests/digest_format_golden_test.cpp
     LINK loa::projects loa::core_testkit)
   target_compile_definitions(loa_projects_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
 endif()

@@ -220,7 +220,10 @@ TEST_CASE("falls back to tcp when udp does not answer") {
 // `tcp-dial <key> <addr>` dials one over TCP on seed [2; 32].
 TEST_CASE("interop: a C++ node and a Rust node exchange omp/control/1 over the TCP fallback") {
     const char* rust = std::getenv("LOA_P2P_RUST_NODE");
-    if (!rust) return;
+    if (!rust) {
+        MESSAGE("SKIPPED: Rust interop over TCP; set LOA_P2P_RUST_NODE (docs/cpp-port/RECIPE.md)");
+        return;
+    }
     const wire::ControlFrame hello{wire::Control(wire::Hello{"0.1.0", {{"omp/control", 1}}, "cpp"})};
 
     // C++ dials Rust.
