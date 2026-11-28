@@ -1,6 +1,8 @@
 #include "loa/ui/kit/qt.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <format>
 
@@ -27,10 +29,22 @@ std::string rule(const std::string& sel, std::optional<theme::Color> bg, std::op
     return sel + " { " + body + extra + "}\n";
 }
 
+// The selector that scopes a widget's own stylesheet to it. Object names that are not CSS
+// identifiers ("picker menu", "a/b") would make `#name` an invalid selector, and Qt then drops the
+// whole stylesheet, so those are matched through the `objectName` property instead.
 std::string scoped(QWidget& w) {
     static std::atomic<unsigned> next{0};
     if (w.objectName().isEmpty()) w.setObjectName(QString::fromStdString(std::format("loa_kit_{}", next++)));
-    return "#" + w.objectName().toStdString();
+    const std::string name = w.objectName().toStdString();
+    const auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
+    const bool plain = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) && std::ranges::all_of(name, ident);
+    if (plain) return "#" + name;
+    std::string quoted;
+    for (const char c : name) {
+        if (c == '"' || c == '\\') quoted += '\\';
+        quoted += c;
+    }
+    return "*[objectName=\"" + quoted + "\"]";
 }
 
 } // namespace

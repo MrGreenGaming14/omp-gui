@@ -7,9 +7,11 @@
 
 #include <QLabel>
 #include <QPushButton>
+#include <QImage>
 
 #include "fixture.hpp"
 #include "loa/ui/kit/testkit.hpp"
+#include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
 
 using namespace loa::ui::kit;
@@ -171,4 +173,23 @@ TEST_CASE("widget factories: callbacks fire, missing callbacks disable") {
     CHECK(testkit::click_label(host, "b · bee"));
     CHECK(testkit::click_label(*view, "a"));
     CHECK(got == std::vector<PickerMsg>{PickerMsg::pick(1), PickerMsg::toggle()});
+}
+
+// A container whose object name is not a CSS identifier ("picker menu") must still get its
+// surface: `#picker menu` is an invalid selector, and Qt drops an unparsable stylesheet whole.
+TEST_CASE("style_container paints the surface whatever the object name") {
+    qt_app();
+    const auto center = [](const char* name) {
+        QWidget w;
+        w.setObjectName(QString::fromLatin1(name));
+        w.resize(40, 40);
+        qt::style_container(w, Surface::Popup);
+        return w.grab().toImage().pixelColor(20, 20);
+    };
+    const QColor plain = center("plain-name");
+    CHECK(center("picker menu") == plain);
+    CHECK(center("a/b \"quoted\"") == plain);
+    QWidget bare;
+    bare.resize(40, 40);
+    CHECK(bare.grab().toImage().pixelColor(20, 20) != plain);
 }

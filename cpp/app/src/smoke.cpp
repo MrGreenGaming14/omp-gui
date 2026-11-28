@@ -93,7 +93,25 @@ std::vector<std::string> Smoke::names() const {
     return out;
 }
 
+namespace {
+// Qt reports a stylesheet it cannot parse only as a warning and then ignores it, which leaves the
+// widget unstyled. Smoke runs count those warnings and fail on any.
+int g_stylesheet_errors = 0;
+QtMessageHandler g_previous_handler = nullptr;
+void count_stylesheet_errors(QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+    if (msg.contains(QStringLiteral("Could not parse stylesheet")) || msg.contains(QStringLiteral("Could not parse application stylesheet")))
+        ++g_stylesheet_errors;
+    if (g_previous_handler) g_previous_handler(type, ctx, msg);
+    else std::fprintf(stderr, "%s\n", qPrintable(msg));
+}
+} // namespace
+
 int Smoke::run(std::string_view screen) const {
+    g_stylesheet_errors = 0;
+    g_previous_handler = qInstallMessageHandler(count_stylesheet_errors);
+    struct Restore {
+        ~Restore() { qInstallMessageHandler(g_previous_handler); }
+    } restore;
     const auto it = screens_.find(screen);
     if (it == screens_.end()) {
         std::string known;
@@ -124,6 +142,11 @@ int Smoke::run(std::string_view screen) const {
     if (const auto problems = kit::layout_problems(*w); !problems.empty()) {
         for (const auto& p : problems)
             std::fprintf(stderr, "loa-qt: smoke screen `%.*s` layout: %s\n", static_cast<int>(screen.size()), screen.data(), p.c_str());
+        return 1;
+    }
+    if (g_stylesheet_errors > 0) {
+        std::fprintf(stderr, "loa-qt: smoke screen `%.*s` had %d stylesheet(s) Qt could not parse\n", static_cast<int>(screen.size()),
+                     screen.data(), g_stylesheet_errors);
         return 1;
     }
     w->close();
