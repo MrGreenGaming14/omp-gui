@@ -713,6 +713,16 @@ void AppHost::query_system_theme() {
 
 bool AppHost::eventFilter(QObject* watched, QEvent* event) {
     if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
+    // With no focus widget (the focused one was rebuilt away) keys land on the window itself;
+    // the keymap is global, so hand them to the view (Rust resolves every window key event).
+    if (watched == main_ && view_ && event->type() == QEvent::KeyPress && QApplication::focusWidget() == nullptr) {
+        static bool forwarding = false;
+        if (forwarding) return false;
+        forwarding = true;
+        QCoreApplication::sendEvent(view_, event);
+        forwarding = false;
+        return true;
+    }
     return QObject::eventFilter(watched, event);
 }
 
