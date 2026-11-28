@@ -1,9 +1,14 @@
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg)
+# The freedesktop portal's color scheme (desktop light/dark preference) on Linux.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Qt6 REQUIRED COMPONENTS DBus)
+endif()
 find_package(tomlplusplus REQUIRED)
 
 option(LOA_UI_KIT_TESTKIT "Build loa::ui_kit_testkit and loa_ui_kit_tests" ON)
 
 add_library(loa_ui_kit STATIC
+  src/desktop_theme.cpp
   src/icons.cpp
   src/layout_button.cpp
   src/layout_lint.cpp
@@ -21,6 +26,11 @@ target_include_directories(loa_ui_kit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/includ
 target_link_libraries(loa_ui_kit
   PUBLIC loa::view loa::runtime Qt6::Core Qt6::Gui Qt6::Widgets
   PRIVATE Qt6::Svg tomlplusplus::tomlplusplus)
+set_target_properties(loa_ui_kit PROPERTIES AUTOMOC ON)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(loa_ui_kit PRIVATE Qt6::DBus)
+  target_compile_definitions(loa_ui_kit PRIVATE LOA_KIT_DBUS)
+endif()
 
 # The 37 Lucide SVGs, compiled into every binary that links the kit as `:/loa/icons/<name>.svg`.
 file(GLOB LOA_UI_KIT_ICONS CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/icons/*.svg")

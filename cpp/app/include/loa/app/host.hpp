@@ -120,13 +120,23 @@ class AppHost : public QObject {
     [[nodiscard]] QWidget* main_window() const { return main_; }
     [[nodiscard]] AppView* view() const { return view_; }
 
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
   private:
     void run(Task task);
     void render();
+    void rebuild_view();
+    void query_system_theme();
     void resubscribe();
     void open_window(const ui_op::OpenWindow& op);
     void render_detached();
     [[nodiscard]] Emit emitter();
+
+    // The token generation the app palette, stylesheet and views were built from.
+    std::uint64_t theme_generation_ = 0;
+    // Follows the desktop's light/dark preference.
+    std::unique_ptr<QObject> theme_watch_;
 
     std::unique_ptr<App> app_;
     ui::app::AsioBridge& bridge_;

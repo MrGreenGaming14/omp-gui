@@ -5,10 +5,14 @@
 #include <cctype>
 #include <cmath>
 #include <format>
+#include <optional>
 
 #include <QColor>
 #include <QFont>
 #include <QFontDatabase>
+#include <QApplication>
+#include <QGuiApplication>
+#include <QStyleHints>
 #include <QPalette>
 #include <QWidget>
 
@@ -154,6 +158,15 @@ void style_container(QWidget& w, Surface s) {
 void style_composer_fade(QWidget& w) {
     w.setAttribute(Qt::WA_StyledBackground);
     w.setStyleSheet(QString::fromStdString(composer_fade_qss(scoped(w), *theme::tokens())));
+}
+
+std::uint64_t apply_active_theme() {
+    const auto t = theme::tokens();
+    const auto generation = theme::generation();
+    QApplication::setPalette(palette(*t));
+    if (auto* app = qobject_cast<QApplication*>(QCoreApplication::instance()))
+        app->setStyleSheet(QString::fromStdString(app_qss(*t)));
+    return generation;
 }
 
 } // namespace loa::ui::kit::qt

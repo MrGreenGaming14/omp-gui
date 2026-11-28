@@ -3,6 +3,10 @@
 // Qt rendering of the token layer: colours, fonts, the application palette, and stylesheets
 // for the `style.hpp` recipes. Qt types are forward-declared; include Qt in `.cpp` files.
 
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 
 #include "loa/ui/kit/style.hpp"
@@ -11,6 +15,7 @@
 class QColor;
 class QFont;
 class QPalette;
+class QObject;
 class QWidget;
 
 namespace loa::ui::kit::qt {
@@ -42,5 +47,19 @@ void style_button(QWidget& w, ButtonKind k);
 void style_container(QWidget& w, Surface s);
 // Applies `composer_fade_qss` to `w` (scoped to its object name).
 void style_composer_fade(QWidget& w);
+
+// Makes the active token set (`theme::tokens()`) the application's: sets the `QApplication`
+// palette and the application-wide stylesheet, and returns the generation applied. Widget
+// stylesheets are built from the tokens when the widget is styled, so a caller that sees a new
+// generation also rebuilds its views.
+std::uint64_t apply_active_theme();
+
+// The desktop's light/dark preference, or nothing when it states none (Rust's `Mode::None`,
+// which follows the dark variant). Qt 6.5+ asks the platform; on Linux the freedesktop portal's
+// `org.freedesktop.appearance color-scheme` is read (with a short timeout).
+[[nodiscard]] std::optional<theme::Variant> desktop_variant();
+// Calls `changed` whenever the desktop preference changes. The returned object owns the
+// subscription; destroying it stops the calls.
+[[nodiscard]] std::unique_ptr<QObject> watch_desktop_theme(std::function<void()> changed);
 
 } // namespace loa::ui::kit::qt

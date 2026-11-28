@@ -25,17 +25,6 @@ constexpr std::string_view USAGE = "usage: loa-qt [--smoke <screen>]\n";
 
 int px(float v) { return static_cast<int>(std::lround(v)); }
 
-// The lightness the desktop prefers (`system` follows it).
-theme::Variant system_variant(const QApplication& app) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    if (app.styleHints()->colorScheme() == Qt::ColorScheme::Light) return theme::Variant::Light;
-    return theme::Variant::Dark;
-#else
-    const QColor window = app.palette().color(QPalette::Window);
-    return window.lightness() > 127 ? theme::Variant::Light : theme::Variant::Dark;
-#endif
-}
-
 } // namespace
 
 Options parse_args(std::span<const std::string_view> args) {
@@ -71,7 +60,8 @@ Application::Application(int& argc, char** argv)
     QFont font(QStringLiteral("Noto Sans"));
     font.setPixelSize(px(theme::text_size(theme::TextRole::Body)));
     QApplication::setFont(font);
-    apply_theme(theme::Appearance{}, system_variant(*qt_));
+    // No stated preference follows the dark variant, as Rust's `Mode::None` does.
+    apply_theme(theme::Appearance{}, kit::qt::desktop_variant().value_or(theme::Variant::Dark));
 }
 
 Application::~Application() {
@@ -82,11 +72,8 @@ Application::~Application() {
 
 std::vector<theme::ThemeError> Application::apply_theme(const theme::Appearance& a, theme::Variant preferred) {
     auto [set, errors] = themes_.tokens(a, preferred);
-    const auto palette = kit::qt::palette(set);
-    const auto qss = kit::qt::app_qss(set);
     theme::set_active(std::move(set));
-    QApplication::setPalette(palette);
-    qt_->setStyleSheet(QString::fromStdString(qss));
+    kit::qt::apply_active_theme();
     return errors;
 }
 

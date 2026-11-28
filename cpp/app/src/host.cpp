@@ -590,6 +590,11 @@ void AppHost::run(Task task) {
                            runner_->run(t.task, app_->terminal.backend());
                            if (view_) view_->apply(op);
                        },
+                       [&](const ui_op::Pane& p) {
+                           // The shell asks for the desktop's light/dark mode (Rust: `iced::system::theme()`).
+                           if (std::holds_alternative<ui::shell::op::QuerySystemTheme>(p.op)) query_system_theme();
+                           else if (view_) view_->apply(op);
+                       },
                        [&](const auto&) {
                            if (view_) view_->apply(op);
                        },
@@ -606,9 +611,15 @@ void AppHost::open_window(const ui_op::OpenWindow& op) {
         window->resize(px(op.width), px(op.height));
         window->setMinimumSize(px(theme::width(theme::LayoutRole::MinWidth)), px(theme::width(theme::LayoutRole::MinHeight)));
         auto* layout = column(window, theme::SpaceRole::Xs);
+        theme_generation_ = kit::qt::apply_active_theme();
         view_ = new AppView(emitter(), window);
         layout->addWidget(view_);
         main_ = window;
+        // Desktop theme switches (Rust: `iced::system::theme_changes`).
+        window->installEventFilter(this);
+        theme_watch_ = kit::qt::watch_desktop_theme([this, alive = std::weak_ptr<bool>(alive_)] {
+            if (alive.lock()) query_system_theme();
+        });
         window->show();
         render();
         return;
@@ -669,8 +680,38 @@ void AppHost::render_detached() {
 
 void AppHost::render() {
     if (!view_) return;
+    // A new token set (theme pick, appearance edit, desktop switch): the app palette and stylesheet
+    // follow it, and the views are rebuilt because every widget's stylesheet is built from the
+    // tokens it was styled with. Iced reads the theme every frame; this is the Qt equivalent.
+    if (theme::generation() != theme_generation_) {
+        theme_generation_ = kit::qt::apply_active_theme();
+        rebuild_view();
+    }
     view_->render(*app_);
     if (main_) main_->setWindowTitle(QString::fromStdString(app_->title(app_->windows.main.value_or(0))));
+}
+
+void AppHost::rebuild_view() {
+    if (!main_ || !view_) return;
+    auto* layout = main_->layout();
+    layout->removeWidget(view_);
+    view_->hide();
+    view_->deleteLater();
+    view_ = new AppView(emitter(), main_);
+    layout->addWidget(view_);
+    render_detached();
+}
+
+void AppHost::query_system_theme() {
+    namespace st = ui::shell::theme;
+    const auto desktop = kit::qt::desktop_variant();
+    const auto mode = !desktop ? st::Mode::None : *desktop == theme::Variant::Light ? st::Mode::Light : st::Mode::Dark;
+    emitter()(msg::Shell{ui::shell::layout::msg::SystemTheme{mode}});
+}
+
+bool AppHost::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
+    return QObject::eventFilter(watched, event);
 }
 
 void AppHost::resubscribe() {
