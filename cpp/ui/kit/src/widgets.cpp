@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -254,6 +255,49 @@ QWidget* tab_strip(const std::vector<Tab>& tabs, QWidget* parent) {
         if (t.trailing) r->addWidget(t.trailing);
     }
     r->addStretch(1);
+    return w;
+}
+
+QWidget* side_nav(std::optional<std::string_view> title, const std::vector<NavItem>& items, QWidget* body, QWidget* parent) {
+    auto* w = new QWidget(parent);
+    w->setAccessibleName(QStringLiteral("side nav"));
+    auto* r = new QHBoxLayout(w);
+    r->setContentsMargins(0, 0, 0, 0);
+    r->setSpacing(0);
+    auto* nav = new QWidget;
+    nav->setAccessibleName(QStringLiteral("navigation"));
+    qt::style_container(*nav, Surface::Side);
+    nav->setFixedWidth(static_cast<int>(std::lround(theme::tokens()->layout_size(theme::LayoutRole::NavWidth) * 0.75F)));
+    auto* col = new QVBoxLayout(nav);
+    const int s = spi(SpaceRole::S);
+    col->setContentsMargins(s, s, s, s);
+    col->setSpacing(spi(SpaceRole::Xs));
+    if (title) {
+        auto* heading = label(*title, TextRole::Heading, Tone::Normal);
+        heading->setContentsMargins(s, s, s, s);
+        col->addWidget(heading);
+    }
+    std::optional<std::string_view> group;
+    for (const auto& item : items) {
+        if (item.group && item.group != group) {
+            group = item.group;
+            auto* heading = label(*group, TextRole::Caption, Tone::Faint);
+            heading->setContentsMargins(s, s, s, s);
+            col->addWidget(heading);
+        }
+        col->addWidget(menu_row(std::nullopt, item.label, item.selected, item.on));
+    }
+    col->addStretch(1);
+    r->addWidget(nav);
+    auto* divider = new QFrame;
+    divider->setFrameShape(QFrame::VLine);
+    r->addWidget(divider);
+    auto* content = new QWidget;
+    auto* inner = new QVBoxLayout(content);
+    const int l = spi(SpaceRole::L);
+    inner->setContentsMargins(l, l, l, l);
+    inner->addWidget(body);
+    r->addWidget(content, 1);
     return w;
 }
 

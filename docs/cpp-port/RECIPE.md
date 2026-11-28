@@ -1,22 +1,22 @@
 # C++ rewrite recipe
 
-Porting spec for the C++ rewrite on branch `cpp-rewrite`. Issues are labeled `cpp-port` and titled `CPP_PORT: …`; execution steps are in [RUNBOOK.md](RUNBOOK.md).
+Porting spec for the C++ rewrite on branch `cpp-refactor`. Issues are labeled `cpp-port` and titled `CPP_PORT: …`; execution steps are in [RUNBOOK.md](RUNBOOK.md).
 
 ## Rewrite rules
 
-- **Source of truth.** The Rust code under `crates/` on branch `cpp-rewrite` is the spec. Port its behavior and public surface, not its internals.
-- **Libraries.** Each one lives in `cpp/libs/<name>/` (name = crate name without `loa-`, with `-` turned into `_`) and contains:
+- **Source of truth.** The Rust app is the spec. Since the cutover (#410) `cpp-refactor` has no `crates/` directory; read the Rust code on `origin/main` (for example in a separate read-only worktree). Port its behavior and public surface, not its internals.
+- **Libraries.** Each one lives in `cpp/libs/<name>/` (the library names are in the [crate → library map](#crate--library-map) below) and contains:
   - `CMakeLists.txt` declaring the `STATIC` library `loa_<name>` and the test executable `loa_<name>_tests`;
   - `include/loa/<name>/*.hpp`;
   - `src/*.cpp`;
   - `tests/*.cpp`.
 - **Language.**
-  - C++23, with `std::expected<T, loa::Error>` for fallible APIs. Exceptions never cross a library's public API.
+  - C++23, with `std::expected<T, loa::runtime::Error>` (or the library's own error type) for fallible APIs. Exceptions never cross a library's public API.
   - Namespace `loa::<name>`.
   - Async code uses Asio C++20 coroutines on the `loa::runtime` executor.
   - Rust traits become abstract classes. Rust `Arc<dyn T>` becomes `std::shared_ptr<T>`.
-- **Architecture** (unchanged from `docs/ARCHITECTURE.md`):
-  - Contracts depend only on `loa::core`.
+- **Architecture** (as in `docs/ARCHITECTURE.md`, "Dependency rules"):
+  - Contracts (`loa::contracts`) depend only on `loa::runtime` and `loa::core`.
   - A library that needs another library's functionality declares a port (abstract class), and `loa-qt` (`cpp/app`) wires in the implementation.
   - UI modules never spawn a harness, open a socket or read the journal.
 - **Formats stay byte-identical with the Rust app:** journal and patch protobuf, snapshots, SQLite schemas, files on disk, config TOML and YAML, key files, keychain entries, `omp/control/1`, `omp/session/1`, `omp/folder/1`, `omp/surface/1`, port 31415, ALPNs, mDNS records and grant tokens. Each format has a golden fixture in `cpp/tests/golden/` (from F5) that the C++ code must decode and re-encode identically.
@@ -33,7 +33,7 @@ Porting spec for the C++ rewrite on branch `cpp-rewrite`. Issues are labeled `cp
 | serde_json | yyjson 0.10.0 (CMake `FetchContent`, pinned tag) wrapped in `loa::json` |
 | prost | hand-written wire codec `loa::proto` in `cpp/libs/runtime` (varint, zigzag, fixed32/64, length-delimited) plus a hand-written encode/decode per message, matching prost field numbers |
 | rusqlite | sqlite3 |
-| toml, serde_ignored, serde_path_to_error | toml++ (`TOML_HEADER_ONLY=0`, one TU), with unknown-key reporting by dotted path in `loa::config` |
+| toml, serde_ignored, serde_path_to_error | toml++ (`TOML_HEADER_ONLY=0`, one TU), with unknown-key reporting by dotted path in `loa::settings::app` |
 | toml_edit (loa-models) | targeted line-based edits that keep untouched lines byte-identical |
 | yaml-rust2 | yaml-cpp |
 | reqwest, rustls, webpki-roots | libcurl (system CA store) |
@@ -43,7 +43,7 @@ Porting spec for the C++ rewrite on branch `cpp-rewrite`. Issues are labeled `cp
 | iroh | `iroh-c-ffi` fork, prebuilt static library (F3) |
 | biscuit-auth | `biscuit-capi` fork on 6.0, prebuilt static library (F4) |
 | ed25519-dalek, sha1/sha2, hmac, getrandom, zeroize, rcgen, tokio-rustls | OpenSSL 3 (EVP, `RAND_bytes`, `OPENSSL_cleanse`, X509 self-signed ed25519 certs, TLS 1.3) |
-| yamux | in-house yamux in `cpp/libs/net`, wire-compatible with Rust `yamux` 0.14 |
+| yamux | in-house yamux in `cpp/libs/p2p`, wire-compatible with Rust `yamux` 0.14 |
 | mdns-sd | mjansson/mdns 1.4.3 (`FetchContent`), same service type and TXT records |
 | keyring | libsecret on Linux; Keychain and Credential Manager behind `#if` |
 | alacritty_terminal, portable-pty | libvterm plus `forkpty` (ConPTY behind `#if _WIN32`) |
@@ -122,6 +122,6 @@ The Rust workspace on `origin/main` has 27 crates. Each maps to one C++ target; 
 |`loa-ui-shell`, `loa-ui-session`, `loa-ui-panel`, `loa-ui-terminal`, `loa-ui-surface`, `loa-ui-settings`|`cpp/ui/<name>`; a crate with several screens gets one `state`/`view` pair per screen|`loa::ui::<name>`|
 |`loa-app`|`cpp/app` (executable `loa-qt`)|`loa::app`|
 
-UI modules depend only on `loa::view` and `cpp/ui/kit`, never on contracts, settings, surfaces or any domain library, mirroring the `loa-view` rule in `docs/ARCHITECTURE.md`. Where the Qt UI rules say session data arrives as `loa::core::Dom`, read: as the `loa::view` session view models.
+UI modules depend only on `loa::view` and `cpp/ui/kit` (plus `cpp/ui/shell` and, for `session`, `cpp/ui/panel`), never on contracts, settings, surfaces or any domain library; contract types reach them as `loa::view` re-exports. See "Dependency rules" in `docs/ARCHITECTURE.md`. Where the Qt UI rules say session data arrives as `loa::core::Dom`, read: as the `loa::view` session view models.
 
 The session bus (`loa::bus`, #351) validates and persists patches before updating the DOM and publishing. Use `subscribe_seq` to start from a journal replay without copying the live DOM, `Policy::every_patch` for replication, and `Policy::coalescing` only for UI mirrors. A `Lagged` event identifies the first missing sequence; replay or resubscribe before consuming more patches. `loa::bus::frame` owns the shared little-endian record framing and CRC32.

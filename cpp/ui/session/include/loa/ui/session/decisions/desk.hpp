@@ -36,7 +36,7 @@ inline constexpr std::int64_t TICK_MS = 500;
 struct Expired {
     std::string session;
     NodeId decision;
-    loa::contracts::Answer answer;
+    Answer answer;
     friend bool operator==(const Expired&, const Expired&) = default;
 };
 
@@ -64,7 +64,7 @@ class Tracker {
         // Unix ms the wait started: `created`, else when first seen.
         std::int64_t since = 0;
         // The decision's own valid default and deadline; wins over the policy.
-        std::optional<std::pair<std::int64_t, loa::contracts::Answer>> own;
+        std::optional<std::pair<std::int64_t, Answer>> own;
         bool fired = false;
     };
     [[nodiscard]] std::optional<std::int64_t> deadline(const Waiting& w) const;

@@ -12,6 +12,8 @@ One CMake project under `cpp/`, built with Ninja, C++23 and doctest. `cpp/CMakeL
 | `cpp/ui/<name>` | One UI module: target `loa_ui_<name>`, namespace `loa::ui::<name>`, tests `loa_ui_<name>_tests` |
 | `cpp/app` | The `loa-qt` executable and its `loa_app` library: services wiring, areas, windows, smoke screens; tests `loa_app_tests` |
 | `cpp/tests/golden` | Golden fixtures for every wire and disk format, with `MANIFEST.md` (what each file is) and `README.md` (provenance); checked by `loa_golden_tests` |
+| `cpp/tests/skeleton` | `loa_skeleton_tests`: checks that the build skeleton (C++23, doctest, auto-discovery) works |
+| `cpp/tests/fixtures` | Shared binary test inputs (for example the JPEG the `surfaces` decoder tests read through `LOA_FIXTURE_DIR`); no target of its own |
 | `cpp/cmake` | `LoaTest.cmake` (`loa_add_test(<name> SOURCES … LINK …)`) |
 | `cpp/scripts` | `lint-ui-literals.sh`, the theme lint run by ctest as `loa_ui_lint_literals` |
 | `cpp/vcpkg.json` | Dependencies for macOS and Windows; Linux uses the apt packages in the README |
@@ -46,7 +48,7 @@ Everything else builds on these. Their existing public items change only with a 
 | `surfaces` | surfaces | `proto` (`omp/surface/1` framing and datagrams), `video` (H.264 via openh264, still frames), built-in servers `vnc`, `browser` (CDP over WebSocket, xcb virtual display) and `docs` (QtPdf, xlsx/docx), and the `hub`: built-in servers, MCP-declared surfaces, `surface_*` agent tools and `<surface>` drafts |
 | `trust` | p2p | One ed25519 node key behind the `KeyStore` port (libsecret/Keychain/Credential Manager, private key file fallback: `0600` on Unix, current-user DACL on Windows); Biscuit grants whose scope kinds come from one table; renewal and narrowing |
 | `p2p` | p2p | iroh endpoint on 31415 (`quic`), TCP+TLS fallback with in-house yamux (`tcp`, `yamux`), ALPN `Router`, mDNS and tailnet discovery, presence, peers database, grant issue/renew/revoke over `omp/control/1`, session sharing over `omp/session/1`, shared folders over `omp/folder/1` |
-| `sandbox` | sandbox | `sandbox_task`, providers (local, container, VM), runs, sync; the exec stub executable `loa-sandbox-stub` (`stub/main.cpp`), built into `build/app/` beside `loa-qt` |
+| `sandbox` | sandbox | `sandbox_task`, providers (local, container, VM), runs, sync, isolated checkouts (Git worktree, Git clone, and ovnfs with `-DLOA_SANDBOX_OVNFS=ON`); the exec stub executable `loa-sandbox-stub` (`stub/main.cpp`, POSIX and Windows paths), built into `build/app/` beside `loa-qt` |
 | `updater` | updater | Release feeds, signature checks, staging, gate checks against the installed omp, swap and rollback; the `Updater` service for the Updates screen |
 | `iroh_ffi`, `biscuit_ffi` | p2p | RAII wrappers over the vendored `iroh-c-ffi` and `biscuit-capi` forks in `fork/`. These are the only non-C++ sources: cargo prebuilds them into `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, shared across checkouts |
 
@@ -72,20 +74,37 @@ Transcript `*.golden` files use LF on every platform. Recorded inputs under `cpp
 
 ## Dependency rules
 
-- Contracts depend on nothing except `runtime` and `core`
-- A library depends on contracts. When it needs something another library owns, it declares an abstract class for it (a port) and `cpp/app` passes the implementation in. Example: `projects` declares the access check it needs and the app backs it with `trust`
+- Contracts (`contracts`) depend on nothing except `runtime` and `core`
+- A library depends on contracts, and directly on another library only where the table below lists it. When it needs anything else another library owns, it declares an abstract class for it (a port) and `cpp/app` passes the implementation in. Example: `projects` declares the access check it needs and the app backs it with `trust`
+
+  | Library | Direct `loa::*` dependencies besides `runtime`, `core` and `contracts` |
+  | --- | --- |
+  | `bus`, `sandbox`, `iroh_ffi`, `biscuit_ffi` | none |
+  | `settings` | none |
+  | `harness`, `models`, `updater` | `settings` |
+  | `trust` | `bus`, `biscuit_ffi` |
+  | `session` | `bus`, `settings` |
+  | `app_runtime` | `bus`, `session` |
+  | `projects` | `bus`, `settings` |
+  | `mcp` | `settings`, `harness` |
+  | `remote` | `settings`, `mcp` |
+  | `surfaces` | `mcp` |
+  | `p2p` | `trust`, `bus`, `settings`, `iroh_ffi` |
+  | `view` | none (presentation API, below) |
+
+  Check the `target_link_libraries` lines in `cpp/libs/<name>/CMakeLists.txt`
 - A UI module takes `loa::view` view models in and gives `loa::view` intents out. It never spawns a harness, opens a socket or reads the journal. Its direct dependencies are limited to:
 
   | Target | Allowed direct `loa::*` dependencies |
   | --- | --- |
-  | `loa::view` | `loa::runtime`, `loa::core`, `loa::contracts` |
+  | `loa::view` | `loa::runtime`, `loa::core`, `loa::contracts` (re-exported as `loa::view` names) |
   | `loa::ui_kit` | `loa::view`, `loa::runtime` |
   | `loa::ui_shell`, `loa::ui_settings`, `loa::ui_terminal`, `loa::ui_surface` | `loa::view`, `loa::ui_kit`, `loa::runtime` (and `loa::ui_shell` for its `Task`) |
   | `loa::ui_panel` | the above and `loa::core` (the agents pane and session tree read the DOM) |
   | `loa::ui_session` | the above and `loa::core` and `loa::ui_panel` |
 
-  No UI module links `loa::settings`, `loa::surfaces` or any domain, adapter or runtime library; it imports foundation values only through `loa::view`. Check the `target_link_libraries` lines in `cpp/ui/<name>/CMakeLists.txt`
-- Only `cpp/app`, `session` and `p2p` depend on several libraries
+  No UI module links `loa::contracts`, `loa::settings`, `loa::surfaces` or any domain, adapter or runtime library, or names a `loa::contracts` type; it imports foundation values only through `loa::view`. Check the `target_link_libraries` lines in `cpp/ui/<name>/CMakeLists.txt`
+- Only `cpp/app` depends on every library
 - `settings` depends only on `runtime`, `core` and `contracts`; it never depends on `models`, `projects`, `updater`, `harness` or a UI module
 
 ### Presentation API and its version

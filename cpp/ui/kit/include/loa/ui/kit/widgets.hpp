@@ -49,6 +49,15 @@ template <typename L, typename E> class Screen {
     }
 };
 
+// A right-panel tab the frame lists and draws: its id, title and icon (Rust kit trait
+// `PanelPane`; each pane's Qt view draws it).
+struct PanelPane {
+    std::string_view id;
+    std::string_view title;
+    Icon icon;
+    friend bool operator==(const PanelPane&, const PanelPane&) = default;
+};
+
 using Callback = std::function<void()>;
 
 // `s` at text role `r` in `tone`.
@@ -86,6 +95,18 @@ struct Tab {
 };
 // A row of pill tabs.
 [[nodiscard]] QWidget* tab_strip(const std::vector<Tab>& tabs, QWidget* parent = nullptr);
+
+// An entry of a `side_nav`: its label, the group heading it sits under (none for ungrouped),
+// whether it is the selected one, and what picking it does.
+struct NavItem {
+    std::string_view label;
+    std::optional<std::string_view> group;
+    bool selected = false;
+    Callback on;
+};
+// A settings-style window body: a nav column of `items` (under `title`, grouped) beside `body`.
+[[nodiscard]] QWidget* side_nav(std::optional<std::string_view> title, const std::vector<NavItem>& items, QWidget* body,
+                                QWidget* parent = nullptr);
 
 // Width of a splitter grab area.
 [[nodiscard]] float splitter_width();

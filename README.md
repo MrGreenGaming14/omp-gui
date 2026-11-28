@@ -68,7 +68,7 @@ QT_QPA_PLATFORM=offscreen timeout 5 ./build/app/loa-qt --smoke shell
 
 ## macOS and Windows
 
-Platform code is ported behind `#if` blocks, but only Linux is verified. CI builds macOS and Windows from `cpp/vcpkg.json` with Qt 6.4 from the Qt installer; those jobs do not gate merges:
+Platform code is ported behind `#if` blocks, but only Linux is verified. CI builds macOS and Windows from `cpp/vcpkg.json`, with Qt 6.4 installed by aqtinstall through `jurplel/install-qt-action` (locally, install Qt 6.4 with aqtinstall or the Qt online installer and put it on `CMAKE_PREFIX_PATH`); those jobs do not gate merges:
 
 ```bash
 cmake -S cpp -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"

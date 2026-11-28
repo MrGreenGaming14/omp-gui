@@ -43,6 +43,18 @@ class GitClone final : public CheckoutBackend {
                                   const std::filesystem::path& checkout) const override;
 };
 
+#ifdef LOA_SANDBOX_OVNFS
+// An ovnfs checkout, which owns its Git directory too (Rust feature `ovnfs`, CMake option
+// `LOA_SANDBOX_OVNFS`).
+class Ovnfs final : public CheckoutBackend {
+  public:
+    [[nodiscard]] std::string_view name() const override { return "ovnfs"; }
+    [[nodiscard]] Result<std::filesystem::path> create(const std::filesystem::path& repo, std::string_view name) const override;
+    [[nodiscard]] Result<> remove(const std::filesystem::path& repo, std::string_view name,
+                                  const std::filesystem::path& checkout) const override;
+};
+#endif
+
 // The isolation `IsolatedCheckout::create` uses on this machine.
 [[nodiscard]] std::string_view backend_name();
 

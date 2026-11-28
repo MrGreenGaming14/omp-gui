@@ -24,7 +24,7 @@ std::optional<std::int64_t> Unattended::timeout_ms(DecisionKind kind) const {
     return static_cast<std::int64_t>(std::min(ms, max));
 }
 
-std::optional<loa::contracts::Answer> Unattended::answer(const Decision& decision, std::string_view by) const {
+std::optional<Answer> Unattended::answer(const Decision& decision, std::string_view by) const {
     const auto& def = view.for_kind(decision.kind);
     if (!def) return std::nullopt;
     auto policy = kind_for(decision.kind).policy(decision, def->answer);
@@ -32,7 +32,7 @@ std::optional<loa::contracts::Answer> Unattended::answer(const Decision& decisio
     auto [value, refuses] = std::move(*policy);
     std::optional<std::string> reason = def->reason;
     if (!reason && refuses) reason = "Nobody answered within " + Duration{def->timeout_secs}.to_string();
-    return loa::contracts::Answer{{std::move(value)}, std::move(reason), std::string(by)};
+    return Answer{{std::move(value)}, std::move(reason), std::string(by)};
 }
 
 void Unattended::update(const unattended::Message& message) {

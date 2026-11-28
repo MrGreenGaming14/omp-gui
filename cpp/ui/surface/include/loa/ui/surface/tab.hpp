@@ -25,10 +25,6 @@
 #include "loa/ui/surface/latency.hpp"
 #include "loa/view/surface.hpp"
 
-namespace loa::contracts::surface {
-class FrameReceiver;
-}
-
 namespace loa::ui::surface {
 
 using loa::view::surface::Document;
@@ -37,7 +33,7 @@ using loa::view::surface::Intent;
 using loa::view::surface::StreamInfo;
 using loa::view::surface::SurfaceInfo;
 using loa::view::surface::SurfaceUri;
-using FrameReceiver = loa::contracts::surface::FrameReceiver;
+using loa::view::surface::FrameReceiver;
 using SurfacePtr = std::shared_ptr<loa::view::surface::Surface>;
 using DocumentRenderer = loa::view::surface::port::DocumentRenderer;
 using PagedDocument = loa::view::surface::port::PagedDocument;

@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, cpp-rewrite]
+    branches: [main, cpp-refactor]
   pull_request:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}

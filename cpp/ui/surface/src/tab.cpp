@@ -5,7 +5,6 @@
 #include <cmath>
 #include <format>
 
-#include "loa/contracts/surface.hpp"
 #include "loa/ui/kit/theme.hpp"
 #include "loa/ui/surface/theme.hpp"
 

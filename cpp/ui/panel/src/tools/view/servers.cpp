@@ -56,11 +56,11 @@ QWidget* server_view(const State& s, const ServerView& view, const Emit& send) {
     }
     stretch(controls);
     std::string transport;
-    if (const auto* st = std::get_if<loa::contracts::McpStdio>(&srv.transport)) {
+    if (const auto* st = std::get_if<loa::view::panel::McpStdio>(&srv.transport)) {
         transport = st->command;
         for (const auto& a : st->args) transport += " " + a;
     } else {
-        transport = std::get<loa::contracts::McpHttp>(srv.transport).url;
+        transport = std::get<loa::view::panel::McpHttp>(srv.transport).url;
     }
     auto* transport_label = kw::label(transport, TextRole::Mono, Tone::Faint);
     transport_label->setWordWrap(true);

@@ -350,21 +350,20 @@ void AppView::render_overlay(const App& app) {
     const int pad = px(theme::sp(theme::SpaceRole::Xl));
     body->setContentsMargins(pad, pad, pad, pad);
     layout->addWidget(frame);
-    auto header = [&](std::string_view title) {
-        body->addWidget(widgets::section_header(title, {widgets::icon_button(loa::view::theme::Icon::X, "Close", close)}));
+    auto header = [&](QVBoxLayout* into, std::string_view title) {
+        into->addWidget(widgets::section_header(title, {widgets::icon_button(loa::view::theme::Icon::X, "Close", close)}));
     };
     const auto& ctx = app.ctx;
     std::visit(overloaded{
                    [&](const overlay::Usage&) { body->addWidget(usage::view(app.usage, loa::runtime::time::now_ms(), emit_), 1); },
                    [&](const overlay::Settings& s) {
-                       auto* nav = new QWidget;
-                       auto* tabs = column(nav, theme::SpaceRole::Xs);
+                       std::vector<widgets::NavItem> nav;
                        for (auto tab : SETTINGS_TABS)
-                           tabs->addWidget(widgets::menu_row(std::nullopt, label(tab), tab == s.tab, [send = emit_, tab] {
-                               send(msg::Window{window_msg::OpenSettings{tab}});
-                           }));
-                       body->addWidget(nav);
-                       header(label(s.tab));
+                           nav.push_back({label(tab), std::nullopt, tab == s.tab,
+                                          [send = emit_, tab] { send(msg::Window{window_msg::OpenSettings{tab}}); }});
+                       auto* page = new QWidget;
+                       auto* pane = column(page, theme::SpaceRole::M);
+                       header(pane, label(s.tab));
                        QWidget* content = nullptr;
                        switch (s.tab) {
                        case SettingsTab::General: {
@@ -394,18 +393,18 @@ void AppView::render_overlay(const App& app) {
                            if (const auto* updater = app.areas.find(area_id::UPDATER)) content = updater->view_screen(ctx, emit_);
                            break;
                        }
-                       if (content) body->addWidget(content, 1);
+                       if (content) pane->addWidget(content, 1);
+                       body->addWidget(widgets::side_nav("Settings", nav, page), 1);
                    },
                    [&](const overlay::Configs& c) {
-                       auto* nav = new QWidget;
-                       auto* tabs = column(nav, theme::SpaceRole::Xs);
+                       std::vector<widgets::NavItem> nav;
                        for (auto tab : CONFIGS_TABS)
-                           tabs->addWidget(widgets::menu_row(std::nullopt, label(tab), tab == c.tab, [send = emit_, tab] {
-                               send(msg::Window{window_msg::OpenConfigs{tab}});
-                           }));
-                       body->addWidget(nav);
-                       header(label(c.tab));
-                       body->addWidget(widgets::label(blurb(c.tab), theme::TextRole::Label, kit::Tone::Muted));
+                           nav.push_back({label(tab), group(tab), tab == c.tab,
+                                          [send = emit_, tab] { send(msg::Window{window_msg::OpenConfigs{tab}}); }});
+                       auto* page = new QWidget;
+                       auto* pane = column(page, theme::SpaceRole::M);
+                       header(pane, label(c.tab));
+                       pane->addWidget(widgets::label(blurb(c.tab), theme::TextRole::Label, kit::Tone::Muted));
                        QWidget* content = nullptr;
                        if (c.tab == ConfigsTab::Models) {
                            if (const auto* models = app.areas.port<ModelsPort>())
@@ -441,7 +440,8 @@ void AppView::render_overlay(const App& app) {
                                content = list;
                            }
                        }
-                       body->addWidget(content, 1);
+                       pane->addWidget(content, 1);
+                       body->addWidget(widgets::side_nav(std::nullopt, nav, page), 1);
                    },
                },
                *overlay);

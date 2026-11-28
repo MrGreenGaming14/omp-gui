@@ -17,6 +17,8 @@
 // Ports the terminal needs and the app implements.
 namespace loa::view::terminal::port {
 
+using loa::contracts::Awaitable;
+
 class Error {
   public:
     enum class Kind : std::uint8_t { Io, Spawn, NotADirectory, Remote, NoRemote, Closed };

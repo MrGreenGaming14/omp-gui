@@ -72,7 +72,7 @@ std::vector<Notice> Tracker::observe(const loa::core::Dom& dom, std::int64_t now
                 notices.push_back(Notice{session, title, decision.id, decision.kind, heading(title, decision.kind), summary(decision)});
             }
             const std::int64_t since = decision.created.value_or(now_ms);
-            std::optional<std::pair<std::int64_t, loa::contracts::Answer>> own;
+            std::optional<std::pair<std::int64_t, Answer>> own;
             if (decision.timeout_ms)
                 if (auto a = decision.default_answer(TIMEOUT_BY)) own.emplace(saturating_add(since, *decision.timeout_ms), std::move(*a));
             waiting = Waiting{std::move(decision), since, std::move(own), false};
@@ -115,7 +115,7 @@ std::vector<Expired> Tracker::tick(std::int64_t now_ms) {
             if (!d || *d > now_ms) continue;
             w.fired = true;
             // A hand-edited default that doesn't fit leaves it waiting for someone.
-            std::optional<loa::contracts::Answer> answer;
+            std::optional<Answer> answer;
             if (w.own) answer = w.own->second;
             else answer = policy.answer(w.decision, TIMEOUT_BY);
             if (answer) out.push_back(Expired{session, id, std::move(*answer)});

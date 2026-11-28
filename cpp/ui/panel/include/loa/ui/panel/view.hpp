@@ -8,6 +8,7 @@
 
 #include <QWidget>
 
+#include "loa/ui/kit/widgets.hpp"
 #include "loa/ui/panel/diff.hpp"
 #include "loa/ui/panel/files.hpp"
 #include "loa/ui/panel/session_tree.hpp"
@@ -19,13 +20,7 @@ class QVBoxLayout;
 
 namespace loa::ui::panel {
 
-// The kit `PanelPane`: a tab's id, title and icon.
-struct PanelPane {
-    std::string_view id;
-    std::string_view title;
-    loa::view::theme::Icon icon;
-    friend bool operator==(const PanelPane&, const PanelPane&) = default;
-};
+using loa::ui::kit::widgets::PanelPane;
 
 inline constexpr PanelPane DIFF_PANE{"diff", "Diff", loa::view::theme::Icon::GitCompare};
 inline constexpr PanelPane FILES_PANE{"files", "Files", loa::view::theme::Icon::Folder};

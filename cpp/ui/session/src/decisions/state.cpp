@@ -118,7 +118,7 @@ std::pair<Task, std::optional<Intent>> State::update(Message message) {
     if (!reply) return {Task::none(), std::nullopt};
     card.pending = true;
     return {Task::none(), loa::view::session::decisions::intent::Answer{
-                              *id, loa::contracts::Answer{std::move(reply->values), std::move(reply->reason), viewer_.by}}};
+                              *id, decisions::Answer{std::move(reply->values), std::move(reply->reason), viewer_.by}}};
 }
 
 } // namespace loa::ui::session::decisions

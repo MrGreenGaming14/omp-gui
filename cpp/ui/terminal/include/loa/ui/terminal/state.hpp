@@ -18,7 +18,6 @@
 #include <variant>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/ui/terminal/canvas.hpp"
 #include "loa/ui/terminal/emulator.hpp"
 #include "loa/ui/terminal/local.hpp"
@@ -61,13 +60,13 @@ struct Status {
 class PtyBackend {
   public:
     virtual ~PtyBackend() = default;
-    [[nodiscard]] virtual loa::contracts::Awaitable<port::Result<PtyChannel>> open(Target target, GridSize size) const = 0;
+    [[nodiscard]] virtual port::Awaitable<port::Result<PtyChannel>> open(Target target, GridSize size) const = 0;
 };
 
 // Local programs on a PTY; remote targets fail with `Error::no_remote`.
 class LocalPtyBackend final : public PtyBackend {
   public:
-    [[nodiscard]] loa::contracts::Awaitable<port::Result<PtyChannel>> open(Target target, GridSize size) const override;
+    [[nodiscard]] port::Awaitable<port::Result<PtyChannel>> open(Target target, GridSize size) const override;
 };
 
 // Remote targets through a `RemotePty` (the app's SSH layer); everything else goes to `fallback`.
@@ -75,7 +74,7 @@ class RemotePtyBackend final : public PtyBackend {
   public:
     RemotePtyBackend(std::shared_ptr<const port::RemotePty> remote, std::shared_ptr<const PtyBackend> fallback)
         : remote_(std::move(remote)), fallback_(std::move(fallback)) {}
-    [[nodiscard]] loa::contracts::Awaitable<port::Result<PtyChannel>> open(Target target, GridSize size) const override;
+    [[nodiscard]] port::Awaitable<port::Result<PtyChannel>> open(Target target, GridSize size) const override;
 
   private:
     std::shared_ptr<const port::RemotePty> remote_;

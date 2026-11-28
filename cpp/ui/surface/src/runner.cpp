@@ -6,8 +6,8 @@
 
 #include <asio.hpp>
 
-#include "loa/contracts/surface_channel.hpp"
 #include "loa/runtime/executor.hpp"
+#include "loa/view/surface_channel.hpp"
 
 namespace loa::ui::surface {
 
