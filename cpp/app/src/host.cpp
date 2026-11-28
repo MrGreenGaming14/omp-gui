@@ -55,10 +55,14 @@ int px(float v) { return static_cast<int>(v + 0.5F); }
 
 QString q(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
-// Removes every child widget of `layout`.
+// Removes every child widget of `layout`, hiding them at once (`deleteLater` runs on the next
+// event loop turn).
 void clear(QVBoxLayout* layout) {
     while (auto* item = layout->takeAt(0)) {
-        if (auto* w = item->widget()) w->deleteLater();
+        if (auto* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
         delete item;
     }
 }
@@ -249,7 +253,10 @@ void AppView::render_center(const App& app) {
     if (auto id = ctx.screen())
         if (const auto* area = app.areas.find(*id)) screen = area->view_screen(ctx, emit_);
     if (screen) {
-        if (screen_) screen_->deleteLater();
+        if (screen_ && screen_ != screen) {
+            screen_->hide();
+            screen_->deleteLater();
+        }
         screen_ = screen;
         screen_page_->layout()->addWidget(screen_);
         pages_->setCurrentWidget(screen_page_);
@@ -265,6 +272,7 @@ void AppView::render_center(const App& app) {
         transcript_->render(app.sessions.chat, active->dom());
         for (auto** old : {&child_strip_, &child_body_})
             if (*old) {
+                (*old)->hide();
                 (*old)->deleteLater();
                 *old = nullptr;
             }

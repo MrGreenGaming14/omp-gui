@@ -265,7 +265,10 @@ void PickerView::render(const picker::State& state) {
                              : std::format("Model for role {}", std::get<vt::Role>(state.target()).role);
     auto* hl = static_cast<QBoxLayout*>(heading_->layout());
     while (auto* item = hl->takeAt(0)) {
-        if (auto* w = item->widget()) w->deleteLater();
+        if (auto* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
         delete item;
     }
     hl->addWidget(kw::label(heading, TextRole::Body, Tone::Normal));

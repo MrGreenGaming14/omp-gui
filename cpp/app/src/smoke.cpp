@@ -9,6 +9,7 @@
 
 #include "loa/ui/shell/view.hpp"
 #include "loa/ui/session/composer/view.hpp"
+#include "loa/ui/kit/layout_lint.hpp"
 
 namespace loa::ui::app {
 
@@ -115,6 +116,15 @@ int Smoke::run(std::string_view screen) const {
             std::fprintf(stderr, "loa-qt: smoke screen `%.*s` failed: %s\n", static_cast<int>(screen.size()), screen.data(), error.c_str());
             return 1;
         }
+    }
+    // A check may render new state into the screen. Widgets added to a visible layout are shown by
+    // a queued call, so run those first, then the layout passes they post, before measuring.
+    QApplication::processEvents();
+    QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    if (const auto problems = kit::layout_problems(*w); !problems.empty()) {
+        for (const auto& p : problems)
+            std::fprintf(stderr, "loa-qt: smoke screen `%.*s` layout: %s\n", static_cast<int>(screen.size()), screen.data(), p.c_str());
+        return 1;
     }
     w->close();
     std::fprintf(stdout, "loa-qt: smoke `%.*s` ok\n", static_cast<int>(screen.size()), screen.data());

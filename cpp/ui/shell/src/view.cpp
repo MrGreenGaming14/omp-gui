@@ -164,13 +164,20 @@ ShellView::ShellView(QWidget* parent) : QWidget(parent) {
     connect(search_, &QLineEdit::textEdited, this, [this](const QString& t) { send_sidebar(sidebar::msg::Search{t.toStdString()}); });
 }
 
+// The previous widget is hidden at once; `deleteLater` only runs on the next event loop turn.
 void ShellView::set_center(QWidget* center) {
-    if (center_) center_->deleteLater();
+    if (center_ && center_ != center) {
+        center_->hide();
+        center_->deleteLater();
+    }
     center_ = center;
 }
 
 void ShellView::set_panel_body(QWidget* body) {
-    if (panel_body_) panel_body_->deleteLater();
+    if (panel_body_ && panel_body_ != body) {
+        panel_body_->hide();
+        panel_body_->deleteLater();
+    }
     panel_body_ = body;
 }
 

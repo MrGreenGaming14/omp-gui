@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/text.hpp"
 #include "loa/ui/kit/theme.hpp"
@@ -213,7 +214,7 @@ QHBoxLayout* hbox(const std::vector<QWidget*>& parts) {
 // A header that toggles the row: `parts` in a line, then a chevron. Expanded, `body` follows
 // behind a thin guide.
 QWidget* foldable(const std::vector<QWidget*>& parts, std::string_view name, NodeId key, QWidget* body, const Emit& post) {
-    auto* head = new QPushButton;
+    auto* head = new kit::LayoutButton;
     auto all = parts;
     auto* chevron = new QLabel;
     chevron->setPixmap(kit::muted(body ? Icon::ChevronDown : Icon::ChevronRight, kit::theme::text_size(TextRole::Caption)));

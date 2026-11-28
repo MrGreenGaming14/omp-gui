@@ -5,6 +5,8 @@ option(LOA_UI_KIT_TESTKIT "Build loa::ui_kit_testkit and loa_ui_kit_tests" ON)
 
 add_library(loa_ui_kit STATIC
   src/icons.cpp
+  src/layout_button.cpp
+  src/layout_lint.cpp
   src/popover.cpp
   src/qt.cpp
   src/style.cpp
