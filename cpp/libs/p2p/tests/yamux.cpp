@@ -198,6 +198,8 @@ TEST_CASE("golden: the C++ client's bytes are byte-identical to cpp-client.bin")
         while (std::fgets(line, sizeof line, p)) text += line;
         CHECK(pclose(p) == 0);
         CHECK(text.starts_with("STREAM 1 0070696e67\n"));
+    } else {
+        MESSAGE("SKIPPED: Rust yamux decode of cpp-client.bin; set LOA_P2P_RUST_NODE (docs/cpp-port/RECIPE.md)");
     }
 }
 

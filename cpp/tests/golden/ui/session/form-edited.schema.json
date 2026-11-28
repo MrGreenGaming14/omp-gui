@@ -1,0 +1,1 @@
+{"properties":{"pick":{"enum":["x","y","z"]},"big":{"type":"integer"},"neg":{"type":"number"},"exp":{"type":"number"},"opt":{"type":"string"},"on":{"type":"boolean"}},"required":["pick"]}

@@ -1,0 +1,4 @@
+{"resultType":"complete","content":[{"type":"text","text":"ok"}],"isError":false}
+{"resultType":"complete","content":[{"type":"text","text":"bad ✓"}],"isError":true}
+{"resultType":"complete","content":[{"type":"image","data":"AAEC/w==","mimeType":"image/jpeg"},{"type":"text","text":""}],"isError":false}
+{"resultType":"complete","content":[],"isError":false}

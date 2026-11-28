@@ -37,7 +37,8 @@ target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_source_files_properties(src/discovery/mdns.cpp PROPERTIES INCLUDE_DIRECTORIES "${loa_mdns_SOURCE_DIR}")
 target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus PRIVATE loa::iroh_ffi OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
 
-loa_add_test(p2p SOURCES tests/discovery.cpp tests/node.cpp tests/protocols.cpp tests/projection.cpp tests/tcp.cpp tests/transport.cpp
+loa_add_test(p2p SOURCES tests/discovery.cpp tests/mdns_format_golden.cpp tests/node.cpp tests/protocols.cpp tests/projection.cpp
+  tests/tcp.cpp tests/transport.cpp
   tests/wire.cpp tests/yamux.cpp
   LINK loa::p2p loa::bus loa::core loa::iroh_ffi OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
 target_compile_definitions(loa_p2p_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

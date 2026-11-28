@@ -1,0 +1,2 @@
+service loa
+user node-key

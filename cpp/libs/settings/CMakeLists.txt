@@ -27,6 +27,7 @@ target_link_libraries(loa_settings PUBLIC loa::contracts loa::core loa::runtime 
 loa_add_test(settings
   SOURCES
     tests/config_test.cpp
+    tests/format_golden_test.cpp
     tests/updates_test.cpp
     tests/models_agents_test.cpp
     tests/models_config_test.cpp

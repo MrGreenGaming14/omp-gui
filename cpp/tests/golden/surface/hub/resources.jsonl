@@ -1,0 +1,3 @@
+{"uri":"surface://browser/tab1","name":"Example","_meta":{"omp/surface":{"width":1280,"height":720,"mode":"pixel"}}}
+{"uri":"surface://files/report","name":"report \"Q3\" ✓.pdf","_meta":{"omp/surface":{"width":0,"height":0,"mode":"document"}},"mimeType":"application/pdf"}
+{"uri":"surface://vm/desk-1","name":"Desk","_meta":{"omp/surface":{"width":4294967295,"height":1,"mode":"pixel"}}}

@@ -39,6 +39,7 @@ loa_add_test(remote
   SOURCES
     tests/audit_test.cpp
     tests/config_test.cpp
+    tests/format_golden_test.cpp
     tests/known_hosts_test.cpp
     tests/ports_test.cpp
     tests/remote_test.cpp
