@@ -32,6 +32,7 @@ bool shows(const QWidget& root, std::string_view text) {
 
 TEST_CASE("the screen offers each product's next step") {
     State s(updates_tests::data());
+    (void)loa::ui::settings::models::test::app();
     UpdatesView view;
     std::vector<Intent> events;
     for (std::string_view label : {"Update anyway to 19.1.0", "Pin 19.0.0", "Swap to 0.2.0", "Roll back to 0.9.0", "omp"}) {
@@ -46,6 +47,9 @@ TEST_CASE("the screen offers each product's next step") {
     CHECK(s.selected == std::optional<std::string>("omp"));
     CHECK(s.busy("app") == std::optional<Step>(Step::Swapping));
     view.render(s);
+    // Drop the replaced widgets and show the new ones before looking.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
     for (std::string_view text : {"Gate report 19.0.0 → 19.1.0", "2 of 3 checks found something harmful.", "- edit: tool removed",
                                   "Adapter contract tests", "- faster startup", "GitHub can1357/oh-my-pi · checked 5m ago", "Swapping…",
                                   "1 peer is behind."})

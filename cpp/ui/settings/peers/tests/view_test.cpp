@@ -18,6 +18,7 @@ using loa::ui::settings::models::test::click;
 
 TEST_CASE("the panel selects peers and copies keys") {
     auto s = peers_tests::state();
+    (void)loa::ui::settings::models::test::app();
     PeersView view;
     std::vector<Intent> events;
     auto press = [&](std::string_view label) {
