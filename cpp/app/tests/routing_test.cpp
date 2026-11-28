@@ -1,9 +1,9 @@
 // Routing tables (keymap chord → command, command id → owner, `/` name → area) and the app's
 // session lifecycle, driven headless through `TestApp` (port of `loa-app/src/app/tests.rs`).
 //
-// The app's command table and most areas land with their own issues. Checks that need an owner
-// which isn't compiled in yet are skipped (doctest `skip`, or a `MESSAGE` for a part of a case),
-// so they start running the moment that owner registers.
+// Every case runs against the full `loa-qt` build: a case that needs an area or the app's
+// command table asserts it is compiled in instead of skipping, so none can pass vacuously.
+// The `route()` cases of `shell_events_route_to_intents_and_windows` are in app_core_test.cpp.
 
 #include <algorithm>
 #include <array>
@@ -94,6 +94,7 @@ constexpr auto SHIFT = palette::Modifiers::shift();
 } // namespace
 
 TEST_CASE("keymap chords run app commands") {
+    REQUIRE_FALSE(app_commands().empty());
     auto keymap = palette::Keymap::defaults(palette::Platform::Other);
     const std::vector<std::pair<palette::KeyPress, std::string_view>> table{
         {chr("k", CTRL), "palette.toggle"},
@@ -114,12 +115,13 @@ TEST_CASE("keymap chords run app commands") {
         const auto* resolved = keymap.resolve(event, palette::Scope::Global);
         REQUIRE_MESSAGE(resolved != nullptr, id);
         CHECK(resolved->as_str() == id);
-        if (!app_commands().empty()) CHECK_MESSAGE(app_command(id), id << " has no command");
+        CHECK_MESSAGE(app_command(id), id << " has no command");
     }
-    if (app_commands().empty()) MESSAGE("the app's command table isn't compiled in: owners not checked");
 }
 
-TEST_CASE("every listed command has an owner and the palette keeps its order" * doctest::skip(!all_areas() || app_commands().empty())) {
+TEST_CASE("every listed command has an owner and the palette keeps its order") {
+    REQUIRE_MESSAGE(all_areas(), "every area is compiled in");
+    REQUIRE_FALSE(app_commands().empty());
     TestApp test;
     test.session("hello");
     test.send(msg::Palette{palette::msg::Open{}});
@@ -148,16 +150,14 @@ TEST_CASE("an unknown command is reported") {
     CHECK(test.notice() == "Unknown command nobody.here");
 }
 
-TEST_CASE("slash names route to their area and list in order" * doctest::skip(app_commands().empty())) {
+TEST_CASE("slash names route to their area and list in order") {
+    REQUIRE_FALSE(app_commands().empty());
+    REQUIRE(registered(area_id::SESSIONS));
     const std::vector<std::pair<std::string_view, std::optional<std::string_view>>> table{
         {"/new", "session.new"}, {"/model a/b", std::nullopt}, {"/plan", std::nullopt}, {"/import", std::nullopt}, {"/nope", std::nullopt}};
     for (const auto& [text, id] : table) {
         auto found = find_slash(app_commands(), text);
         CHECK_MESSAGE((found ? std::optional<std::string_view>(found->first->id) : std::nullopt) == id, text);
-    }
-    if (!registered(area_id::SESSIONS)) {
-        MESSAGE("the sessions area isn't compiled in: its `/` names not checked");
-        return;
     }
     TestApp test;
     std::vector<std::string> names;
@@ -165,13 +165,16 @@ TEST_CASE("slash names route to their area and list in order" * doctest::skip(ap
     CHECK(names == std::vector<std::string>{"new", "model", "role", "compact", "fork", "plan", "normal", "export", "export-xml", "import"});
 }
 
-TEST_CASE("a message for the wrong area is reported, not run" * doctest::skip(!registered(area_id::TOOLS))) {
+TEST_CASE("a message for the wrong area is reported, not run") {
+    REQUIRE(registered(area_id::TOOLS));
     TestApp test;
     test.send(area_message(area_id::TOOLS, to::harness::Pick{"omp"}));
     CHECK_MESSAGE(test.notice().find("The tools area can't handle") != std::string::npos, test.notice());
 }
 
 TEST_CASE("sessions run on the harness, stream their feed and survive a restart") {
+    REQUIRE(registered(area_id::DECISIONS));
+    REQUIRE(registered(area_id::PROJECTS));
     TestApp test;
     auto id = test.session("hello");
     CHECK(test.harness.seen().prompts == std::vector<std::string>{"hello"});
@@ -179,22 +182,16 @@ TEST_CASE("sessions run on the harness, stream their feed and survive a restart"
     test.prompt("ask");
     test.until("the approval waits", waiting);
     // Esc dismisses the focused card first (the decisions area's), then interrupts the turn.
-    if (registered(area_id::DECISIONS)) {
-        test.key(palette::Named::Escape);
-        CHECK(test.harness.seen().interrupts == 0);
-    } else {
-        MESSAGE("the decisions area isn't compiled in: no card to dismiss first");
-    }
+    test.key(palette::Named::Escape);
+    CHECK(test.harness.seen().interrupts == 0);
     test.key(palette::Named::Escape);
     CHECK_MESSAGE(test.harness.seen().interrupts == 1, "Esc interrupts the harness");
     auto configs = test.harness.seen().configs;
     REQUIRE_FALSE(configs.empty());
     CHECK(configs.front().session_id == id);
-    if (registered(area_id::PROJECTS)) {
-        CHECK_MESSAGE(std::ranges::any_of(configs.front().host_tools,
-                                          [](const auto& tool) { return tool.name == loa::projects::PROJECT_SEARCH; }),
-                      "areas contribute host tools");
-    }
+    CHECK_MESSAGE(std::ranges::any_of(configs.front().host_tools,
+                                      [](const auto& tool) { return tool.name == loa::projects::PROJECT_SEARCH; }),
+                  "areas contribute host tools");
 
     test.reopen();
     std::vector<std::string> recents;
@@ -203,6 +200,7 @@ TEST_CASE("sessions run on the harness, stream their feed and survive a restart"
 }
 
 TEST_CASE("every session keeps its own unsent text") {
+    REQUIRE(registered(area_id::SESSIONS));
     TestApp test;
     auto first = test.session("hello");
     test.prompt("ask");
@@ -230,10 +228,6 @@ TEST_CASE("every session keeps its own unsent text") {
     test.send(msg::Composer{composer::msg::Undo{}});
     CHECK_MESSAGE(test.app->ctx.composer.text() == "second", "undo can't reach another session's text");
 
-    if (!registered(area_id::SESSIONS)) {
-        MESSAGE("the sessions area isn't compiled in: deleting sessions not checked");
-        return;
-    }
     test.send(area_message(area_id::SESSIONS, to::sessions::Delete{second}));
     CHECK_MESSAGE(!test.active().has_value(), "the center without a session has a draft of its own");
     CHECK(test.app->ctx.composer.text().empty());
@@ -260,7 +254,8 @@ TEST_CASE("what is typed while a session starts from the center stays with it") 
     CHECK(test.app->ctx.composer.queue().size() == 1);
 }
 
-TEST_CASE("a session opened while the center starts one shows its own draft" * doctest::skip(!registered(area_id::SESSIONS))) {
+TEST_CASE("a session opened while the center starts one shows its own draft") {
+    REQUIRE(registered(area_id::SESSIONS));
     TestApp test;
     auto first = test.session("hello");
     test.type_text("first notes");
@@ -393,10 +388,7 @@ TEST_CASE("the sidebar tracks a background session while it runs and clears when
     CHECK_MESSAGE(!sidebar_of().shows_running(first), "waiting wins over running");
     CHECK_FALSE(test.app->ctx.shell.session_status());
 
-    if (!registered(area_id::SESSIONS)) {
-        MESSAGE("the sessions area isn't compiled in: deleting sessions not checked");
-        return;
-    }
+    REQUIRE(registered(area_id::SESSIONS));
     // Deleting the background session clears its sidebar running state.
     test.send(area_message(area_id::SESSIONS, to::sessions::Delete{first}));
     CHECK_FALSE(sidebar_of().is_running(first));

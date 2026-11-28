@@ -1,6 +1,7 @@
 #include "loa/app/host.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include <asio.hpp>
 
@@ -10,6 +11,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QKeyEvent>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMimeData>
@@ -126,7 +128,29 @@ AppView::AppView(Emit send, QWidget* parent) : QWidget(parent), emit_(std::move(
     transcript_ = new ui::session::transcript::TranscriptView;
     connect(transcript_, &ui::session::transcript::TranscriptView::message, this,
             [this](const ui::session::transcript::Message& m) { emit_(msg::Chat{m}); });
-    session_layout_->addWidget(transcript_, 1);
+    // The composer floats over the transcript's bottom edge; the transcript scrolls on underneath it.
+    session_body_ = new QWidget;
+    auto* body = new QGridLayout(session_body_);
+    body->setContentsMargins(0, 0, 0, 0);
+    body->addWidget(transcript_, 0, 0);
+    composer_dock_ = new QWidget;
+    composer_dock_->setObjectName(QStringLiteral("ComposerFade"));
+    kit::qt::style_composer_fade(*composer_dock_);
+    auto* dock = new QHBoxLayout(composer_dock_);
+    dock->setContentsMargins(px(theme::sp(theme::SpaceRole::Xl)), px(theme::sp(theme::SpaceRole::Xl)),
+                             px(theme::sp(theme::SpaceRole::Xl)), px(theme::sp(theme::SpaceRole::M)));
+    dock->setSpacing(0);
+    // The composer is centered, as wide as the layout allows up to the composer width.
+    auto* lane = new QWidget;
+    lane->setMaximumWidth(px(theme::width(theme::LayoutRole::ComposerWidth)));
+    dock_layout_ = new QHBoxLayout(lane);
+    dock_layout_->setContentsMargins(0, 0, 0, 0);
+    dock->addStretch(1);
+    // The lane takes the width the stretches would; they only fill what its cap leaves.
+    dock->addWidget(lane, std::numeric_limits<int>::max() / 4);
+    dock->addStretch(1);
+    body->addWidget(composer_dock_, 0, 0, Qt::AlignBottom);
+    session_layout_->addWidget(session_body_, 1);
     pages_->addWidget(session_page_);
 
     start_page_ = new QWidget;
@@ -252,9 +276,9 @@ void AppView::render_center(const App& app) {
                 child_body_ = child->second;
                 if (child_body_) session_layout_->insertWidget(1, child_body_, 1);
             }
-        if (composer_->parent() != session_page_) session_layout_->addWidget(composer_);
-        transcript_->setVisible(!child_body_);
-        composer_->setVisible(!child_body_);
+        if (composer_->parent() != dock_layout_->parentWidget()) dock_layout_->addWidget(composer_);
+        session_body_->setVisible(!child_body_);
+        composer_->setVisible(true);
         composer_->render(ctx.composer);
         pages_->setCurrentWidget(session_page_);
         return;

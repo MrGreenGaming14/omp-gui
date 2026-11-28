@@ -77,6 +77,10 @@ class FakeArea final : public Area {
             log_->push_back(std::string(id_) + ":open");
         } else if (message.is<to::projects::Open>()) {
             log_->push_back(std::string(id_) + ":open-project");
+        } else if (const auto* open = message.downcast_ref<to::peers::OpenRecent>()) {
+            log_->push_back(std::string(id_) + ":open-recent:" + open->id);
+        } else if (const auto* del = message.downcast_ref<to::sessions::Delete>()) {
+            log_->push_back(std::string(id_) + ":delete:" + del->id);
         } else {
             log_->push_back(std::string(id_) + ":other");
         }
@@ -245,7 +249,7 @@ TEST_CASE("settle runs what areas ask for") {
 
 TEST_CASE("shell intents route to the areas that own them") {
     auto log = std::make_shared<std::vector<std::string>>();
-    Fixture f({fake(area_id::PROJECTS, log), fake(area_id::TOOLS, log)});
+    Fixture f({fake(area_id::PROJECTS, log), fake(area_id::TOOLS, log), fake(area_id::PEERS, log), fake(area_id::SESSIONS, log)});
     auto& app = *f.app;
     log->clear();
     namespace nav = loa::view::shell::sidebar_intent;
@@ -257,8 +261,14 @@ TEST_CASE("shell intents route to the areas that own them") {
     (void)app.update(sidebar(nav::OpenProject{"p"}));
     CHECK(joined(*log) == "tools:open projects:open-project");
 
+    log->clear();
     (void)app.update(sidebar(nav::DeleteSession{"peer:abc:s1"}));
     CHECK(app.ctx.notice()->starts_with("A peer's session is deleted on its own node"));
+    CHECK_MESSAGE(log->empty(), "a remote delete reaches no area");
+    // A remote session opens through the peers area; a local delete goes to the sessions area.
+    (void)app.update(sidebar(nav::OpenSession{"peer:abc:s1"}));
+    (void)app.update(sidebar(nav::DeleteSession{"s1"}));
+    CHECK(joined(*log) == "peers:open-recent:peer:abc:s1 sessions:delete:s1");
 
     (void)app.update(sidebar(nav::OpenSettings{}));
     REQUIRE(app.windows.overlay.has_value());

@@ -7,6 +7,7 @@
 
 #include <toml++/toml.hpp>
 
+#include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/style.hpp"
 #include "loa/ui/kit/theme.hpp"
 
@@ -164,4 +165,14 @@ TEST_CASE("recipes follow the active set and states") {
     CHECK(builtin_tokens(Variant::Dark)->color(ColorRole::Text) == builtin(Variant::Dark).color(ColorRole::Text));
     CHECK(builtin_tokens(Variant::Light)->color(ColorRole::Selected) != t.color(ColorRole::Selected));
     set_active(*builtin_tokens(Variant::Dark));
+}
+
+// `style::composer_fade`: top to bottom, clear ground into 97% ground by 14%, then full ground.
+TEST_CASE("the composer fade runs from clear into the ground") {
+    const auto t = builtin(Variant::Dark);
+    const auto g = t.color(ColorRole::Ground);
+    const auto qss = qt::composer_fade_qss("#fade", t);
+    const auto expected = "#fade { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 " + qt::css(g.scale_alpha(0.0F)) +
+                          ", stop: 0.14 " + qt::css(g.scale_alpha(0.97F)) + ", stop: 1 " + qt::css(g) + "); }\n";
+    CHECK(qss == expected);
 }

@@ -30,6 +30,9 @@ namespace loa::ui::kit::qt {
 [[nodiscard]] std::string button_qss(ButtonKind k, const std::string& selector, const theme::TokenSet& t);
 // Stylesheet rules for `selector` drawn as surface `s`.
 [[nodiscard]] std::string container_qss(Surface s, const std::string& selector, const theme::TokenSet& t);
+// Stylesheet rule for `selector` under the floating composer: clear at the top, fading into
+// the ground (port of `loa-ui-shell` `style::composer_fade`).
+[[nodiscard]] std::string composer_fade_qss(const std::string& selector, const theme::TokenSet& t);
 // Application-wide rules: inputs, check boxes, combo boxes, scroll bars, tooltips, splitters.
 [[nodiscard]] std::string app_qss(const theme::TokenSet& t);
 
@@ -37,5 +40,7 @@ namespace loa::ui::kit::qt {
 void style_button(QWidget& w, ButtonKind k);
 // Applies `container_qss(s)` to `w` (scoped to its object name).
 void style_container(QWidget& w, Surface s);
+// Applies `composer_fade_qss` to `w` (scoped to its object name).
+void style_composer_fade(QWidget& w);
 
 } // namespace loa::ui::kit::qt

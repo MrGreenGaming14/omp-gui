@@ -1,4 +1,4 @@
-// Port of the tests in `crates/loa-ui-settings/src/updates.rs` (render tests not ported).
+// Port of the tests in `crates/loa-ui-settings/src/updates.rs`; the click test is in view_test.cpp.
 
 #include <doctest/doctest.h>
 

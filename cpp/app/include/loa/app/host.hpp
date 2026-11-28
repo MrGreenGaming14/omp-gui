@@ -16,6 +16,7 @@
 
 #include "loa/app/app.hpp"
 
+class QHBoxLayout;
 class QLabel;
 class QStackedWidget;
 class QTimer;
@@ -80,6 +81,11 @@ class AppView : public QWidget {
     QWidget* screen_ = nullptr;
     QWidget* session_page_ = nullptr;
     QVBoxLayout* session_layout_ = nullptr;
+    // The transcript with the composer floating over its bottom edge.
+    QWidget* session_body_ = nullptr;
+    // Under the composer: clear at the top, fading into the ground.
+    QWidget* composer_dock_ = nullptr;
+    QHBoxLayout* dock_layout_ = nullptr;
     QWidget* child_strip_ = nullptr;
     // The picked subagent's tab, shown in place of the conversation.
     QWidget* child_body_ = nullptr;
