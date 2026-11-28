@@ -36,6 +36,9 @@ Popover::Popover(QWidget* anchor, QWidget* popup, QWidget* parent) : QWidget(par
 }
 
 Popover::~Popover() {
+    // The app-wide filter must go first: ~QWidget below still sends events (child removal), and
+    // the filter would run on a half-destroyed object.
+    if (auto* app = QCoreApplication::instance()) app->removeEventFilter(this);
     if (popup_ && popup_->parent() != this) delete popup_;
 }
 

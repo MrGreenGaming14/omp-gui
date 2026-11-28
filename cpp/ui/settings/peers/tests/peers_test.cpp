@@ -128,7 +128,8 @@ TEST_CASE("lists filter, sort and describe") {
     CHECK(keys(visible(peers, "", PeerSort::OnlineFirst)) == std::vector<std::string>{"a", "b", "z"});
     CHECK(keys(visible(peers, "", PeerSort::RecentlySeen)) == std::vector<std::string>{"b", "z", "a"});
     CHECK(keys(visible(peers, "", PeerSort::Version)) == std::vector<std::string>{"a", "b", "z"});
-    const auto& grant = state().data.grants[0];
+    const auto st = state();
+    const auto& grant = st.data.grants[0];
     CHECK(grant_summary(grant) == "Prompt A and every session from now on, view");
     CHECK(grant.expiry_text(0) == "expires in 2h; renews in 1h");
     GrantForm form;
