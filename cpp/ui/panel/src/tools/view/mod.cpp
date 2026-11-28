@@ -148,6 +148,7 @@ QWidget* tool_row(const State& s, const ToolRow& t, const Emit& send) {
     auto* desc = kw::label(t.info->description, TextRole::Caption, Tone::Muted);
     desc->setMinimumWidth(0);
     desc->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    desc->setProperty("loa_clip_ok", true); // one clipped line, as in Rust
     auto* line = hrow({check, kw::label(t.info->name, TextRole::Label, Tone::Normal), desc}, spi(SpaceRole::S));
     static_cast<QBoxLayout*>(line->layout())->setStretchFactor(desc, 1);
     if (!t.info->details.empty()) {

@@ -20,6 +20,7 @@
 #include <QWheelEvent>
 
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
 #include "loa/ui/surface/theme.hpp"
@@ -38,9 +39,14 @@ constexpr auto sp = [](th::SpaceRole r) { return static_cast<int>(std::lround(th
 
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
+// Removes every item of `layout`. Widgets are hidden at once: `deleteLater` only runs on the next
+// event loop turn, and until then they would stay visible at their old place over the new content.
 void clear(QLayout* layout) {
     while (auto* item = layout->takeAt(0)) {
-        if (auto* w = item->widget()) w->deleteLater();
+        if (auto* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
         if (auto* l = item->layout()) clear(l);
         delete item;
     }
@@ -637,7 +643,7 @@ void PanelView::render_launcher(const Panel& panel) {
             const auto& info = a->info;
             const std::string size = info.width > 0 ? std::format("{}\u00d7{}", info.width, info.height)
                                                     : std::string(loa::core::as_str(info.mode));
-            auto* row = new QPushButton;
+            auto* row = new kit::LayoutButton;
             row->setObjectName(QStringLiteral("loa-surface-available"));
             row->setAccessibleName(qs(info.name));
             kit::qt::style_button(*row, ButtonKind::row(false));

@@ -19,6 +19,7 @@
 #include <QVBoxLayout>
 
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
 
@@ -44,7 +45,7 @@ int px(float f) { return static_cast<int>(std::lround(f)); }
 
 // A flat row button holding `content`, as `ButtonKind::Row`.
 QPushButton* row_button(QWidget* content, bool selected, std::function<void()> on) {
-    auto* b = new QPushButton;
+    auto* b = new loa::ui::kit::LayoutButton;
     b->setAccessibleName(QStringLiteral("row"));
     b->setFlat(true);
     auto* l = new QHBoxLayout(b);

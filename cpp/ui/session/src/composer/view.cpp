@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/style.hpp"
 #include "loa/ui/kit/text.hpp"
@@ -77,7 +78,7 @@ QLabel* pixmap_label(const QPixmap& p, std::string_view name) {
 }
 
 QPushButton* button(QWidget* content, ButtonKind kind, std::string_view name) {
-    auto* b = new QPushButton;
+    auto* b = new kit::LayoutButton;
     auto* l = new QHBoxLayout(b);
     const auto pad = px(theme::sp(SpaceRole::Xs));
     l->setContentsMargins(pad, pad / 2, pad, pad / 2);

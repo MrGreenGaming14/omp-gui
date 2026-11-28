@@ -16,6 +16,7 @@
 #include <QWidget>
 
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/style.hpp"
 #include "loa/ui/kit/theme.hpp"
@@ -64,7 +65,7 @@ inline QPushButton* action(std::string_view label, std::function<void()> on) { r
 
 // A button holding `content`, named `name` for accessibility; disabled without `on`.
 inline QPushButton* content_button(QWidget* content, std::string_view name, ButtonKind kind, std::function<void()> on) {
-    auto* b = new QPushButton;
+    auto* b = new loa::ui::kit::LayoutButton;
     b->setAccessibleName(qs(name));
     b->setFlat(true);
     auto* l = new QHBoxLayout(b);

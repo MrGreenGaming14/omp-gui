@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 
 namespace loa::ui::kit::widgets {
@@ -43,7 +44,7 @@ void connect_click(QPushButton* b, Callback on) {
 
 // A row button with arbitrary content (`row_button` in Rust).
 QPushButton* row_button(QLayout* content, bool selected, Callback on, QWidget* parent) {
-    auto* b = new QPushButton(parent);
+    auto* b = new LayoutButton(parent);
     b->setLayout(content);
     content->setContentsMargins(spi(SpaceRole::S), spi(SpaceRole::Xs), spi(SpaceRole::S), spi(SpaceRole::Xs));
     b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -220,7 +221,7 @@ QWidget* collapsible(std::string_view title, bool open, Callback toggle, QWidget
     r->setSpacing(spi(SpaceRole::Xs));
     r->addWidget(icon_label(open ? Icon::ChevronDown : Icon::ChevronRight, TextRole::Caption, Tone::Muted));
     r->addWidget(label(title, TextRole::Label, Tone::Muted), 1);
-    auto* head = new QPushButton;
+    auto* head = new LayoutButton;
     head->setLayout(r);
     head->setMinimumHeight(r->sizeHint().height());
     head->setAccessibleName(qs(title));
@@ -362,7 +363,7 @@ QWidget* picker_view(std::string_view current, bool open, const std::vector<Pick
     hr->setSpacing(spi(SpaceRole::Xs));
     hr->addWidget(label(current, TextRole::Label, Tone::Normal));
     hr->addWidget(icon_label(Icon::ChevronDown, TextRole::Caption, Tone::Muted));
-    auto* head = new QPushButton;
+    auto* head = new LayoutButton;
     head->setLayout(hr);
     hr->setContentsMargins(spi(SpaceRole::S), spi(SpaceRole::Xs), spi(SpaceRole::S), spi(SpaceRole::Xs));
     head->setMinimumSize(hr->sizeHint());

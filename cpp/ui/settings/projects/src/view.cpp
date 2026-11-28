@@ -15,6 +15,7 @@
 
 #include "loa/runtime/time.hpp"
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "settings_widgets.hpp"
 
@@ -36,7 +37,7 @@ int editor_height() { return px(theme::sp(SpaceRole::Xl) * 6.0F); }
 
 // A whole-row button around `body` with trailing `extra`, as iced's row buttons with their own controls.
 QWidget* row_button(QWidget* body, QWidget* extra, Callback on) {
-    auto* b = new QPushButton;
+    auto* b = new loa::ui::kit::LayoutButton;
     b->setAccessibleName(QStringLiteral("row"));
     b->setObjectName(QStringLiteral("settings-row"));
     auto* l = new QHBoxLayout(b);
