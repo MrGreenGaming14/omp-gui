@@ -305,3 +305,7 @@ TEST_CASE("session summary: a long prompt title is cut on a char boundary") {
     CHECK(*title == want + "…");
     CHECK(derived_title(" \n\t\n") == std::nullopt);
 }
+
+TEST_CASE("availability: a missing program stays unresolved") {
+    CHECK_FALSE(loa::runtime::exec::which("loa-no-such-harness"));
+}

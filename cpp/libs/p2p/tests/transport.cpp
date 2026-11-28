@@ -295,3 +295,26 @@ TEST_CASE("interop: a C++ node and a Rust node exchange omp/control/1 both ways"
     CHECK(out.starts_with("RUST DIAL OK"));
     (*node)->close();
 }
+
+TEST_CASE("one key for iroh and the node identity (loa-trust one_key_for_iroh_biscuit_and_the_bus)") {
+    const auto id = loa::trust::NodeIdentity::from_secret_bytes(seed(42));
+    const auto iroh = loa::iroh_ffi::endpoint_id_from_seed(seed(42));
+    CHECK(NodeId{iroh} == id.public_key());
+    CHECK(id.public_key().as_bytes() == iroh);
+    // iroh's display form parses back to the same key and displays identically.
+    const auto shown = loa::iroh_ffi::endpoint_id_to_string(iroh);
+    const auto parsed = loa::trust::PublicKey::parse(shown);
+    REQUIRE(parsed);
+    CHECK(*parsed == id.public_key());
+    CHECK(loa::iroh_ffi::endpoint_id_to_string(parsed->as_bytes()) == shown);
+    CHECK_FALSE(loa::trust::PublicKey::parse("not a key"));
+    // A bound endpoint announces the same id.
+    loa::iroh_ffi::EndpointOptions opts;
+    opts.seed = seed(42);
+    opts.alpns = {std::string(ALPN)};
+    opts.ipv4_bind = "127.0.0.1:0";
+    auto ep = loa::iroh_ffi::Endpoint::bind(opts);
+    REQUIRE(ep);
+    CHECK(ep->id() == iroh);
+    ep->close();
+}

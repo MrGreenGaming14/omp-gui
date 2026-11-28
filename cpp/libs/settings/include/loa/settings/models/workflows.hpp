@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -114,5 +115,11 @@ struct WorkflowFiles {
 
     friend bool operator==(const WorkflowFiles&, const WorkflowFiles&) = default;
 };
+
+namespace testing {
+// Test seam (Rust `#[cfg(test)] BETWEEN_WRITES`): when set, the next `save`/`remove` on this
+// thread takes and runs it after writing `config.yml` and before writing RULES.md.
+extern thread_local std::function<void()> between_writes;
+} // namespace testing
 
 } // namespace loa::settings::models::workflows

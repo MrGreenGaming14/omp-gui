@@ -349,3 +349,8 @@ TEST_CASE("docker and qemu command lines match the Rust providers") {
     CHECK_FALSE(sb::QemuFactory().build(machine, config));
 #endif
 }
+
+TEST_CASE("peer provider: the router protocol name matches the Rust node") {
+    // Rust `loa_sandbox::provider::peer::PROTOCOL`; peers on either build must agree on it.
+    CHECK(sb::PEER_PROTOCOL == "loa-sandbox");
+}

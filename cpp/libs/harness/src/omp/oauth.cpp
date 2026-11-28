@@ -105,6 +105,8 @@ contracts::Awaitable<void> OmpOAuthLogin::flow(std::shared_ptr<contracts::LoginC
         }
     }
     events->close();
+    // Ends the frame forwarder, which otherwise waits on `ui` (and keeps it alive) forever.
+    ui->channel.close();
     co_return;
 }
 

@@ -422,3 +422,29 @@ TEST_CASE("golden: Rust patches replay to the Rust DOM; every Op kind and enum s
         CHECK(validate_insert(parent, n.kind, n.attrs).has_value());
     }
 }
+
+namespace {
+// Port of `loa_util::Semantic`, the enum the Rust str_enum test runs over.
+enum class Semantic : std::uint8_t { Ok, Warn, Error, Muted, Busy, Accent, Neutral };
+} // namespace
+template <>
+struct loa::core::StrEnum<Semantic> {
+    static constexpr auto values =
+        std::to_array<std::string_view>({"ok", "warn", "error", "muted", "busy", "accent", "neutral"});
+};
+
+TEST_CASE("str enum: variants round trip through every form") {
+    const auto every = all<Semantic>();
+    CHECK(every.size() == 7);
+    for (std::size_t i = 0; i < every.size(); ++i) {
+        const auto v = every[i];
+        CHECK(static_cast<std::size_t>(v) == i);
+        CHECK(as_str(v) == StrEnum<Semantic>::values[i]);
+        CHECK(parse<Semantic>(std::string(as_str(v))) == v);
+        const Value value(v);
+        CHECK(value.as_str() == as_str(v));
+    }
+    CHECK_FALSE(parse<Semantic>("Ok"));
+    CHECK_FALSE(parse<Semantic>("nope"));
+    for (auto v : all<TodoState>()) CHECK(parse<TodoState>(as_str(v)) == v);
+}

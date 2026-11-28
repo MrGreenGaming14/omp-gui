@@ -79,6 +79,8 @@ loa_add_test(harness
     tests/kit/rpc_test.cpp
     tests/claude/account_test.cpp
     tests/claude/driver_test.cpp
+    tests/claude/driver_cli_test.cpp
+    tests/claude/golden_test.cpp
     tests/claude/mapper_test.cpp
     tests/claude/mcp_test.cpp
     tests/claude/native_test.cpp
