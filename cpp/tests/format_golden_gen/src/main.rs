@@ -363,15 +363,6 @@ async fn mcp(out: &Path) {
     let _ = serving.await;
     write(out, "mcp/wire/requests.jsonl", sent);
     write(out, "mcp/wire/responses.jsonl", answers);
-    // `to_result` alone, as `ToolOutput`s convert for any rmcp transport.
-    let outputs = [
-        ToolOutput::text("ok"),
-        ToolOutput::error("bad ✓"),
-        ToolOutput { blocks: vec![OutputBlock::Image { mime: "image/jpeg".into(), data: vec![0, 1, 2, 255].into() }, OutputBlock::Text(String::new())], is_error: false },
-        ToolOutput::default(),
-    ];
-    let results: Vec<Json> = outputs.into_iter().map(|o| serde_json::to_value(loa_mcp::toolkit::to_result(o)).unwrap()).collect();
-    write(out, "mcp/wire/call-results.jsonl", jsonl(&results));
 }
 
 // ---- SURFACES-2: surface resources ----

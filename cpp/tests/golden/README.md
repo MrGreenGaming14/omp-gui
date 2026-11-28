@@ -30,6 +30,16 @@ cargo run --manifest-path cpp/libs/surfaces/tools/hub_golden/Cargo.toml -- cpp/t
 Then update the rows of `MANIFEST.md` (length, sha256, source SHA) for every changed file.
 `loa_golden_tests` fails while a file and the table disagree.
 
+The format fixtures below come from `cpp/tests/format_golden_gen`, which lives in this tree. Its rows name
+`08d047d346b977174528170893171ebe285b96b9`, the omp-gui-cpp commit whose `crates/` it ran against. To regenerate,
+copy the directory into such a checkout (`cpp/tests/format_golden_gen`, next to `crates/`), copy the root
+`Cargo.lock` into it, and run `cargo run -- <this directory>`. The trust tokens differ on every run (fresh biscuit
+ephemeral keys and grant ids); every other file comes out byte-identical. `cargo run -- verify-token <file>` checks a
+token `loa_trust_tests` wrote with `LOA_TRUST_WRITE_TOKEN` against the Rust verifier and prints `RUST VERIFY OK`.
+
+Rows under `../../libs/harness/tests/fixtures/` pin the harness fixtures where the harness tests read them: copies
+of `crates/loa-harness/fixtures` at that commit. `loa_golden_tests` checks every file there has a row.
+
 | Rust test | writes |
 |---|---|
 | `crates/loa-bus/tests/golden.rs` `write_golden_journal_and_bus` | `bus/*`, `journal/*` |
@@ -51,3 +61,4 @@ Then update the rows of `MANIFEST.md` (length, sha256, source SHA) for every cha
 | `cpp/libs/sandbox/tools/golden_gen` `golden` (standalone crate over `loa-sandbox`; its `client <abs path to stub>` mode runs the Rust `StubClient` against a stub binary) | `sandbox/*` |
 | `cpp/libs/projects/tools/golden_gen` (standalone crate over `loa-projects`; outside the workspace) | `projects/*` |
 | `cpp/libs/updater/tools/golden_gen` (standalone crate over `loa-updater`, `loa-settings` and `loa-util`; signs artifacts with Rust Ed25519 and writes a swapped state directory) | `updater/*` |
+| `cpp/tests/format_golden_gen` (standalone crate; compiles `loa-surfaces/src/hub/mcp.rs` and `loa-ui-session/src/decisions/form.rs` in by `#[path]`, since one is private and the other's crate pulls in iced) | `p2p/mdns.json` (`Announce::info` records), `trust/keychain.txt` (the `OsKeychain` entry's service and user, read back from the keyring mock store), `trust/rust_*_token.bin` and `trust/rust_tokens.json` (a grant `GrantStore::issue` minted and its `reshare`), `projects/digest-write.pb` (length-delimited `Patch`es `write_drafts` commits), `remote/known_hosts.*` (`KnownHosts::add` onto `known_hosts.before`), `settings/rpc/*.jsonl` and `settings/updates/*.jsonl` (`serde_json::to_string` per line), `mcp/wire/*` (the rmcp `ToolSetMcp` answers to `requests.jsonl`, over newline-delimited stdio), `surface/hub/resources.jsonl` (`hub::mcp::resource`), `ui/session/form-*` (`Form::submit` after the edits in `cpp/ui/session/tests/decisions/form_golden_test.cpp`), `harness/opencode/native.export.json` (`OpenCodeNative::export` of the imported `fixtures/opencode/native.json`) |

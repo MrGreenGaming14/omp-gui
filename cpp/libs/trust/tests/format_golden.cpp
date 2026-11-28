@@ -190,7 +190,8 @@ TEST_CASE("format: tokens Rust minted verify and authorize here") {
     CHECK_FALSE(grant->authorize(Request::session(Action::fork, x), now).has_value());
     auto scopes = token_scopes(root_token, root.public_key());
     REQUIRE(scopes.has_value());
-    CHECK(scopes->size() == 4); // one per (resource, action)
+    REQUIRE(scopes->size() == 3);
+    for (const auto& s : root_spec().scopes) CHECK(std::ranges::find(*scopes, s) != scopes->end());
     // Only its holder may present it.
     CHECK_FALSE(present(root, s, next, root_token, now).has_value());
 

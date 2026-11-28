@@ -1,6 +1,6 @@
 // Byte-exact checks against `cpp/tests/golden/mcp/wire/*`, written by `cpp/tests/format_golden_gen` from the Rust
-// `ToolSetMcp` (rmcp) and `toolkit::to_result`: each `tools/list` and `tools/call` request in `requests.jsonl` must be
-// answered with the bytes of the matching `responses.jsonl` line, and `call-results.jsonl` must decode and re-encode.
+// `ToolSetMcp` (rmcp): each `tools/list` and `tools/call` request in `requests.jsonl` must be answered with the bytes
+// of the matching `responses.jsonl` line, and each `CallToolResult` there must decode and re-encode to itself.
 
 #include <doctest/doctest.h>
 
@@ -103,15 +103,17 @@ TEST_CASE("format: tools/list and tools/call answers match the Rust MCP server b
 }
 
 TEST_CASE("format: CallToolResult wire objects decode and re-encode byte for byte") {
-    const auto results = lines("call-results.jsonl");
-    REQUIRE(results.size() == 4);
-    for (const auto& line : results) {
+    std::size_t results = 0;
+    for (const auto& line : lines("responses.jsonl")) {
+        auto response = json::parse(line);
+        REQUIRE(response.has_value());
+        const auto* result = response->find("result");
+        if (!result || !result->find("content")) continue;
         INFO(line);
-        auto wire = json::parse(line);
-        REQUIRE(wire.has_value());
-        auto decoded = model::CallToolResult::from_json(*wire);
+        auto decoded = model::CallToolResult::from_json(*result);
         REQUIRE(decoded.has_value());
-        const auto output = host_tools::to_output(*decoded);
-        CHECK(json::dump(to_result(output)) == line);
+        CHECK(json::dump(to_result(host_tools::to_output(*decoded))) == json::dump(*result));
+        ++results;
     }
+    CHECK(results == 4);
 }

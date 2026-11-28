@@ -94,6 +94,28 @@ F3 and F4 also need a Rust toolchain (`rustup`, stable) to prebuild the FFI stat
   - [ ] A C++ node and a Rust node built from `origin/main` connect over iroh on loopback and exchange one `omp/control/1` message.
   - [ ] The same works over the TCP fallback.
 
+### Running the Rust-node interop tests
+
+Three `loa_p2p_tests` cases talk to a Rust node: `interop: ... both ways` (iroh QUIC), `interop: ... over the TCP fallback`,
+and the `yamux-decode` half of `golden: the C++ client's bytes are byte-identical to cpp-client.bin`. They need the Rust
+helper `cpp/libs/p2p/tests/interop` from `ecc0cf0`, the last commit with the Rust workspace. Without
+`LOA_P2P_RUST_NODE` they pass without running and print `SKIPPED: ... set LOA_P2P_RUST_NODE`. To run them:
+
+```sh
+git worktree add ../omp-gui-rust ecc0cf0
+cd ../omp-gui-rust/cpp/libs/p2p/tests/interop
+cp ../../../../../Cargo.lock . && CARGO_TARGET_DIR=~/.cache/loa/p2p-interop-target cargo build
+export LOA_P2P_RUST_NODE=~/.cache/loa/p2p-interop-target/debug/loa-interop
+cd - && ./build/libs/p2p/loa_p2p_tests -tc='interop*,golden: the C++ client*'
+```
+
+The helper serves an echoing `omp/control/1` on seed `[1; 32]` (`serve`, `tcp-serve`, printing `ADDR <addr>`), dials one
+on seed `[2; 32]` (`dial`, `tcp-dial <key> <addr>`, printing `RUST DIAL OK`), and decodes yamux captures (`yamux-decode`).
+
+Grant tokens cross the other way through `cpp/tests/format_golden_gen`: `LOA_TRUST_WRITE_TOKEN=/tmp/t.bin
+./build/libs/trust/loa_trust_tests -tc='a token minted here*'`, then `cargo run -- verify-token /tmp/t.bin` there prints
+`RUST VERIFY OK <grant id>`.
+
 ## Crate → library map
 
 The Rust workspace on `origin/main` has 27 crates. Each maps to one C++ target; the general rule (`cpp/libs/<crate without loa->`) holds except where noted.
