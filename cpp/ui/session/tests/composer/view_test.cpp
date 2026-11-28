@@ -165,3 +165,34 @@ TEST_CASE("a picker chip opens its menu and picks") {
     CHECK(h.intents.back() == Intent{intent::AccessChanged{"full"}});
     CHECK(h.state.open_picker() == std::nullopt);
 }
+
+// The view half of `unsupported_harness_cannot_pick_or_open_rules`: the disabled workflow chip
+// and Rules button still show.
+TEST_CASE("an unsupported harness still shows Rules and the workflow, disabled") {
+    app();
+    Harness h;
+    const std::vector<WorkflowOption> options{
+        {"DEEP", "Deep", loa::view::session::composer::WorkflowKind::HandWritten, true},
+        {"REVIEW", "Review", loa::view::session::composer::WorkflowKind::Managed, false},
+    };
+    h.state.set_workflows(options, false);
+    h.view.resize(800, 400);
+    h.render();
+    h.view.show();
+    QApplication::processEvents();
+    auto* rules = find<QPushButton>(h.view, "Rules");
+    REQUIRE(rules);
+    CHECK_FALSE(rules->isEnabled());
+    CHECK(shows_text(h.view, "Deep"));
+    QPushButton* chip = nullptr;
+    for (auto* b : h.view.findChildren<QPushButton*>())
+        for (const auto* l : b->findChildren<QLabel*>())
+            if (l->text() == "Deep" && b->isVisibleTo(&h.view)) chip = b;
+    REQUIRE_MESSAGE(chip, "the workflow chip shows");
+    CHECK_FALSE(chip->isEnabled());
+    rules->click();
+    chip->click();
+    QApplication::processEvents();
+    CHECK(h.intents.empty());
+    CHECK(h.state.open_picker() == std::nullopt);
+}

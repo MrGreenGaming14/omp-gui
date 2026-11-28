@@ -93,6 +93,12 @@ std::string container_qss(Surface s, const std::string& sel, const TokenSet& t) 
     return rule(sel, c.background, c.text_color, c.border);
 }
 
+std::string composer_fade_qss(const std::string& sel, const TokenSet& t) {
+    const auto g = t.color(ColorRole::Ground);
+    return std::format("{} {{ background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 {}, stop: 0.14 {}, stop: 1 {}); }}\n", sel,
+                       css(g.scale_alpha(0.0F)), css(g.scale_alpha(0.97F)), css(g));
+}
+
 std::string app_qss(const TokenSet& t) {
     const auto chip = px(t.radius(theme::RadiusRole::Chip));
     const auto side = css(t.color(ColorRole::Side));
@@ -129,6 +135,11 @@ void style_button(QWidget& w, ButtonKind k) {
 void style_container(QWidget& w, Surface s) {
     w.setAttribute(Qt::WA_StyledBackground);
     w.setStyleSheet(QString::fromStdString(container_qss(s, scoped(w), *theme::tokens())));
+}
+
+void style_composer_fade(QWidget& w) {
+    w.setAttribute(Qt::WA_StyledBackground);
+    w.setStyleSheet(QString::fromStdString(composer_fade_qss(scoped(w), *theme::tokens())));
 }
 
 } // namespace loa::ui::kit::qt
