@@ -200,7 +200,7 @@ and `view.hpp/.cpp` is a `QWidget` subclass that renders `const State&`, emits M
 | --- | --- | --- |
 | Element schema | `loa::core::SCHEMA_VERSION` (1) | `core` |
 | Harness interface | `loa::contracts::INTERFACE_VERSION` | `contracts` |
-| Presentation API | `loa::view::VERSION` (4.0.0), listed in `cpp/libs/view/api.txt` | `view` |
+| Presentation API | `loa::view::VERSION` (4.1.0), listed in `cpp/libs/view/api.txt` | `view` |
 | Control ALPN | `omp/control/1` | `p2p` |
 | Session ALPN | `omp/session/1` | `p2p` |
 | Folder ALPN | `omp/folder/1` | `p2p` |

@@ -316,9 +316,13 @@ std::set<std::string> qualified(std::string_view listing) {
     return out;
 }
 
-// Lines only in `old` as `-`, only in `now` as `+`.
+// Lines only in `old` as `-`, only in `now` as `+`. The `VERSION` constant itself is left out: the
+// bump is checked against the header line, and its value changing is not an API change.
 std::string diff(std::string_view old, std::string_view now) {
-    const auto a = qualified(old), b = qualified(now);
+    auto a = qualified(old), b = qualified(now);
+    constexpr std::string_view version_item = "loa::view: inline constexpr std::string_view VERSION = ";
+    std::erase_if(a, [&](const std::string& l) { return l.starts_with(version_item); });
+    std::erase_if(b, [&](const std::string& l) { return l.starts_with(version_item); });
     std::string out;
     for (const auto& l : a)
         if (!b.contains(l)) out += "-" + l + "\n";
