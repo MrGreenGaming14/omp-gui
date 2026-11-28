@@ -193,6 +193,7 @@ ComposerEditor::ComposerEditor(QWidget* parent) : QPlainTextEdit(parent) {
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setStyleSheet(QStringLiteral("QPlainTextEdit { background: transparent; border: none; }"));
+    document()->setDocumentMargin(theme::sp(SpaceRole::S));
     highlighter_ = new ComposerHighlighter(document());
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this] { fit_height(); });
 }
@@ -201,7 +202,8 @@ void ComposerEditor::fit_height() {
     const auto line = fontMetrics().lineSpacing();
     const auto lines = std::max<qreal>(document()->documentLayout()->documentSize().height(), 1.0);
     const auto pad = 2 * px(theme::sp(SpaceRole::S));
-    const auto min_h = px(2.6F * theme::text_size(TextRole::Body));
+    // iced's `min_height` bounds the text area; the padding comes on top.
+    const auto min_h = px(2.6F * theme::text_size(TextRole::Body)) + pad;
     const auto h = std::clamp(static_cast<int>(lines * line) + pad, min_h, px(MAX_EDITOR_HEIGHT));
     setMinimumHeight(h);
     setMaximumHeight(h);
@@ -320,12 +322,19 @@ ComposerView::ComposerView(QWidget* parent) : QWidget(parent) {
     frame_->setAccessibleName(QStringLiteral("composer frame"));
     frame_->setAttribute(Qt::WA_StyledBackground);
     kit::qt::style_container(*frame_, Surface::Raised);
+    // Rust pads each slot (working line, images, editor) by M on every side but the bottom, and
+    // the controls by Xs on top and M elsewhere.
     frame_layout_ = vbox(frame_, SpaceRole::Xs);
+    frame_layout_->setSpacing(0);
     const auto m = px(theme::sp(SpaceRole::M));
-    frame_layout_->setContentsMargins(m, 0, m, px(theme::sp(SpaceRole::Xs)));
+    frame_layout_->setContentsMargins(m, 0, m, m);
     editor_ = new ComposerEditor;
     connect(editor_, &ComposerEditor::message, this, [this](const Message& msg) { send(msg); });
-    frame_layout_->addWidget(editor_);
+    auto* editor_slot = new QWidget;
+    auto* editor_layout = vbox(editor_slot, SpaceRole::Xs);
+    editor_layout->setContentsMargins(0, m, 0, 0);
+    editor_layout->addWidget(editor_);
+    frame_layout_->addWidget(editor_slot);
     root_->addWidget(frame_);
     ticker_ = new QTimer(this);
     connect(ticker_, &QTimer::timeout, this, [this] { send(msg::Shimmer{shimmer::now_ms()}); });
@@ -510,6 +519,7 @@ QWidget* ComposerView::build_images(const State& state) {
     box->setObjectName(QStringLiteral("composer images"));
     box->setAccessibleName(QStringLiteral("Attached images"));
     auto* l = hbox(box, SpaceRole::S);
+    l->setContentsMargins(0, px(theme::sp(SpaceRole::M)), 0, 0);
     const auto card_width = px(theme::text_size(TextRole::Body) * 8.0F);
     for (const auto& image : state.images()) {
         if (!image.shown) continue;
@@ -563,6 +573,7 @@ QWidget* ComposerView::build_controls(const State& state) {
     row->setObjectName(QStringLiteral("composer controls"));
     row->setAccessibleName(QStringLiteral("composer controls"));
     auto* l = hbox(row, SpaceRole::Xs);
+    l->setContentsMargins(0, px(theme::sp(SpaceRole::Xs)), 0, 0);
     auto* mention = button(pixmap_label(kit::tinted(Icon::Plus, TextRole::Heading, Tone::Muted), "plus"), ButtonKind::ghost(), MENTION_LABEL);
     mention->setToolTip(qs(MENTION_LABEL));
     connect(mention, &QPushButton::clicked, this, [this] { send(msg::MentionPressed{}); });
@@ -581,6 +592,8 @@ QWidget* ComposerView::build_controls(const State& state) {
     const auto label = busy ? STOP_LABEL : SEND_LABEL;
     auto* action = button(pixmap_label(glyph, busy ? "stop" : "send"), ButtonKind::accent(), label);
     action->setObjectName(busy ? QStringLiteral("composer stop") : QStringLiteral("composer send"));
+    // The kit scopes a button's stylesheet by object name, so restyle after renaming.
+    kit::qt::style_button(*action, ButtonKind::accent());
     action->setToolTip(qs(label));
     action->setEnabled(on);
     const auto side = px(2.0F * theme::text_size(TextRole::Body));
@@ -608,6 +621,10 @@ QWidget* ComposerView::toggle(const State& state, PickerId picker, QWidget* cont
     row->addWidget(content);
     row->addWidget(pixmap_label(kit::tinted(open ? Icon::ChevronUp : Icon::ChevronDown, TextRole::Caption, Tone::Faint), "chevron"));
     auto* b = button(inner, ButtonKind::tab(open), "picker");
+    // Rust: [Xs, S] padding, [Xs / 2, Xs] when compact.
+    const auto xs = px(theme::sp(SpaceRole::Xs));
+    if (compact) b->layout()->setContentsMargins(xs, xs / 2, xs, xs / 2);
+    else b->layout()->setContentsMargins(px(theme::sp(SpaceRole::S)), xs, px(theme::sp(SpaceRole::S)), xs);
     b->setEnabled(enabled);
     connect(b, &QPushButton::clicked, this, [this, picker] { send(msg::Toggle{picker}); });
     auto* pop = new kit::widgets::Popover(b, open ? menu(state, picker) : nullptr);
