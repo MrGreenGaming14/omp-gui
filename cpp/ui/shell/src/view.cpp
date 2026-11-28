@@ -4,6 +4,10 @@
 #include <cmath>
 #include <format>
 
+#include <QAction>
+#include <QEnterEvent>
+#include <QFrame>
+#include <QPainter>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -15,6 +19,7 @@
 #include <QScrollBar>
 #include <QVBoxLayout>
 
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/icons.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
@@ -60,6 +65,157 @@ QLabel* icon_label(Icon i, TextRole r, Tone t) {
     auto* l = new QLabel;
     l->setPixmap(kit::tinted(i, r, t));
     l->setAccessibleName(qs(kit::icon_file(i)));
+    return l;
+}
+
+// ---- sidebar pieces (port of `loa-ui-shell/src/sidebar.rs` helpers) ----
+
+// `row_pad`: Xs * 1.75 tall, S * 1.25 wide.
+int row_pad_y() { return px(kit::theme::sp(SpaceRole::Xs) * 1.75F); }
+int row_pad_x() { return px(kit::theme::sp(SpaceRole::S) * 1.25F); }
+
+// `line`: S apart, centred.
+QHBoxLayout* line() {
+    auto* l = new QHBoxLayout;
+    l->setSpacing(spx(SpaceRole::S));
+    l->setAlignment(Qt::AlignVCenter);
+    return l;
+}
+
+// `row_button`: a full-width row of `content` with the row look.
+QPushButton* row_button(QLayout* content, bool selected, std::function<void()> on, std::string_view name) {
+    auto* b = new kit::LayoutButton;
+    b->setLayout(content);
+    content->setContentsMargins(row_pad_x(), row_pad_y(), row_pad_x(), row_pad_y());
+    b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    b->setAccessibleName(qs(name));
+    kit::qt::style_button(*b, kit::ButtonKind::row(selected));
+    QObject::connect(b, &QPushButton::clicked, b, [on = std::move(on)] { on(); });
+    return b;
+}
+
+// `status_dot`: an S-square dot, ok when online, else the third text colour.
+class Dot final : public QWidget {
+  public:
+    explicit Dot(bool online) : online_(online) {
+        setAccessibleName(online ? QStringLiteral("online") : QStringLiteral("offline"));
+        setFixedSize(spx(SpaceRole::S), spx(SpaceRole::S));
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        const auto t = kit::theme::tokens();
+        const qreal r = std::min<qreal>(t->radius(kit::theme::RadiusRole::Dot), width() / 2.0);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(kit::qt::qcolor(t->color(online_ ? kit::theme::ColorRole::Ok : kit::theme::ColorRole::Text3)));
+        p.drawRoundedRect(rect(), r, r);
+    }
+
+  private:
+    bool online_;
+};
+
+// `row_action`: a ghost button with a label-sized muted icon, padded Xs.
+QPushButton* row_action(Icon glyph, std::string_view tip, std::function<void()> on) {
+    auto* b = new QPushButton;
+    b->setIcon(kit::qicon(glyph, TextRole::Label, Tone::Muted));
+    const int s = px(kit::theme::text_size(TextRole::Label));
+    b->setIconSize(QSize(s, s));
+    b->setToolTip(qs(tip));
+    b->setAccessibleName(qs(tip));
+    kit::qt::style_button(*b, kit::ButtonKind::ghost());
+    const int pad = spx(SpaceRole::Xs);
+    b->setFixedSize(s + 2 * pad, s + 2 * pad);
+    QObject::connect(b, &QPushButton::clicked, b, [on = std::move(on)] { on(); });
+    return b;
+}
+
+// `hover(body, row_actions(...))`: the actions show over the end of the row while the pointer is on it,
+// on a backing the colour of the row so they cover the end of the title.
+class HoverRow final : public QWidget {
+  public:
+    HoverRow(QWidget* body, const std::vector<QPushButton*>& actions, bool selected, std::string_view name) {
+        setAccessibleName(qs(name));
+        auto* l = new QVBoxLayout(this);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->addWidget(body);
+        actions_ = new QWidget(this);
+        static int serial = 0;
+        actions_->setObjectName(QStringLiteral("row-actions-%1").arg(++serial));
+        actions_->setAccessibleName(QStringLiteral("row actions"));
+        actions_->setAttribute(Qt::WA_StyledBackground);
+        const auto t = kit::theme::tokens();
+        const auto fill = t->color(selected ? kit::theme::ColorRole::Selected : kit::theme::ColorRole::Hover);
+        actions_->setStyleSheet(QStringLiteral("#%1 { background: %2; }").arg(actions_->objectName(), qs(kit::qt::css(fill))));
+        auto* al = new QHBoxLayout(actions_);
+        const int half = spx(SpaceRole::Xs) / 2;
+        al->setContentsMargins(half, 0, half, 0);
+        al->setSpacing(half);
+        for (auto* a : actions) al->addWidget(a);
+        actions_->adjustSize();
+        actions_->hide();
+        setAttribute(Qt::WA_Hover);
+    }
+
+  protected:
+    void enterEvent(QEnterEvent*) override { reveal(true); }
+    void leaveEvent(QEvent*) override { reveal(false); }
+    void showEvent(QShowEvent*) override { reveal(underMouse()); }
+    void resizeEvent(QResizeEvent*) override { place(); }
+
+  private:
+    void place() {
+        const auto s = actions_->sizeHint();
+        actions_->setGeometry(width() - s.width() - spx(SpaceRole::Xs), (std::min(height(), body_height()) - s.height()) / 2, s.width(), s.height());
+    }
+    int body_height() const { return layout()->itemAt(0)->widget()->height(); }
+    void reveal(bool on) {
+        if (on) {
+            place();
+            actions_->raise();
+        }
+        actions_->setVisible(on);
+    }
+    QWidget* actions_;
+};
+
+// `header`: a faint caption, M above, Xs below, lined up with the row text.
+QWidget* header(std::string_view text) {
+    auto* w = new QWidget;
+    w->setAccessibleName(qs(text));
+    auto* l = column(w);
+    l->setContentsMargins(row_pad_x(), spx(SpaceRole::M), 0, spx(SpaceRole::Xs));
+    l->addWidget(kw::label(text, TextRole::Caption, Tone::Faint));
+    return w;
+}
+
+// `hint`: a faint label line, Xs above and below, lined up with the row text.
+QWidget* hint(std::string_view text) {
+    auto* w = new QWidget;
+    w->setAccessibleName(qs(text));
+    auto* l = column(w);
+    l->setContentsMargins(row_pad_x(), spx(SpaceRole::Xs), 0, spx(SpaceRole::Xs));
+    l->addWidget(kw::label(text, TextRole::Label, Tone::Faint));
+    return w;
+}
+
+// Left indent of M for a project's sessions and a session's project list.
+QWidget* indent(QWidget* inner, int bottom = 0) {
+    auto* w = new QWidget;
+    w->setAccessibleName(inner->accessibleName());
+    auto* l = column(w);
+    l->setContentsMargins(spx(SpaceRole::M), 0, 0, bottom);
+    l->addWidget(inner);
+    return w;
+}
+
+// A label that elides on the right instead of widening its row (`Wrapping::None` + `clip`).
+QLabel* clipped(std::string_view s, TextRole r, Tone t) {
+    auto* l = kw::label(s, r, t);
+    l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    l->setMinimumWidth(0);
     return l;
 }
 
@@ -161,6 +317,8 @@ ShellView::ShellView(QWidget* parent) : QWidget(parent) {
     search_->setObjectName(qs(sidebar::SEARCH_ID));
     search_->setAccessibleName(QStringLiteral("Search"));
     search_->setPlaceholderText(QStringLiteral("Search"));
+    search_->addAction(kit::qicon(Icon::Search, TextRole::Caption, Tone::Faint), QLineEdit::LeadingPosition);
+    search_->setFont(kit::qt::font(TextRole::Body));
     connect(search_, &QLineEdit::textEdited, this, [this](const QString& t) { send_sidebar(sidebar::msg::Search{t.toStdString()}); });
 }
 
@@ -233,9 +391,43 @@ QWidget* ShellView::build_sidebar(const layout::State& frame) {
     auto* col = column(root, spx(SpaceRole::Xs));
     col->setContentsMargins(spx(SpaceRole::S), spx(SpaceRole::S), spx(SpaceRole::S), spx(SpaceRole::S));
 
-    const auto machine = s.describe(s.filter());
-    col->addWidget(kw::two_line_row(machine.name, machine.sub, s.machines_open(), [this] { send_sidebar(sidebar::msg::ToggleMachines{}); }));
-    col->addWidget(kw::menu_row(Icon::Plus, "New session", false, [this] { send_sidebar(sidebar::msg::Emit{is::NewSession{}}); }));
+    // Machine switcher: status dot, bold name over a muted sub line, chevron.
+    {
+        const auto m = s.describe(s.filter());
+        auto* l = line();
+        l->addWidget(new Dot(m.online));
+        auto* names = new QVBoxLayout;
+        names->setSpacing(0);
+        auto* name = kw::label(m.name, TextRole::Body, Tone::Normal);
+        auto f = name->font();
+        f.setBold(true);
+        name->setFont(f);
+        names->addWidget(name);
+        names->addWidget(kw::label(m.sub, TextRole::Caption, Tone::Muted));
+        l->addLayout(names, 1);
+        l->addWidget(icon_label(s.machines_open() ? Icon::ChevronUp : Icon::ChevronDown, TextRole::Body, Tone::Muted));
+        col->addWidget(row_button(l, s.machines_open(), [this] { send_sidebar(sidebar::msg::ToggleMachines{}); }, m.name));
+    }
+    // New session: an accent pill with a plus, the label, the shortcut.
+    {
+        auto* plus = new QLabel;
+        plus->setObjectName(QStringLiteral("new-session-plus"));
+        plus->setAccessibleName(QStringLiteral("plus"));
+        plus->setPixmap(kit::tinted(Icon::Plus, TextRole::Label, Tone::Normal));
+        plus->setAlignment(Qt::AlignCenter);
+        const int xl = spx(SpaceRole::Xl);
+        plus->setFixedSize(xl, xl);
+        const auto t = kit::theme::tokens();
+        const int radius = std::min(px(t->radius(kit::theme::RadiusRole::Pill)), xl / 2);
+        plus->setStyleSheet(QStringLiteral("#new-session-plus { background: %1; border-radius: %2px; }")
+                                .arg(qs(kit::qt::css(t->color(kit::theme::ColorRole::Accent))))
+                                .arg(radius));
+        auto* l = line();
+        l->addWidget(plus);
+        l->addWidget(kw::label("New session", TextRole::Body, Tone::Normal), 1);
+        l->addWidget(kw::label("Ctrl N", TextRole::Caption, Tone::Faint));
+        col->addWidget(row_button(l, false, [this] { send_sidebar(sidebar::msg::Emit{is::NewSession{}}); }, "New session"));
+    }
     if (search_->text().toStdString() != s.query()) search_->setText(qs(s.query()));
     col->addWidget(search_);
 
@@ -245,79 +437,120 @@ QWidget* ShellView::build_sidebar(const layout::State& frame) {
     if (s.machines_open()) {
         auto* menu = surface(Surface::Popup, "machines");
         auto* ml = column(menu, spx(SpaceRole::Xs) / 2);
+        ml->setContentsMargins(spx(SpaceRole::Xs), spx(SpaceRole::Xs), spx(SpaceRole::Xs), spx(SpaceRole::Xs));
         std::vector<sidebar::NodeFilter> filters{sidebar::NodeFilter{}};
         for (const auto& n : s.nodes().list()) filters.push_back(sidebar::NodeFilter{n.key});
         for (const auto& f : filters) {
             const auto d = s.describe(f);
             const auto [count, waiting] = s.tally(f);
-            const auto tally = waiting > 0 ? std::format("{} need you", waiting) : std::format("{} sessions", count);
-            ml->addWidget(kw::two_line_row(d.name, d.sub + " · " + tally, f == s.filter(), [this, f] { send_sidebar(sidebar::msg::PickMachine{f}); }));
+            auto* rl = line();
+            rl->addWidget(new Dot(d.online));
+            auto* names = new QVBoxLayout;
+            names->setSpacing(0);
+            names->addWidget(kw::label(d.name, TextRole::Body, Tone::Normal));
+            names->addWidget(kw::label(d.sub, TextRole::Caption, Tone::Faint));
+            rl->addLayout(names, 1);
+            rl->addWidget(waiting > 0 ? kw::label(std::format("{} need you", waiting), TextRole::Caption, Tone::Warn)
+                                      : kw::label(std::format("{} sessions", count), TextRole::Caption, Tone::Faint));
+            ml->addWidget(row_button(rl, f == s.filter(), [this, f] { send_sidebar(sidebar::msg::PickMachine{f}); }, d.name));
         }
-        ml->addWidget(kw::text_button("Manage peers", kit::ButtonKind::ghost(), [this] { send_sidebar(sidebar::msg::OpenPeers{}); }));
+        auto* peers = kw::text_button("Manage peers", kit::ButtonKind::ghost(), [this] { send_sidebar(sidebar::msg::OpenPeers{}); });
+        peers->setFont(kit::qt::font(TextRole::Label));
+        ml->addWidget(peers, 0, Qt::AlignLeft);
         l->addWidget(menu);
     }
-    l->addWidget(kw::section_header("Projects", {kw::icon_button(Icon::Plus, "New project", [this] {
-                                        send_sidebar(sidebar::msg::Emit{is::NewProject{}});
-                                    })}));
-    const auto session_row = [&](const sidebar::SessionSummary& summary) {
+    // "Projects" where the other headers sit, with the `+` beside it, lined up with the row actions below.
+    {
+        auto* w = new QWidget;
+        w->setAccessibleName(QStringLiteral("Projects"));
+        auto* hl = row(w);
+        hl->setContentsMargins(row_pad_x(), spx(SpaceRole::M), spx(SpaceRole::Xs), 0);
+        hl->addWidget(kw::label("Projects", TextRole::Caption, Tone::Faint), 1);
+        hl->addWidget(row_action(Icon::Plus, "New project", [this] { send_sidebar(sidebar::msg::Emit{is::NewProject{}}); }));
+        l->addWidget(w);
+    }
+    const auto session_row = [&](const sidebar::SessionSummary& summary) -> QWidget* {
         const bool selected = !s.shown_project && s.active() == summary.id;
-        std::string title = summary.title;
-        if (summary.waiting) title += " · Needs you";
-        else if (s.row_running(summary)) title += " · Running";
-        if (!s.filter().node) title += std::format(" · {}", s.nodes().name_of(summary.node));
-        auto* r = new QWidget;
-        r->setAccessibleName(qs(summary.title));
-        auto* rl = row(r);
         const auto id = summary.id;
-        rl->addWidget(kw::menu_row(std::nullopt, title, selected, [this, id] { send_sidebar(sidebar::msg::OpenSession{id}); }), 1);
-        rl->addWidget(kw::icon_button(Icon::Folder, "Move to project", [this, id] { send_sidebar(sidebar::msg::ToggleMoveMenu{id}); }));
-        rl->addWidget(kw::icon_button(Icon::Pin, summary.pinned ? "Unpin" : "Pin", [this, id] { send_sidebar(sidebar::msg::TogglePin{id}); }));
-        rl->addWidget(kw::icon_button(Icon::X, "Delete", [this, id] { send_sidebar(sidebar::msg::Emit{is::DeleteSession{id}}); }));
-        l->addWidget(r);
-        if (s.move_menu() != summary.id) return;
+        auto* rl = line();
+        rl->addWidget(clipped(summary.title, TextRole::Body, Tone::Normal), 1);
+        if (summary.waiting) rl->addWidget(kw::label("Needs you", TextRole::Caption, Tone::Warn));
+        else if (s.row_running(summary)) {
+            auto* spin = icon_label(Icon::LoaderCircle, TextRole::Caption, Tone::Accent);
+            spin->setToolTip(QStringLiteral("Running"));
+            rl->addWidget(spin);
+        }
+        if (!s.filter().node) rl->addWidget(kw::label(s.nodes().name_of(summary.node), TextRole::Caption, Tone::Faint));
+        auto* body = row_button(rl, selected, [this, id] { send_sidebar(sidebar::msg::OpenSession{id}); }, summary.title);
+        auto* hover = new HoverRow(body,
+                                   {row_action(Icon::Folder, "Move to project", [this, id] { send_sidebar(sidebar::msg::ToggleMoveMenu{id}); }),
+                                    row_action(Icon::Pin, summary.pinned ? "Unpin" : "Pin", [this, id] { send_sidebar(sidebar::msg::TogglePin{id}); }),
+                                    row_action(Icon::X, "Delete", [this, id] { send_sidebar(sidebar::msg::Emit{is::DeleteSession{id}}); })},
+                                   selected, summary.title);
+        if (s.move_menu() != summary.id) return hover;
+        auto* both = new QWidget;
+        both->setAccessibleName(qs(summary.title));
+        auto* bl = column(both);
+        bl->addWidget(hover);
+        auto* menu = new QWidget;
+        menu->setAccessibleName(QStringLiteral("move menu"));
+        auto* mc = column(menu, px(kit::theme::sp(SpaceRole::Xs) / 4.0F));
         const auto choice = [&](std::string_view name, std::optional<std::string> project) {
             const bool current = summary.project == project;
-            l->addWidget(kw::menu_row(current ? std::optional(Icon::Check) : std::nullopt, name, current,
-                                      [this, id, project] { send_sidebar(sidebar::msg::MoveTo{id, project}); }));
+            auto* cl = line();
+            cl->addWidget(kw::label(name, TextRole::Label, Tone::Normal), 1);
+            if (current) cl->addWidget(icon_label(Icon::Check, TextRole::Caption, Tone::Muted));
+            mc->addWidget(row_button(cl, current, [this, id, project] { send_sidebar(sidebar::msg::MoveTo{id, project}); }, name));
         };
         choice("No project", std::nullopt);
         for (const auto& p : s.all_projects()) choice(p, p);
+        bl->addWidget(indent(menu, spx(SpaceRole::Xs)));
+        return both;
     };
     const auto projects = s.projects();
-    if (projects.empty()) l->addWidget(kw::label(s.all_projects().empty() ? "No projects yet" : "No match", TextRole::Label, Tone::Faint));
+    if (projects.empty()) l->addWidget(hint(s.all_projects().empty() ? "No projects yet" : "No match"));
     const auto highlighted = s.highlighted_project();
     for (const auto project : projects) {
         const std::string p(project);
         const bool on = highlighted == project;
-        auto* r = new QWidget;
-        r->setAccessibleName(qs(project));
-        auto* rl = row(r);
-        rl->addWidget(kw::menu_row(Icon::Folder, project, on, [this, p] { send(layout::open_project(p)); }), 1);
-        rl->addWidget(kw::icon_button(Icon::Plus, "New session here", [this, p] { send_sidebar(sidebar::msg::Emit{is::NewSessionIn{p}}); }));
-        rl->addWidget(kw::icon_button(Icon::Pin, s.pinned_projects().contains(project) ? "Unpin" : "Pin",
-                                      [this, p] { send_sidebar(sidebar::msg::ToggleProjectPin{p}); }));
-        rl->addWidget(kw::icon_button(Icon::X, "Delete project", [this, p] { send_sidebar(sidebar::msg::Emit{is::DeleteProject{p}}); }));
-        l->addWidget(r);
+        auto* rl = line();
+        rl->addWidget(icon_label(Icon::Folder, TextRole::Body, Tone::Muted));
+        rl->addWidget(clipped(project, TextRole::Body, Tone::Normal), 1);
+        if (s.pinned_projects().contains(project)) rl->addWidget(icon_label(Icon::Pin, TextRole::Caption, Tone::Muted));
+        auto* body = row_button(rl, on, [this, p] { send(layout::open_project(p)); }, project);
+        l->addWidget(new HoverRow(body,
+                                  {row_action(Icon::Plus, "New session here", [this, p] { send_sidebar(sidebar::msg::Emit{is::NewSessionIn{p}}); }),
+                                   row_action(Icon::Pin, s.pinned_projects().contains(project) ? "Unpin" : "Pin",
+                                              [this, p] { send_sidebar(sidebar::msg::ToggleProjectPin{p}); }),
+                                   row_action(Icon::X, "Delete project", [this, p] { send_sidebar(sidebar::msg::Emit{is::DeleteProject{p}}); })},
+                                  on, project));
         if (!on) continue;
         const auto [shown, more] = s.project_sessions(project);
-        if (shown.empty()) l->addWidget(kw::label("No sessions yet", TextRole::Label, Tone::Faint));
-        for (const auto* session : shown) session_row(*session);
-        if (more > 0)
-            l->addWidget(kw::menu_row(std::nullopt, std::format("All {} sessions", shown.size() + more), false, [this, p] { send(layout::open_project(p)); }));
+        if (shown.empty()) l->addWidget(indent(hint("No sessions yet")));
+        for (const auto* session : shown) l->addWidget(indent(session_row(*session)));
+        if (more > 0) {
+            auto* al = line();
+            const auto text = std::format("All {} sessions", shown.size() + more);
+            al->addWidget(kw::label(text, TextRole::Label, Tone::Muted), 1);
+            l->addWidget(indent(row_button(al, false, [this, p] { send(layout::open_project(p)); }, text)));
+        }
     }
     const auto pinned = s.pinned();
     if (!pinned.empty()) {
-        l->addWidget(kw::label("Pinned", TextRole::Caption, Tone::Faint));
-        for (const auto* session : pinned) session_row(*session);
+        l->addWidget(header("Pinned"));
+        for (const auto* session : pinned) l->addWidget(session_row(*session));
     }
-    l->addWidget(kw::label("Recents", TextRole::Caption, Tone::Faint));
+    l->addWidget(header("Recents"));
     const auto recents = s.recents();
-    if (recents.empty()) l->addWidget(kw::label(s.query().empty() ? "No sessions on this machine" : "No match", TextRole::Label, Tone::Faint));
+    if (recents.empty()) l->addWidget(hint(s.query().empty() ? "No sessions on this machine" : "No match"));
     const auto limit = s.recents_limit();
-    for (std::size_t i = 0; i < recents.size() && i < limit; ++i) session_row(*recents[i]);
+    for (std::size_t i = 0; i < recents.size() && i < limit; ++i) l->addWidget(session_row(*recents[i]));
     if (recents.size() > limit) {
         const auto hidden = std::min(recents.size() - limit, sidebar::RECENTS_PAGE);
-        l->addWidget(kw::menu_row(std::nullopt, std::format("Show {} more", hidden), false, [this] { send_sidebar(sidebar::msg::ShowMoreRecents{}); }));
+        auto* ml = line();
+        const auto text = std::format("Show {} more", hidden);
+        ml->addWidget(kw::label(text, TextRole::Label, Tone::Muted), 1);
+        l->addWidget(row_button(ml, false, [this] { send_sidebar(sidebar::msg::ShowMoreRecents{}); }, text));
     }
     l->addStretch(1);
     auto* scroll = new QScrollArea;
@@ -329,15 +562,41 @@ QWidget* ShellView::build_sidebar(const layout::State& frame) {
     scroll->setWidget(lists);
     col->addWidget(scroll, 1);
 
-    // Footer: updates, usage, configs, settings.
+    // Footer: a rule, then updates, usage (meter and label trailing), configs, settings.
+    auto* rule = new QFrame;
+    rule->setAccessibleName(QStringLiteral("footer rule"));
+    rule->setObjectName(QStringLiteral("sidebar-footer-rule"));
+    rule->setFixedHeight(1);
+    rule->setStyleSheet(QStringLiteral("#sidebar-footer-rule { background: %1; border: none; }")
+                            .arg(qs(kit::qt::css(kit::theme::tokens()->color(kit::theme::ColorRole::Line)))));
+    col->addWidget(rule);
+    auto* items = new QWidget;
+    items->setAccessibleName(QStringLiteral("sidebar footer"));
+    auto* fl = column(items, spx(SpaceRole::Xs) / 2);
+    const auto footer_item = [&](Icon glyph, std::string_view text, QWidget* trailing, sidebar::Message on) {
+        auto* il = line();
+        il->addWidget(icon_label(glyph, TextRole::Body, Tone::Muted));
+        il->addWidget(kw::label(text, TextRole::Body, Tone::Normal), 1);
+        if (trailing) il->addWidget(trailing);
+        fl->addWidget(row_button(il, false, [this, on] { send_sidebar(on); }, text));
+    };
     if (s.updates() > 0)
-        col->addWidget(kw::menu_row(Icon::ArrowUp, std::format("Updates {}", s.updates()), false, [this] { send_sidebar(sidebar::msg::Emit{is::OpenUpdates{}}); }));
-    std::string usage = "Usage";
-    if (const auto& u = s.usage()) usage += std::format(" {} {:.0f}%", u->label, std::clamp(u->fraction, 0.0F, 1.0F) * 100.0F);
-    col->addWidget(kw::menu_row(Icon::Gauge, usage, false, [this] { send_sidebar(sidebar::msg::Emit{is::OpenUsage{}}); }));
-    if (const auto& u = s.usage()) col->addWidget(kw::meter(std::clamp(u->fraction, 0.0F, 1.0F)));
-    col->addWidget(kw::menu_row(Icon::SlidersHorizontal, "Configs", false, [this] { send_sidebar(sidebar::msg::Emit{is::OpenConfigs{}}); }));
-    col->addWidget(kw::menu_row(Icon::Settings, "Settings", false, [this] { send_sidebar(sidebar::msg::Emit{is::OpenSettings{}}); }));
+        footer_item(Icon::ArrowUp, "Updates", kw::label(std::to_string(s.updates()), TextRole::Caption, Tone::Warn), sidebar::msg::Emit{is::OpenUpdates{}});
+    QWidget* usage = nullptr;
+    if (const auto& u = s.usage()) {
+        const float f = std::clamp(u->fraction, 0.0F, 1.0F);
+        usage = new QWidget;
+        usage->setAccessibleName(QStringLiteral("usage meter"));
+        auto* ul = row(usage, spx(SpaceRole::S));
+        auto* bar = kw::meter(f);
+        bar->setFixedWidth(spx(SpaceRole::Xl) * 2);
+        ul->addWidget(bar, 0, Qt::AlignVCenter);
+        ul->addWidget(kw::label(std::format("{} {:.0f}%", u->label, f * 100.0F), TextRole::Caption, Tone::Faint));
+    }
+    footer_item(Icon::Gauge, "Usage", usage, sidebar::msg::Emit{is::OpenUsage{}});
+    footer_item(Icon::SlidersHorizontal, "Configs", nullptr, sidebar::msg::Emit{is::OpenConfigs{}});
+    footer_item(Icon::Settings, "Settings", nullptr, sidebar::msg::Emit{is::OpenSettings{}});
+    col->addWidget(items);
     return root;
 }
 
