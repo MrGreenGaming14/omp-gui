@@ -36,9 +36,10 @@ Popover::Popover(QWidget* anchor, QWidget* popup, QWidget* parent) : QWidget(par
 }
 
 Popover::~Popover() {
-    // The app-wide filter must go first: ~QWidget below still sends events (child removal), and
-    // the filter would run on a half-destroyed object.
+    // Both filters must go first: ~QWidget below still sends events (child removal), and a
+    // filter would run on a half-destroyed object.
     if (auto* app = QCoreApplication::instance()) app->removeEventFilter(this);
+    if (filtered_window_) filtered_window_->removeEventFilter(this);
     if (popup_ && popup_->parent() != this) delete popup_;
 }
 
@@ -58,7 +59,9 @@ void Popover::reposition() {
     QWidget* win = window();
     if (popup_->parentWidget() != win) {
         popup_->setParent(win);
+        if (filtered_window_ && filtered_window_ != win) filtered_window_->removeEventFilter(this);
         win->installEventFilter(this);
+        filtered_window_ = win;
     }
     const QPoint at = anchor_->mapTo(win, QPoint(0, 0));
     const Rect a{static_cast<float>(at.x()), static_cast<float>(at.y()), static_cast<float>(anchor_->width()),

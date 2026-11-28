@@ -6,6 +6,7 @@
 
 #include <functional>
 
+#include <QPointer>
 #include <QWidget>
 
 namespace loa::ui::kit::widgets {
@@ -52,6 +53,8 @@ class Popover : public QWidget {
   private:
     QWidget* anchor_;
     QWidget* popup_;
+    // The window the popup was moved into, which this popover filters events of.
+    QPointer<QWidget> filtered_window_;
     float gap_ = 6;
     bool fit_anchor_ = true;
     std::function<void()> on_dismiss_;
