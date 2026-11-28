@@ -340,7 +340,7 @@ void TerminalView::render(const State& state) {
     row->addWidget(w::tab_strip(tabs));
     row->addWidget(w::icon_button(Icon::Plus, "New terminal", [this] { emit message(msg::NewTab{}); }));
     row->addStretch(1);
-    layout_->replaceWidget(bar_, bar);
+    delete layout_->replaceWidget(bar_, bar); // the returned old item is ours to free
     bar_->hide();
     bar_->deleteLater();
     bar_ = bar;

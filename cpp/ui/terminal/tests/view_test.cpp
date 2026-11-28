@@ -9,6 +9,7 @@
 #include <QClipboard>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QPushButton>
 
 #include "loa/ui/terminal/view.hpp"
@@ -25,6 +26,18 @@ QApplication& app() {
 }
 Bytes b(std::string_view s) { return {s.begin(), s.end()}; }
 } // namespace
+
+TEST_CASE("re-rendering swaps the tab bar without leaking layout items") {
+    // Under ASan/LSan this leaked one QLayoutItem per render (replaceWidget hands back the old item).
+    app();
+    State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
+    auto view = std::make_unique<TerminalView>();
+    const int items = view->layout()->count();
+    for (int i = 0; i < 3; ++i) view->render(s);
+    CHECK(view->layout()->count() == items);
+    view.reset();
+    QApplication::processEvents();
+}
 
 TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-trips") {
     app();
