@@ -324,3 +324,37 @@ TEST_CASE("omp adapter: settings validator checks written roles in an isolated a
     REQUIRE_FALSE(failed);
     CHECK(failed.error().message == "boom");
 }
+
+TEST_CASE("omp adapter: secret input is never forwarded to the login") {
+    loa::runtime::Executor exec(3);
+    auto dir = loa::runtime::TempDir::create().value();
+    const std::string script = handshake_v2() +
+        "< login lg\n"
+        "> {\"type\":\"extension_ui_request\",\"id\":\"s1\",\"method\":\"input\",\"title\":\"API key\",\"secret\":true}\n"
+        "< extension_ui_response\n"
+        "> {\"type\":\"extension_ui_request\",\"id\":\"u2\",\"method\":\"input\",\"title\":\"Code\"}\n"
+        "< extension_ui_response\n"
+        "> {\"type\":\"response\",\"id\":\"{{lg}}\",\"command\":\"login\",\"success\":true}\n";
+    auto fake = FakeProcess::install(dir.path(), script).value();
+    auto client = block_on(exec, OmpClient::spawn(launch_of(fake)));
+    REQUIRE(client);
+    OmpOAuthLogin strategy(*client, std::make_shared<Opener>(), mrpc::LoginProvider{"anthropic", "Anthropic", true, false});
+    std::vector<LoginUpdate> seen;
+    CHECK(block_on_strand(exec, drive(strategy, "typed", seen)));
+    const auto prompts = std::ranges::count_if(seen, [](const auto& u) { return std::holds_alternative<login::Prompt>(u); });
+    CHECK(prompts == 1);
+    for (const auto& u : seen)
+        if (const auto* p = std::get_if<login::Prompt>(&u)) CHECK(p->message == "Code");
+    block_on(exec, (*client)->shutdown(std::chrono::seconds(10)));
+    const auto received = fake.received();
+    std::vector<json::Value> responses;
+    for (const auto& f : received)
+        if (str(f, "type") == "extension_ui_response") responses.push_back(f);
+    REQUIRE(responses.size() == 2);
+    // The secret dialog is dismissed, never answered with what the user typed.
+    CHECK(str(responses[0], "id") == "s1");
+    CHECK(json::dump(*responses[0].find("cancelled")) == "true");
+    CHECK_FALSE(responses[0].find("value"));
+    CHECK(str(responses[1], "id") == "u2");
+    CHECK(str(responses[1], "value") == "typed");
+}

@@ -559,8 +559,27 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
         auto allowed=kind==DecisionKind::Approval ?
             std::array<std::string_view,3>{answer::ALLOW_ONCE,answer::ALLOW_SESSION,answer::DENY} :
             std::array<std::string_view,3>{answer::APPROVE,answer::EDIT,answer::REJECT};
-        if(response.values.empty() || std::find(allowed.begin(),allowed.end(),response.values.front())==allowed.end())
-            return std::unexpected(AdapterError(AdapterError::Protocol{"the answer must be one of the decision options"}));
+        if(response.values.empty() || std::find(allowed.begin(),allowed.end(),response.values.front())==allowed.end()) {
+            // Rust `{:?}` of a string slice: `["a", "b"]`.
+            auto debug=[](const auto& items) {
+                std::string out="[";
+                for(const auto& item:items) {
+                    if(out.size()>1) out+=", ";
+                    out+='"';
+                    for(char c:std::string_view(item)) {
+                        if(c=='"'||c=='\\') out+='\\';
+                        if(c=='\n') { out+="\\n"; continue; }
+                        if(c=='\t') { out+="\\t"; continue; }
+                        if(c=='\r') { out+="\\r"; continue; }
+                        out+=c;
+                    }
+                    out+='"';
+                }
+                return out+"]";
+            };
+            return std::unexpected(AdapterError(AdapterError::Protocol{
+                "the answer must be one of "+debug(allowed)+", got "+debug(response.values)}));
+        }
     }
     COMMIT(w().set(decision,attr::ANSWER,Value(response.values)));
     COMMIT(w().set(decision,attr::BY,response.by));

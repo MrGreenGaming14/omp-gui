@@ -1,6 +1,6 @@
 // Port of the `models/workflows.rs` tests (the private `parse`/`render` ones run through
-// `load`/`save`), plus the workflow goldens. The `BETWEEN_WRITES` hook test is not
-// ported: it needs a test-only hook inside `commit`.
+// `load`/`save`), plus the workflow goldens. The `BETWEEN_WRITES` test uses the
+// `testing::between_writes` seam.
 
 #include <doctest/doctest.h>
 
@@ -575,4 +575,20 @@ TEST_CASE("workflow goldens: unedited saves keep bytes, edits match Rust") {
     }
     CHECK(slurp(files.rules) == slurp(golden / "RULES.edited.md"));
     CHECK(slurp(files.config) == slurp(golden / "config.edited.yml"));
+}
+
+TEST_CASE("failed rules write restores config only if unchanged") {
+    for (const bool change_config : {false, true}) {
+        auto s = setup("# Rules\n");
+        auto [list, snapshot] = must_load(s.files);
+        const auto config = s.files.config, rules = s.files.rules;
+        testing::between_writes = [=] {
+            if (change_config) spit(config, "someone: else\n");
+            spit(rules, "external change\n");
+        };
+        CHECK_FALSE(run(s.files.save(managed("NEW"), std::nullopt, snapshot, ACCEPT)));
+        CHECK_FALSE(testing::between_writes);
+        CHECK(slurp(s.files.config) == (change_config ? "someone: else\n" : CONFIG));
+        CHECK(slurp(s.files.rules) == "external change\n");
+    }
 }

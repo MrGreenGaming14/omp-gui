@@ -201,3 +201,27 @@ TEST_CASE("claude account: login kind commands and logout command") {
     CHECK(bad.error().message().find("device code") != std::string::npos);
     CHECK(code.logout_command()->args == std::vector<std::string>{"auth", "logout"});
 }
+
+TEST_CASE("claude account: a concurrent change is refused and the file left untouched") {
+    // `ClaudeCode::edit` is `load_snapshot` + `edit_file<JsonDoc>`; another writer changes
+    // settings.json while the edit runs.
+    auto dir = loa::runtime::TempDir::create().value();
+    const auto path = settings_file(dir);
+    std::string changed(SETTINGS);
+    changed.replace(changed.find("sonnet"), 6, "haiku");
+    auto loaded = loa::settings::models::load_snapshot(path);
+    REQUIRE(loaded);
+    auto& [snapshot, text] = *loaded;
+    REQUIRE(text);
+    auto edited = loa::harness::account_support::edit_file<loa::harness::account_support::JsonDoc>(
+        snapshot, *text, [&](loa::harness::account_support::JsonDoc& doc) {
+            std::ofstream(path, std::ios::trunc) << changed;
+            return doc.set({"model"}, "opus");
+        });
+    REQUIRE_FALSE(edited);
+    CHECK(edited.error().kind == Kind::ChangedOnDisk);
+    CHECK(read_file(path) == changed);
+    // Through the account itself: a fresh snapshot of the changed file still edits.
+    REQUIRE(account("claude", path).set_model("opus"));
+    CHECK(*json_file(path).find("model")->as_string() == "opus");
+}

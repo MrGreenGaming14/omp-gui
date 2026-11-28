@@ -294,3 +294,29 @@ TEST_CASE("registry: registers, looks up and replaces by id") {
     CHECK_FALSE(r.get("c"));
     CHECK(r.size() == 2);
 }
+
+TEST_CASE("exec: is_executable rejects missing paths and directories") {
+    auto dir = TempDir::create().value();
+    CHECK_FALSE(exec::is_executable(dir.path() / "nope"));
+    CHECK_FALSE(exec::is_executable(dir.path()));
+    CHECK(exec::is_executable(make_exe(dir.path(), "tool.exe")));
+}
+
+TEST_CASE("exec: is_executable needs an exec bit on unix, any one is enough") {
+    auto dir = TempDir::create().value();
+    const auto file = make_exe(dir.path(), "tool", 0644);
+    CHECK_FALSE(exec::is_executable(file));
+    stdfs::permissions(file, static_cast<stdfs::perms>(0100));
+    CHECK(exec::is_executable(file));
+}
+
+TEST_CASE("exec: resolve_in prefers the given PATH over the process PATH") {
+    auto a = TempDir::create().value(), b = TempDir::create().value();
+    make_exe(a.path(), "omp-rin");
+    make_exe(b.path(), "omp-rin");
+    const auto var = b.path().string() + ":" + a.path().string();
+    CHECK(exec::resolve_in("omp-rin", var).parent_path() == b.path());
+    const auto flipped = a.path().string() + ":" + b.path().string();
+    CHECK(exec::resolve_in("omp-rin", flipped).parent_path() == a.path());
+    CHECK(exec::resolve_in("omp-rin", std::nullopt) == "omp-rin");
+}

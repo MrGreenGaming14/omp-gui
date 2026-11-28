@@ -11,6 +11,8 @@
 
 namespace loa::settings::models::workflows {
 
+thread_local std::function<void()> testing::between_writes;
+
 namespace {
 
 namespace stdfs = std::filesystem;
@@ -697,6 +699,9 @@ contracts::Awaitable<Result<>> commit(const WorkflowFiles& files, OmpConfig conf
         if (auto ok = config.save(); !ok) {
             co_return ok;
         }
+    }
+    if (auto hook = std::exchange(testing::between_writes, nullptr)) {
+        hook();
     }
     // A models-only edit leaves RULES.md alone, absent or not.
     if (contents_of(rules_snapshot) == new_rules) {
