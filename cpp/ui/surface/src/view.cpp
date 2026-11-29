@@ -536,11 +536,11 @@ PanelView::PanelView(QWidget* parent) : QWidget(parent) {
     tabs_scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     tabs_scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     tabs_scroll_->horizontalScrollBar()->setProperty("loaThin", true);
-    see_through(*tabs_scroll_);
     auto* tabs_host = new QWidget;
     tabs_ = new QHBoxLayout(tabs_host);
     tabs_->setContentsMargins(0, 0, 0, 0);
     tabs_scroll_->setWidget(tabs_host);
+    see_through(*tabs_scroll_);
     strip->addWidget(tabs_scroll_, 1);
     launcher_button_ = new QPushButton;
     launcher_button_->setObjectName(QStringLiteral("loa-surface-launcher-button"));
@@ -797,7 +797,8 @@ void PanelView::render(const Panel& panel) {
     // Tabs keep their natural width; past the panel's width the strip scrolls.
     strip->setMinimumWidth(strip->sizeHint().width());
     tabs_->addWidget(strip, 1);
-    tabs_scroll_->setFixedHeight(strip->sizeHint().height() + tabs_scroll_->horizontalScrollBar()->sizeHint().height());
+    // iced draws the thin bar over the tabs' bottom edge rather than below them.
+    tabs_scroll_->setFixedHeight(strip->sizeHint().height());
     kit::qt::style_button(*launcher_button_, ButtonKind::tab(panel.active() == nullptr));
 
     const State* state = panel.active() ? panel.surface(*panel.active()) : nullptr;
