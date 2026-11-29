@@ -36,6 +36,7 @@
 #include "loa/settings/models.hpp"
 #include "loa/settings/settings.hpp"
 #include "loa/updater/updater.hpp"
+#include "settings/update_gates.hpp"
 #include "session/composer.hpp"
 #include "session/runtime.hpp"
 
@@ -1013,6 +1014,39 @@ QWidget* gate_report(const up::GateReport& r) {
     return w;
 }
 
+// Each peer's app version against this one: behind, current, ahead, or no shared protocol.
+QWidget* peer_list(const std::vector<up::PeerStanding>& peers) {
+    if (peers.empty()) return label(QStringLiteral("No peers yet."), "label", "muted");
+    auto* w = new QWidget;
+    auto* col = flush(w);
+    const auto behind = std::ranges::count_if(peers, [](const auto& p) { return p.standing.kind == up::Standing::Kind::Behind; });
+    col->addWidget(label(behind == 0   ? QStringLiteral("No peer is behind.")
+                         : behind == 1 ? QStringLiteral("1 peer is behind.")
+                                       : QStringLiteral("%1 peers are behind.").arg(behind),
+                         "label", "muted"));
+    using K = up::Standing::Kind;
+    for (const auto& p : peers) {
+        const auto& s = p.standing;
+        const auto [n, one, many] = s.majors > 0   ? std::tuple{s.majors, "major", "majors"}
+                                    : s.minors > 0 ? std::tuple{s.minors, "minor", "minors"}
+                                                   : std::tuple{s.patches, "patch", "patches"};
+        const auto [role, tone, text] =
+            !p.can_talk             ? std::tuple{Role::danger, "danger", QStringLiteral("can't talk: no shared protocol")}
+            : s.kind == K::Current  ? std::tuple{Role::ok, "ok", QStringLiteral("current")}
+            : s.kind == K::Ahead    ? std::tuple{Role::text3, "muted", QStringLiteral("ahead of this app")}
+            : s.kind == K::Unknown  ? std::tuple{Role::text3, "muted", QStringLiteral("version unknown")}
+            : n == 0                ? std::tuple{Role::warn, "warn", QStringLiteral("behind (prerelease)")}
+                                    : std::tuple{Role::warn, "warn", QStringLiteral("behind by %1 %2").arg(n).arg(QLatin1StringView(n == 1 ? one : many))};
+        QStringList shared;
+        for (const auto& proto : p.protocols)
+            shared << q(proto.family) + (proto.shared ? QStringLiteral(" %1").arg(*proto.shared) : QStringLiteral(" none"));
+        col->addWidget(hrow({dot(role), label(p.name ? q(*p.name) : q(p.node.substr(0, 12)) + QStringLiteral("…"), "label"),
+                             label(p.app_version ? q(p.app_version->to_string()) : QStringLiteral("unknown"), "mono"),
+                             label(text, "label", tone), label(shared.join(QStringLiteral(" · ")), "caption", "muted"), nullptr}));
+    }
+    return w;
+}
+
 class UpdatesSection : public QWidget {
   public:
     explicit UpdatesSection(Workbench& wb);
@@ -1040,6 +1074,7 @@ class UpdatesSection : public QWidget {
     bool checking_ = false;
     std::map<std::string, fs::path> managed_;
     QVBoxLayout* rows_;
+    QVBoxLayout* peers_;
     QLabel* rate_;
     QTimer timer_;
 };
@@ -1055,6 +1090,10 @@ UpdatesSection::UpdatesSection(Workbench& wb) : wb_(wb) {
     box->addWidget(rows);
     rate_ = label({}, "caption", "muted");
     box->addWidget(rate_);
+    box->addWidget(section_header(QStringLiteral("Peers")));
+    auto* peers = new QWidget;
+    peers_ = flush(peers);
+    box->addWidget(peers);
     box->addWidget(settings_form());
     box->addStretch(1);
     flush(this)->addWidget(scroller(content));
@@ -1084,6 +1123,7 @@ void UpdatesSection::open_updater() {
     QStringList problems;
     auto app = up::Version::parse(APP_VERSION);
     up::UpdaterConfig uc{.root = wb_.services.data / "updates", .products = up::default_products(*app)};
+    uc.probes = gate_probes(uc.probe_timeout);
     if (config.github_token && !config.github_token->empty()) uc.github_token = config.github_token;
     for (const auto& key : config.trusted_keys) {
         if (auto parsed = up::parse_public_key(key)) uc.trusted_keys.push_back(*parsed);
@@ -1140,6 +1180,8 @@ QWidget* UpdatesSection::settings_form() {
 
 void UpdatesSection::refresh() {
     clear(rows_);
+    clear(peers_);
+    peers_->addWidget(peer_list(wb_.services.node ? peer_standings(*wb_.services.node, *up::Version::parse(APP_VERSION)) : std::vector<up::PeerStanding>{}));
     if (!updater_) {
         rows_->addWidget(note(error_, "danger"));
         return;

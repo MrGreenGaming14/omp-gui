@@ -345,7 +345,25 @@ QWidget* Tools::builtin_page() {
                                         : omp() ? QStringLiteral("Reading omp's tools…") : QStringLiteral("omp isn't installed here"),
                              "small", "muted"));
     }
+    if (!app_tools_.empty()) box->addWidget(section_header(QStringLiteral("App tools")));
+    for (const auto& [name, tool] : app_tools_) {
+        auto* l = label(q(name) + QStringLiteral(" — ") + q(tool.description), "small");
+        l->setWordWrap(true);
+        box->addWidget(l);
+        for (const auto& d : tool.details) {
+            auto* text = label(d.label + QStringLiteral(" · ") + d.state + (d.text.isEmpty() ? QString() : QStringLiteral(" — ") + d.text),
+                               "caption", "muted");
+            text->setWordWrap(true);
+            box->addWidget(row({dot(d.role), text}));
+        }
+    }
     return w;
+}
+
+void Tools::set_app_tool(AppTool tool) {
+    auto name = tool.name;
+    app_tools_.insert_or_assign(std::move(name), std::move(tool));
+    if (section_ == QStringLiteral("builtin")) rebuild();
 }
 
 QWidget* Tools::servers_page() {

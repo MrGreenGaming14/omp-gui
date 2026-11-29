@@ -44,6 +44,10 @@ class SandboxTab final : public QWidget {
     void save();
     [[nodiscard]] loa::sandbox::Config draft() const;
     void fill_settings();
+    void serve_peers();
+
+    struct PeerNode;
+    std::shared_ptr<PeerNode> node_;
 
     QWidget* build_runs();
     QWidget* build_settings();

@@ -1,4 +1,5 @@
 #include "settings/peers.hpp"
+#include "settings/peer_view.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -367,8 +368,7 @@ Peers::Peers(Workbench& wb) : wb_(wb), poll_(new QTimer(this)) {
     if (wb_.sessions)
         wb_.sessions->open_remote = [this](const std::string& id) {
             if (!id.starts_with(RECENT_PREFIX)) return false;
-            if (wb_.settings) wb_.settings->open(QStringLiteral("peers"));
-            notify(QStringLiteral("A peer's session is prompted or forked from Peers › Shared with you"));
+            open_session(id.substr(RECENT_PREFIX.size()));
             return true;
         };
     connect(&wb_.runtime, &SessionRuntime::sessionEvent, this, [this](const SessionEvent&) { publish(); });
@@ -396,16 +396,21 @@ void Peers::open() {
         node_.reset();
         services.node.reset();
         events_.reset();
+        for (auto& setup : services.node_setup) setup(nullptr);
         notify(QStringLiteral("The peer node can't open its stores: ") + qs(opened.error().to_string()));
         return publish();
     }
     node_ = std::move(*opened);
+    for (auto& setup : services.node_setup) setup(node_);
     services.node = node_;
     services.peer_access->set(node_->authorizer());
     events_.emplace(node_->events());
-    async(this, [node = node_] { return node->start(); }, [this](p2p::Result<> r) {
-        if (!r) notify(QStringLiteral("The peer endpoint didn't start: ") + qs(r.error().to_string()));
-        publish();
+    // From the event loop, so features built after Peers register their protocols first.
+    QTimer::singleShot(0, this, [this, node = node_] {
+        async(this, [node] { return node->start(); }, [this](p2p::Result<> r) {
+            if (!r) notify(QStringLiteral("The peer endpoint didn't start: ") + qs(r.error().to_string()));
+            publish();
+        });
     });
     load_resources();
     publish();
@@ -416,8 +421,30 @@ void Peers::restart() {
     node_.reset();
     wb_.services.node.reset();
     events_.reset();
+    for (auto& setup : wb_.services.node_setup) setup(nullptr);
     if (!node) return open();
     async(this, [node] { node->stop(); }, [this] { open(); });
+}
+
+// `key` is `<node key>:<session id>`: shows the screen following that session of the peer.
+void Peers::open_session(std::string_view key) {
+    const auto colon = key.find(':');
+    if (colon == std::string_view::npos) return;
+    const std::string peer(key.substr(0, colon)), session(key.substr(colon + 1));
+    if (peer_view_ && peer_view_->follows(peer, session)) {
+        if (wb_.window) wb_.window->show_screen(QStringLiteral("peer-session"), peer_view_);
+        return;
+    }
+    if (!node_) return notify(QStringLiteral("The peer node isn't running; see the notice from startup"));
+    async(this, [node = node_, peer, session] { return node->open_remote(peer, session); },
+          [this, node = node_](p2p::Result<std::unique_ptr<p2p::RemoteView>> r) {
+              if (!r) return notify(QStringLiteral("Can't open the peer's session: ") + qs(r.error().to_string()));
+              if (!wb_.window) return;
+              const auto name = node->peer_name((*r)->peer());
+              if (peer_view_) peer_view_->deleteLater();
+              peer_view_ = new PeerView(wb_, node, std::shared_ptr<p2p::RemoteView>(std::move(*r)), name);
+              wb_.window->show_screen(QStringLiteral("peer-session"), peer_view_);
+          });
 }
 
 void Peers::refresh() {

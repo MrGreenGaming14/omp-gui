@@ -157,6 +157,12 @@ void Sidebar::toggle_pin(const std::string& id) {
     refresh();
 }
 
+void Sidebar::toggle_project_pin(const std::string& project) {
+    if (!pinned_projects_.erase(project)) pinned_projects_.insert(project);
+    wb_.services.edit_config("settings", [&](settings::Config& c) { c.pinned_projects = {pinned_projects_.begin(), pinned_projects_.end()}; });
+    refresh();
+}
+
 void Sidebar::focus_search() { search_->setFocus(), search_->selectAll(); }
 
 void Sidebar::refresh() {
@@ -234,15 +240,7 @@ void Sidebar::rebuild() {
         row->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(row, &QWidget::customContextMenuRequested, this, [this, p] {
             QMenu menu(this);
-            const bool pinned = pinned_projects_.contains(p);
-            menu.addAction(pinned ? QStringLiteral("Unpin") : QStringLiteral("Pin"), [this, p, pinned] {
-                if (pinned) pinned_projects_.erase(p);
-                else pinned_projects_.insert(p);
-                wb_.services.edit_config("settings", [&](settings::Config& c) {
-                    c.pinned_projects = {pinned_projects_.begin(), pinned_projects_.end()};
-                });
-                refresh();
-            });
+            menu.addAction(pinned_projects_.contains(p) ? QStringLiteral("Unpin") : QStringLiteral("Pin"), [this, p] { toggle_project_pin(p); });
             menu.addAction(QStringLiteral("New session here"), [this, p] { wb_.projects->new_session_in(p); });
             menu.addAction(QStringLiteral("Delete project"), [this, p] { wb_.projects->ask_delete(p); });
             menu.exec(QCursor::pos());
@@ -533,6 +531,14 @@ void MainWindow::register_commands() {
                if (s)
                    out.push_back({QStringLiteral("sidebar.pin"), s->pinned ? QStringLiteral("Unpin session") : QStringLiteral("Pin session"),
                                   QStringLiteral("Session"), {}, {}, {}, {}, [this, id = s->id](const QString&) { sidebar_->toggle_pin(id); }, {}});
+               return out;
+           }});
+    t.add({QStringLiteral("project.pin"), {}, QStringLiteral("Projects"), {}, {}, {}, {}, {}, [this] {
+               std::vector<Command> out;
+               for (const auto& p : sidebar_->projects())
+                   out.push_back({QStringLiteral("project.pin.") + qs(p),
+                                  QStringLiteral("%1 project: %2").arg(sidebar_->project_pinned(p) ? QStringLiteral("Unpin") : QStringLiteral("Pin"), qs(p)),
+                                  QStringLiteral("Projects"), {}, {}, {}, {}, [this, p](const QString&) { sidebar_->toggle_project_pin(p); }, {}});
                return out;
            }});
     // Ctrl+1…9: the n-th session in the sidebar; Ctrl+Alt+1…9: the n-th panel tab.

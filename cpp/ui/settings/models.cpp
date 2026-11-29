@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 #include <tuple>
 
 #include <QCheckBox>
@@ -20,11 +21,16 @@
 #include <QVBoxLayout>
 
 #include "core/async.hpp"
+#include "core/commands.hpp"
 #include "core/workbench.hpp"
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
+#include "loa/core/schema.hpp"
 #include "loa/models/service.hpp"
 #include "loa/settings/models.hpp"
+#include "session/composer.hpp"
+#include "session/runtime.hpp"
+#include "settings/settings.hpp"
 
 namespace loa::ui {
 
@@ -797,12 +803,158 @@ void SettingsPage::save() {
     });
 }
 
+// The composer's model and effort pickers for the shown session: the models its running harness
+// lists (the current one too when unlisted), the levels the current model takes, and rows that open
+// the model settings. A pick goes to the running harness, else waits for the session to resume.
+class ComposerModels : public QObject {
+  public:
+    ComposerModels(Workbench& wb, QTabWidget* tabs);
+
+  private:
+    struct Chosen {
+        std::optional<std::string> model, effort;
+    };
+    [[nodiscard]] Chosen current() const;
+    void sync();
+    void list();
+    void pick_model(const QString& id);
+    void pick_effort(const QString& id);
+    void show(int tab);
+
+    Workbench& wb_;
+    QTabWidget* tabs_;
+    // Models each harness listed, by harness id.
+    std::map<std::string, std::vector<contracts::HarnessModel>> listed_;
+    std::set<std::string> listing_;
+    // Picks the session's DOM may not show yet, by session id.
+    std::map<std::string, Chosen> chosen_;
+};
+
+ComposerModels::ComposerModels(Workbench& wb, QTabWidget* tabs) : QObject(tabs), wb_(wb), tabs_(tabs) {
+    using K = SessionEvent::Kind;
+    connect(&wb.runtime, &SessionRuntime::sessionEvent, this, [this](const SessionEvent& e) {
+        const auto* s = wb_.runtime.active();
+        if (e.kind == K::Activated || ((e.kind == K::Started || e.kind == K::Loaded || e.kind == K::Patch) && s && e.id == s->id)) sync();
+    });
+    // A pick made while the session wasn't running goes into its resume.
+    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, const Target& target) {
+        const auto it = target.resume ? chosen_.find(config.session_id) : chosen_.end();
+        if (it == chosen_.end()) return;
+        if (it->second.model) config.model = it->second.model, config.model_role.reset();
+        if (it->second.effort) config.effort = it->second.effort;
+    });
+    const auto add = [&](const char* id, const char* title, std::function<bool()> when, std::function<void()> run) {
+        wb.commands.add({.id = QLatin1String(id), .title = QLatin1String(title), .section = QStringLiteral("Models"), .when = std::move(when),
+                         .run = [run = std::move(run)](const QString&) { run(); }});
+    };
+    add("models.switch", "Switch model", [this] { return wb_.runtime.active() != nullptr; }, [this] {
+        if (!wb_.composer || !wb_.composer->open_picker(QStringLiteral("Model"))) show(1);
+    });
+    add("models.settings", "Model settings", {}, [this] { show(2); });
+    add("models.sign-in", "Sign in", {}, [this] { show(0); });
+}
+
+void ComposerModels::show(int tab) {
+    if (wb_.settings) wb_.settings->open(QStringLiteral("models"));
+    tabs_->setCurrentIndex(tab);
+}
+
+ComposerModels::Chosen ComposerModels::current() const {
+    const auto* s = wb_.runtime.active();
+    if (!s) return {};
+    Chosen out;
+    if (auto it = chosen_.find(s->id.str()); it != chosen_.end()) out = it->second;
+    if (const auto* root = s->dom.root()) {
+        const auto read = [root](std::string_view name) { return root->str_attr(name).transform([](auto v) { return std::string(v); }); };
+        if (!out.model) out.model = read(core::attr::MODEL);
+        if (!out.effort) out.effort = read(core::attr::EFFORT);
+    }
+    return out;
+}
+
+void ComposerModels::list() {
+    const auto* s = wb_.runtime.active();
+    if (!s || !s->harness || !s->harness->caps().list_models) return;
+    std::string harness(s->harness->harness());
+    if (listed_.contains(harness) || !listing_.insert(harness).second) return;
+    async(this, [engine = s->harness] { return engine->models(); }, [this, harness](Result<std::vector<contracts::HarnessModel>> models) {
+        listing_.erase(harness);
+        if (!models) return report(u"Can't list the models", models.error());
+        listed_[harness] = std::move(*models);
+        sync();
+    });
+}
+
+void ComposerModels::sync() {
+    if (!wb_.composer) return;
+    list();
+    const auto* s = wb_.runtime.active();
+    const auto now = current();
+    const auto harness = s ? s->harness_id() : std::nullopt;
+    const auto it = harness ? listed_.find(std::string(*harness)) : listed_.end();
+    static const std::vector<contracts::HarnessModel> none;
+    const auto& models = it == listed_.end() ? none : it->second;
+    PickerSpec model{QStringLiteral("Model"), {}, qs(now.model.value_or("")), {}, [this](const QString& id) { pick_model(id); }};
+    std::vector<std::string> efforts;
+    for (const auto& m : models) {
+        model.choices.push_back({qs(m.id), qs(m.name.empty() ? m.id : m.name), qs(m.provider)});
+        if (now.model == m.id) efforts = m.efforts;
+    }
+    if (now.model && std::ranges::none_of(models, [&](const auto& m) { return m.id == *now.model; }))
+        model.choices.push_back({qs(*now.model), qs(*now.model), {}});
+    if (s) model.actions = {{QStringLiteral(":settings"), QStringLiteral("Model settings\u2026")}, {QStringLiteral(":sign-in"), QStringLiteral("Sign in\u2026")}};
+    if (now.effort && std::ranges::find(efforts, *now.effort) == efforts.end()) efforts.push_back(*now.effort);
+    PickerSpec effort{QStringLiteral("Effort"), {}, qs(now.effort.value_or("")), {}, [this](const QString& id) { pick_effort(id); }};
+    for (const auto& e : efforts) effort.choices.push_back({qs(e), qs(e), {}});
+    wb_.composer->set_picker(QStringLiteral("model"), std::move(model));
+    wb_.composer->set_picker(QStringLiteral("effort"), std::move(effort));
+}
+
+void ComposerModels::pick_model(const QString& id) {
+    if (id == QStringLiteral(":settings")) return show(2);
+    if (id == QStringLiteral(":sign-in")) return show(0);
+    const auto* s = wb_.runtime.active();
+    if (!s) return;
+    auto key = s->id.str();
+    auto model = ss(id);
+    if (!s->harness) {
+        notify(QStringLiteral("This session continues on %1 when it resumes").arg(id));
+        chosen_[key].model = std::move(model);
+        return sync();
+    }
+    if (!s->harness->caps().set_model) return notify(QStringLiteral("This harness can't switch models in a running session"));
+    wb_.runtime.command(s->id, "Can't switch the model", contracts::SetModel{model, std::nullopt}, [this, key, model](bool ok) {
+        if (!ok) return;
+        chosen_[key].model = model;
+        sync();
+    });
+}
+
+void ComposerModels::pick_effort(const QString& id) {
+    const auto* s = wb_.runtime.active();
+    if (!s) return;
+    auto key = s->id.str();
+    auto effort = ss(id);
+    if (!s->harness) {
+        notify(QStringLiteral("This session continues with %1 effort when it resumes").arg(id));
+        chosen_[key].effort = std::move(effort);
+        return sync();
+    }
+    if (!s->harness->caps().set_effort) return notify(QStringLiteral("This harness can't change effort in a running session"));
+    wb_.runtime.command(s->id, "Can't set the effort", contracts::SetEffort{effort}, [this, key, effort](bool ok) {
+        if (!ok) return;
+        chosen_[key].effort = effort;
+        sync();
+    });
+}
+
 } // namespace
 
 QWidget* models_section(Workbench& wb) {
     auto backend = wb.services.models;
     auto* tabs = new QTabWidget;
     tabs->setDocumentMode(true);
+    new ComposerModels(wb, tabs);
     if (!backend) {
         tabs->addTab(empty_state(Icon::Cpu, QStringLiteral("No model backend"), QStringLiteral("omp isn't available")), QStringLiteral("Models"));
         return tabs;

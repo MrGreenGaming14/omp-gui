@@ -1,6 +1,10 @@
+// First: it declares a member named `emit`, which the Qt headers define away.
+#include "loa/p2p/node.hpp"
+
 #include "sandbox/sandbox.hpp"
 
 #include <algorithm>
+#include <mutex>
 #include <string>
 
 #include <QCheckBox>
@@ -20,6 +24,7 @@
 #include "core/main_window.hpp"
 #include "kit/widgets.hpp"
 #include "panel/diff.hpp"
+#include "panel/tools.hpp"
 #include "session/runtime.hpp"
 
 namespace loa::ui {
@@ -73,7 +78,29 @@ QString summary(const sb::RunEntry& entry) {
         .arg(f.applied ? QStringLiteral("applied") : QStringLiteral("patch"));
 }
 
+constexpr std::uint32_t PEER_VERSION = 1;
+const std::pair<trust::Resource, trust::Action> PEER_REQUIRED{trust::resource::Sandbox{}, trust::Action::exec};
+
+// The p2p stream halves as a sandbox byte channel.
+sb::Channel channel(p2p::Stream stream) {
+    std::shared_ptr<p2p::RecvHalf> recv = std::move(stream.recv);
+    std::shared_ptr<p2p::SendHalf> send = std::move(stream.send);
+    return {.read = [recv](std::span<char> b) { return recv->read({reinterpret_cast<std::uint8_t*>(b.data()), b.size()}); },
+            .write = [send](std::string_view s) { return send->write_all({reinterpret_cast<const std::uint8_t*>(s.data()), s.size()}); },
+            .close = [send] { (void)send->shutdown(); }};
+}
+
 } // namespace
+
+// The current peer node, read by sandbox workers off the GUI thread.
+struct SandboxTab::PeerNode {
+    std::mutex mutex;
+    std::shared_ptr<p2p::Node> node;
+    std::shared_ptr<p2p::Node> get() {
+        std::scoped_lock lock(mutex);
+        return node;
+    }
+};
 
 SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTINGS_FILE) {
     setObjectName(QStringLiteral("Sandbox"));
@@ -90,6 +117,7 @@ SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTIN
         return std::shared_ptr<core::PatchSink>(std::move(*live));
     });
     service_->set_stub(sb::find_stub());
+    serve_peers();
     service_->runs().on_change([self = QPointer<SandboxTab>(this)](const sb::RunEntry& entry) {
         post(self.data(), [self, entry] {
             if (self) self->changed(entry);
@@ -116,6 +144,60 @@ SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTIN
     if (wb.window) wb.window->add_tab(QString::fromLatin1(TAB), QStringLiteral("Sandbox"), Icon::Shield, this);
     rebuild_runs();
     probe();
+}
+
+// Runs sandboxes on peers that granted this node `sandbox exec`, and serves this machine's stub to
+// peers this node granted it.
+void SandboxTab::serve_peers() {
+    node_ = std::make_shared<PeerNode>();
+    auto ref = node_;
+    service_->set_peers(sb::PeerLink{
+        .peers = [ref] {
+            std::vector<std::string> out;
+            auto node = ref->get();
+            if (node && std::holds_alternative<p2p::endpoint::Listening>(node->status().endpoint))
+                for (const auto& key : node->granting_peers(PEER_REQUIRED)) out.push_back(key.to_string());
+            return out;
+        },
+        .name = [ref](std::string_view peer) -> std::optional<std::string> {
+            auto node = ref->get();
+            if (!node) return std::nullopt;
+            auto key = p2p::Node::parse_key(peer);
+            if (!key) return std::nullopt;
+            auto name = node->peer_name(*key);
+            if (name == peer) return std::nullopt;
+            return name;
+        },
+        .open = [ref](const std::string& peer) -> Result<sb::Channel> {
+            auto node = ref->get();
+            if (!node) return fail(Errc::closed, "peer networking is not running");
+            auto key = p2p::Node::parse_key(peer);
+            if (!key) return std::unexpected(key.error());
+            auto stream = node->open_stream(*key, sb::PEER_PROTOCOL, PEER_VERSION);
+            if (!stream) return std::unexpected(stream.error());
+            return channel(std::move(*stream));
+        },
+    });
+    wb_.services.node_setup.push_back([ref, stub = service_->stub(), self = QPointer<SandboxTab>(this)](const std::shared_ptr<p2p::Node>& node) {
+        {
+            std::scoped_lock lock(ref->mutex);
+            ref->node = node;
+        }
+        if (!node) return;
+        node->add(p2p::AddedProtocol{
+            .name = std::string(sb::PEER_PROTOCOL),
+            .version = PEER_VERSION,
+            .required = PEER_REQUIRED,
+            .serve = [stub, self](const p2p::NodeId& peer, p2p::Stream stream) {
+                auto served = stub ? sb::serve_stub(channel(std::move(stream)), *stub) : fail(Errc::not_found, std::string(sb::NO_STUB));
+                if (served) return;
+                post(self.data(), [name = peer.to_string(), message = served.error().to_string()] {
+                    notify(QStringLiteral("A peer's sandbox run failed (%1): %2").arg(qs(name), qs(message)));
+                });
+            },
+        });
+    });
+    if (wb_.services.node) wb_.services.node_setup.back()(wb_.services.node);
 }
 
 void SandboxTab::open(bool settings) {
@@ -357,6 +439,10 @@ void SandboxTab::rebuild_status() {
     stub_->setText(service_->stub() ? QStringLiteral("Stub: %1").arg(qs(service_->stub()->string())) : qs(sb::NO_STUB));
     recheck_->setText(probing_ ? QStringLiteral("Checking…") : QStringLiteral("Recheck"));
     recheck_->setEnabled(!probing_);
+    AppTool tool{.name = std::string(sb::TASK_TOOL),
+                 .description = "Runs a task as a worker agent inside a sandbox; its model calls stay on this machine. With isolation it "
+                                "works on a checkout and returns a patch.",
+                 .details = {}};
     clear(status_);
     for (const auto& provider : sb::providers()) {
         const sb::ProviderStatus* s = nullptr;
@@ -369,6 +455,7 @@ void SandboxTab::rebuild_status() {
             case sb::Availability::not_configured: role = Role::warn, word = QStringLiteral("Not configured"); break;
             case sb::Availability::unavailable: role = Role::danger, word = QStringLiteral("Unavailable"); break;
             }
+        if (statuses_) tool.details.push_back({kind_label(provider.kind), word, s ? qs(s->detail) : QString(), role});
         auto* box = new QWidget;
         box->setAccessibleName(kind_label(provider.kind));
         auto* col = column(box, Size::xs, Size::xs);
@@ -386,6 +473,7 @@ void SandboxTab::rebuild_status() {
         }
         status_->addWidget(card(box));
     }
+    if (wb_.tools) wb_.tools->set_app_tool(std::move(tool));
 }
 
 } // namespace loa::ui

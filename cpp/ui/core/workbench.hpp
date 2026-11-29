@@ -59,6 +59,9 @@ struct Services {
     // This node on the peer network, opened and restarted by `Peers`; null until then or when its
     // stores can't be opened.
     std::shared_ptr<p2p::Node> node;
+    // Run on each new node before it starts (features register their app protocols here), and with
+    // nullptr when the node is reset (open failure or restart) so features drop the old one.
+    std::vector<std::function<void(const std::shared_ptr<p2p::Node>&)>> node_setup;
     // The live sessions; the library opens its writers on it.
     std::shared_ptr<bus::Bus> bus;
     std::shared_ptr<session::Library> library;

@@ -67,6 +67,8 @@ class Composer : public QWidget {
     void focus();
     // Pickers features fill: `model`, `effort`, `workflow`, `mode`, `project`. Empty choices hide one.
     void set_picker(const QString& name, PickerSpec spec);
+    // Opens the picker chip titled `title` (`Model`); false when it isn't shown.
+    bool open_picker(const QString& title);
     // Files the `@` popup offers, relative to the folder.
     void set_files(QStringList files) { files_ = std::move(files); }
     // `/` commands of the shown session's harness, besides the app's.
@@ -88,6 +90,8 @@ class Composer : public QWidget {
     bool eventFilter(QObject* watched, QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* e) override;
     void dropEvent(QDropEvent* e) override;
+    // The fade from clear into the ground the transcript scrolls under.
+    void paintEvent(QPaintEvent* e) override;
 
   private:
     struct Draft {

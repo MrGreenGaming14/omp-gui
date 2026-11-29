@@ -501,40 +501,57 @@ void Sessions::export_session(bool xml, std::optional<std::filesystem::path> wan
     });
 }
 
-// The import and export screen: native sessions found on this machine, any session file by path, and
-// export of the shown session.
+// The import and export screen: native sessions found on this machine (rescannable), any session file
+// by path, and export of the shown session.
 void Sessions::show_transfer() {
+    constexpr std::size_t listed = 200;
     auto* page = new QWidget;
     auto* box = column(page, Size::xl, Size::m);
-    box->addWidget(section_header(QStringLiteral("Import a session"), {button(QStringLiteral("Done"), "secondary", [this] { wb_.window->close_screen(); })}));
-    auto* path = new QLineEdit;
-    path->setPlaceholderText(QStringLiteral("Path to a native session file"));
-    auto* row = new QHBoxLayout;
-    row->addWidget(path, 1);
-    const auto import_from = [this](const std::filesystem::path& p) { import(p); };
-    row->addWidget(button(QStringLiteral("Import"), "primary", [path, import_from] { import_from(path->text().trimmed().toStdString()); }));
-    box->addLayout(row);
-    // The native sessions on this machine fill in once found; the page owns the scan's result.
     auto* found_box = new QWidget;
     auto* found_list = new QVBoxLayout(found_box);
     found_list->setContentsMargins(0, 0, 0, 0);
-    found_list->addWidget(label(QStringLiteral("Looking for native sessions\u2026"), "label", "muted"));
+    const auto import_from = [this](const std::filesystem::path& p) { import(p); };
+    // The native sessions on this machine fill in once found; the page owns the scan's result.
+    const auto scan = [this, found_box, found_list, import_from] {
+        while (auto* item = found_list->takeAt(0)) delete item->widget(), delete item;
+        found_list->addWidget(label(QStringLiteral("Looking for native sessions\u2026"), "label", "muted"));
+        async(found_box, [home = wb_.services.home] { return harness::discover_native(home); },
+              [found_list, import_from](std::vector<contracts::NativeSession> found) {
+                  delete found_list->takeAt(0)->widget();
+                  found_list->addWidget(label(found.empty() ? QStringLiteral("No native sessions found in ~/.omp, ~/.claude or ~/.codex")
+                                                            : QStringLiteral("Sessions on this machine (%1)").arg(found.size()),
+                                              "label", found.empty() ? "muted" : nullptr));
+                  for (std::size_t i = 0; i < found.size() && i < listed; ++i) {
+                      const auto& n = found[i];
+                      found_list->addWidget(row_button(qs(n.title.value_or(n.path.filename().string())),
+                                                       QStringLiteral("%1 · %2 · %3").arg(qs(n.harness), qs(n.project.value_or("")), format_age(n.modified)),
+                                                       false, [import_from, p = n.path] { import_from(p); }));
+                  }
+                  if (found.size() > listed)
+                      found_list->addWidget(label(QStringLiteral("%1 older sessions are not listed; import them by path.").arg(found.size() - listed), "label", "muted"));
+              });
+    };
+    box->addWidget(section_header(QStringLiteral("Import and export sessions"),
+                                  {button(QStringLiteral("Rescan"), "secondary", scan), button(QStringLiteral("Done"), "secondary", [this] { wb_.window->close_screen(); })}));
+    box->addWidget(label(QStringLiteral("An omp, Claude Code or Codex JSONL session, or a file `opencode export <id>` wrote."), "label", "muted"));
+    auto* path = new QLineEdit;
+    path->setPlaceholderText(QStringLiteral("/path/to/session.jsonl"));
+    auto* row = new QHBoxLayout;
+    row->addWidget(path, 1);
+    auto* go = button(QStringLiteral("Import"), "primary", [path, import_from] { import_from(path->text().trimmed().toStdString()); });
+    go->setEnabled(false);
+    connect(path, &QLineEdit::textChanged, go, [go](const QString& t) { go->setEnabled(!t.trimmed().isEmpty()); });
+    connect(path, &QLineEdit::returnPressed, go, &QPushButton::click);
+    row->addWidget(go);
+    box->addLayout(row);
     box->addWidget(found_box);
-    async(found_box, [home = wb_.services.home] { return harness::discover_native(home); },
-          [found_list, import_from](std::vector<contracts::NativeSession> found) {
-              delete found_list->takeAt(0)->widget();
-              if (found.empty()) found_list->addWidget(label(QStringLiteral("No native sessions found in ~/.omp, ~/.claude or ~/.codex"), "label", "muted"));
-              for (std::size_t i = 0; i < found.size() && i < 200; ++i) {
-                  const auto& n = found[i];
-                  found_list->addWidget(row_button(qs(n.title.value_or(n.path.filename().string())),
-                                                   QStringLiteral("%1 · %2 · %3").arg(qs(n.harness), qs(n.project.value_or("")), format_age(n.modified)),
-                                                   false, [import_from, p = n.path] { import_from(p); }));
-              }
-          });
+    scan();
+    box->addWidget(section_header(QStringLiteral("Export this session")));
     if (const auto* s = wb_.runtime.active()) {
-        box->addWidget(section_header(QStringLiteral("Export this session")));
+        box->addWidget(label(QStringLiteral("%1 on %2. Leave the path empty to write into the app's exports folder.").arg(qs(s->id.as_str()), qs(s->harness_id().value_or("native"))),
+                             "label", "muted"));
         auto* out = new QLineEdit;
-        out->setPlaceholderText(QStringLiteral("Where to write it (default: the exports folder)"));
+        out->setPlaceholderText(QStringLiteral("Export path"));
         box->addWidget(out);
         auto* actions = new QHBoxLayout;
         const auto wanted = [out]() -> std::optional<std::filesystem::path> {
@@ -544,6 +561,8 @@ void Sessions::show_transfer() {
         actions->addWidget(button(QStringLiteral("Export XML (debug)"), "secondary", [this, wanted] { export_session(true, wanted()); }));
         actions->addStretch(1);
         box->addLayout(actions);
+    } else {
+        box->addWidget(label(QStringLiteral("Open a session to export it."), "label", "muted"));
     }
     box->addStretch(1);
     wb_.window->show_screen(QStringLiteral("transfer"), scroller(page));

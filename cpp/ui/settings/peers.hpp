@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include <QPointer>
 #include <QWidget>
 class QTimer;
 class QVBoxLayout;
@@ -22,6 +23,7 @@ class QVBoxLayout;
 namespace loa::ui {
 
 struct Workbench;
+class PeerView;
 
 class Peers : public QWidget {
   public:
@@ -34,6 +36,8 @@ class Peers : public QWidget {
     void refresh();
     // Stops the node and opens it again with the saved `[network]` settings.
     void restart();
+    // Opens `<node key>:<session id>` of a peer's sessions in the center, following it live.
+    void open_session(std::string_view key);
 
   private:
     void open();
@@ -71,6 +75,8 @@ class Peers : public QWidget {
     std::string selected_, renaming_;
     // Recents ids of the peers' sessions listed in the sidebar.
     std::vector<std::string> listed_;
+    // The peer's session shown last, kept while it follows the owner.
+    QPointer<PeerView> peer_view_;
 };
 
 // The Peers section for `SettingsHost`: `wb.peers`, made when the app has none.

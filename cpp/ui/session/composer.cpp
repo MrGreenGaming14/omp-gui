@@ -9,7 +9,9 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
+#include <QLinearGradient>
 #include <QMenu>
+#include <QPainter>
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -19,6 +21,7 @@
 
 #include "core/commands.hpp"
 #include "kit/text.hpp"
+#include "kit/theme.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/value.hpp"
 #include "loa/runtime/text.hpp"
@@ -191,6 +194,25 @@ void Composer::set_text(const QString& t) {
 }
 
 void Composer::focus() { editor_->setFocus(); }
+
+bool Composer::open_picker(const QString& title) {
+    for (auto* b : findChildren<QPushButton*>())
+        if (b->accessibleName() == title && b->isVisible() && b->isEnabled()) return b->click(), true;
+    return false;
+}
+
+void Composer::paintEvent(QPaintEvent*) {
+    // Clear ground into 97% ground by 14% of the height, then full ground.
+    const auto ground = theme().color(Role::ground);
+    auto clear = ground, mostly = ground;
+    clear.setAlphaF(0.0F);
+    mostly.setAlphaF(ground.alphaF() * 0.97F);
+    QLinearGradient fade(0, 0, 0, height());
+    fade.setColorAt(0, clear);
+    fade.setColorAt(0.14, mostly);
+    fade.setColorAt(1, ground);
+    QPainter(this).fillRect(rect(), fade);
+}
 
 void Composer::set_picker(const QString& name, PickerSpec spec) {
     pickers_.insert_or_assign(name, std::move(spec));

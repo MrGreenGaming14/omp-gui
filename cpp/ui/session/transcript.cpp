@@ -1,11 +1,13 @@
 #include "session/transcript.hpp"
 
+#include <QApplication>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -195,6 +197,35 @@ Transcript::Transcript(QWidget* parent) : QScrollArea(parent) {
     column_ = column(content, Size::l, Size::m);
     column_->addStretch(1);
     setWidget(content);
+    jump_ = button(QStringLiteral("Jump to latest \u2193"), "secondary", [this] { verticalScrollBar()->setValue(verticalScrollBar()->maximum()); }, this);
+    jump_->hide();
+    const auto update_jump = [this] {
+        auto* bar = verticalScrollBar();
+        jump_->setVisible(bar->value() < bar->maximum() - theme().size(Size::s));
+        place_jump();
+    };
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, update_jump);
+    connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, update_jump);
+    // Ctrl+C copies the selection of whichever transcript label holds it.
+    auto* copy = new QShortcut(QKeySequence::Copy, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+    connect(copy, &QShortcut::activated, this, [this] {
+        auto* focused = qobject_cast<QLabel*>(QApplication::focusWidget());
+        if (focused && focused->hasSelectedText()) return QGuiApplication::clipboard()->setText(focused->selectedText());
+        for (auto* l : widget()->findChildren<QLabel*>())
+            if (l->hasSelectedText()) return QGuiApplication::clipboard()->setText(l->selectedText());
+    });
+}
+
+void Transcript::place_jump() {
+    jump_->adjustSize();
+    const auto r = viewport()->geometry();
+    jump_->move(r.center().x() - jump_->width() / 2, r.bottom() - jump_->height() - int(theme().size(Size::m)));
+    jump_->raise();
+}
+
+void Transcript::resizeEvent(QResizeEvent* e) {
+    QScrollArea::resizeEvent(e);
+    place_jump();
 }
 
 void Transcript::load(const core::Dom& dom) {

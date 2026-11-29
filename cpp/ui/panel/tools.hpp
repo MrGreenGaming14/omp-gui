@@ -21,6 +21,7 @@
 #include "loa/contracts/tools.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/remote/remote.hpp"
+#include "kit/theme.hpp"
 #include "session/runtime.hpp"
 
 class QStackedWidget;
@@ -31,6 +32,17 @@ namespace loa::ui {
 // The first non-blank line of a tool description, cut to 160 characters.
 [[nodiscard]] std::string short_description(std::string_view text);
 
+// A tool the app itself hosts (e.g. `sandbox_task`), listed under the built in tools with the
+// state of what backs it.
+struct AppTool {
+    struct Detail {
+        QString label, state, text;
+        Role role = Role::text3;
+    };
+    std::string name, description;
+    std::vector<Detail> details;
+};
+
 class Tools : public QWidget {
     Q_OBJECT
   public:
@@ -40,9 +52,12 @@ class Tools : public QWidget {
     [[nodiscard]] remote::Service& remote() const { return *service_; }
     // Shows the tab on a section: builtin, servers, hosts, peers, projects.
     void open(const QString& section = {});
+    // Lists (or replaces, by name) an app-hosted tool on the built in page.
+    void set_app_tool(AppTool tool);
 
   private:
     void rebuild();
+    std::map<std::string, AppTool> app_tools_;
     QWidget* builtin_page();
     QWidget* servers_page();
     QWidget* hosts_page();

@@ -17,6 +17,7 @@
 #include "loa/core/dom.hpp"
 
 class QVBoxLayout;
+class QPushButton;
 
 namespace loa::ui {
 
@@ -68,6 +69,8 @@ class Transcript : public QScrollArea {
     QWidget* view(const core::Dom& dom, const Row& row);
     QWidget* foldable(const QString& title, const std::vector<QWidget*>& parts, core::NodeId key, QWidget* body);
     void follow_after();
+    void place_jump();
+    void resizeEvent(QResizeEvent* e) override;
 
     const core::Dom* dom_ = nullptr;
     std::optional<std::string> session_;
@@ -76,6 +79,7 @@ class Transcript : public QScrollArea {
     std::set<core::NodeId> expanded_;
     QVBoxLayout* column_;
     bool read_only_ = false;
+    QPushButton* jump_;
 };
 
 } // namespace loa::ui

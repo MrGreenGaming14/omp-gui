@@ -51,6 +51,9 @@ class Sidebar : public QWidget {
     // Pinned then Recents ids as listed (for Ctrl+1…9 and next/previous).
     [[nodiscard]] std::vector<std::string> order() const;
     void toggle_pin(const std::string& id);
+    void toggle_project_pin(const std::string& project);
+    [[nodiscard]] const std::vector<std::string>& projects() const { return projects_; }
+    [[nodiscard]] bool project_pinned(std::string_view project) const { return pinned_projects_.contains(project); }
     void focus_search();
     // Rebuilds once control returns to the event loop.
     void refresh();
