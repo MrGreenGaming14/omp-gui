@@ -211,4 +211,10 @@ TEST_CASE("style_container paints the surface whatever the object name") {
     QWidget bare;
     bare.resize(40, 40);
     CHECK(bare.grab().toImage().pixelColor(20, 20) != plain);
+    // Renamed after styling (the send and detach buttons did this) keeps its look.
+    QWidget renamed;
+    renamed.resize(40, 40);
+    qt::style_container(renamed, Surface::Popup);
+    renamed.setObjectName(QStringLiteral("renamed-later"));
+    CHECK(renamed.grab().toImage().pixelColor(20, 20) == plain);
 }

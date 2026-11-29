@@ -33,22 +33,21 @@ std::string rule(const std::string& sel, std::optional<theme::Color> bg, std::op
     return sel + " { " + body + extra + "}\n";
 }
 
-// The selector that scopes a widget's own stylesheet to it. Object names that are not CSS
-// identifiers ("picker menu", "a/b") would make `#name` an invalid selector, and Qt then drops the
-// whole stylesheet, so those are matched through the `objectName` property instead.
+// The selector that scopes a widget's own stylesheet to it: a `loa_kit` id property set once per
+// widget. Scoping by object name broke twice: names that are not CSS identifiers ("picker menu")
+// make `#name` invalid, so Qt drops the whole stylesheet, and a widget renamed after it was styled
+// (the send button, the panel's detach button) silently lost its look. The id never changes.
 std::string scoped(QWidget& w) {
     static std::atomic<unsigned> next{0};
-    if (w.objectName().isEmpty()) w.setObjectName(QString::fromStdString(std::format("loa_kit_{}", next++)));
-    const std::string name = w.objectName().toStdString();
-    const auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
-    const bool plain = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) && std::ranges::all_of(name, ident);
-    if (plain) return "#" + name;
-    std::string quoted;
-    for (const char c : name) {
-        if (c == '"' || c == '\\') quoted += '\\';
-        quoted += c;
+    const char* key = "loa_kit";
+    auto id = w.property(key).toString();
+    if (id.isEmpty()) {
+        id = QString::fromStdString(std::format("k{}", next++));
+        w.setProperty(key, id);
     }
-    return "*[objectName=\"" + quoted + "\"]";
+    // Unnamed widgets keep a readable name for the layout lint and accessibility tools.
+    if (w.objectName().isEmpty()) w.setObjectName(QStringLiteral("loa_kit_") + id.mid(1));
+    return "*[loa_kit=\"" + id.toStdString() + "\"]";
 }
 
 } // namespace
