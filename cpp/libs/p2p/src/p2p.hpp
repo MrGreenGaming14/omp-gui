@@ -59,7 +59,9 @@ inline constexpr std::uint32_t CLOSE_NO_HANDLER = 0x404; // no handler serves th
 // Accepted connections, on their own thread.
 using Accept = std::function<void(Connection)>;
 
-class Quic;
+namespace quic {
+class Engine;
+}
 class Tcp;
 // One UDP endpoint (QUIC, through the relay when configured) and one TCP+TLS listener, keyed by the node seed.
 class Net {
@@ -77,8 +79,8 @@ class Net {
     void close();
 
   private:
-    Net(std::shared_ptr<Quic> quic, std::shared_ptr<Tcp> tcp) : quic_(std::move(quic)), tcp_(std::move(tcp)) {}
-    std::shared_ptr<Quic> quic_;
+    Net(std::shared_ptr<quic::Engine> quic, std::shared_ptr<Tcp> tcp) : quic_(std::move(quic)), tcp_(std::move(tcp)) {}
+    std::shared_ptr<quic::Engine> quic_;
     std::shared_ptr<Tcp> tcp_;
 };
 [[nodiscard]] Result<> check_alpn(const NodeId& peer, std::string_view asked, std::string_view got);

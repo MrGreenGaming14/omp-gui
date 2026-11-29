@@ -321,7 +321,7 @@ Result<std::unique_ptr<Net>> Net::start(const std::array<std::uint8_t, 32>& seed
                                         const RelayConfig& relay, std::vector<std::string> alpns, Accept accept) {
     auto tcp = Tcp::bind(seed, bind, alpns, accept);
     if (!tcp) return std::unexpected(tcp.error());
-    auto quic = Quic::bind(seed, bind, relay, std::move(alpns), std::move(accept));
+    auto quic = quic::bind(seed, bind, relay, std::move(alpns), std::move(accept));
     if (!quic) return std::unexpected(quic.error());
     return std::unique_ptr<Net>(new Net(std::move(*quic), std::move(*tcp)));
 }
@@ -333,7 +333,7 @@ Result<Connection> Net::dial(const NodeId& peer, std::span<const SocketAddr> hin
     auto done = std::make_shared<std::promise<Result<Connection>>>();
     auto quick = done->get_future();
     std::thread([quic = quic_, peer, owned = std::vector<SocketAddr>(hints.begin(), hints.end()), a = std::string(alpn),
-                 done] { done->set_value(quic->dial(peer, owned, a)); }).detach();
+                 done] { done->set_value(quic::dial(*quic, peer, owned, a)); }).detach();
     std::optional<Error> last;
     if (quick.wait_for(QUIC_TIMEOUT) == std::future_status::ready) {
         auto conn = quick.get();
@@ -353,12 +353,12 @@ Result<Connection> Net::dial_any(const SocketAddr& addr, std::string_view alpn) 
     return tcp_->connect(std::nullopt, addr, alpn);
 }
 
-std::vector<SocketAddr> Net::udp_addrs() const { return quic_->local_addrs(); }
+std::vector<SocketAddr> Net::udp_addrs() const { return quic::local_addrs(*quic_); }
 
 SocketAddr Net::tcp_addr() const { return tcp_->addr; }
 
 void Net::close() {
-    quic_->close();
+    quic::close(*quic_);
     tcp_->shutdown();
 }
 

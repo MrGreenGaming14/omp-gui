@@ -58,25 +58,12 @@ class Relay {
 };
 
 class Engine;
+// One UDP endpoint serving every label in `alpns`, through the relay too when configured.
+[[nodiscard]] Result<std::shared_ptr<Engine>> bind(const Key& seed, const SocketAddr& bind, const RelayConfig& relay,
+                                                   std::vector<std::string> alpns, Accept accept);
+// Dials the direct `hints`; with a relay, also through it (alone when there are no hints).
+[[nodiscard]] Result<Connection> dial(Engine& engine, const NodeId& peer, std::span<const SocketAddr> hints, std::string_view alpn);
+[[nodiscard]] std::vector<SocketAddr> local_addrs(const Engine& engine);
+void close(Engine& engine); // every connection (code 0) and the socket
 
 } // namespace loa::p2p::quic
-
-namespace loa::p2p {
-
-// One UDP endpoint serving every label in `alpns`.
-class Quic {
-  public:
-    static Result<std::shared_ptr<Quic>> bind(const std::array<std::uint8_t, 32>& seed, const SocketAddr& bind,
-                                              const RelayConfig& relay, std::vector<std::string> alpns, Accept accept);
-    ~Quic();
-    // Dials the direct `hints`; with a relay, also through it (alone when there are no hints).
-    Result<Connection> dial(const NodeId& peer, std::span<const SocketAddr> hints, std::string_view alpn);
-    [[nodiscard]] std::vector<SocketAddr> local_addrs() const;
-    void close(); // every connection (code 0) and the socket
-
-  private:
-    explicit Quic(std::shared_ptr<quic::Engine> engine) : engine_(std::move(engine)) {}
-    std::shared_ptr<quic::Engine> engine_;
-};
-
-} // namespace loa::p2p
