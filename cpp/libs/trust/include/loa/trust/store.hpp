@@ -48,7 +48,6 @@ using Definition = std::variant<GrantSpec, Narrowing>;
 
 // The serde JSON forms stored in `grants_issued.spec`.
 [[nodiscard]] runtime::json::Value scope_to_json(const Scope& scope);
-[[nodiscard]] Result<Scope> scope_from_json(const runtime::json::Value& value);
 [[nodiscard]] std::string definition_to_json(const Definition& definition);
 [[nodiscard]] Result<Definition> definition_from_json(std::string_view text);
 

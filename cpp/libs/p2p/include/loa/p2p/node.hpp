@@ -32,7 +32,6 @@
 #include "loa/trust/renew.hpp"
 
 namespace loa::bus {
-class Journal;
 class Store;
 } // namespace loa::bus
 
@@ -192,7 +191,6 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
     [[nodiscard]] std::vector<NearbyPeer> nearby() const { return peers_->nearby(); }
     // A peer's display name: the user's, its own, or the start of its key.
     [[nodiscard]] std::string peer_name(const NodeId& key) const { return peers_->name(key); }
-    [[nodiscard]] PeerDirectory& directory() const noexcept { return *peers_; }
 
     // Probes every saved peer, refreshing what each shares and delivering waiting grants.
     void refresh_presence();
@@ -217,7 +215,6 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
     void add_protocol(std::string name, std::uint32_t version, std::pair<trust::Resource, trust::Action> required,
                       std::shared_ptr<PeerProtocol> handler);
     void add(AddedProtocol protocol);
-    [[nodiscard]] std::vector<AddedProtocol> added_protocols() const;
     // A stream on `name/version` to `peer` past the grant handshake.
     Result<Stream> open_stream(const NodeId& peer, std::string_view name, std::uint32_t version);
 
@@ -238,8 +235,6 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
     Result<> prompt_remote(std::string_view peer, std::string_view session, std::string_view text);
     // Copies a peer's session, as far as the grant shows it, into a new session this node owns (needs fork).
     Result<std::string> fork_remote(std::string_view peer, std::string_view session);
-    // Forks an open view into `store` as `new_id`.
-    Result<bus::Journal> fork_view(const RemoteView& view, const bus::Store& store, std::string_view new_id) const;
 
   private:
     Node(NodeConfig config, NodeId key, std::unique_ptr<PeerDirectory> peers, std::unique_ptr<GrantService> grants,

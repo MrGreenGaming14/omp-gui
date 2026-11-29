@@ -236,10 +236,6 @@ json::Value scope_to_json(const Scope& scope) {
     return json::Object{{"resource", resource_to_json(scope.resource)}, {"actions", std::move(actions)}};
 }
 
-Result<Scope> scope_from_json(const json::Value& value) {
-    return guard([&] { return scope_of(value); });
-}
-
 std::string definition_to_json(const Definition& definition) {
     if (const auto* spec = std::get_if<GrantSpec>(&definition)) {
         return json::dump(json::Object{{"kind", "root"},

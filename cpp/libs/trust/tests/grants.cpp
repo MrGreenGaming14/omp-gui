@@ -1,6 +1,5 @@
 #include <doctest/doctest.h>
 
-#include <asio.hpp>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -104,18 +103,6 @@ std::vector<std::uint8_t> slurp(const fs::path& path) {
 std::string slurp_text(const fs::path& path) {
     const auto bytes = slurp(path);
     return {bytes.begin(), bytes.end()};
-}
-
-template <class T>
-T block_on(Awaitable<T> task) {
-    asio::io_context io;
-    std::optional<T> out;
-    asio::co_spawn(
-        io, [](Awaitable<T> inner, std::optional<T>& out) -> Awaitable<void> { out.emplace(co_await std::move(inner)); }(std::move(task), out),
-        asio::detached);
-    io.run();
-    REQUIRE(out.has_value());
-    return std::move(*out);
 }
 
 } // namespace
@@ -246,24 +233,6 @@ TEST_CASE("reshare_chain_narrows_needs_the_holder_key_and_stops_at_revocation") 
     CHECK(fails_with(issuer.renew(root, parent.id, alice.public_key(), NOW + 2), TrustError::Kind::revoked));
 }
 
-namespace {
-
-struct LocalTransport final : RenewTransport {
-    const GrantStore& store;
-    const NodeIdentity& issuer;
-    PublicKey requester;
-
-    LocalTransport(const GrantStore& s, const NodeIdentity& i, PublicKey r) : store(s), issuer(i), requester(r) {}
-
-    Awaitable<std::expected<std::vector<std::uint8_t>, RenewFailure>> renew(PublicKey, GrantId id) const override {
-        auto renewed = store.renew(issuer, id, requester, NOW + 40'000);
-        if (!renewed) co_return std::unexpected(RenewFailure::from_issuer(renewed.error()));
-        co_return std::move(renewed->token);
-    }
-};
-
-} // namespace
-
 TEST_CASE("renewal_driver_refreshes_honours_the_end_and_stops_after_refusal") {
     const auto root = key(15), alice = key(16);
     const auto issuer = store(), holder = store();
@@ -271,12 +240,17 @@ TEST_CASE("renewal_driver_refreshes_honours_the_end_and_stops_after_refusal") {
     REQUIRE(holder.receive(alice.public_key(), root.public_key(), issued.token).has_value());
     CHECK(fails_with(issuer.renew(root, issued.id, key(99).public_key(), NOW), TrustError::Kind::not_holder));
     const Renewer driver(alice.public_key(), 30'000);
-    const LocalTransport transport(issuer, root, alice.public_key());
+    const RenewTransport transport = [&](const PublicKey&, const GrantId& id)
+        -> std::expected<std::vector<std::uint8_t>, RenewFailure> {
+        auto renewed = issuer.renew(root, id, alice.public_key(), NOW + 40'000);
+        if (!renewed) return std::unexpected(RenewFailure::from_issuer(renewed.error()));
+        return std::move(renewed->token);
+    };
     CHECK(driver.next_due(holder) == Result<std::optional<std::int64_t>>(NOW + 30'000));
-    auto early = block_on(driver.renew_due(holder, transport, NOW + 20'000));
+    auto early = driver.renew_due(holder, transport, NOW + 20'000);
     REQUIRE(early.has_value());
     CHECK(early->empty());
-    auto renewed = block_on(driver.renew_due(holder, transport, NOW + 40'000));
+    auto renewed = driver.renew_due(holder, transport, NOW + 40'000);
     REQUIRE(renewed.has_value());
     REQUIRE(renewed->size() == 1);
     CHECK(std::holds_alternative<renew_outcome::Renewed>((*renewed)[0]));
@@ -296,7 +270,7 @@ TEST_CASE("renewal_driver_refreshes_honours_the_end_and_stops_after_refusal") {
 
     REQUIRE(issuer.revoke(root.public_key(), issued.id, NOW + 41'000).has_value());
     CHECK((*issuer.issued())[0].revoked_ms.has_value());
-    auto refused = block_on(driver.renew_due(holder, transport, NOW + 80'000));
+    auto refused = driver.renew_due(holder, transport, NOW + 80'000);
     REQUIRE(refused.has_value());
     REQUIRE(refused->size() == 1);
     CHECK(std::holds_alternative<renew_outcome::Refused>((*refused)[0]));

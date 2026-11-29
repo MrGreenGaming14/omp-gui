@@ -1,10 +1,9 @@
 #include "loa/p2p/node.hpp"
 
-#include <asio.hpp>
-
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <ranges>
 #include <set>
 #include <system_error>
 
@@ -290,7 +289,12 @@ Result<> Node::start() {
     router.handler(wire::CONTROL, served(weak, control::serve));
     router.handler(wire::SESSION, served(weak, session::serve));
     router.handler(wire::FOLDER, served(weak, folder::serve));
-    for (auto& added : added_protocols())
+    std::vector<AddedProtocol> added_now;
+    {
+        std::scoped_lock lock(state_mutex_);
+        added_now = added_;
+    }
+    for (auto& added : added_now)
         router.handler(added.label(), served(weak, [added](NodeHost& host, const Connection& conn, Stream stream) {
                            return extra::serve(host, conn, std::move(stream), added);
                        }));
@@ -331,7 +335,7 @@ Result<> Node::start() {
     if (config_.mdns) {
         Announce announce{key_, udp.empty() ? std::uint16_t{0} : port_of(udp.front()), port_of(tcp_addr), config_.name};
         if (auto started = Mdns::start(announce)) {
-            mdns = (*started)->availability();
+            mdns = {Availability::State::active, "announcing and browsing on the LAN"};
             tasks->mdns = std::move(*started);
             tasks->discover = std::thread([self, keep = tasks, discoverer = tasks->mdns.get()] {
                 while (auto found = discoverer->next()) {
@@ -457,17 +461,17 @@ Result<std::size_t> Node::scan_tailscale() {
         if (!listening) return fail(K::not_started, "the peer endpoint is not running");
         port = port_of(listening->tcp);
     }
-    Tailnet tailnet(*config_.tailscale, port, std::make_shared<control::Probe>(shared_from_this()));
-    std::size_t count = 0;
-    while (auto found = tailnet.next()) {
-        if (found->key == key_) continue;
-        peers_->found(std::move(*found));
-        ++count;
+    auto found = scan_tailnet(*config_.tailscale, port, control::prober(shared_from_this()));
+    if (!found) {
+        Availability failed{Availability::State::failed, found.error().to_string()};
+        status_with([&](NodeStatus& s) { s.tailscale = failed; });
+        return fail(K::unavailable, failed.detail);
     }
-    auto availability = tailnet.availability();
-    if (availability.state == Availability::State::failed) {
-        status_with([&](NodeStatus& s) { s.tailscale = availability; });
-        return fail(K::unavailable, availability.detail);
+    std::size_t count = 0;
+    for (auto& peer : *found | std::views::reverse) {
+        if (peer.key == key_) continue;
+        peers_->found(std::move(peer));
+        ++count;
     }
     status_with([&](NodeStatus& s) {
         s.tailscale = {Availability::State::active, std::format("last scan found {} node{}", count, count == 1 ? "" : "s")};
@@ -550,20 +554,16 @@ void Node::deliver_waiting(const NodeId& peer) {
 }
 
 std::vector<trust::RenewOutcome> Node::renew_due() {
-    trust::Renewer renewer(grants_->key(), config_.renew_margin_ms);
-    control::RenewVia via(shared_from_this());
-    std::vector<trust::RenewOutcome> outcomes;
-    asio::io_context io;
-    asio::co_spawn(
-        io,
-        [&]() -> asio::awaitable<void> {
-            auto renewed = co_await renewer.renew_due(*grants_->store, via, now_ms());
-            if (renewed) outcomes = std::move(*renewed);
+    const trust::Renewer renewer{grants_->key(), config_.renew_margin_ms};
+    auto outcomes = renewer.renew_due(
+        *grants_->store,
+        [self = shared_from_this()](const trust::PublicKey& issuer, const trust::GrantId& grant) {
+            return control::renew(*self, issuer, grant);
         },
-        asio::detached);
-    io.run();
-    if (!outcomes.empty()) changed();
-    return outcomes;
+        now_ms());
+    if (!outcomes || outcomes->empty()) return {};
+    changed();
+    return std::move(*outcomes);
 }
 
 void Node::set_resources(std::vector<std::pair<trust::Resource, std::string>> resources) {
@@ -617,11 +617,6 @@ void Node::add(AddedProtocol protocol) {
     std::scoped_lock lock(state_mutex_);
     std::erase_if(added_, [&](const AddedProtocol& known) { return known.label() == protocol.label(); });
     added_.push_back(std::move(protocol));
-}
-
-std::vector<AddedProtocol> Node::added_protocols() const {
-    std::scoped_lock lock(state_mutex_);
-    return added_;
 }
 
 Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
@@ -719,16 +714,13 @@ Result<std::string> Node::fork_remote(std::string_view peer, std::string_view se
     if (!config_.sessions) return fail(K::unavailable, "this node has no session store to fork into");
     return guard([&] {
         auto view = must(open_remote(peer, session_id));
+        if (!view->can(trust::Action::fork)) raise(K::refused, "the grant does not allow forking this session");
         auto new_id = std::format("{}-fork-{}", session_id, now_ms());
-        must(fork_view(*view, *config_.sessions, new_id));
+        auto patches = view->patches();
+        must(fork_mirror_to_own_node(*config_.sessions, patches, patches.empty() ? 0 : patches.back().seq, new_id,
+                                     key_.to_string()));
         return new_id;
     });
-}
-
-Result<bus::Journal> Node::fork_view(const RemoteView& view, const bus::Store& store, std::string_view new_id) const {
-    if (!view.can(trust::Action::fork)) return fail(K::refused, "the grant does not allow forking this session");
-    auto patches = view.patches();
-    return fork_mirror_to_own_node(store, patches, patches.empty() ? 0 : patches.back().seq, new_id, key_.to_string());
 }
 
 } // namespace loa::p2p

@@ -88,11 +88,11 @@ Result<std::vector<std::string>> parse_tailscale_status(std::string_view text) {
 }
 
 std::vector<NearbyPeer>
-admit_candidates(const std::vector<std::pair<std::string, std::vector<SocketAddr>>>& candidates, NodeProbe& probe) {
+admit_candidates(const std::vector<std::pair<std::string, std::vector<SocketAddr>>>& candidates, const NodeProbe& probe) {
     std::vector<NearbyPeer> found;
     for (const auto& [name, addresses] : candidates) {
         for (const auto& address : addresses) {
-            if (auto key = probe.probe(address)) {
+            if (auto key = probe(address)) {
                 std::string shortname = name.substr(0, name.find('.'));
                 found.push_back(NearbyPeer::make(*key, NearbySource::tailscale, std::move(shortname), {address}));
                 break;
@@ -102,12 +102,10 @@ admit_candidates(const std::vector<std::pair<std::string, std::vector<SocketAddr
     return found;
 }
 
-Tailnet::Tailnet(std::filesystem::path executable, std::uint16_t port, std::shared_ptr<NodeProbe> probe)
-    : executable_(std::move(executable)), port_(port), probe_(std::move(probe)) {}
-
-Result<std::vector<NearbyPeer>> Tailnet::scan() const {
+Result<std::vector<NearbyPeer>> scan_tailnet(const std::filesystem::path& executable, std::uint16_t port,
+                                             const NodeProbe& probe) {
     namespace exec = loa::runtime::exec;
-    auto output = exec::output(exec::command(executable_, {"status", "--json"}));
+    auto output = exec::output(exec::command(executable, {"status", "--json"}));
     if (!output) return fail(NodeError::Kind::io, output.error().message());
     if (!output->status.success())
         return fail(NodeError::Kind::net, std::format("tailscale status exited with {}: {}", output->status.to_string(),
@@ -116,23 +114,10 @@ Result<std::vector<NearbyPeer>> Tailnet::scan() const {
     if (!names) return std::unexpected(names.error());
     std::vector<std::pair<std::string, std::vector<SocketAddr>>> candidates;
     for (auto& name : *names) {
-        auto addresses = lookup_host(name, port_).value_or(std::vector<SocketAddr>{});
+        auto addresses = lookup_host(name, port).value_or(std::vector<SocketAddr>{});
         candidates.emplace_back(std::move(name), std::move(addresses));
     }
-    return admit_candidates(candidates, *probe_);
-}
-
-std::optional<NearbyPeer> Tailnet::next() {
-    if (!found_) found_ = scan();
-    if (!*found_ || (*found_)->empty()) return std::nullopt;
-    auto peer = std::move((*found_)->back());
-    (*found_)->pop_back();
-    return peer;
-}
-
-Availability Tailnet::availability() const {
-    if (found_ && !*found_) return {Availability::State::failed, found_->error().to_string()};
-    return {Availability::State::active, "tailnet scanned"};
+    return admit_candidates(candidates, probe);
 }
 
 } // namespace loa::p2p

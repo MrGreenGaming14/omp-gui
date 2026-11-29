@@ -4,8 +4,6 @@
 #include <future>
 #include <thread>
 
-#include "loa/runtime/asio/offload.hpp"
-
 #include "loa/p2p/auth.hpp"
 #include "loa/runtime/time.hpp"
 
@@ -24,18 +22,6 @@ void hello(NodeHost& host, const Connection& conn, Stream& stream) {
     if (!peer_hello) raise(NodeError::Kind::protocol, "first control frame must be hello");
     if (!valid_hello(*peer_hello)) raise(NodeError::Kind::protocol, "invalid peer hello");
     host.observe(conn->remote(), *peer_hello, conn->kind());
-}
-
-using RenewResult = std::expected<std::vector<std::uint8_t>, trust::RenewFailure>;
-
-RenewResult renew_blocking(NodeHost& host, const trust::PublicKey& issuer, const trust::GrantId& grant) {
-    const auto& id = grant.as_str();
-    auto answer = call_peer(host, issuer, wire::Control(wire::GrantRenewal{Bytes(id.begin(), id.end())}));
-    if (!answer) return std::unexpected(trust::RenewFailure::unreachable(answer.error().to_string()));
-    auto* result = std::get_if<wire::GrantRenewalResult>(&*answer);
-    if (!result) return std::unexpected(trust::RenewFailure::unreachable("unexpected answer"));
-    if (result->token) return std::move(*result->token);
-    return std::unexpected(trust::RenewFailure::refused(result->refusal));
 }
 
 } // namespace
@@ -93,23 +79,32 @@ Result<> serve(NodeHost& host, const Connection& conn, Stream stream) {
     });
 }
 
-std::optional<NodeId> Probe::probe(const SocketAddr& address) {
-    auto done = std::make_shared<std::promise<std::optional<NodeId>>>();
-    auto answered = done->get_future();
-    std::thread([host = host_, address, done] {
-        std::optional<NodeId> proven;
-        if (auto conn = host->dial_any(address, wire::CONTROL)) {
-            if (call(*host, *conn, presence())) proven = (*conn)->remote();
-            (*conn)->close(0, "done");
-        }
-        done->set_value(proven);
-    }).detach();
-    if (answered.wait_for(wait_ * 2) != std::future_status::ready) return std::nullopt;
-    return answered.get();
+NodeProbe prober(std::shared_ptr<NodeHost> host, std::chrono::milliseconds wait) {
+    return [host = std::move(host), wait](const SocketAddr& address) -> std::optional<NodeId> {
+        auto done = std::make_shared<std::promise<std::optional<NodeId>>>();
+        auto answered = done->get_future();
+        std::thread([host, address, done] {
+            std::optional<NodeId> proven;
+            if (auto conn = host->dial_any(address, wire::CONTROL)) {
+                if (call(*host, *conn, presence())) proven = (*conn)->remote();
+                (*conn)->close(0, "done");
+            }
+            done->set_value(proven);
+        }).detach();
+        if (answered.wait_for(wait * 2) != std::future_status::ready) return std::nullopt;
+        return answered.get();
+    };
 }
 
-trust::Awaitable<RenewResult> RenewVia::renew(trust::PublicKey issuer, trust::GrantId grant) const {
-    co_return co_await loa::runtime::offload([host = host_, issuer, grant = std::move(grant)] { return renew_blocking(*host, issuer, grant); });
+std::expected<std::vector<std::uint8_t>, trust::RenewFailure> renew(NodeHost& host, const trust::PublicKey& issuer,
+                                                                    const trust::GrantId& grant) {
+    const auto& id = grant.as_str();
+    auto answer = call_peer(host, issuer, wire::Control(wire::GrantRenewal{Bytes(id.begin(), id.end())}));
+    if (!answer) return std::unexpected(trust::RenewFailure::unreachable(answer.error().to_string()));
+    auto* result = std::get_if<wire::GrantRenewalResult>(&*answer);
+    if (!result) return std::unexpected(trust::RenewFailure::unreachable("unexpected answer"));
+    if (result->token) return std::move(*result->token);
+    return std::unexpected(trust::RenewFailure::refused(result->refusal));
 }
 
 } // namespace loa::p2p::control

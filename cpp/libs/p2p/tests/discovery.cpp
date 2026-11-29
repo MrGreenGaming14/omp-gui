@@ -25,19 +25,15 @@ std::vector<std::string> labels(const std::string& name) {
     }
 }
 
-class Fake final : public NodeProbe {
-  public:
-    explicit Fake(std::optional<NodeId> answer) : answer_(answer) {}
-    std::optional<NodeId> probe(const SocketAddr& address) override {
-        std::lock_guard lock(mutex);
-        probed.push_back(address);
-        return answer_;
-    }
-    std::mutex mutex;
+struct Fake {
+    std::optional<NodeId> answer;
     std::vector<SocketAddr> probed;
-
-  private:
-    std::optional<NodeId> answer_;
+    NodeProbe probe() {
+        return [this](const SocketAddr& address) {
+            probed.push_back(address);
+            return answer;
+        };
+    }
 };
 
 } // namespace
@@ -100,11 +96,11 @@ TEST_CASE("status names are parsed defensively") {
 TEST_CASE("only probed candidates are admitted") {
     const std::vector<SocketAddr> addresses{"127.0.0.1:43210", "127.0.0.2:43210"};
     const std::vector<std::pair<std::string, std::vector<SocketAddr>>> candidates{{"box.example.ts.net", addresses}};
-    Fake denied(std::nullopt);
-    CHECK(admit_candidates(candidates, denied).empty());
+    Fake denied{std::nullopt};
+    CHECK(admit_candidates(candidates, denied.probe()).empty());
     CHECK(denied.probed == addresses); // every address was probed
-    Fake allowed(key(3));
-    auto found = admit_candidates(candidates, allowed);
+    Fake allowed{key(3)};
+    auto found = admit_candidates(candidates, allowed.probe());
     REQUIRE(found.size() == 1);
     CHECK(found[0].key == key(3));
     CHECK(found[0].name == std::optional<std::string>("box"));
@@ -128,8 +124,6 @@ TEST_CASE("merging sightings: mDNS replaces addresses, others add") {
 }
 
 TEST_CASE("tailnet reports a failing executable") {
-    Tailnet tailnet("/nonexistent/tailscale", 31415, std::make_shared<Fake>(std::nullopt));
-    CHECK(tailnet.availability().state == Availability::State::active);
-    CHECK_FALSE(tailnet.next().has_value());
-    CHECK(tailnet.availability().state == Availability::State::failed);
+    Fake fake;
+    CHECK_FALSE(scan_tailnet("/nonexistent/tailscale", 31415, fake.probe()).has_value());
 }
