@@ -8,6 +8,7 @@
 
 #include <asio/steady_timer.hpp>
 #include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 
 #include <QWidget>
 
@@ -280,6 +281,8 @@ State::State(std::filesystem::path home, std::shared_ptr<const projects::Summari
     : small(std::move(small_model)), home_(std::move(home)), opener_(std::move(opener)) {}
 
 std::span<const AreaCommand<State>> State::COMMANDS() { return COMMAND_TABLE; }
+
+State::~State() = default;
 
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     // The small model runs through omp: none when it isn't installed.

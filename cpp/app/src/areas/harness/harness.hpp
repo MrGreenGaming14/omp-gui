@@ -64,6 +64,7 @@ class State final : public TypedArea<State> {
     // Applies `[harness]` from the central config (executables, then the default harness) and
     // probes every harness.
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> make(Ctx& ctx);
+    ~State() override;
     [[nodiscard]] static std::span<const AreaCommand<State>> COMMANDS();
 
     Task update_typed(Message message, Ctx& ctx);

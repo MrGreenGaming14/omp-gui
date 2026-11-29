@@ -304,6 +304,7 @@ class State final : public TypedArea<State> {
 
     // Opens the node over `[network]`; the task starts its endpoint.
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> make(Ctx& ctx);
+    ~State() override;
     // Opens the node with `config`; the task starts its endpoint.
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> with_config(Ctx& ctx, p2p::NodeConfig config);
     [[nodiscard]] static std::span<const AreaCommand<State>> COMMANDS();

@@ -4,10 +4,12 @@
 #include <asio.hpp>
 #include <utility>
 
+#include "loa/contracts/login_channels.hpp"
 #include "loa/harness/omp/oauth.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/settings/models/config.hpp"
 #include "loa/settings/models/selector.hpp"
+#include "loa/settings/models/rpc_channel.hpp"
 
 namespace loa::harness::omp {
 namespace m = settings::models;

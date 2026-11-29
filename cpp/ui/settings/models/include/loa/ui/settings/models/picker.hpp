@@ -13,7 +13,7 @@
 #include <variant>
 #include <vector>
 
-#include "loa/ui/kit/widgets.hpp"
+#include "loa/ui/kit/widgets/screen.hpp"
 #include "loa/ui/shell/task.hpp"
 #include "loa/view/settings_models.hpp"
 

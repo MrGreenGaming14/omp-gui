@@ -86,6 +86,8 @@ State::State(std::expected<Updater, std::string> updater, Version version, std::
     : updater_(std::move(updater)), turns_(std::make_shared<loa::updater::TurnGate>()), version_(std::move(version)),
       interval_(interval) {}
 
+State::~State() = default;
+
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     auto version = Version::parse(APP_VERSION);
     const auto root = ctx.services.storage.dirs.data / "updates";

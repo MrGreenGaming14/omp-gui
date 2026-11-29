@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "loa/core/dom.hpp"
-#include "loa/ui/kit/widgets/virtual_list.hpp"
+#include "loa/ui/kit/widgets/heights.hpp"
 #include "loa/ui/session/transcript/items.hpp"
 #include "loa/ui/session/transcript/prose.hpp"
 #include "loa/view/session.hpp"

@@ -96,6 +96,8 @@ const std::array<AreaCommand<State>, 3> COMMAND_TABLE{
 
 std::span<const AreaCommand<State>> State::COMMANDS() { return COMMAND_TABLE; }
 
+State::~State() = default;
+
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     auto state = std::make_unique<State>(ctx.backends.models);
     state->sync(ctx);

@@ -7,7 +7,10 @@
 
 #include <QClipboard>
 #include <QGuiApplication>
-#include <asio.hpp>
+#include <asio/post.hpp>
+#include <asio/steady_timer.hpp>
+#include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 
 #include "areas/tools/listing.hpp"
 #include "loa/app/adapters/ssh_terminal.hpp"

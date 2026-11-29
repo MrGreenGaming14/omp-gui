@@ -5,7 +5,9 @@
 #include <array>
 #include <chrono>
 
-#include <asio.hpp>
+#include <asio/steady_timer.hpp>
+#include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 
 #include "loa/app/adapters/peer_sessions.hpp"
 #include "loa/app/perform.hpp"
@@ -99,6 +101,8 @@ p2p::NodeConfig node_config(const Ctx& ctx, const settings::app::NetworkSettings
 }
 
 // ---- State ---------------------------------------------------------------------------------
+
+State::~State() = default;
 
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     const auto network = network_settings(ctx);

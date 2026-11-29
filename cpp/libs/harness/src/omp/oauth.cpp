@@ -5,6 +5,9 @@
 #include <optional>
 #include <variant>
 
+#include "loa/contracts/login_channels.hpp"
+#include "loa/settings/models/rpc_channel.hpp"
+
 namespace loa::harness::omp {
 namespace {
 using namespace settings::models::rpc;

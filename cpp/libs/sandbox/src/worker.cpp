@@ -278,3 +278,8 @@ Awaitable<Result<std::optional<std::string>>> run_worker(const contracts::Adapte
 }
 
 } // namespace loa::sandbox
+
+template class loa::contracts::Tool<loa::sandbox::BashArgs>;
+template class loa::contracts::Tool<loa::sandbox::ReadArgs>;
+template class loa::contracts::Tool<loa::sandbox::WriteArgs>;
+template class loa::contracts::Tool<loa::sandbox::ListArgs>;

@@ -173,6 +173,7 @@ class State final : public TypedArea<State>, public ModelsPort {
     explicit State(loa::models::Backend backend) : backend(std::move(backend)) {}
 
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> make(Ctx& ctx);
+    ~State() override;
     [[nodiscard]] static std::span<const AreaCommand<State>> COMMANDS();
 
     Task update_typed(Message message, Ctx& ctx);

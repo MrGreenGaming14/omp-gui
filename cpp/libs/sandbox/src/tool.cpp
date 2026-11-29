@@ -275,3 +275,5 @@ Awaitable<contracts::ToolResult> SandboxTask::run(const contracts::CallCtx&, San
 }
 
 } // namespace loa::sandbox
+
+template class loa::contracts::Tool<loa::sandbox::SandboxTaskArgs>;

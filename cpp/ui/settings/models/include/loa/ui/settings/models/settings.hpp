@@ -17,7 +17,8 @@
 #include <variant>
 #include <vector>
 
-#include "loa/ui/kit/widgets.hpp"
+#include "loa/ui/kit/widgets/form.hpp"
+#include "loa/ui/kit/widgets/screen.hpp"
 #include "loa/view/settings_models.hpp"
 
 namespace loa::ui::settings::models::settings {

@@ -12,7 +12,6 @@
 #include "loa/harness/omp/rpc/client.hpp"
 #include "loa/settings/models/files.hpp"
 #include "loa/settings/models/login.hpp"
-#include "loa/settings/models/rpc_channel.hpp"
 
 namespace loa::harness::omp {
 

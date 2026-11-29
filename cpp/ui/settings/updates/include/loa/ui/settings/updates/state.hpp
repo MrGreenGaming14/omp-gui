@@ -18,7 +18,7 @@
 
 #include "loa/core/value.hpp"
 #include "loa/ui/kit/style.hpp"
-#include "loa/ui/kit/widgets.hpp"
+#include "loa/ui/kit/widgets/screen.hpp"
 #include "loa/view/settings_updates.hpp"
 
 namespace loa::ui::settings::updates {

@@ -224,3 +224,6 @@ loa::contracts::ToolSet tool_set(std::shared_ptr<RemoteService> service) {
 }
 
 } // namespace loa::remote
+
+template class loa::contracts::Tool<loa::remote::BashArgs>;
+template class loa::contracts::Tool<loa::remote::FileArgs>;

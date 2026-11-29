@@ -10,7 +10,8 @@
 #include <utility>
 #include <vector>
 
-#include <asio.hpp>
+#include <asio/any_io_executor.hpp>
+#include <asio/io_context.hpp>
 
 #include <QApplication>
 #include <QClipboard>

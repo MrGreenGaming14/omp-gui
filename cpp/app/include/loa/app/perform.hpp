@@ -1,11 +1,11 @@
 #pragma once
 
 // Builds `Task` jobs from coroutines and blocking calls (iced `Task::perform`, and `perform` of
-// `loa-app/src/area.rs`). Includes Asio: use from `.cpp` files only.
+// `loa-app/src/area.rs`). Includes the Asio awaitable: use from `.cpp` files only.
 
 #include <utility>
 
-#include <asio.hpp>
+#include <asio/awaitable.hpp>
 
 #include "loa/app/task.hpp"
 #include "loa/contracts/async.hpp"
