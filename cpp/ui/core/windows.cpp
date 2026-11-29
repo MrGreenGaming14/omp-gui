@@ -70,10 +70,7 @@ void open_subagent_window(Workbench& wb, const bus::SessionId& session, const QS
     const auto read = [&wb, session, id = id.toStdString(), transcript, status, input, poll, dom, w] {
         const auto* s = wb.runtime.get(session.as_str());
         if (!s || !s->harness) return status->setText(QStringLiteral("The parent session no longer runs")), poll->stop();
-        auto call = [](HarnessPtr h, std::string id) -> contracts::Awaitable<contracts::Result<contracts::SubagentTranscript>> {
-            co_return co_await h->subagent_transcript(std::move(id));
-        };
-        spawn(w, call(s->harness, id), [=](contracts::Result<contracts::SubagentTranscript> r) {
+        async(w, [h = s->harness, id] { return h->subagent(id); }, [=](Result<contracts::SubagentTranscript> r) {
             if (!r) return status->setText(QString::fromStdString(r.error().message())), poll->stop();
             *dom = std::move(r->dom);
             transcript->load(*dom);
@@ -88,8 +85,7 @@ void open_subagent_window(Workbench& wb, const bus::SessionId& session, const QS
         const auto text = input->text().trimmed().toStdString();
         if (text.empty()) return;
         input->clear();
-        wb.runtime.call(session, "Message the subagent", [id, text](contracts::HarnessSession& h) { return h.message_subagent(id, text); },
-                        [read](bool) { read(); });
+        wb.runtime.command(session, "Message the subagent", contracts::SubagentSend{id, text}, [read](bool) { read(); });
     });
     read();
     poll->start();

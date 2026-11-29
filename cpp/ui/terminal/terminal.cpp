@@ -16,7 +16,7 @@
 #include <QVBoxLayout>
 
 #include "kit/widgets.hpp"
-#include "loa/remote/service.hpp"
+#include "loa/remote/remote.hpp"
 
 namespace loa::ui {
 namespace {
@@ -83,23 +83,19 @@ QColor indexed(std::uint8_t i) {
 // A remote shell from the remote library; its calls block, so they run on the reader thread.
 class RemotePty final : public term::Pty {
   public:
-    explicit RemotePty(remote::Shell shell) : shell_(std::move(shell)) {}
+    explicit RemotePty(std::shared_ptr<remote::Shell> shell) : shell_(std::move(shell)) {}
     Result<term::Read> read(std::chrono::milliseconds wait) override {
-        auto r = shell_.reader.read_for(wait);
-        if (!r) return term::Read{};
-        if (r->kind == remote::ShellRead::Kind::closed) return term::Read{{}, true, r->exit_status};
-        return term::Read{std::move(r->data)};
+        auto r = shell_->read_for(wait);
+        if (r) return term::Read{std::move(*r)};
+        if (shell_->closed()) return term::Read{{}, true, shell_->exit_status()};
+        return term::Read{};
     }
-    Result<> write(std::string_view bytes) override { return wrap(shell_.writer.write(bytes)); }
-    Result<> resize(term::Grid s) override { return wrap(shell_.writer.resize(std::uint16_t(s.cols), std::uint16_t(s.rows))); }
-    void hangup() override { (void)shell_.writer.close(); }
+    Result<> write(std::string_view bytes) override { return shell_->write(bytes); }
+    Result<> resize(term::Grid s) override { return shell_->resize(std::uint16_t(s.cols), std::uint16_t(s.rows)); }
+    void hangup() override { (void)shell_->close(); }
 
   private:
-    static Result<> wrap(const remote::Result<void>& r) {
-        if (!r) return fail(Errc::io, r.error().message());
-        return {};
-    }
-    remote::Shell shell_;
+    std::shared_ptr<remote::Shell> shell_;
 };
 
 } // namespace
@@ -342,7 +338,7 @@ void Terminal::paintEvent(QPaintEvent*) {
 
 // ---- Terminals -------------------------------------------------------------------------------------
 
-Terminals::Terminals(remote::RemoteService* remote, QWidget* parent) : QWidget(parent), remote_(remote) {
+Terminals::Terminals(remote::Service* remote, QWidget* parent) : QWidget(parent), remote_(remote) {
     setAccessibleName(QStringLiteral("terminals"));
     auto* box = column(this, Size::xs, Size::xs);
     auto* bar = new QHBoxLayout;

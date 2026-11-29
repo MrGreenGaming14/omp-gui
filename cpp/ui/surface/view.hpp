@@ -5,6 +5,7 @@
 // wheel and keys go back in surface pixels, stamped for the input-to-pixels latency meter.
 // Document surfaces arrive once as a file and are rendered here, page by page, at a zoom.
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -128,6 +129,8 @@ class SurfaceView : public QWidget {
     QScrollArea* scroll_ = nullptr;
     QVBoxLayout* page_column_ = nullptr;
     std::shared_ptr<Outbox> outbox_;
+    // Set when the view goes: the frame pump thread stops.
+    std::shared_ptr<std::atomic<bool>> gone_ = std::make_shared<std::atomic<bool>>(false);
     std::uint64_t next_seq_ = 1;
     LatencyMeter meter_;
     std::optional<std::uint64_t> last_seq_;

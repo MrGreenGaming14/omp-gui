@@ -53,12 +53,12 @@ class Tools : public QWidget {
     void load_omp_tools();
     void edit_hosts(const std::function<std::optional<std::string>(std::map<std::string, settings::RemoteHost>&)>& change);
     bool answer_card(const LiveSession& s, core::NodeId decision, const contracts::Answer& answer);
-    void contribute(contracts::SessionConfig& config, contracts::HostToolRouter& router, const Target& target) const;
+    void contribute(contracts::SessionConfig& config, const Target& target) const;
     [[nodiscard]] std::optional<std::filesystem::path> omp() const;
 
     Workbench& wb_;
     std::shared_ptr<remote::Service> service_;
-    std::shared_ptr<contracts::ToolSet> remote_tools_;
+    std::vector<contracts::ToolSpec> remote_tools_;
     std::shared_ptr<remote::RemoteHttp> http_;
     std::optional<std::string> http_error_;
     std::optional<std::vector<std::pair<std::string, std::string>>> omp_tools_;

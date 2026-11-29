@@ -17,9 +17,10 @@
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/harness/omp/session.hpp"
+#include "loa/harness/harness.hpp"
+#include "loa/session/session.hpp"
 #include "loa/runtime/fs.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "session/runtime.hpp"
 
 namespace loa::ui {
@@ -27,8 +28,7 @@ namespace loa::ui {
 namespace {
 
 namespace lp = loa::projects;
-namespace native = loa::harness::omp::native;
-using Row = native::ProjectSession;
+using Row = harness::ProjectSession;
 
 // Decisions shown under a digest summary.
 constexpr std::size_t SHOWN_DECISIONS = 3;
@@ -98,42 +98,48 @@ void set_text(QPlainTextEdit* e, const std::string& text) {
     e->setPlainText(qs(text));
 }
 
-// The omp sessions of `folder` not yet imported.
-contracts::Awaitable<std::expected<std::vector<Row>, std::string>> scan(std::shared_ptr<models::Backend> models,
-                                                                        std::shared_ptr<const lp::Service> service,
-                                                                        std::filesystem::path folder) {
-    auto files = co_await models->files();
-    if (!files) co_return std::unexpected(files.error());
-    auto rows = native::project_history(files->agent_dir, folder);
-    if (!rows) co_return std::unexpected(rows.error().to_string());
-    if (rows->empty()) co_return std::move(*rows);
-    auto imported = service->native_sessions(harness::omp::HARNESS);
-    if (!imported) co_return std::unexpected(imported.error().to_string());
+// The omp harness: its catalog id, and the root attribute its importer and resume use for the native file.
+constexpr std::string_view OMP = "omp";
+constexpr std::string_view X_SESSION_FILE = "x-omp-session-file";
+
+// The omp sessions of `folder` not yet imported. Blocks.
+std::expected<std::vector<Row>, std::string> scan(const std::shared_ptr<models::Service>& models, const lp::Service& service,
+                                                  const std::filesystem::path& folder) {
+    auto files = models->files();
+    if (!files) return std::unexpected(files.error().to_string());
+    auto rows = harness::project_history(files->agent_dir, folder);
+    if (!rows) return std::unexpected(rows.error().to_string());
+    if (rows->empty()) return std::move(*rows);
+    auto imported = service.native_sessions(OMP);
+    if (!imported) return std::unexpected(imported.error().to_string());
     std::erase_if(*rows, [&](const Row& r) { return imported->contains(r.id); });
-    co_return std::move(*rows);
+    return std::move(*rows);
 }
 
-contracts::Awaitable<std::expected<void, std::string>> erase(std::shared_ptr<models::Backend> models,
-                                                             std::filesystem::path folder, std::string id) {
-    auto files = co_await models->files();
-    if (!files) co_return std::unexpected(files.error());
-    if (auto r = native::delete_project_session(files->agent_dir, folder, id); !r) co_return std::unexpected(r.error().to_string());
-    co_return std::expected<void, std::string>{};
+// Deletes the terminal conversation `id` of `folder`. Blocks.
+std::expected<void, std::string> erase(const std::shared_ptr<models::Service>& models, const std::filesystem::path& folder,
+                                       const std::string& id) {
+    auto files = models->files();
+    if (!files) return std::unexpected(files.error().to_string());
+    if (auto r = harness::delete_project_session(files->agent_dir, folder, id); !r) return std::unexpected(r.error().to_string());
+    return {};
 }
 
 // Imports the terminal conversation `row` of `folder` into `project`; the session id.
 std::expected<std::string, std::string> import_row(const session::Library& library, const lp::Service& service,
                                                    const std::string& owner, const std::string& project,
                                                    const std::filesystem::path& folder, const Row& row) {
-    auto known = service.native_sessions(harness::omp::HARNESS);
+    const auto* omp = harness::find(OMP);
+    if (!omp || !omp->native) return std::unexpected(std::string("This build has no omp importer"));
+    auto known = service.native_sessions(OMP);
     if (!known) return std::unexpected(known.error().to_string());
     if (auto it = known->find(row.id); it != known->end()) return it->second;
     auto cwd = runtime::fs::canonicalize(folder);
     if (!cwd) return std::unexpected(cwd.error().to_string());
-    const auto id = std::format("loa-{}-{}", runtime::time::now_ms(), runtime::uuid_v4(true));
+    const auto id = std::format("loa-{}-{}", runtime::time::now_ms(), runtime::text::uuid_v4(true));
     auto imported = library.import_staged(id, owner, project, [&](const std::filesystem::path& staged,
                                                                   const std::filesystem::path& target,
-                                                                  core::PatchSink& sink) -> session::Result<> {
+                                                                  core::PatchSink& sink) -> Result<> {
         constexpr std::string_view name = "terminal-history.jsonl";
         const auto copy = staged / name;
         std::error_code ec;
@@ -141,16 +147,16 @@ std::expected<std::string, std::string> import_row(const session::Library& libra
         if (!ec)
             std::filesystem::permissions(copy, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
                                          std::filesystem::perm_options::replace, ec);
-        if (ec) return std::unexpected(session::Error::port(row.path.string() + ": " + ec.message()));
-        auto found = native::project_session(copy, *cwd);
-        if (!found) return std::unexpected(session::Error::port(found.error().to_string()));
+        if (ec) return loa::fail(Errc::io, row.path.string() + ": " + ec.message());
+        auto found = harness::project_session(copy, *cwd);
+        if (!found) return std::unexpected(found.error());
         if (!*found || (*found)->id != row.id)
-            return std::unexpected(session::Error::port("The terminal session changed since this project was opened"));
-        if (auto r = native::import(copy, sink, owner); !r) return std::unexpected(session::Error::adapter(r.error()));
+            return loa::fail(Errc::conflict, "The terminal session changed since this project was opened");
+        if (auto r = omp->native->import(copy, sink); !r) return r;
         // The importer inserts the session root first.
-        for (auto draft : {core::Draft::set(core::NodeId{1}, std::string(native::X_SESSION_FILE), (target / name).string()),
+        for (auto draft : {core::Draft::set(core::NodeId{1}, std::string(X_SESSION_FILE), (target / name).string()),
                            core::Draft::set(core::NodeId{1}, std::string(core::attr::CWD), cwd->string())})
-            if (auto c = sink.commit(std::move(draft)); !c) return std::unexpected(session::Error::commit(c.error()));
+            if (auto c = sink.commit(std::move(draft)); !c) return std::unexpected(c.error());
         return {};
     });
     if (!imported) return std::unexpected(imported.error().to_string());
@@ -170,15 +176,15 @@ Projects::Projects(Workbench& wb) : wb_(wb), root_(new QVBoxLayout(this)) {
             return loa::fail(Errc::unsupported, "No summarizer: omp isn't installed");
         };
     const auto& library = *wb.services.library;
-    auto service = std::make_shared<lp::Service>(library.bus(), library.store(), wb.services.data / "projects",
+    auto service = std::make_shared<lp::Service>(wb.services.bus, library.root(), wb.services.data / "projects",
                                                  std::move(summarize), lp::ServiceConfig{},
                                                  [self = QPointer<Projects>(this)](const lp::RebuildOutcome& o) {
                                                      post(self.data(), [self, o] { self->on_rebuilt(o); });
                                                  });
     tools_ = service->tools();
     service_ = std::move(service);
-    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, contracts::HostToolRouter& router, const Target& target) {
-        if (target.capabilities && target.capabilities->host_tools) (void)router.add_all(tools_->specs(), tools_);
+    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, const Target& target) {
+        if (target.caps && target.caps->host_tools) config.host_tools.insert(config.host_tools.end(), tools_.begin(), tools_.end());
         if (target.resume) return;
         std::scoped_lock lock(mutex_);
         if (auto chat = std::exchange(new_chat_, std::nullopt)) {
@@ -719,7 +725,7 @@ void Projects::scan_history(std::optional<std::filesystem::path> dir) {
     history_.loading = dir && wb_.services.models;
     refresh_history();
     if (!history_.loading) return;
-    spawn(this, scan(wb_.services.models, service_, *dir), [this, id](std::expected<std::vector<Row>, std::string> r) {
+    async(this, [m = wb_.services.models, s = service_, d = *dir] { return scan(m, *s, d); }, [this, id](std::expected<std::vector<Row>, std::string> r) {
         if (id != history_.scan) return;
         history_.loading = false;
         if (r) history_.rows = std::move(*r);
@@ -786,7 +792,7 @@ void Projects::delete_history(const Row& row) {
     if (history_.busy || !history_.folder || !wb_.services.models) return;
     history_.busy = true;
     refresh_history();
-    spawn(this, erase(wb_.services.models, *history_.folder, row.id), [this](std::expected<void, std::string> r) {
+    async(this, [m = wb_.services.models, d = *history_.folder, id = row.id] { return erase(m, d, id); }, [this](std::expected<void, std::string> r) {
         history_.busy = false;
         if (!r) notify(QStringLiteral("Can't delete OMP terminal session: ") + qs(r.error()));
         scan_history(history_.folder);

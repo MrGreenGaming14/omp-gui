@@ -100,8 +100,7 @@ Surfaces::Surfaces(Workbench& wb) : wb_(wb) {
     if (saved.browser_capture == decltype(saved.browser_capture)::VirtualDisplay &&
         std::holds_alternative<std::pair<std::filesystem::path, std::filesystem::path>>(config.virtual_display))
         config.capture = CaptureMode::VirtualDisplay;
-    hub_ = surfaces::SurfaceHub::make(std::move(config));
-    tools_ = std::make_shared<surfaces::SurfaceTools>(hub_);
+    hub_ = surfaces::SurfaceHub::make(executor(), std::move(config));
 
     QPointer<Surfaces> self(this);
     subscription_ = hub_->subscribe([self](const surfaces::HubEvent& e) { post(self.data(), [self, e] { self->hub_event(e); }); });
@@ -112,16 +111,16 @@ Surfaces::Surfaces(Workbench& wb) : wb_(wb) {
             if (e.kind == mcp::Event::Kind::status && e.status.kind == mcp::Status::Kind::starting) return;
             post(self.data(), [self] { self->refresh_declared(); });
         });
-    spawn(this, surfaces::McpEndpoint::start(hub_), [this](Result<std::shared_ptr<surfaces::McpEndpoint>> started) {
+    async(this, [hub = hub_] { return surfaces::McpEndpoint::start(hub); }, [this](Result<std::shared_ptr<surfaces::McpEndpoint>> started) {
         if (started) endpoint_ = std::move(*started);
         else notify(QStringLiteral("The surface MCP servers didn't start: ") + qs(started.error().msg));
     });
     // Harnesses that take host tools get the surface tools; those that only take MCP servers, the endpoint.
-    wb.runtime.contribute.push_back([this](contracts::SessionConfig& c, contracts::HostToolRouter& router, const Target& t) {
-        if (!t.capabilities) return;
-        if (t.capabilities->host_tools) {
-            (void)router.add_all(tools_->specs(), tools_);
-        } else if (t.capabilities->mcp_servers && endpoint_) {
+    wb.runtime.contribute.push_back([this](contracts::SessionConfig& c, const Target& t) {
+        if (!t.caps) return;
+        if (t.caps->host_tools) {
+            for (auto& spec : surfaces::tools(hub_, std::nullopt)) c.host_tools.push_back(std::move(spec));
+        } else if (t.caps->mcp_servers && endpoint_) {
             for (auto& spec : endpoint_->specs()) c.mcp_servers.push_back(std::move(spec));
         }
     });
@@ -152,7 +151,7 @@ Surfaces::Surfaces(Workbench& wb) : wb_(wb) {
     list();
 #if defined(LOA_SURFACES_REMOTE_VIDEO) && defined(LOA_REMOTE_VIDEO)
     // Tries this machine's encoders for the launcher's live video status.
-    spawn(this, hub_->encoders(), [this](std::shared_ptr<const surfaces::video::LiveVideo> e) {
+    async(this, [hub = hub_] { return hub->encoders(); }, [this](std::shared_ptr<const surfaces::video::LiveVideo> e) {
         encoders_ = std::move(e);
         render_video();
     });
@@ -296,7 +295,7 @@ QWidget* Surfaces::vm_section() {
 void Surfaces::set_status(const QString& text, const char* tone) {
     status_->setText(text);
     status_->setVisible(!text.isEmpty());
-    style(status_, "tone", tone);
+    ui::style(status_, "tone", tone);
 }
 
 void Surfaces::render_capture(bool pending) {
@@ -308,10 +307,10 @@ void Surfaces::render_capture(bool pending) {
         const auto kind = selected == CaptureMode::VirtualDisplay ? QStringLiteral("Headed") : QStringLiteral("Headless");
         const auto sandbox = browser->sandbox ? QString() : QStringLiteral(", without Chrome's sandbox (this kernel restricts user namespaces)");
         browser_note_->setText(kind + u' ' + browser_name(browser->executable) + sandbox);
-        style(browser_note_, "tone", "muted");
+        ui::style(browser_note_, "tone", "muted");
     } else {
         browser_note_->setText(QStringLiteral("No Chrome or Chromium installed. Install one, or run `npx playwright install chromium`."));
-        style(browser_note_, "tone", "warn");
+        ui::style(browser_note_, "tone", "warn");
     }
     QString note;
     if (missing) note = QStringLiteral("Virtual display unavailable: ") + qs(*missing);
@@ -319,7 +318,7 @@ void Surfaces::render_capture(bool pending) {
     else if (selected == CaptureMode::VirtualDisplay) note = QStringLiteral("Each tab runs headed Chrome on its own Xvfb display, captured raw.");
     capture_note_->setText(note);
     capture_note_->setVisible(!note.isEmpty());
-    style(capture_note_, "tone", missing ? "warn" : "muted");
+    ui::style(capture_note_, "tone", missing ? "warn" : "muted");
 }
 
 void Surfaces::set_capture(CaptureMode mode) {
@@ -337,8 +336,7 @@ void Surfaces::set_capture(CaptureMode mode) {
 void Surfaces::set_video(bool enabled) {
 #if defined(LOA_SURFACES_REMOTE_VIDEO) && defined(LOA_REMOTE_VIDEO)
     wb_.services.edit_config("surface settings", [enabled](auto& c) { c.surfaces.video = enabled; });
-    run_task([](std::shared_ptr<surfaces::SurfaceHub> hub, bool on) -> runtime::Task { co_await hub->set_video(on); }(hub_, enabled),
-             [] {});
+    async(this, [hub = hub_, enabled] { hub->set_video(enabled); }, [] {});
     render_video();
 #else
     // The launcher has no live video toggle without the feature.
@@ -376,7 +374,7 @@ void Surfaces::render_video() {
 
 void Surfaces::start(const QString& what, surfaces::OpenRequest request) {
     set_status(what, "muted");
-    spawn(this, hub_->open(std::move(request)), [this](Result<surfaces::Opened> opened) {
+    async(this, [hub = hub_, request = std::move(request)] { return hub->open(request); }, [this](Result<surfaces::Opened> opened) {
         if (!opened) return set_status(qs(opened.error().msg), "danger");
         set_status({}, nullptr);
         show(*opened);
@@ -403,7 +401,7 @@ void Surfaces::show(const surfaces::Opened& opened) {
 void Surfaces::close_tab(int index) {
     auto* view = dynamic_cast<SurfaceView*>(tabs_->widget(index));
     if (!view) return;
-    spawn(this, hub_->close(view->info().uri), [this](Result<void> closed) {
+    async(this, [hub = hub_, uri = view->info().uri] { return hub->close(uri); }, [this](Result<> closed) {
         if (!closed) report(u"Closing the surface failed", closed.error());
         list();
     });
@@ -432,7 +430,7 @@ void Surfaces::hub_event(const surfaces::HubEvent& event) {
 }
 
 void Surfaces::list() {
-    spawn(this, hub_->list(), [this](std::vector<surfaces::Listed> l) { listed(std::move(l)); });
+    async(this, [hub = hub_] { return hub->list(); }, [this](std::vector<surfaces::Listed> l) { listed(std::move(l)); });
 }
 
 // The VM endpoints and MCP-declared surfaces not open, for the launcher.
@@ -460,7 +458,7 @@ void Surfaces::listed(std::vector<surfaces::Listed> listed) {
 
 void Surfaces::refresh_declared() {
     if (!wb_.services.mcp) return;
-    spawn(this, hub_->refresh_declared(*wb_.services.mcp), [](std::vector<std::pair<std::string, std::string>> failed) {
+    async(this, [hub = hub_, mcp = *wb_.services.mcp] { return hub->refresh_declared(mcp); }, [](std::vector<std::pair<std::string, std::string>> failed) {
         if (failed.empty()) return;
         QStringList parts;
         for (const auto& [server, error] : failed) parts << qs(server) + QStringLiteral(": ") + qs(error);
@@ -486,7 +484,7 @@ void Surfaces::record(const surfaces::Opened& opened) {
         if (status == core::TurnStatus::Running || status == core::TurnStatus::Waiting) parent = turns.back()->id;
     }
     auto patch = session->writer->commit(surfaces::dom_opened(parent, opened.info, opened.origin));
-    if (!patch) return notify(QStringLiteral("Can't record %1 in the session: %2").arg(qs(uri.as_str()), qs(core::to_string(patch.error()))));
+    if (!patch) return notify(QStringLiteral("Can't record %1 in the session: %2").arg(qs(uri.as_str()), qs(patch.error().msg)));
     recorded_[uri].emplace_back(session->id, patch->node);
 }
 
@@ -498,7 +496,7 @@ void Surfaces::record_closed(const cs::SurfaceUri& uri) {
         const auto* session = wb_.runtime.get(id.as_str());
         if (!session || !session->writer) continue;
         if (auto closed = session->writer->commit(surfaces::dom_closed(node)); !closed)
-            notify(QStringLiteral("Can't record %1 closed in the session: %2").arg(qs(uri.as_str()), qs(core::to_string(closed.error()))));
+            notify(QStringLiteral("Can't record %1 closed in the session: %2").arg(qs(uri.as_str()), qs(closed.error().msg)));
     }
 }
 

@@ -12,12 +12,11 @@
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/value.hpp"
-#include "loa/harness/native.hpp"
-#include "loa/runtime/exec.hpp"
+#include "loa/harness/harness.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/session/session.hpp"
-#include "loa/settings/models/config.hpp"
+#include "loa/settings/models.hpp"
 #include "panel/agents_pane.hpp"
 #include "panel/session_tree.hpp"
 #include "session/composer.hpp"
@@ -28,7 +27,6 @@ namespace {
 
 namespace attr = core::attr;
 namespace plan = session::plan;
-constexpr std::string_view SMALL_MODEL = "@smol";
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), qsizetype(s.size())); }
 
 core::SessionMode mode_of(const core::Dom& dom) {
@@ -64,7 +62,7 @@ std::vector<std::pair<QString, QString>> harness_commands(const core::Dom& dom) 
 
 // omp's model roles with their candidates, from its config.yml.
 Result<std::vector<std::pair<std::string, std::vector<std::string>>>> model_roles(const std::filesystem::path& path) {
-    auto config = settings::models::config::OmpConfig::load(path);
+    auto config = settings::omp::OmpConfig::load(path);
     if (!config) return fail(Errc::io, "Can't read " + path.string() + ": " + config.error().to_string());
     auto roles = config->model_roles();
     if (!roles) return fail(Errc::parse, "Can't read the model roles in " + path.string() + ": " + roles.error().to_string());
@@ -77,30 +75,44 @@ Result<std::vector<std::pair<std::string, std::vector<std::string>>>> model_role
     return out;
 }
 
-// Creates the branch `id` in the library and starts it; titles it after `title`.
-contracts::Awaitable<std::expected<HarnessPtr, std::string>> start_branch(
-    std::shared_ptr<contracts::Adapter> adapter, std::shared_ptr<session::Library> library, std::shared_ptr<const core::Dom> target,
-    std::shared_ptr<const core::Dom> current, HarnessPtr running, std::shared_ptr<bus::SessionWriter> writer,
-    std::shared_ptr<const projects::Summarizers> small, std::optional<std::string> instructions, std::string title, std::string id,
-    contracts::SessionConfig config) {
+// Sends commands to a running harness from the thread pool.
+session::Send send_to(HarnessPtr h) {
+    return [h = std::move(h)](contracts::Command c) { return h->send(std::move(c)); };
+}
+
+struct BranchJob {
+    std::shared_ptr<session::Library> library;
+    const harness::Harness* row;
+    bool native_fork;
+    projects::Summarize summarize; // compaction only
+    std::string source;
+    std::uint64_t seq;
+    std::optional<std::string> instructions;
+    std::string title, id;
+};
+
+// Creates the branch in the library, starts its harness and titles it. Blocks: runs on the thread pool.
+Result<HarnessPtr> start_branch(const BranchJob& job, contracts::SessionConfig config) {
     config.named = true;
-    std::expected<contracts::SessionPtr, std::string> started = std::unexpected(std::string());
-    if (running) {
-        session::Compaction request{*running, *target, *writer, std::move(config), std::string(SMALL_MODEL), instructions};
-        auto c = co_await session::compact(*adapter, *library, *small->on(SMALL_MODEL).first, std::move(request));
-        if (!c) co_return std::unexpected(c.error().to_string());
-        if (!*c) co_return std::unexpected(std::string("the harness compacted the session itself"));
-        started = std::move(**c);
+    Result<session::Branch> branch = std::unexpected(Error(Errc::not_found, ""));
+    if (job.summarize) {
+        auto dom = job.library->load(job.source);
+        if (!dom) return std::unexpected(dom.error());
+        auto history = session::translated_history(*dom);
+        if (!history) return std::unexpected(history.error());
+        const auto wanted = job.instructions ? std::optional<std::string_view>(*job.instructions) : std::nullopt;
+        auto summary = job.summarize(std::nullopt, session::compaction_prompt(*history, wanted), "");
+        if (!summary) return std::unexpected(summary.error());
+        branch = job.library->compact(job.source, summary->first, summary->second.value_or("smol"), job.id, config);
     } else {
-        auto r = current ? co_await session::rewind(*adapter, *library, *current, *target, std::move(config))
-                         : co_await session::fork(*adapter, *library, *target, std::move(config));
-        if (!r) co_return std::unexpected(r.error().to_string());
-        started = std::move(*r);
+        branch = job.library->fork(job.source, job.seq, job.id, job.native_fork, config);
     }
-    if (auto live = library->live(id))
-        if (auto root = live->writer->with_dom([](const core::Dom& d) { return d.root() ? std::optional(d.root()->id) : std::nullopt; }))
-            (void)live->writer->commit(core::Draft::set(*root, std::string(attr::TITLE), title));
-    co_return HarnessPtr(std::move(*started));
+    if (!branch) return std::unexpected(branch.error());
+    auto engine = harness::Engine::start(*job.row, std::move(config), branch->mode, *branch->writer, branch->dom);
+    if (!engine) return std::unexpected(engine.error());
+    if (auto root = branch->writer->with_dom([](const core::Dom& d) { return d.root() ? std::optional(d.root()->id) : std::nullopt; }))
+        (void)branch->writer->commit(core::Draft::set(*root, std::string(attr::TITLE), job.title));
+    return hold(std::move(*engine), branch->writer);
 }
 
 } // namespace
@@ -128,9 +140,9 @@ Sessions::Sessions(Workbench& wb) : wb_(wb) {
     connect(tree_, &SessionTree::fork, this, [this](const QString& s, core::NodeId t) { fork_at(s.toStdString(), t); });
     connect(tree_, &SessionTree::rewind, this, [this](const QString& s, core::NodeId t) { rewind(s.toStdString(), t); });
     connect(&wb.runtime, &SessionRuntime::sessionEvent, this, &Sessions::on_event);
-    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, contracts::HostToolRouter&, const Target& target) {
-        if (asks_first(target.harness)) gate_->enforce_through_approvals(config.session_id);
-        if (target.capabilities && target.capabilities->has(contracts::Feature::AdvisorRules)) return;
+    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, const Target& target) {
+        if (asks_first(target.harness)) gate().enforce_through_approvals(config.session_id);
+        if (target.caps && target.caps->advisor_rules) return;
         auto hooks = session::hooks::TurnHooks::start(config, session::hooks::rules_context(session::hooks::discover_rules(config.cwd, wb_.services.home)));
         std::lock_guard lock(hooks_mutex_);
         hooks_.insert_or_assign(config.session_id, std::move(hooks));
@@ -141,7 +153,7 @@ Sessions::Sessions(Workbench& wb) : wb_(wb) {
             role_notes_.erase(it);
         }
         const auto* s = wb_.runtime.get(id.as_str());
-        if (s && !caps(s->harness_id().value_or("")).has(contracts::Feature::AdvisorRules)) {
+        if (s && !caps(s->harness_id().value_or("")).advisor_rules) {
             const auto cwd = session_cwd(s->dom).value_or(wb_.runtime.cwd());
             auto rules = session::hooks::rules_context(session::hooks::discover_rules(cwd, wb_.services.home));
             std::lock_guard lock(hooks_mutex_);
@@ -149,7 +161,7 @@ Sessions::Sessions(Workbench& wb) : wb_(wb) {
             if (it == hooks_.end()) it = hooks_.emplace(id.str(), session::hooks::TurnHooks::resumed(rules)).first;
             prompt.text = it->second.before_turn(std::move(rules), prompt.text);
         }
-        if (gate_->active(id.as_str()) && prompt.text.find(plan::PLAN_STEP) == std::string::npos) prompt.text = plan::wrap_prompt(prompt.text);
+        if (gate().active(id.as_str()) && prompt.text.find(plan::PLAN_STEP) == std::string::npos) prompt.text = plan::wrap_prompt(prompt.text);
     });
     wb.decisions->routes.push_back([this](const LiveSession& s, core::NodeId d, const contracts::Answer& a) {
         return plan::is_app_plan(s.dom, d) && answer_plan(s, d, a);
@@ -163,9 +175,9 @@ Sessions::Sessions(Workbench& wb) : wb_(wb) {
     register_commands();
 }
 
-contracts::Capabilities Sessions::caps(std::string_view harness) const {
+contracts::Caps Sessions::caps(std::string_view harness) const {
     const auto* h = wb_.runtime.harness(harness);
-    return h ? h->adapter->capabilities() : contracts::Capabilities{};
+    return h ? h->caps : contracts::Caps{};
 }
 
 bool Sessions::asks_first(std::string_view harness) const {
@@ -185,7 +197,7 @@ void Sessions::remove(const std::string& id) {
     if (wb_.runtime.get(id)) wb_.runtime.close(SessionId(id), true);
     else if (auto r = wb_.runtime.library().remove(id); !r) return notify(QStringLiteral("Can't delete session %1: %2").arg(qs(id), qs(r.error().to_string())));
     wb_.window->sidebar().remove(id);
-    wb_.services.edit_config("pins", [&](settings::app::Config& c) { c.pinned.erase(id); });
+    wb_.services.edit_config("pins", [&](settings::Config& c) { c.pinned.erase(id); });
 }
 
 void Sessions::on_event(const SessionEvent& e) {
@@ -212,6 +224,10 @@ void Sessions::on_event(const SessionEvent& e) {
             if (const auto* node = s->dom.get(e.patch->node); node && node->kind == core::ElementKind::Job)
                 wb_.window->reveal_tab(node->str_attr(attr::KIND) == "subagent" ? QStringLiteral("agents") : QStringLiteral("jobs"));
     }
+    // Plan mode on a harness without one: deny tool approvals while it is on.
+    if (e.kind == K::DecisionWaiting && s)
+        if (const auto* decision = s->dom.get(e.node))
+            if (auto deny = gate().verdict(id, *decision)) wb_.runtime.command(*e.id, "Deny the tool in plan mode", std::move(*deny));
     if (e.kind == K::TurnEnded && s) {
         if (auto it = pending_roles_.find(id); it != pending_roles_.end()) {
             auto role = std::move(it->second);
@@ -220,7 +236,7 @@ void Sessions::on_event(const SessionEvent& e) {
         }
         const auto* turn = s->dom.get(e.node);
         if (turn && turn->str_attr(attr::STATUS) == "done") {
-            if (gate_->active(id)) submit_plan(*e.id, e.node);
+            if (gate().active(id)) submit_plan(*e.id, e.node);
             advise(*e.id, e.node);
         }
     }
@@ -244,60 +260,57 @@ void Sessions::reload_shown() {
     if (!s) return tree_->show_family({}, {});
     const std::string id = s->id.str();
     const auto harness = s->harness_id().value_or("");
-    if (asks_first(harness)) gate_->enforce_through_approvals(id);
-    if (mode_of(s->dom) == core::SessionMode::Plan && !plans_.contains(id) && !caps(harness).has(contracts::Feature::PlanMode)) {
-        if (auto permit = gate_->permit(id)) plans_.insert_or_assign(id, Plan{std::move(*permit), plan::open_step(s->dom)});
+    if (asks_first(harness)) gate().enforce_through_approvals(id);
+    if (mode_of(s->dom) == core::SessionMode::Plan && !plans_.contains(id) && !caps(harness).plan_mode) {
+        if (auto permit = gate().permit(id)) plans_.insert_or_assign(id, Plan{std::move(*permit), plan::open_step(s->dom)});
         else notify(QStringLiteral("Plan mode can't be enforced here: %1").arg(qs(permit.error().to_string())));
     }
     async(this, [&lib = wb_.runtime.library(), id] { return read_family(lib, id); },
           [this, id](std::vector<TreeSession> fam) { tree_->show_family(fam, id); });
 }
 
-void Sessions::spawn_branch(const std::string& source, const core::Dom* target, const core::Dom* current, bool compaction,
-                            const std::optional<std::string>& instructions) {
-    const char* verb = compaction ? "compact" : current ? "rewind" : "fork";
+void Sessions::spawn_branch(const std::string& source, const core::Dom& target, std::string title, const char* verb,
+                            bool compaction, const std::optional<std::string>& instructions) {
     const auto* src = wb_.runtime.get(source);
     std::optional<std::string> harness;
-    if (compaction && src && src->harness) harness = std::string(src->harness->harness());
-    else if (const auto* root = target->root(); root && root->str_attr(attr::HARNESS)) harness = std::string(*root->str_attr(attr::HARNESS));
+    if (src && src->harness_id()) harness = std::string(*src->harness_id());
+    else if (const auto* root = target.root(); root && root->str_attr(attr::HARNESS)) harness = std::string(*root->str_attr(attr::HARNESS));
     if (!harness) return notify(QStringLiteral("Can't %1 a session that never started").arg(QLatin1String(verb)));
     const auto* h = wb_.runtime.harness(*harness);
-    if (!h || !h->available) return notify(QStringLiteral("Can't %1: %2 is unavailable").arg(QLatin1String(verb), qs(*harness)));
+    if (!h || !h->available || !h->row) return notify(QStringLiteral("Can't %1: %2 is unavailable").arg(QLatin1String(verb), qs(*harness)));
     const auto id = SessionId(std::format("loa-{}-{}", runtime::time::now_ms(), std::rand()));
     if (compaction) compacted_.insert_or_assign(id.str(), source), notify(QStringLiteral("Summarizing the session with the small model\u2026"));
     else if (src && src->busy) notify(QStringLiteral("The earlier branch keeps running; stop it from its own session if it should end"));
-    const auto title = compaction ? title_of(*target) + " (compacted)" : current ? title_of(*current) + " (rewound)" : "Fork of " + title_of(*target);
-    auto t = std::make_shared<const core::Dom>(*target);
-    auto c = current ? std::make_shared<const core::Dom>(*current) : nullptr;
-    auto lib = wb_.services.library;
-    HarnessPtr running = compaction && src ? src->harness : nullptr;
-    auto writer = compaction && src ? src->writer : nullptr;
-    wb_.runtime.spawn(Spawn{id, *harness, [adapter = h->adapter, lib, t, c, running, writer, small = wb_.services.small, instructions, title,
-                                           sid = id.str()](contracts::SessionConfig config) {
-                                return start_branch(adapter, lib, t, c, running, writer, small, instructions, title, sid, std::move(config));
-                            }, std::nullopt});
+    auto job = std::make_shared<const BranchJob>(BranchJob{wb_.services.library, h->row, h->caps.fork,
+                                                           compaction ? wb_.services.summarize : projects::Summarize{}, source,
+                                                           target.seq(), instructions, std::move(title), id.str()});
+    wb_.runtime.spawn(Spawn{id, *harness, [job](contracts::SessionConfig config) { return start_branch(*job, std::move(config)); }, std::nullopt});
     wb_.window->reveal_tab(QStringLiteral("session"));
 }
 
 void Sessions::fork_active() {
     const auto& id = wb_.runtime.active_id();
     if (!id) return notify(QStringLiteral("Open a session to fork it"));
-    auto target = wb_.runtime.library().load(id->as_str());
-    if (!target) return notify(QStringLiteral("Can't fork this session: %1").arg(qs(target.error().to_string())));
-    spawn_branch(id->str(), &*target, nullptr, false, std::nullopt);
+    async(this, [&lib = wb_.runtime.library(), id = id->str()] { return lib.load(id); }, [this, id = id->str()](Result<core::Dom> target) {
+        if (!target) return notify(QStringLiteral("Can't fork this session: %1").arg(qs(target.error().to_string())));
+        spawn_branch(id, *target, "Fork of " + title_of(*target), "fork", false, std::nullopt);
+    });
 }
 
 void Sessions::fork_at(const std::string& id, core::NodeId turn) {
-    auto target = wb_.runtime.library().through_turn(id, turn);
-    if (!target) return notify(QStringLiteral("Can't fork this session: %1").arg(qs(target.error().to_string())));
-    spawn_branch(id, &*target, nullptr, false, std::nullopt);
+    async(this, [&lib = wb_.runtime.library(), id, turn] { return lib.through_turn(id, turn); }, [this, id](Result<core::Dom> target) {
+        if (!target) return notify(QStringLiteral("Can't fork this session: %1").arg(qs(target.error().to_string())));
+        spawn_branch(id, *target, "Fork of " + title_of(*target), "fork", false, std::nullopt);
+    });
 }
 
+// Continues the session from before the turn holding `node` in a new session; the original stays.
 void Sessions::rewind(const std::string& id, core::NodeId node) {
-    auto current = wb_.runtime.library().load(id);
-    auto target = current ? wb_.runtime.library().before_turn(id, node) : std::unexpected(current.error());
-    if (!target) return notify(QStringLiteral("Can't rewind this session: %1").arg(qs(target.error().to_string())));
-    spawn_branch(id, &*target, &*current, false, std::nullopt);
+    async(this, [&lib = wb_.runtime.library(), id, node] { return lib.before_turn(id, node); }, [this, id](Result<core::Dom> target) {
+        if (!target) return notify(QStringLiteral("Can't rewind this session: %1").arg(qs(target.error().to_string())));
+        const auto* current = wb_.runtime.get(id);
+        spawn_branch(id, *target, title_of(current ? current->dom : *target) + " (rewound)", "rewind", false, std::nullopt);
+    });
 }
 
 void Sessions::compact(const QString& instructions) {
@@ -307,13 +320,12 @@ void Sessions::compact(const QString& instructions) {
     if (s->busy) return notify(QStringLiteral("Wait for the turn to end before compacting"));
     std::optional<std::string> wanted;
     if (!instructions.isEmpty()) wanted = instructions.toStdString();
-    if (caps(s->harness->harness()).has(contracts::Feature::Compaction)) {
+    if (caps(s->harness->harness()).compact) {
         notify(QStringLiteral("Compacting\u2026"));
-        return wb_.runtime.call(s->id, "Compact", [wanted](contracts::HarnessSession& h) { return h.compact(wanted); });
+        return wb_.runtime.command(s->id, "Compact", contracts::Compact{wanted});
     }
-    if (!wb_.services.small) return notify(QStringLiteral("Compaction needs a small model call through omp, and omp isn't installed"));
-    const auto source = s->writer->with_dom([](const core::Dom& d) { return d; });
-    spawn_branch(s->id.str(), &source, nullptr, true, wanted);
+    if (!wb_.services.summarize) return notify(QStringLiteral("Compaction needs a small model call through omp, and omp isn't installed"));
+    spawn_branch(s->id.str(), s->dom, title_of(s->dom) + " (compacted)", "compact", true, wanted);
 }
 
 void Sessions::set_mode(core::SessionMode mode) {
@@ -321,14 +333,14 @@ void Sessions::set_mode(core::SessionMode mode) {
     if (!s) return;
     const auto id = s->id.str();
     const auto harness = std::string(s->harness_id().value_or(""));
-    if (caps(harness).has(contracts::Feature::PlanMode)) {
+    if (caps(harness).plan_mode) {
         if (!s->harness) return notify(QStringLiteral("The mode changes once the session runs: send a message first")), reload_shown();
-        return wb_.runtime.call(s->id, "Set the mode", [mode](contracts::HarnessSession& h) { return h.set_mode(mode); });
+        return wb_.runtime.command(s->id, "Set the mode", contracts::SetMode{mode});
     }
     if (mode == core::SessionMode::Plan && !plans_.contains(id)) {
         if (s->busy) return notify(QStringLiteral("Plan mode starts between turns: wait for this one to end")), reload_shown();
-        if (asks_first(harness)) gate_->enforce_through_approvals(id);
-        auto permit = gate_->permit(id);
+        if (asks_first(harness)) gate().enforce_through_approvals(id);
+        auto permit = gate().permit(id);
         // `begin` commits through the writer, so it reads a copy: committing under `with_dom` would deadlock.
         auto step = permit ? plan::begin(s->writer->with_dom([](const core::Dom& d) { return d; }), *s->writer) : std::unexpected(permit.error());
         if (!step) return notify(QStringLiteral("Can't enter plan mode on %1: %2").arg(qs(harness), qs(step.error().to_string()))), reload_shown();
@@ -337,7 +349,7 @@ void Sessions::set_mode(core::SessionMode mode) {
     } else if (mode == core::SessionMode::Normal && plans_.erase(id) > 0) {
         if (const auto* root = s->dom.root())
             if (auto r = s->writer->commit(core::Draft::set(root->id, std::string(attr::MODE), core::SessionMode::Normal)); !r)
-                notify(qs(core::to_string(r.error())));
+                notify(qs(r.error().to_string()));
     }
 }
 
@@ -347,7 +359,7 @@ void Sessions::submit_plan(const SessionId& session, core::NodeId turn) {
     if (it == plans_.end() || !it->second.step || !s || !s->dom.root()) return;
     auto text = plan::plan_text(s->dom, turn);
     if (!text) return;
-    if (auto r = session::submit_plan(*s->writer, s->dom.root()->id, *it->second.step, *text); !r)
+    if (auto r = plan::submit(*s->writer, s->dom.root()->id, *it->second.step, *text); !r)
         return notify(QStringLiteral("Can't raise the plan review: %1").arg(qs(r.error().to_string())));
     it->second.step.reset();
 }
@@ -359,21 +371,21 @@ bool Sessions::answer_plan(const LiveSession& s, core::NodeId decision, const co
     auto permit = std::move(it->second.permit);
     plans_.erase(it);
     const auto reason = reply.reason.value_or("");
-    plan::Verdict verdict = plan::verdict::Reject{reason};
-    if (!reply.values.empty() && reply.values[0] == core::answer::APPROVE) verdict = plan::verdict::Approve{};
-    else if (!reply.values.empty() && reply.values[0] == core::answer::EDIT) verdict = plan::verdict::Edit{reason};
-    auto task = [](HarnessPtr h, core::Dom dom, std::shared_ptr<bus::SessionWriter> w, core::NodeId d, std::string by, plan::Verdict v,
-                   session::PermitPtr p) -> contracts::Awaitable<session::Result<plan::Outcome>> {
-        co_return co_await plan::answer_plan(*h, dom, *w, d, std::move(by), std::move(v), std::move(p));
-    };
+    plan::Verdict verdict = plan::Reject{reason};
+    if (!reply.values.empty() && reply.values[0] == core::answer::APPROVE) verdict = plan::Approve{};
+    else if (!reply.values.empty() && reply.values[0] == core::answer::EDIT) verdict = plan::Edit{reason};
     const auto id = s.id;
-    spawn(this, task(s.harness, s.dom, s.writer, decision, reply.by.empty() ? wb_.services.node_key : reply.by, verdict, std::move(permit)),
-          [this, id](session::Result<plan::Outcome> r) {
+    async(this,
+          [h = s.harness, dom = s.dom, w = s.writer, decision, by = reply.by.empty() ? wb_.services.node_key : reply.by, verdict,
+           permit = std::move(permit)]() mutable {
+              return plan::answer(send_to(h), dom, *w, decision, std::move(by), std::move(verdict), std::move(permit));
+          },
+          [this, id](Result<plan::Outcome> r) {
               if (!r) return notify(QStringLiteral("Can't answer the plan: %1").arg(qs(r.error().to_string()))), reload_shown();
               std::string prompt;
-              if (auto* e = std::get_if<plan::outcome::Execute>(&*r)) prompt = std::move(e->prompt);
+              if (auto* e = std::get_if<plan::Execute>(&*r)) prompt = std::move(e->prompt);
               else {
-                  auto& revise = std::get<plan::outcome::Revise>(*r);
+                  auto& revise = std::get<plan::Revise>(*r);
                   plans_.insert_or_assign(id.str(), Plan{std::move(revise.permit), revise.step});
                   prompt = std::move(revise.prompt);
               }
@@ -385,17 +397,19 @@ bool Sessions::answer_plan(const LiveSession& s, core::NodeId decision, const co
 // The small model reviews each finished turn of harnesses without their own advisor.
 void Sessions::advise(const SessionId& session, core::NodeId turn) {
     const auto* s = wb_.runtime.get(session.as_str());
-    if (!wb_.services.small || !s || caps(s->harness_id().value_or("")).has(contracts::Feature::AdvisorRules)) return;
+    if (!wb_.services.summarize || !s || caps(s->harness_id().value_or("")).advisor_rules) return;
     std::optional<std::string> rules;
     {
         std::lock_guard lock(hooks_mutex_);
         if (auto it = hooks_.find(session.as_str()); it != hooks_.end() && it->second.rules()) rules = std::string(*it->second.rules());
     }
-    auto task = [](std::shared_ptr<const projects::Summarizers> small, core::Dom dom, core::NodeId turn,
-                   std::optional<std::string> rules) -> contracts::Awaitable<session::Result<std::optional<std::string>>> {
-        co_return co_await session::hooks::Advisor(small->on(SMALL_MODEL).first).review(dom, turn, std::move(rules));
-    };
-    spawn(this, task(wb_.services.small, s->dom, turn, rules), [this, session, turn](session::Result<std::optional<std::string>> r) {
+    async(this,
+          [summarize = wb_.services.summarize, dom = s->dom, turn, rules]() -> Result<std::optional<std::string>> {
+              auto answer = summarize(std::nullopt, session::hooks::advisor_prompt(dom, turn, rules), "");
+              if (!answer) return std::unexpected(answer.error());
+              return session::hooks::advisor_note(answer->first);
+          },
+          [this, session, turn](Result<std::optional<std::string>> r) {
         if (!r) return notify(QStringLiteral("The advisor failed: %1").arg(qs(r.error().to_string())));
         if (!*r) return;
         if (const auto* s = wb_.runtime.get(session.as_str()))
@@ -419,23 +433,23 @@ void Sessions::switch_role(const std::string& id, const std::string& role) {
     const auto* s = wb_.runtime.get(id);
     if (!s || !s->harness || !s->dom.root()) return notify(QStringLiteral("Can't switch to model role %1: the session no longer runs").arg(qs(role)));
     switching_roles_.insert(id);
-    auto task = [](std::shared_ptr<models::Backend> backend, HarnessPtr h, contracts::Capabilities caps, std::shared_ptr<bus::SessionWriter> w,
-                   core::NodeId root, std::string role) -> contracts::Awaitable<std::expected<session::RoleSelected, std::string>> {
-        auto files = co_await backend->files();
-        if (!files) co_return std::unexpected(files.error());
-        auto roles = model_roles(files->config());
-        if (!roles) co_return std::unexpected(roles.error().msg);
-        const auto it = std::ranges::find_if(*roles, [&](const auto& r) { return r.first == role; });
-        if (it == roles->end()) {
-            std::string names;
-            for (const auto& r : *roles) names += (names.empty() ? "" : ", ") + r.first;
-            co_return std::unexpected("omp has no model role " + role + "; its roles: " + names);
-        }
-        auto selected = co_await session::select_role(*h, caps, *w, root, role, it->second);
-        if (!selected) co_return std::unexpected(selected.error().to_string());
-        co_return std::move(*selected);
-    };
-    spawn(this, task(wb_.services.models, s->harness, caps(s->harness->harness()), s->writer, s->dom.root()->id, role),
+    async(this,
+          [models = wb_.services.models, h = s->harness, w = s->writer, root = s->dom.root()->id,
+           role]() -> std::expected<session::RoleSelected, std::string> {
+              auto files = models->files();
+              if (!files) return std::unexpected(files.error().to_string());
+              auto roles = model_roles(files->config());
+              if (!roles) return std::unexpected(roles.error().msg);
+              const auto it = std::ranges::find_if(*roles, [&](const auto& r) { return r.first == role; });
+              if (it == roles->end()) {
+                  std::string names;
+                  for (const auto& r : *roles) names += (names.empty() ? "" : ", ") + r.first;
+                  return std::unexpected("omp has no model role " + role + "; its roles: " + names);
+              }
+              auto selected = session::select_role(send_to(h), *w, root, role, it->second);
+              if (!selected) return std::unexpected(selected.error().to_string());
+              return std::move(*selected);
+          },
           [this, id, role](std::expected<session::RoleSelected, std::string> r) {
               switching_roles_.erase(id);
               if (!r) notify(QStringLiteral("Can't switch the model role: %1").arg(qs(r.error())));
@@ -451,33 +465,40 @@ void Sessions::switch_role(const std::string& id, const std::string& role) {
           });
 }
 
-Result<std::string> Sessions::import(const std::filesystem::path& path) {
-    const auto harness = harness::native::harness_of(path);
-    if (!harness) return fail(Errc::unsupported, path.string() + " isn't a session file of a known harness");
+void Sessions::import(const std::filesystem::path& path) {
+    const auto harness = harness::native_harness_of(path);
+    if (!harness) return notify(QStringLiteral("Can't import: %1 isn't a session file of a known harness").arg(qs(path.string())));
     const auto* h = wb_.runtime.harness(*harness);
-    if (!h || !h->adapter->capabilities().import) return fail(Errc::unsupported, "This app can't import " + std::string(*harness) + " sessions");
+    if (!h || !h->row || !h->row->native || !h->row->native->import)
+        return notify(QStringLiteral("Can't import: this app can't import %1 sessions").arg(qs(*harness)));
     const auto id = std::format("loa-{}-import", runtime::time::now_ms());
-    auto live = wb_.runtime.library().import(*h->adapter, path, id, wb_.services.node_key);
-    if (!live) return fail(Errc::io, live.error().to_string());
-    return id;
+    async(this, [&lib = wb_.runtime.library(), native = *h->row->native, path, id, node = wb_.services.node_key] {
+        return lib.import(native, path, id, node);
+    }, [this, id](Result<session::Writer> live) {
+        if (!live) return notify(QStringLiteral("Can't import: %1").arg(qs(live.error().to_string())));
+        wb_.window->close_screen();
+        open(id);
+    });
 }
 
 void Sessions::export_session(bool xml, std::optional<std::filesystem::path> wanted) {
     const auto* s = wb_.runtime.active();
     if (!s) return notify(QStringLiteral("Open a session to export it"));
     const std::string id = s->id.str(), harness(s->harness_id().value_or(""));
-    const auto path = wanted.value_or(wb_.services.data / "exports" / (id + (xml ? ".xml" : harness == harness::native::OPENCODE ? ".json" : ".jsonl")));
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::optional<std::string> error;
-    if (xml) {
-        if (auto r = wb_.runtime.library().export_xml(id, path); !r) error = r.error().to_string();
-    } else if (const auto* h = wb_.runtime.harness(harness); !h || !h->adapter->capabilities().export_) {
-        error = harness + " sessions can't be exported";
-    } else if (auto r = wb_.runtime.library().export_(*h->adapter, id, path); !r) {
-        error = r.error().to_string();
+    const auto path = wanted.value_or(wb_.services.data / "exports" / (id + (xml ? ".xml" : harness == "opencode" ? ".json" : ".jsonl")));
+    std::optional<contracts::NativeOps> native;
+    if (!xml) {
+        const auto* h = wb_.runtime.harness(harness);
+        if (!h || !h->row || !h->row->native || !h->row->native->export_) return notify(QStringLiteral("Can't export: %1 sessions can't be exported").arg(qs(harness)));
+        native = *h->row->native;
     }
-    notify(error ? QStringLiteral("Can't export: %1").arg(qs(*error)) : QStringLiteral("Exported to %1").arg(qs(path.string())));
+    async(this, [&lib = wb_.runtime.library(), native, id, path]() -> Result<> {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        return native ? lib.export_(*native, id, path) : lib.export_xml(id, path);
+    }, [path](Result<> r) {
+        notify(!r ? QStringLiteral("Can't export: %1").arg(qs(r.error().to_string())) : QStringLiteral("Exported to %1").arg(qs(path.string())));
+    });
 }
 
 // The import and export screen: native sessions found on this machine, any session file by path, and
@@ -490,23 +511,26 @@ void Sessions::show_transfer() {
     path->setPlaceholderText(QStringLiteral("Path to a native session file"));
     auto* row = new QHBoxLayout;
     row->addWidget(path, 1);
-    const auto import_from = [this](const std::filesystem::path& p) {
-        auto r = import(p);
-        if (!r) return notify(QStringLiteral("Can't import: %1").arg(qs(r.error().msg)));
-        wb_.window->close_screen();
-        open(*r);
-    };
+    const auto import_from = [this](const std::filesystem::path& p) { import(p); };
     row->addWidget(button(QStringLiteral("Import"), "primary", [path, import_from] { import_from(path->text().trimmed().toStdString()); }));
     box->addLayout(row);
-    auto found = harness::native::discover(wb_.services.home);
-    if (found.empty()) box->addWidget(label(QStringLiteral("No native sessions found in ~/.omp, ~/.claude or ~/.codex"), "label", "muted"));
-    for (std::size_t i = 0; i < found.size() && i < 200; ++i) {
-        const auto& n = found[i];
-        auto* r = row_button(qs(n.title.value_or(n.path.filename().string())),
-                             QStringLiteral("%1 · %2 · %3").arg(qs(n.harness), qs(n.project.value_or("")), format_age(n.modified)), false,
-                             [import_from, p = n.path] { import_from(p); });
-        box->addWidget(r);
-    }
+    // The native sessions on this machine fill in once found; the page owns the scan's result.
+    auto* found_box = new QWidget;
+    auto* found_list = new QVBoxLayout(found_box);
+    found_list->setContentsMargins(0, 0, 0, 0);
+    found_list->addWidget(label(QStringLiteral("Looking for native sessions\u2026"), "label", "muted"));
+    box->addWidget(found_box);
+    async(found_box, [home = wb_.services.home] { return harness::discover_native(home); },
+          [found_list, import_from](std::vector<contracts::NativeSession> found) {
+              delete found_list->takeAt(0)->widget();
+              if (found.empty()) found_list->addWidget(label(QStringLiteral("No native sessions found in ~/.omp, ~/.claude or ~/.codex"), "label", "muted"));
+              for (std::size_t i = 0; i < found.size() && i < 200; ++i) {
+                  const auto& n = found[i];
+                  found_list->addWidget(row_button(qs(n.title.value_or(n.path.filename().string())),
+                                                   QStringLiteral("%1 · %2 · %3").arg(qs(n.harness), qs(n.project.value_or("")), format_age(n.modified)),
+                                                   false, [import_from, p = n.path] { import_from(p); }));
+              }
+          });
     if (const auto* s = wb_.runtime.active()) {
         box->addWidget(section_header(QStringLiteral("Export this session")));
         auto* out = new QLineEdit;

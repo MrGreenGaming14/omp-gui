@@ -31,7 +31,6 @@
 #include "kit/theme.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/harness/claude/driver.hpp"
 #include "loa/mcp/server.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/settings/models.hpp"
@@ -272,32 +271,35 @@ struct AgentData {
 };
 
 // omp's `provider/model` ids after its role aliases (`@default`); empty when the catalog can't be read.
-contracts::Awaitable<std::vector<std::string>> model_choices(models::Backend backend) {
-    auto catalog = co_await backend.catalog();
+// Blocks.
+std::vector<std::string> model_choices(models::Service& service) {
+    auto catalog = service.catalog();
     std::vector<std::string> out;
-    if (!catalog) co_return out;
+    if (!catalog) return out;
     std::set<std::string> roles, ids;
     for (const auto& r : catalog->roles) roles.insert("@" + r.role);
     for (const auto& m : catalog->models) ids.insert(m.model.selector());
     out.assign(roles.begin(), roles.end());
     out.insert(out.end(), ids.begin(), ids.end());
-    co_return out;
+    return out;
 }
 
-contracts::Awaitable<std::expected<AgentData, std::string>> read_agents(models::Backend backend, fs::path project,
-                                                                       mcp::bridge::OmpBridgeConfig bridge) {
-    auto files = co_await backend.files();
-    if (!files) co_return std::unexpected("Can't find omp's agent directory: " + files.error());
+// Blocks: starts omp through the bridge to read its tool names.
+std::expected<AgentData, std::string> read_agents(models::Service& service, const fs::path& project, mcp::bridge::OmpBridgeConfig bridge) {
+    auto files = service.files();
+    if (!files) return std::unexpected("Can't find omp's agent directory: " + files.error().to_string());
     AgentData d{files->agent_dir, omp::list_agents(files->agent_dir, project), {}, {}, {}};
-    auto specs = co_await mcp::bridge::list_omp_tools(std::move(bridge));
-    if (specs && !specs->empty()) {
-        for (auto& spec : *specs) d.tools.push_back(std::move(spec.name));
+    auto executor = mcp::bridge::OmpExecutor::start(std::move(bridge));
+    std::vector<contracts::ToolSpec> specs;
+    if (executor) specs = (*executor)->tools();
+    if (!specs.empty()) {
+        for (auto& spec : specs) d.tools.push_back(std::move(spec.name));
     } else {
         d.tools.assign(mcp::bridge::DEFAULT_TOOLS.begin(), mcp::bridge::DEFAULT_TOOLS.end());
-        d.tools_note = "Showing omp's default tools: " + (specs ? std::string("omp reported no tools") : specs.error().to_string());
+        d.tools_note = "Showing omp's default tools: " + (executor ? std::string("omp reported no tools") : executor.error().to_string());
     }
-    d.models = co_await model_choices(std::move(backend));
-    co_return d;
+    d.models = model_choices(service);
+    return d;
 }
 
 // Checkable rows: `offered`, then `on` entries not offered; `on` ones checked.
@@ -427,7 +429,7 @@ void AgentsSection::load(std::function<void()> then) {
     const auto* harness = wb_.runtime.harness(OMP);
     auto bridge = mcp::bridge::OmpBridgeConfig::make(wb_.runtime.cwd(), wb_.services.data / "omp-bridge" / "tools");
     if (harness && harness->executable) bridge.program = *harness->executable;
-    spawn(this, read_agents(*wb_.services.models, wb_.runtime.cwd(), std::move(bridge)),
+    async(this, [service = wb_.services.models, project = wb_.runtime.cwd(), bridge = std::move(bridge)] { return read_agents(*service, project, bridge); },
           [this, then = std::move(then)](std::expected<AgentData, std::string> data) {
               if (!data) return notify(q(data.error()));
               agent_dir_ = std::move(data->agent_dir);
@@ -628,23 +630,15 @@ struct WorkflowData {
     std::vector<std::pair<std::string, bool>> agents; // name, enabled
 };
 
-contracts::Awaitable<std::expected<WorkflowData, std::string>> read_workflows(models::Backend backend, fs::path project) {
-    auto files = co_await backend.files();
-    if (!files) co_return std::unexpected(files.error());
-    auto loaded = co_await backend.load_workflows();
-    if (!loaded) co_return std::unexpected(loaded.error().to_string());
+// Blocks.
+std::expected<WorkflowData, std::string> read_workflows(models::Service& service, const fs::path& project) {
+    auto files = service.files();
+    if (!files) return std::unexpected(files.error().to_string());
+    auto loaded = service.load_workflows();
+    if (!loaded) return std::unexpected(loaded.error().to_string());
     WorkflowData d{std::move(loaded->first), std::move(loaded->second), {}};
     for (const auto& f : omp::list_agents(files->agent_dir, project).files) d.agents.emplace_back(f.agent.name(), f.enabled);
-    co_return d;
-}
-
-contracts::Awaitable<Result<>> write_workflow(models::Backend backend, omp::Workflow workflow, std::optional<std::string> previous,
-                                              omp::WorkflowSnapshot snapshot) {
-    co_return co_await backend.save_workflow(workflow, previous ? std::optional<std::string_view>(*previous) : std::nullopt, snapshot);
-}
-
-contracts::Awaitable<Result<>> drop_workflow(models::Backend backend, std::string role, omp::WorkflowSnapshot snapshot) {
-    co_return co_await backend.delete_workflow(role, snapshot);
+    return d;
 }
 
 enum class Access : std::uint8_t { Allow, Disallow, Unspecified };
@@ -704,7 +698,7 @@ WorkflowsSection::WorkflowsSection(Workbench& wb) : wb_(wb) {
       }(), QStringLiteral("workflows"));
     QObject::connect(&wb.runtime, &SessionRuntime::sessionEvent, this, [this](const SessionEvent&) { sync_picker(); });
     QObject::connect(&wb.runtime, &SessionRuntime::harnessesChanged, this, [this] { sync_picker(); });
-    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, contracts::HostToolRouter&, const Target& target) {
+    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, const Target& target) {
         if (target.harness != OMP) return;
         if (picked_ && !target.resume) config.model_role = picked_;
         auto role = config.model_role;
@@ -719,7 +713,7 @@ WorkflowsSection::WorkflowsSection(Workbench& wb) : wb_(wb) {
 void WorkflowsSection::load(std::function<void()> then) {
     if (!omp_active(wb_) || busy_) return;
     busy_ = true;
-    spawn(this, read_workflows(*wb_.services.models, wb_.runtime.cwd()),
+    async(this, [service = wb_.services.models, project = wb_.runtime.cwd()] { return read_workflows(*service, project); },
           [this, then = std::move(then)](std::expected<WorkflowData, std::string> data) {
               busy_ = false;
               if (!data) return set_error(q(data.error()));
@@ -908,7 +902,9 @@ void WorkflowsSection::save() {
     }
     busy_ = true;
     auto role = w.role;
-    spawn(this, write_workflow(*wb_.services.models, std::move(w), previous_, *snapshot_),
+    async(this, [service = wb_.services.models, w = std::move(w), previous = previous_, snapshot = *snapshot_] {
+              return service->save_workflow(w, previous ? std::optional<std::string_view>(*previous) : std::nullopt, snapshot);
+          },
           [this, role = std::move(role)](Result<> r) { finished(r, role); });
 }
 
@@ -916,7 +912,8 @@ void WorkflowsSection::remove() {
     if (!snapshot_ || !previous_ || busy_) return;
     if (!confirm(this, QStringLiteral("Delete workflow"), QStringLiteral("Delete %1?").arg(q(*previous_)))) return;
     busy_ = true;
-    spawn(this, drop_workflow(*wb_.services.models, *previous_, *snapshot_), [this](Result<> r) { finished(r, std::nullopt); });
+    async(this, [service = wb_.services.models, role = *previous_, snapshot = *snapshot_] { return service->remove_workflow(role, snapshot); },
+          [this](Result<> r) { finished(r, std::nullopt); });
 }
 
 void WorkflowsSection::finished(const Result<>& result, std::optional<std::string> role) {
@@ -1072,9 +1069,9 @@ UpdatesSection::UpdatesSection(Workbench& wb) : wb_(wb) {
         turns_->begin();
         ++running_;
     });
-    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, contracts::HostToolRouter&, const Target& target) {
+    wb.runtime.contribute.push_back([this](contracts::SessionConfig& config, const Target& target) {
         // The updater names Claude Code's product `claude`.
-        const std::string_view product = target.harness == harness::claude::HARNESS ? std::string_view("claude") : target.harness;
+        const std::string_view product = target.harness == "claude-code" ? std::string_view("claude") : target.harness;
         if (auto it = managed_.find(std::string(product)); it != managed_.end()) config.executable = it->second;
     });
     QObject::connect(&timer_, &QTimer::timeout, this, [this] { check_all(); });
@@ -1528,9 +1525,8 @@ RulesSection::RulesSection(Workbench& wb) : wb_(wb) {
 
 void RulesSection::load() {
     if (!gate_.update(wb_)) return;
-    auto job = [](models::Backend b) -> contracts::Awaitable<std::expected<omp::OmpFiles, std::string>> { co_return co_await b.files(); };
-    spawn(this, job(*wb_.services.models), [this](std::expected<omp::OmpFiles, std::string> files) {
-        if (!files) return notify(q(files.error()));
+    async(this, [service = wb_.services.models] { return service->files(); }, [this](Result<omp::OmpFiles> files) {
+        if (!files) return notify(q(files.error().to_string()));
         files_ = std::move(*files);
         std::ifstream in(files_->rules());
         std::stringstream text;

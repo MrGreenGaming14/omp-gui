@@ -9,7 +9,7 @@ using namespace loa::ui;
 
 namespace {
 
-settings::Appearance look(std::string name, std::string overrides = {}) {
+loa::settings::Appearance look(std::string name, std::string overrides = {}) {
     return {.theme = std::move(name), .overrides = std::move(overrides)};
 }
 

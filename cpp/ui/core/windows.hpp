@@ -6,7 +6,7 @@
 #include <QString>
 
 #include "core/workbench.hpp"
-#include "loa/bus/writer.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/core/dom.hpp"
 
 namespace loa::ui {

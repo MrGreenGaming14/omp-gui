@@ -13,8 +13,7 @@
 #include <QObject>
 
 #include "core/workbench.hpp"
-#include "loa/session/hooks.hpp"
-#include "loa/session/plan.hpp"
+#include "loa/session/session.hpp"
 #include "session/runtime.hpp"
 
 namespace loa::ui {
@@ -40,7 +39,8 @@ class Sessions : public QObject {
     void role(const std::string& role);
     void show_transfer();
     void export_session(bool xml, std::optional<std::filesystem::path> path = std::nullopt);
-    Result<std::string> import(const std::filesystem::path& path);
+    // Imports a native session file in the background and shows it.
+    void import(const std::filesystem::path& path);
 
     // Peers open sessions they mirror; returns false for an id that is not theirs.
     std::function<bool(const std::string& id)> open_remote;
@@ -48,21 +48,24 @@ class Sessions : public QObject {
   private:
     void on_event(const SessionEvent& e);
     void reload_shown();
-    void spawn_branch(const std::string& source, const core::Dom* target, const core::Dom* current, bool compaction,
-                      const std::optional<std::string>& instructions);
+    // Branches `source` at `target` (its state after some patch) into a new session titled `title`;
+    // `compaction` summarizes it with the small model instead (following `instructions`).
+    void spawn_branch(const std::string& source, const core::Dom& target, std::string title, const char* verb,
+                      bool compaction, const std::optional<std::string>& instructions);
     void submit_plan(const SessionId& session, core::NodeId turn);
     bool answer_plan(const LiveSession& s, core::NodeId decision, const contracts::Answer& answer);
     void advise(const SessionId& session, core::NodeId turn);
     void switch_role(const std::string& id, const std::string& role);
-    [[nodiscard]] contracts::Capabilities caps(std::string_view harness) const;
+    [[nodiscard]] contracts::Caps caps(std::string_view harness) const;
     [[nodiscard]] bool asks_first(std::string_view harness) const;
+    [[nodiscard]] session::PlanGate& gate() const { return *wb_.runtime.library().plans; }
     void register_commands();
 
     Workbench& wb_;
     AgentsPane* agents_;
     AgentsPane* jobs_;
     SessionTree* tree_;
-    std::shared_ptr<session::plan::PlanGate> gate_ = session::plan::PlanGate::make();
+    // Plan mode for harnesses without one; the library's gate denies tool approvals while it is on.
     struct Plan {
         session::PermitPtr permit;
         std::optional<core::NodeId> step;

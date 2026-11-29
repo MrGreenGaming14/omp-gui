@@ -87,7 +87,7 @@ SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTIN
     service_ = std::make_shared<sb::Service>(std::move(*config), [library](std::string_view id) -> Result<std::shared_ptr<core::PatchSink>> {
         auto live = library->create(id);
         if (!live) return std::unexpected(live.error());
-        return std::shared_ptr<core::PatchSink>(live->writer);
+        return std::shared_ptr<core::PatchSink>(std::move(*live));
     });
     service_->set_stub(sb::find_stub());
     service_->runs().on_change([self = QPointer<SandboxTab>(this)](const sb::RunEntry& entry) {
@@ -96,7 +96,7 @@ SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTIN
         });
     });
     wb.runtime.contribute.push_back(
-        [this](contracts::SessionConfig& c, contracts::HostToolRouter& r, const Target& t) { contribute(c, r, t); });
+        [this](contracts::SessionConfig& c, const Target& t) { contribute(c, t); });
 
     tabs_ = new QTabWidget(this);
     tabs_->setDocumentMode(true);
@@ -123,12 +123,12 @@ void SandboxTab::open(bool settings) {
     if (wb_.window) wb_.window->open_tab(QString::fromLatin1(TAB));
 }
 
-void SandboxTab::contribute(contracts::SessionConfig& config, contracts::HostToolRouter& router, const Target& target) const {
+void SandboxTab::contribute(contracts::SessionConfig& config, const Target& target) const {
     // The worker runs on the session's harness, through its host tools.
-    if (!target.capabilities || !target.capabilities->host_tools) return;
+    if (!target.caps || !target.caps->host_tools) return;
     const auto* harness = wb_.runtime.harness(target.harness);
-    if (!harness || !harness->adapter) return;
-    if (auto tool = service_->host_tool(harness->adapter, config)) (void)router.add(std::move(tool->first), std::move(tool->second));
+    if (!harness || !harness->row) return;
+    if (auto tool = service_->host_tool(*harness->row, config)) config.host_tools.push_back(std::move(*tool));
 }
 
 void SandboxTab::changed(const sb::RunEntry& entry) {
@@ -137,8 +137,7 @@ void SandboxTab::changed(const sb::RunEntry& entry) {
     // The worker is done: release its journal unless the user opened it.
     const auto& worker = entry.run.worker;
     if (!wb_.runtime.get(worker))
-        if (auto closed = wb_.runtime.library().close(worker); !closed)
-            report(QStringLiteral("Can't close the worker session %1").arg(qs(worker)), closed.error());
+        async(this, [library = wb_.services.library, worker] { library->close(worker); }, [] {});
     const auto& active = wb_.runtime.active_id();
     if (!entry.pending_patch() || !active || active->as_str() != entry.run.parent) return;
     selected_ = entry.run.run;

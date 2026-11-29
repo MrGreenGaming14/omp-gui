@@ -21,7 +21,7 @@ target_link_libraries(loa_ui
          loa::runtime loa::sandbox loa::session loa::settings loa::surfaces loa::trust loa::updater
          Qt6::Core Qt6::Gui Qt6::Widgets
   PRIVATE Qt6::Svg tomlplusplus::tomlplusplus PkgConfig::VTERM PkgConfig::MD4C)
-file(GLOB LOA_UI_ICONS CONFIGURE_DEPENDS RELATIVE "${LOA_UI}/kit" "${LOA_UI}/kit/icons/*.svg" "${LOA_UI}/kit/themes/*.toml")
+file(GLOB LOA_UI_ICONS CONFIGURE_DEPENDS "${LOA_UI}/kit/icons/*.svg" "${LOA_UI}/kit/themes/*.toml")
 qt_add_resources(loa_ui "loa_ui_resources" PREFIX "/loa" BASE "${LOA_UI}/kit"
   FILES ${LOA_UI_ICONS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

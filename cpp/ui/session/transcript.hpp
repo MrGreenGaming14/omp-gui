@@ -15,7 +15,6 @@
 #include <QScrollArea>
 
 #include "loa/core/dom.hpp"
-#include "loa/core/patch.hpp"
 
 class QVBoxLayout;
 

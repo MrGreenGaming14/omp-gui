@@ -43,7 +43,7 @@ struct Decision {
     // The answer Esc gives: deny, reject, skip; none for a form.
     [[nodiscard]] std::optional<contracts::Answer> dismissal(std::string by) const;
     // The answer given when nobody answered by the deadline: its own default, else `policy`'s.
-    [[nodiscard]] std::optional<contracts::Answer> timeout_answer(const settings::app::UnattendedSettings& policy) const;
+    [[nodiscard]] std::optional<contracts::Answer> timeout_answer(const settings::UnattendedSettings& policy) const;
 };
 
 // One line saying what was answered ("Allowed", "Denied", "a, b"); empty is "Skipped".

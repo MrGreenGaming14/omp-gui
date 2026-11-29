@@ -37,7 +37,7 @@ class SandboxTab final : public QWidget {
     void open(bool settings = false);
 
   private:
-    void contribute(contracts::SessionConfig& config, contracts::HostToolRouter& router, const Target& target) const;
+    void contribute(contracts::SessionConfig& config, const Target& target) const;
     void changed(const loa::sandbox::RunEntry& entry);
     void probe();
     void apply(std::uint64_t run);

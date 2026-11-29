@@ -20,7 +20,7 @@ class QStackedWidget;
 class QHBoxLayout;
 
 namespace loa::remote {
-class RemoteService;
+class Service;
 }
 
 namespace loa::ui {
@@ -82,7 +82,7 @@ class Terminal : public QWidget {
 class Terminals : public QWidget {
     Q_OBJECT
   public:
-    explicit Terminals(remote::RemoteService* remote, QWidget* parent = nullptr);
+    explicit Terminals(remote::Service* remote, QWidget* parent = nullptr);
     // The folder the + button opens a shell in.
     void set_cwd(std::filesystem::path cwd) { cwd_ = std::move(cwd); }
     Terminal* open_local(term::LocalShell shell);
@@ -95,7 +95,7 @@ class Terminals : public QWidget {
     Terminal* add(Terminal* t);
     void rebuild_tabs();
 
-    remote::RemoteService* remote_;
+    remote::Service* remote_;
     std::filesystem::path cwd_;
     QHBoxLayout* tabs_;
     QStackedWidget* stack_;

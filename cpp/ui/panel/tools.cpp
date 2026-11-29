@@ -178,8 +178,8 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
         audit = remote::Audit::open(":memory:");
     }
     service_ = std::make_shared<remote::Service>(audit.value_or(nullptr), remote::ServiceConfig::from_home(home()));
-    remote_tools_ = std::make_shared<contracts::ToolSet>(remote::tool_set(service_));
-    if (auto http = remote::RemoteHttp::start(*remote_tools_, executor()))
+    remote_tools_ = remote::tools(service_);
+    if (auto http = remote::RemoteHttp::start(remote_tools_))
         http_ = std::make_shared<remote::RemoteHttp>(std::move(*http));
     else
         http_error_ = http.error().to_string();
@@ -209,7 +209,7 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
     poll_.start(100);
 
     wb.runtime.contribute.push_back(
-        [this](contracts::SessionConfig& c, contracts::HostToolRouter& r, const Target& t) { contribute(c, r, t); });
+        [this](contracts::SessionConfig& c, const Target& t) { contribute(c, t); });
     wb.decisions->routes.push_back(
         [this](const LiveSession& s, core::NodeId d, const contracts::Answer& a) { return answer_card(s, d, a); });
     connect(&wb.runtime, &SessionRuntime::sessionEvent, this, [this](const SessionEvent& e) {
@@ -299,7 +299,8 @@ void Tools::load_omp_tools() {
     if (!program) return;
     auto config = bridge::OmpBridgeConfig::make(wb_.runtime.cwd(), wb_.services.data / "omp-bridge" / "tools");
     config.program = std::move(*program);
-    spawn(this, bridge::list_omp_tools(std::move(config)), [this](mcp::Result<std::vector<contracts::HostToolSpec>> specs) {
+    async(this, [config = std::move(config)]() mutable { return bridge::list_omp_tools(std::move(config)); },
+          [this](mcp::Result<std::vector<contracts::ToolSpec>> specs) {
         if (!specs) {
             omp_error_ = specs.error().to_string();
         } else {
@@ -392,7 +393,7 @@ QWidget* Tools::servers_page() {
     }
     // App-hosted servers: the remote server and the omp bridge.
     std::vector<std::pair<std::string, std::string>> remote_tools;
-    for (const auto& spec : remote_tools_->specs()) remote_tools.emplace_back(spec.name, short_description(spec.description));
+    for (const auto& spec : remote_tools_) remote_tools.emplace_back(spec.name, short_description(spec.description));
     box->addWidget(server_card(q(remote::SERVER_NAME) + QStringLiteral(" (app)"),
                                http_ ? QStringLiteral("Running at ") + q(http_->url())
                                      : QStringLiteral("Error: ") + q(http_error_.value_or("not serving")),
@@ -567,7 +568,7 @@ QWidget* Tools::peers_page() {
     for (const auto& [alias, _] : wb_.services.read_config().remote_hosts) hosts.push_back(alias);
     std::vector<std::pair<std::string, std::vector<std::string>>> servers{
         {std::string(remote::SERVER_NAME), {}}};
-    for (const auto& spec : remote_tools_->specs()) servers[0].second.push_back(spec.name);
+    for (const auto& spec : remote_tools_) servers[0].second.push_back(spec.name);
     for (const auto& view : wb_.services.mcp->view(mcp::AllowAll{})) {
         servers.push_back({view.spec.name, {}});
         for (const auto& t : view.tools) servers.back().second.push_back(t.tool.name);
@@ -647,7 +648,7 @@ QWidget* Tools::projects_page() {
             if (off.empty()) s.disabled_mcp_tools.erase(server);
         });
     };
-    for (const auto& spec : remote_tools_->specs()) mcp_toggle(std::string(remote::SERVER_NAME), spec.name);
+    for (const auto& spec : remote_tools_) mcp_toggle(std::string(remote::SERVER_NAME), spec.name);
     for (auto name : bridge::DEFAULT_TOOLS) mcp_toggle(std::string(bridge::SERVER_NAME), std::string(name));
     for (const auto& view : wb_.services.mcp->view(mcp::AllowAll{}))
         for (const auto& t : view.tools) mcp_toggle(view.spec.name, t.tool.name);
@@ -748,19 +749,18 @@ bool Tools::answer_card(const LiveSession& s, core::NodeId decision, const contr
     return true;
 }
 
-void Tools::contribute(contracts::SessionConfig& config, contracts::HostToolRouter& router, const Target& target) const {
-    const auto* caps = target.capabilities;
+void Tools::contribute(contracts::SessionConfig& config, const Target& target) const {
+    const auto* caps = target.caps;
     // A harness that takes neither MCP servers nor host tools runs without the app's tools.
     if (!caps || (!caps->mcp_servers && !caps->host_tools)) return;
     const auto settings = wb_.services.read_config().project(config.project.value_or(wb_.runtime.project().value_or("")));
     for (auto& name : mcp::session_disabled_tools(settings))
         if (std::ranges::find(config.disabled_tools, name) == config.disabled_tools.end()) config.disabled_tools.push_back(std::move(name));
     if (!caps->mcp_servers) {
-        // Host tools: the MCP servers' and the remote server's tools through the router.
-        auto hosted = std::make_shared<mcp::HostTools>(*wb_.services.mcp, mcp::project_filter(settings));
-        for (const auto& spec : hosted->specs()) (void)router.add(spec, hosted);
-        for (auto& spec : remote_tools_->specs())
-            if (settings.mcp_tool_enabled(remote::SERVER_NAME, spec.name)) (void)router.add(std::move(spec), remote_tools_);
+        // Host tools: the MCP servers' and the remote server's tools.
+        for (auto& spec : mcp::host_tools(*wb_.services.mcp, mcp::project_filter(settings))) config.host_tools.push_back(std::move(spec));
+        for (const auto& spec : remote_tools_)
+            if (settings.mcp_tool_enabled(remote::SERVER_NAME, spec.name)) config.host_tools.push_back(spec);
         return;
     }
     for (const auto& spec : wb_.services.mcp->specs())

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <mutex>
+#include <thread>
 
 #include <QFocusEvent>
 #include <QHBoxLayout>
@@ -18,13 +19,13 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QThreadPool>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include "core/async.hpp"
 #include "core/workbench.hpp"
 #include "kit/widgets.hpp"
-#include "loa/contracts/surface_channel.hpp"
 #include "loa/surfaces/pixels.hpp"
 #include "loa/surfaces/proto.hpp"
 #ifdef LOA_SURFACES_REMOTE_VIDEO
@@ -392,47 +393,55 @@ SurfaceView::SurfaceView(std::shared_ptr<cs::Surface> surface, docs::Fonts fonts
         scroll_->setAccessibleName(QStringLiteral("document pages"));
         connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { refresh_pages(); });
         col->addWidget(scroll_, 1);
-        spawn(this, surface_->document(), [this](cs::Result<cs::Document> d) { open_document(std::move(d)); });
+        async(this, [surface = surface_] { return surface->document(); }, [this](cs::Result<cs::Document> d) { open_document(std::move(d)); });
     }
     refresh_header();
 }
 
-SurfaceView::~SurfaceView() = default;
+SurfaceView::~SurfaceView() { gone_->store(true); }
 
 namespace {
 
-runtime::Task pump(std::shared_ptr<cs::FrameReceiver> rx, QPointer<SurfaceView> view, std::function<void(SurfaceView&)> lag,
-                   std::function<void(SurfaceView&, std::shared_ptr<const cs::Frame>)> show) {
-    for (;;) {
-        auto next = co_await rx->recv();
-        if (!view) co_return;
-        if (rx->take_lagged() > 0) post(view.data(), [view, lag] { lag(*view); });
-        post(view.data(), [view, show, f = next ? *next : nullptr] { show(*view, f); });
-        if (!next) co_return;
-    }
+// Polls often enough to notice the view going.
+constexpr std::chrono::milliseconds PUMP_POLL{250};
+
+// Feeds `rx`'s frames to the view on its own thread until the surface or the view goes.
+void pump(std::shared_ptr<cs::FrameReceiver> rx, std::shared_ptr<std::atomic<bool>> gone, QPointer<SurfaceView> view,
+          std::function<void(SurfaceView&)> lag, std::function<void(SurfaceView&, std::shared_ptr<const cs::Frame>)> show) {
+    std::thread([rx = std::move(rx), gone = std::move(gone), view, lag = std::move(lag), show = std::move(show)] {
+        while (!gone->load()) {
+            auto next = rx->recv(PUMP_POLL);
+            if (next && !*next) continue;
+            if (rx->take_lagged() > 0) post(view.data(), [view, lag] { lag(*view); });
+            post(view.data(), [view, show, f = next ? *next : nullptr] { show(*view, f); });
+            if (!next) return;
+        }
+    }).detach();
 }
 
-runtime::Task drain(std::shared_ptr<cs::Surface> surface, QPointer<SurfaceView> view,
-                    std::function<std::optional<cs::InputEvent>()> pop, std::function<void(std::string)> failed) {
-    while (auto event = pop()) {
-        auto sent = co_await surface->input(std::move(*event));
-        if (!sent) post(view.data(), [failed, m = sent.error().message()] { failed(m); });
-    }
+// Sends the queued input in order on the thread pool, reporting failures to the view.
+void drain(std::shared_ptr<cs::Surface> surface, QPointer<SurfaceView> view, std::function<std::optional<cs::InputEvent>()> pop,
+           std::function<void(std::string)> failed) {
+    QThreadPool::globalInstance()->start([surface = std::move(surface), view, pop = std::move(pop), failed = std::move(failed)] {
+        while (auto event = pop()) {
+            auto sent = surface->input(std::move(*event));
+            if (!sent) post(view.data(), [failed, m = sent.error().msg] { failed(m); });
+        }
+    });
 }
 
 } // namespace
 
 void SurfaceView::open_pixels() {
     auto frames = surface_->frames();
-    if (!frames) return set_notice(qs(frames.error().message()));
-    run_task(pump(
-                 std::move(*frames), QPointer<SurfaceView>(this), [](SurfaceView& v) { v.lagged(); },
+    if (!frames) return set_notice(qs(frames.error().msg));
+    pump(
+                 std::move(*frames), gone_, QPointer<SurfaceView>(this), [](SurfaceView& v) { v.lagged(); },
                  [](SurfaceView& v, std::shared_ptr<const cs::Frame> f) {
                      if (f) return v.frame(*f);
                      v.closed_ = true;
                      v.set_notice(QStringLiteral("The surface closed"));
-                 }),
-             [] {});
+                 });
     keyframe();
     negotiate(accepted());
 }
@@ -457,22 +466,21 @@ void SurfaceView::send(cs::Input input, bool measured) {
         return e;
     };
     QPointer<SurfaceView> self(this);
-    run_task(drain(surface_, self, std::move(pop),
-                   [self](const std::string& m) {
-                       if (self) self->set_notice(qs(m));
-                   }),
-             [] {});
+    drain(surface_, self, std::move(pop), [self](const std::string& m) {
+        if (self) self->set_notice(qs(m));
+    });
 }
 
 void SurfaceView::keyframe() {
-    spawn(this, surface_->request_keyframe(), [this](cs::Result<void> r) {
-        if (!r) set_notice(qs(r.error().message()));
+    async(this, [surface = surface_] { return surface->request_keyframe(); }, [this](cs::Result<> r) {
+        if (!r) set_notice(qs(r.error().msg));
     });
 }
 
 void SurfaceView::negotiate(std::vector<cs::Encoding> encodings) {
-    spawn(this, surface_->negotiate(std::move(encodings)), [this](cs::Result<std::optional<cs::StreamInfo>> r) {
-        if (!r) return set_notice(qs(r.error().message()));
+    async(this, [surface = surface_, encodings = std::move(encodings)] { return surface->negotiate(encodings); },
+          [this](cs::Result<std::optional<cs::StreamInfo>> r) {
+        if (!r) return set_notice(qs(r.error().msg));
         stream_info_ = r->has_value() ? *r : surface_->stream();
         refresh_header();
     });
@@ -568,7 +576,7 @@ void SurfaceView::refresh_header() {
     if (info) stream_->setText(stream_text(*info));
     const auto& reading = meter_.reading();
     latency_->setText(latency_text(reading));
-    style(latency_, "tone", reading && reading->warning ? "warn" : "muted");
+    ui::style(latency_, "tone", reading && reading->warning ? "warn" : "muted");
 }
 
 // ---- documents -------------------------------------------------------------------------------
@@ -578,7 +586,7 @@ void SurfaceView::open_document(cs::Result<cs::Document> document) {
     auto pages = std::make_unique<Pages>();
     std::optional<std::string> error;
     if (!document) {
-        error = document.error().message();
+        error = document.error().msg;
     } else if (document->mime.starts_with("image/")) {
         pages->image = QImage::fromData(document->data.data(), qsizetype(document->data.size()));
         if (pages->image.isNull()) error = "can't decode " + document->mime;

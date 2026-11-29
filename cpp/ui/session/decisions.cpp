@@ -107,15 +107,15 @@ std::vector<std::pair<std::string, std::string>> Decision::buttons() const {
 
 std::optional<contracts::Answer> Decision::dismissal(std::string by) const {
     switch (kind) {
-    case K::Approval: return contracts::Answer{{std::string(core::answer::DENY)}, std::nullopt, std::move(by)};
-    case K::Plan: return contracts::Answer{{std::string(core::answer::REJECT)}, std::nullopt, std::move(by)};
+    case K::Approval: return contracts::Answer{id, {std::string(core::answer::DENY)}, std::nullopt, std::move(by)};
+    case K::Plan: return contracts::Answer{id, {std::string(core::answer::REJECT)}, std::nullopt, std::move(by)};
     case K::Question:
-    case K::Form: return contracts::Answer{{}, std::nullopt, std::move(by)};
+    case K::Form: return contracts::Answer{id, {}, std::nullopt, std::move(by)};
     }
     return std::nullopt;
 }
 
-std::optional<contracts::Answer> Decision::timeout_answer(const settings::app::UnattendedSettings& policy) const {
+std::optional<contracts::Answer> Decision::timeout_answer(const settings::UnattendedSettings& policy) const {
     const auto by = std::string(TIMEOUT_BY);
     const auto fits = [&](const std::string& v) -> std::optional<std::string> {
         switch (kind) {
@@ -143,9 +143,9 @@ std::optional<contracts::Answer> Decision::timeout_answer(const settings::app::U
         return std::nullopt;
     };
     if (timeout_ms && !defaults.empty()) {
-        if (kind == K::Question && multi && defaults.size() > 1) return contracts::Answer{defaults, std::nullopt, by};
+        if (kind == K::Question && multi && defaults.size() > 1) return contracts::Answer{id, defaults, std::nullopt, by};
         if (defaults.size() == 1)
-            if (auto v = fits(defaults[0])) return contracts::Answer{{*v}, std::nullopt, by};
+            if (auto v = fits(defaults[0])) return contracts::Answer{id, {*v}, std::nullopt, by};
     }
     const auto& def = kind == K::Approval ? policy.approval : kind == K::Question ? policy.question : kind == K::Plan ? policy.plan : policy.form;
     if (!def) return std::nullopt;
@@ -155,7 +155,7 @@ std::optional<contracts::Answer> Decision::timeout_answer(const settings::app::U
     if (!reason && (*v == core::answer::DENY || *v == core::answer::REJECT))
         reason = def->timeout_secs < 60 ? std::format("Nobody answered within {} s", def->timeout_secs)
                                         : std::format("Nobody answered within {} min", def->timeout_secs / 60);
-    return contracts::Answer{{*v}, std::move(reason), by};
+    return contracts::Answer{id, {*v}, std::move(reason), by};
 }
 
 std::string answer_summary(K kind, const std::vector<std::string>& values) {
@@ -284,7 +284,7 @@ void Decisions::answer(const SessionId& session, core::NodeId decision, contract
             if (route(*s, decision, a)) return;
     if (!sending_.insert(key).second) return;
     // The card stays locked until the DOM records the answer or the call fails.
-    wb_.runtime.call(session, "Answer", [decision, a](contracts::HarnessSession& h) { return h.answer(decision, a); },
+    wb_.runtime.call(session, "Answer", [a](harness::Engine& h) { return h.answer(a); },
                      [this, key](bool) { sending_.erase(key); });
 }
 
@@ -345,7 +345,7 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
         if (d.kind == K::Question && d.multi) return picks[std::size_t(i)]->toggle();
         if (d.kind == K::Plan && value == core::answer::EDIT) return plan_editor->setVisible(true), plan_editor->setFocus();
         const bool refusal = value == core::answer::DENY || value == core::answer::REJECT;
-        send(contracts::Answer{{value}, refusal ? typed() : std::nullopt, by});
+        send(contracts::Answer{d.id, {value}, refusal ? typed() : std::nullopt, by});
     };
     const auto list = d->buttons();
     for (int i = 0; i < int(list.size()); ++i) {
@@ -388,12 +388,12 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
     box->addWidget(plan_editor);
     const auto confirm = [=, d = *d] {
         if (d.kind == K::Plan && plan_editor->isVisible())
-            return send(contracts::Answer{{std::string(core::answer::EDIT)}, plan_editor->toPlainText().toStdString(), by});
+            return send(contracts::Answer{d.id, {std::string(core::answer::EDIT)}, plan_editor->toPlainText().toStdString(), by});
         if (d.kind == K::Question && d.multi) {
             std::vector<std::string> values;
             for (std::size_t i = 0; i < picks.size(); ++i)
                 if (picks[i]->isChecked()) values.push_back(d.options[i]);
-            if (!values.empty()) return send(contracts::Answer{std::move(values), std::nullopt, by});
+            if (!values.empty()) return send(contracts::Answer{d.id, std::move(values), std::nullopt, by});
         }
         if (d.kind == K::Form) {
             std::map<std::string, std::string> values;
@@ -404,15 +404,15 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
             }
             auto r = form_answer(d.fields.value_or("{}"), values);
             if (!r) return notify(QString::fromStdString(r.error().msg));
-            return send(contracts::Answer{{*r}, std::nullopt, by});
+            return send(contracts::Answer{d.id, {*r}, std::nullopt, by});
         }
         if (d.kind == K::Question)
-            if (auto t = typed()) return send(contracts::Answer{{*t}, std::nullopt, by});
+            if (auto t = typed()) return send(contracts::Answer{d.id, {*t}, std::nullopt, by});
     };
     if (d->kind == K::Form || (d->kind == K::Question && d->multi) || d->kind == K::Plan || d->kind == K::Question)
         buttons->addWidget(button(d->kind == K::Plan ? QStringLiteral("Send edits") : QStringLiteral("Submit"), "accent", confirm));
     if (d->kind == K::Question || d->kind == K::Form)
-        buttons->addWidget(button(QStringLiteral("Skip"), "ghost", [send, by] { send(contracts::Answer{{}, std::nullopt, by}); }));
+        buttons->addWidget(button(QStringLiteral("Skip"), "ghost", [send, by, id] { send(contracts::Answer{id, {}, std::nullopt, by}); }));
     buttons->addStretch(1);
     box->addLayout(buttons);
     connect(reason, &QLineEdit::returnPressed, card, confirm);
@@ -420,7 +420,7 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
     card->confirm = confirm;
     card->dismiss = [=, d = *d] {
         if (plan_editor->isVisible()) return plan_editor->hide();
-        if (auto a = d.dismissal(by)) send(contracts::Answer{a->values, d.kind == K::Approval || d.kind == K::Plan ? typed() : std::nullopt, by});
+        if (auto a = d.dismissal(by)) send(contracts::Answer{d.id, a->values, d.kind == K::Approval || d.kind == K::Plan ? typed() : std::nullopt, by});
     };
     if (locked) card->setEnabled(false);
     return card;

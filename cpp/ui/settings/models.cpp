@@ -5,12 +5,10 @@
 #include <optional>
 #include <tuple>
 
-#include <asio/as_tuple.hpp>
-#include <asio/use_awaitable.hpp>
-
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QPointer>
 #include <QCompleter>
 #include <QDesktopServices>
 #include <QGuiApplication>
@@ -25,7 +23,6 @@
 #include "core/workbench.hpp"
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
-#include "loa/models/login_updates.hpp"
 #include "loa/models/service.hpp"
 #include "loa/settings/models.hpp"
 
@@ -72,7 +69,7 @@ QLineEdit* line(const QString& text, const QString& placeholder, std::function<v
 
 class SignInPage : public QWidget {
   public:
-    explicit SignInPage(std::shared_ptr<models::Backend> backend) : backend_(std::move(backend)) {
+    explicit SignInPage(std::shared_ptr<models::Service> backend) : backend_(std::move(backend)) {
         auto* body = new QWidget;
         rows_ = column(body, Size::m, Size::s);
         auto* root = flush(this, Size::s);
@@ -82,7 +79,7 @@ class SignInPage : public QWidget {
 
     void reload() {
         rows_->parentWidget()->setEnabled(false);
-        spawn(this, backend_->providers(), [this](std::vector<om::ProviderEntry> providers) {
+        async(this, [b = backend_] { return b->providers(); }, [this](std::vector<om::ProviderEntry> providers) {
             rows_->parentWidget()->setEnabled(true);
             const auto present = [&](const om::ProviderKey& k) { return std::ranges::any_of(providers, [&](const auto& e) { return e.key == k; }); };
             std::erase_if(logins_, [&](const auto& p) { return !present(p.first); });
@@ -126,21 +123,12 @@ class SignInPage : public QWidget {
         return it != logins_.end() && it->second.running();
     }
 
-    std::shared_ptr<models::Backend> backend_;
+    std::shared_ptr<models::Service> backend_;
     std::vector<om::ProviderEntry> providers_;
     std::map<om::ProviderKey, Login> logins_;
     std::map<om::ProviderKey, SignOut> outs_;
     QVBoxLayout* rows_ = nullptr;
 };
-
-// Posts each update of a running login to `page` until the login ends.
-runtime::Task pump(std::shared_ptr<models::LoginUpdates> updates, QPointer<SignInPage> page, om::ProviderKey key) {
-    for (;;) {
-        auto [error, update] = co_await updates->channel.async_receive(asio::as_tuple(asio::use_awaitable));
-        if (error) co_return;
-        post(page.data(), [page, key, update = std::move(update)]() mutable { page->update(key, std::move(update)); });
-    }
-}
 
 void SignInPage::render() {
     clear(rows_);
@@ -282,8 +270,12 @@ void SignInPage::sign_in(const om::ProviderKey& key) {
     if (login_running(key) || out_open(key)) return;
     outs_.erase(key);
     logins_[key] = Login{};
-    auto updates = backend_->login(executor().context().get_executor(), key);
-    run_task(pump(std::move(updates), QPointer<SignInPage>(this), key), [] {});
+    // Updates arrive on the login's thread; each is posted here (dropped once the page is gone).
+    backend_->login(key, [page = QPointer<SignInPage>(this), key](contracts::LoginUpdate u) {
+        post(page.data(), [page, key, u = std::move(u)]() mutable {
+            if (page) page->update(key, std::move(u));
+        });
+    });
     render();
 }
 
@@ -327,11 +319,11 @@ void SignInPage::sign_out(const om::ProviderKey& key) {
     if (login_running(key) || out_open(key)) return;
     logins_.erase(key);
     outs_[key] = SignOut{};
-    spawn(this, backend_->credentials(key), [this, key](std::expected<std::vector<om::Credential>, std::string> result) {
+    async(this, [b = backend_, key] { return b->credentials(key); }, [this, key](Result<std::vector<om::Credential>> result) {
         auto it = outs_.find(key);
         if (it == outs_.end() || it->second.phase != SignOut::Phase::Reading) return;
         auto& s = it->second;
-        if (!result) s = {SignOut::Phase::Done, {}, QStringLiteral("Can't read the stored sign ins: %1").arg(qs(result.error())), "danger"};
+        if (!result) s = {SignOut::Phase::Done, {}, QStringLiteral("Can't read the stored sign ins: %1").arg(qs(result.error().msg)), "danger"};
         else if (result->empty()) s = {SignOut::Phase::Done, {}, QStringLiteral("No stored sign in to remove"), "muted"};
         else s = {SignOut::Phase::Confirm, std::move(*result), {}, "muted"};
         render();
@@ -341,11 +333,11 @@ void SignInPage::sign_out(const om::ProviderKey& key) {
 
 void SignInPage::remove(const om::ProviderKey& key, std::optional<std::int64_t> credential) {
     outs_[key] = SignOut{SignOut::Phase::Removing};
-    spawn(this, backend_->sign_out(key, credential), [this, key](std::expected<std::optional<std::string>, std::string> result) {
+    async(this, [b = backend_, key, credential] { return b->sign_out(key, credential); }, [this, key](Result<std::optional<std::string>> result) {
         auto it = outs_.find(key);
         if (it == outs_.end() || it->second.phase != SignOut::Phase::Removing) return;
         auto& s = it->second;
-        if (!result) s = {SignOut::Phase::Done, {}, QStringLiteral("Sign out failed: %1").arg(qs(result.error())), "danger"};
+        if (!result) s = {SignOut::Phase::Done, {}, QStringLiteral("Sign out failed: %1").arg(qs(result.error().msg)), "danger"};
         else if (!*result) s = {SignOut::Phase::Done, {}, QStringLiteral("Sign in removed"), "ok"};
         else s = {SignOut::Phase::Done, {}, QStringLiteral("Sign in removed; still signed in through %1").arg(qs(**result)), "warn"};
         reload();
@@ -358,7 +350,7 @@ void SignInPage::open_url(const QString& url) {
     const bool known = std::ranges::any_of(logins_, [&](const auto& p) { return p.second.phase == Login::Phase::Browser && p.second.url == url; });
     if (!known) return;
     if (auto opened = backend_->open_url(url.toStdString()); !opened)
-        notify(QStringLiteral("The browser did not open (%1); copy the URL instead").arg(qs(opened.error())));
+        notify(QStringLiteral("The browser did not open (%1); copy the URL instead").arg(qs(opened.error().msg)));
 }
 
 // ---------------------------------------------------------------- role picker
@@ -366,7 +358,7 @@ void SignInPage::open_url(const QString& url) {
 // Which model each omp role runs: pick a role, then a model of omp's catalog.
 class RolesPage : public QWidget {
   public:
-    explicit RolesPage(std::shared_ptr<models::Backend> backend) : backend_(std::move(backend)) {
+    explicit RolesPage(std::shared_ptr<models::Service> backend) : backend_(std::move(backend)) {
         role_ = new QComboBox;
         role_->setEditable(true);
         for (auto r : om::CHAT_ROLES) role_->addItem(qs(r));
@@ -388,10 +380,10 @@ class RolesPage : public QWidget {
 
     void reload() {
         list_->setEnabled(false);
-        spawn(this, backend_->catalog(), [this](std::expected<om::Catalog, std::string> result) {
+        async(this, [b = backend_] { return b->catalog(); }, [this](Result<om::Catalog> result) {
             list_->setEnabled(true);
             if (!result) {
-                report(u"Model catalog", Error(Errc::io, result.error()));
+                report(u"Model catalog", result.error());
                 return;
             }
             catalog_ = std::move(*result);
@@ -443,14 +435,14 @@ class RolesPage : public QWidget {
         if (!item || role.empty()) return;
         if (auto valid = om::validate_role_name(role); !valid) return report(u"Role", valid.error());
         auto model = catalog_.models[static_cast<std::size_t>(item->data(Qt::UserRole).toInt())].model;
-        spawn(this, backend_->assign_role(role, model), [this, role, model](std::expected<void, std::string> result) {
-            if (!result) return report(u"Role model", Error(Errc::rejected, result.error()));
+        async(this, [b = backend_, role, model] { return b->assign_role(role, model); }, [this, role, model](Result<> result) {
+            if (!result) return report(u"Role model", result.error());
             notify(QStringLiteral("%1 now runs %2").arg(qs(role), qs(model.selector())));
             reload();
         });
     }
 
-    std::shared_ptr<models::Backend> backend_;
+    std::shared_ptr<models::Service> backend_;
     om::Catalog catalog_;
     QStringList hay_;
     QComboBox* role_;
@@ -496,7 +488,7 @@ QString field_text(const om::FieldValue& v) {
 
 class SettingsPage : public QWidget {
   public:
-    explicit SettingsPage(std::shared_ptr<models::Backend> backend) : backend_(std::move(backend)) {
+    explicit SettingsPage(std::shared_ptr<models::Service> backend) : backend_(std::move(backend)) {
         auto* body = new QWidget;
         rows_ = column(body, Size::m, Size::m);
         errors_ = label({}, "caption", "danger");
@@ -512,9 +504,9 @@ class SettingsPage : public QWidget {
     // Reads omp's settings unless unsaved edits are shown.
     void reload(bool force = false) {
         if (loaded_ && !force && dirty()) return;
-        spawn(this, backend_->load_settings(), [this](std::expected<models::SettingsLoad, std::string> result) {
+        async(this, [b = backend_] { return b->load_settings(); }, [this](Result<models::SettingsLoad> result) {
             if (!result) {
-                errors_->setText(QStringLiteral("Can't read omp's model settings: %1").arg(qs(result.error())));
+                errors_->setText(QStringLiteral("Can't read omp's model settings: %1").arg(qs(result.error().msg)));
                 return;
             }
             loaded_ = true;
@@ -549,7 +541,7 @@ class SettingsPage : public QWidget {
         return c;
     }
 
-    std::shared_ptr<models::Backend> backend_;
+    std::shared_ptr<models::Service> backend_;
     bool loaded_ = false;
     om::ModelSettings base_, edit_;
     // Overrides as typed, parallel to `edit_.overrides`.
@@ -792,7 +784,7 @@ void SettingsPage::save() {
         return;
     }
     errors_->setText(QStringLiteral("Saving\u2026"));
-    spawn(this, backend_->save_settings(std::move(*settings)), [this](std::expected<om::ModelSettings, std::vector<om::ValidationError>> result) {
+    async(this, [b = backend_, s = std::move(*settings)] { return b->save_settings(s); }, [this](std::expected<om::ModelSettings, std::vector<om::ValidationError>> result) {
         if (!result) {
             QStringList lines;
             for (const auto& e : result.error()) lines << QStringLiteral("%1: %2").arg(qs(e.location), qs(e.message));

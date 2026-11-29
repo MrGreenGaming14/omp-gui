@@ -12,7 +12,7 @@
 #include <QWidget>
 
 #include "loa/core/dom.hpp"
-#include "loa/session/library.hpp"
+#include "loa/session/session.hpp"
 
 class QTreeWidget;
 

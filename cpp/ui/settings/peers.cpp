@@ -28,12 +28,12 @@
 #include "core/workbench.hpp"
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
-#include "loa/bus/writer.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/contracts/harness.hpp"
 #include "loa/contracts/session.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/util.hpp"
-#include "loa/session/library.hpp"
+#include "loa/session/session.hpp"
 #include "session/decisions.hpp"
 #include "session/runtime.hpp"
 #include "session/sessions.hpp"
@@ -71,18 +71,17 @@ class LibrarySessions final : public p2p::LocalSessions {
 
     // Newest first, then by id.
     [[nodiscard]] std::vector<p2p::LocalSession> sessions() const override {
-        auto listings = library_->store().list();
+        auto listings = library_->list();
         if (!listings) return {};
         std::vector<p2p::LocalSession> out;
-        for (const auto& listing : *listings) {
-            const auto* info = std::get_if<bus::SessionInfo>(&listing);
-            if (!info) continue;
+        for (const auto& meta : *listings) {
+            if (!meta.error.empty()) continue;
             std::optional<p2p::LocalSession> found;
-            if (auto live = library_->live(info->id)) {
-                if (live->writer->is_writer())
-                    found = live->writer->with_dom([](const core::Dom& dom) { return p2p::LocalSession::from_dom(dom); });
+            if (auto live = library_->live(meta.id)) {
+                if (live->is_writer())
+                    found = live->with_dom([](const core::Dom& dom) { return p2p::LocalSession::from_dom(dom); });
             } else {
-                found = closed(info->id, info->last_seq);
+                found = closed(meta.id, meta.last_seq);
             }
             if (found) out.push_back(std::move(*found));
         }
@@ -95,8 +94,8 @@ class LibrarySessions final : public p2p::LocalSessions {
 
     [[nodiscard]] std::shared_ptr<bus::SessionWriter> writer(std::string_view id) const override {
         auto live = library_->open(id);
-        if (!live || !live->writer->is_writer()) return nullptr;
-        return live->writer;
+        if (!live || !(*live)->is_writer()) return nullptr;
+        return *live;
     }
 
   private:
@@ -121,7 +120,7 @@ enum class Permission { view, suggest, drive, fork };
 constexpr std::array<const char*, 4> PERMISSIONS{"View", "Suggest", "Drive", "Fork"};
 
 // The actions `permission` gives on `resource`; the reason it can't otherwise.
-std::expected<std::vector<Action>, QString> actions(Permission permission, const trust::Resource& resource) {
+std::expected<std::vector<Action>, QString> grant_actions(Permission permission, const trust::Resource& resource) {
     const bool sandbox = std::holds_alternative<res::Sandbox>(resource);
     const bool ssh = std::holds_alternative<res::Ssh>(resource);
     const bool folder = std::holds_alternative<res::Folder>(resource);
@@ -207,6 +206,15 @@ QString key_source_text(const trust::KeySource& source) {
                           [](const trust::key_source::Memory& m) { return QStringLiteral("in memory only (%1)").arg(qs(m.reason)); },
                       },
                       source);
+}
+
+std::string source_text(p2p::DiscoverySource source) {
+    switch (source) {
+    case p2p::DiscoverySource::manual: return "manual";
+    case p2p::DiscoverySource::mdns: return "LAN";
+    case p2p::DiscoverySource::tailscale: return "tailnet";
+    }
+    return {};
 }
 
 QString transport_text(const std::optional<p2p::TransportKind>& kind) {
@@ -381,8 +389,8 @@ void Peers::open() {
     config.relay = network.relay.starts_with("http") ? p2p::RelayConfig::self_hosted_at(network.relay) : p2p::RelayConfig::off();
     config.mdns = network.discovery.mdns;
     if (!network.discovery.tailscale) config.tailscale.reset();
-    config.sessions = std::shared_ptr<const bus::Store>(services.library, &services.library->store());
-    auto opened = p2p::Node::open_with_grants(std::move(config), services.identity, services.key_source,
+    config.sessions = services.library->root();
+    auto opened = p2p::Node::open_with_grants(std::move(config), services.key_source,
                                               std::make_shared<LibrarySessions>(services.library), services.grants);
     if (!opened) {
         node_.reset();
@@ -462,7 +470,7 @@ void Peers::on_event(p2p::NodeEvent event) {
                    [&](p2p::AnswerRequested& e) {
                        if (!wb_.decisions) return;
                        wb_.decisions->answer(SessionId(e.session), e.decision,
-                                             contracts::Answer{std::move(e.values), std::move(e.reason), e.peer.to_string()});
+                                             contracts::Answer{e.decision, std::move(e.values), std::move(e.reason), e.peer.to_string()});
                    },
                },
                event);
@@ -616,7 +624,7 @@ QWidget* Peers::peer_list() {
     std::vector<std::pair<QWidget*, QString>> rows;
     for (const auto& peer : peers) {
         auto* r = peer_row(peer);
-        rows.emplace_back(r, qs(node_->peer_name(peer.key) + " " + peer.key.to_string() + " " + std::string(p2p::to_string(peer.source))).toLower());
+        rows.emplace_back(r, qs(node_->peer_name(peer.key) + " " + peer.key.to_string() + " " + source_text(peer.source)).toLower());
         box->addWidget(r);
     }
     const auto apply = [rows](const QString& text) {
@@ -637,7 +645,7 @@ QWidget* Peers::peer_list() {
 QWidget* Peers::peer_row(const p2p::PeerInfo& peer) {
     const auto key = peer.key.to_string();
     const auto name = node_->peer_name(peer.key);
-    QStringList detail{qs(p2p::short_key(peer.key)), qs(p2p::to_string(peer.source)), transport_text(peer.transport)};
+    QStringList detail{qs(p2p::short_key(peer.key)), qs(source_text(peer.source)), transport_text(peer.transport)};
     if (peer.app_version) detail << QStringLiteral("v") + qs(*peer.app_version);
     if (peer.shared_protocol == false) detail << QStringLiteral("no shared protocol");
     if (peer.last_seen_ms) detail << QStringLiteral("seen ") + format_age(*peer.last_seen_ms);
@@ -789,9 +797,9 @@ QWidget* Peers::grants_given() {
         auto* renew = button(QStringLiteral("Renew"), "ghost", g.ended ? Callback{} : Callback([this, id] {
             run(QStringLiteral("Renew"), [id](p2p::Node& node) -> p2p::Result<QString> {
                 auto issued = node.grant_store()->issued();
-                if (!issued) return p2p::fail(p2p::NodeError::Kind::grant, issued.error().to_string());
+                if (!issued) return std::unexpected(issued.error());
                 auto record = std::ranges::find_if(*issued, [&](const trust::IssuedRecord& r) { return r.id == id; });
-                if (record == issued->end()) return p2p::fail(p2p::NodeError::Kind::refused, "unknown grant");
+                if (record == issued->end()) return loa::fail(Errc::not_found, "unknown grant");
                 // Renewing gives the grant its original length again from now.
                 std::optional<std::int64_t> until;
                 if (record->until_ms) until = runtime::time::now_ms() + std::max<std::int64_t>(*record->until_ms - record->created_ms, 60'000);
@@ -871,7 +879,7 @@ QWidget* Peers::grant_form() {
     form->addRow(QString(), button(QStringLiteral("Create grant"), "primary", [this, picked, permission, hours, reshare, future] {
         auto r = picked();
         if (!r) return notify(r.error());
-        auto granted = actions(static_cast<Permission>(permission->currentIndex()), *r);
+        auto granted = grant_actions(static_cast<Permission>(permission->currentIndex()), *r);
         if (!granted) return notify(granted.error());
         std::vector<trust::Scope> scopes;
         auto scope = trust::Scope::make(*r, *granted);

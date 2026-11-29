@@ -22,13 +22,14 @@
 #include <QWidget>
 
 #include "core/workbench.hpp"
-#include "loa/harness/omp/native.hpp"
+#include "loa/harness/harness.hpp"
 #include "loa/projects/projects.hpp"
 
 class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QPushButton;
 class QVBoxLayout;
 
 namespace loa::ui {
@@ -55,7 +56,7 @@ class Projects final : public QWidget {
 
   private:
     using Service = std::shared_ptr<const projects::Service>;
-    using Row = harness::omp::native::ProjectSession;
+    using Row = harness::ProjectSession;
     struct NewChat {
         std::string project;
         std::optional<std::filesystem::path> cwd;
@@ -119,7 +120,7 @@ class Projects final : public QWidget {
 
     Workbench& wb_;
     Service service_;
-    std::shared_ptr<contracts::ToolSet> tools_;
+    std::vector<contracts::ToolSpec> tools_;
     std::vector<projects::ProjectSummary> list_;
     // Projects whose folder change or deletion is in flight.
     std::set<std::string, std::less<>> changing_;
@@ -154,7 +155,7 @@ class Projects final : public QWidget {
     QLineEdit *form_name_ = nullptr, *form_folder_ = nullptr;
     QPlainTextEdit* form_instructions_ = nullptr;
     QLabel* form_error_ = nullptr;
-    QWidget* form_create_ = nullptr;
+    QPushButton* form_create_ = nullptr;
 };
 
 } // namespace loa::ui

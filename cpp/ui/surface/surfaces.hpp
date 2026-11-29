@@ -15,7 +15,7 @@
 
 #include <QWidget>
 
-#include "loa/bus/writer.hpp"
+#include "loa/bus/bus.hpp"
 
 class QButtonGroup;
 class QLabel;
@@ -66,7 +66,6 @@ class Surfaces : public QWidget {
 
     Workbench& wb_;
     std::shared_ptr<surfaces::SurfaceHub> hub_;
-    std::shared_ptr<surfaces::SurfaceTools> tools_;
     std::shared_ptr<surfaces::McpEndpoint> endpoint_;
     std::uint64_t subscription_ = 0;
     QTabWidget* tabs_;

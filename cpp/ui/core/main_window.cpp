@@ -153,7 +153,7 @@ void Sidebar::toggle_pin(const std::string& id) {
     it->second.pinned = !it->second.pinned;
     if (it->second.pinned) pinned_.insert(id);
     else pinned_.erase(id);
-    wb_.services.edit_config("settings", [&](settings::app::Config& c) { c.pinned = {pinned_.begin(), pinned_.end()}; });
+    wb_.services.edit_config("settings", [&](settings::Config& c) { c.pinned = {pinned_.begin(), pinned_.end()}; });
     refresh();
 }
 
@@ -238,7 +238,7 @@ void Sidebar::rebuild() {
             menu.addAction(pinned ? QStringLiteral("Unpin") : QStringLiteral("Pin"), [this, p, pinned] {
                 if (pinned) pinned_projects_.erase(p);
                 else pinned_projects_.insert(p);
-                wb_.services.edit_config("settings", [&](settings::app::Config& c) {
+                wb_.services.edit_config("settings", [&](settings::Config& c) {
                     c.pinned_projects = {pinned_projects_.begin(), pinned_projects_.end()};
                 });
                 refresh();
@@ -522,7 +522,7 @@ void MainWindow::register_commands() {
                Command c{QStringLiteral("project.tabs.toggle"), project_tabs_ ? QStringLiteral("Hide project tabs") : QStringLiteral("Show project tabs"),
                          QStringLiteral("Commands"), {}, {}, {}, {}, [this](const QString&) {
                              set_project_tabs(!project_tabs_);
-                             wb_.services.edit_config("settings", [&](settings::app::Config& c) { c.project_tabs = project_tabs_; });
+                             wb_.services.edit_config("settings", [&](settings::Config& c) { c.project_tabs = project_tabs_; });
                          }, {}};
                return std::vector<Command>{c};
            }});

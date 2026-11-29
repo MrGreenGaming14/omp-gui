@@ -63,10 +63,10 @@ std::vector<TreeSession> family(const std::map<std::string, TreeSession>& links,
 
 std::vector<TreeSession> read_family(const session::Library& library, const std::string& current) {
     std::map<std::string, TreeSession> links;
-    if (auto listings = library.store().list())
-        for (const auto& listing : *listings)
-            if (const auto* info = std::get_if<bus::SessionInfo>(&listing))
-                if (auto dom = library.load(info->id)) links.emplace(info->id, links_of(info->id, *dom));
+    if (auto listings = library.list())
+        for (const auto& meta : *listings)
+            if (meta.error.empty())
+                if (auto dom = library.load(meta.id)) links.emplace(meta.id, links_of(meta.id, *dom));
     auto out = family(links, current);
     // Turns of the current session and every session something forked from.
     std::set<std::string> parents{current};
