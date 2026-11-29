@@ -47,8 +47,8 @@ constexpr float BULLET_SCALE = 0.75F;
 // iced's markdown quote: a `rule::vertical(4)` bar in the default rule colour.
 constexpr int QUOTE_BAR = 4;
 
-int spi(SpaceRole r) { return static_cast<int>(std::lround(kit::theme::sp(r))); }
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+using loa::ui::kit::qt::spi;
+using loa::ui::kit::qt::qs;
 QColor color(ColorRole r) { return kit::qt::qcolor(kit::theme::tokens()->color(r)); }
 
 } // namespace

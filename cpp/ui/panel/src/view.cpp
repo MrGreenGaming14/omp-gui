@@ -19,7 +19,6 @@
 #include <QVBoxLayout>
 
 #include "loa/ui/kit/icons.hpp"
-#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
 #include "pane_widgets.hpp"
@@ -41,21 +40,11 @@ float indent() { return theme::sp(SpaceRole::M); }
 namespace {
 
 QColor color(ColorRole r) { return kit::qt::qcolor(theme::tokens()->color(r)); }
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
-int px(float f) { return static_cast<int>(std::lround(f)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::qs;
 
-// A flat row button holding `content`, as `ButtonKind::Row`.
 QPushButton* row_button(QWidget* content, bool selected, std::function<void()> on) {
-    auto* b = new loa::ui::kit::LayoutButton;
-    b->setAccessibleName(QStringLiteral("row"));
-    b->setFlat(true);
-    auto* l = new QHBoxLayout(b);
-    l->setContentsMargins(px(theme::sp(SpaceRole::S)), 0, px(theme::sp(SpaceRole::S)), 0);
-    l->addWidget(content);
-    b->setFixedHeight(px(list_row_height()));
-    kit::qt::style_button(*b, ButtonKind::row(selected));
-    QObject::connect(b, &QPushButton::clicked, b, std::move(on));
-    return b;
+    return w::row_button(content, selected, std::move(on), px(list_row_height()));
 }
 
 QWidget* spacer(float width) {
@@ -80,35 +69,8 @@ QWidget* hrule(std::string_view name) {
     return r;
 }
 
-// A column of rows in a scroll area, replacing the previous column; `inset` pads it left and right.
 void set_rows(QScrollArea* scroll, const std::vector<QWidget*>& rows, int inset = px(theme::sp(SpaceRole::S))) {
-    auto* col = new QWidget;
-    auto* l = new QVBoxLayout(col);
-    l->setContentsMargins(inset, 0, inset, 0);
-    l->setSpacing(0);
-    for (auto* r : rows) l->addWidget(r);
-    l->addStretch(1);
-    // Deferred: a render can run inside Qt's own walk over these widgets (a resize while showing).
-    if (auto* old = scroll->takeWidget()) {
-        old->hide();
-        old->deleteLater();
-    }
-    scroll->setWidget(col);
-    col->setAutoFillBackground(false); // setWidget turns it on; keep the panel surface showing through
-}
-
-QScrollArea* make_scroll(QWidget* owner, std::string_view name) {
-    auto* l = new QVBoxLayout(owner);
-    l->setContentsMargins(0, 0, 0, 0);
-    auto* s = new QScrollArea(owner);
-    s->setWidgetResizable(true);
-    s->setFrameShape(QFrame::NoFrame);
-    s->setAccessibleName(qs(name));
-    // Transparent like iced's scrollable: the panel's own surface shows through, not the palette's Window.
-    s->viewport()->setAutoFillBackground(false);
-    s->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
-    l->addWidget(s);
-    return s;
+    w::set_rows(scroll, rows, inset);
 }
 
 } // namespace
@@ -414,7 +376,7 @@ void DiffView::render(const diff::State& state) {
 
 FilesView::FilesView(QWidget* parent) : QWidget(parent) {
     setAccessibleName(QStringLiteral("files"));
-    scroll_ = make_scroll(this, "files list");
+    scroll_ = w::scroll_area(this, "files list");
 }
 
 void FilesView::render(const files::State& state) {
@@ -455,7 +417,7 @@ void FilesView::render(const files::State& state) {
 
 SessionTreeView::SessionTreeView(QWidget* parent) : QWidget(parent) {
     setAccessibleName(QStringLiteral("session tree"));
-    scroll_ = make_scroll(this, "session tree list");
+    scroll_ = w::scroll_area(this, "session tree list");
 }
 
 void SessionTreeView::render(const session_tree::State& state) {

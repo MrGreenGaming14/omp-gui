@@ -32,20 +32,20 @@ using loa::view::theme::Icon;
 using theme::SpaceRole;
 using theme::TextRole;
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
-int gap(SpaceRole role) { return px(theme::sp(role)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::spi;
 
 QVBoxLayout* column(QWidget* w, SpaceRole role) {
     auto* layout = new QVBoxLayout(w);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(gap(role));
+    layout->setSpacing(spi(role));
     return layout;
 }
 
 QHBoxLayout* row(SpaceRole role) {
     auto* layout = new QHBoxLayout;
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(gap(role));
+    layout->setSpacing(spi(role));
     return layout;
 }
 
@@ -102,7 +102,7 @@ QWidget* State::remote_view(const Remote& remote, const Ctx&, const Emit& send) 
     actions.push_back(widgets::icon_button(Icon::X, "Close", [out] { out(remote_msg::Close{}); }));
     auto* top = new QWidget;
     auto* top_layout = header(remote.title(), subtitle, actions);
-    top_layout->setContentsMargins(gap(SpaceRole::Xl), gap(SpaceRole::L), gap(SpaceRole::Xl), gap(SpaceRole::L));
+    top_layout->setContentsMargins(spi(SpaceRole::Xl), spi(SpaceRole::L), spi(SpaceRole::Xl), spi(SpaceRole::L));
     top->setLayout(top_layout);
     layout->addWidget(top);
 
@@ -149,7 +149,7 @@ QWidget* State::remote_view(const Remote& remote, const Ctx&, const Emit& send) 
     }
     auto* footer_box = new QWidget;
     auto* footer_layout = new QHBoxLayout(footer_box);
-    footer_layout->setContentsMargins(gap(SpaceRole::Xl), gap(SpaceRole::S), gap(SpaceRole::Xl), gap(SpaceRole::L));
+    footer_layout->setContentsMargins(spi(SpaceRole::Xl), spi(SpaceRole::S), spi(SpaceRole::Xl), spi(SpaceRole::L));
     footer->setMaximumWidth(px(theme::width(theme::LayoutRole::ComposerWidth)));
     footer_layout->addWidget(footer);
     layout->addWidget(footer_box);
@@ -161,7 +161,7 @@ QWidget* State::folder_view(const Browser& browser, const Emit& send) {
     auto* root = new QWidget;
     root->setAccessibleName(QStringLiteral("peer folder"));
     auto* layout = column(root, SpaceRole::M);
-    layout->setContentsMargins(gap(SpaceRole::Xl), gap(SpaceRole::L), gap(SpaceRole::Xl), gap(SpaceRole::L));
+    layout->setContentsMargins(spi(SpaceRole::Xl), spi(SpaceRole::L), spi(SpaceRole::Xl), spi(SpaceRole::L));
 
     const std::string access = browser.can_write ? "read, write" : "read only";
     layout->addLayout(header(browser.folder, "Shared by " + browser.peer_name + " · " + access,

@@ -13,6 +13,7 @@
 #include <asio/use_awaitable.hpp>
 
 #include "areas/tools/listing.hpp"
+#include "areas/result.hpp"
 #include "loa/app/adapters/ssh_terminal.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/app/view/panel.hpp"
@@ -32,6 +33,8 @@
 namespace loa::app::areas::tools {
 
 namespace {
+
+using loa::app::areas::to_status;
 
 namespace fs = std::filesystem;
 namespace bridge = mcp::bridge;
@@ -73,12 +76,6 @@ std::set<vp::ToolId> disabled(const ProjectSettings& settings) {
     for (const auto& [server, names] : settings.disabled_mcp_tools)
         for (const auto& tool : names) ids.insert(vp::ToolId::mcp(server, tool));
     return ids;
-}
-
-template <class T>
-std::expected<T, std::string> text(mcp::Result<T> result) {
-    if (result) return std::move(*result);
-    return std::unexpected(result.error().to_string());
 }
 
 // Hands MCP server events to the app until stopped; bursts become one refresh.
@@ -497,7 +494,7 @@ Task State::panel_event(vp::ToolsIntent event, Ctx& ctx) {
                 auto servers = servers_or_notice(ctx);
                 if (!servers) return Task::none();
                 return blocking([servers, picked = listing::picked(found_, e.candidates)]() mutable {
-                                    return text(servers->import_found(std::move(picked)));
+                                    return to_status(servers->import_found(std::move(picked)));
                                 },
                                 [](std::expected<mcp::import::ImportReport, std::string> result) {
                                     return wrap(msg::Imported{std::move(result)});

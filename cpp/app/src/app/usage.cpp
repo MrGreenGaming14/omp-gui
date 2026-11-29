@@ -197,7 +197,7 @@ std::pair<Task, std::optional<Event>> State::update(Message message) {
 
 namespace {
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
+using loa::ui::kit::qt::px;
 
 QVBoxLayout* column(QWidget* w, theme::SpaceRole role) {
     auto* layout = new QVBoxLayout(w);

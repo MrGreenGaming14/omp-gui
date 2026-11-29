@@ -69,7 +69,7 @@ struct overloaded : F... {
     using F::operator()...;
 };
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
+using loa::ui::kit::qt::px;
 
 QString q(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 

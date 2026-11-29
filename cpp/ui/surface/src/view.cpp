@@ -42,7 +42,7 @@ constexpr auto sp = [](th::SpaceRole r) { return static_cast<int>(std::lround(th
 
 using kit::qt::line_height;
 
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+using loa::ui::kit::qt::qs;
 
 // Removes every item of `layout`. Widgets are hidden at once: `deleteLater` only runs on the next
 // event loop turn, and until then they would stay visible at their old place over the new content.

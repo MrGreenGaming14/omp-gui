@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "loa/ui/kit/style.hpp"
 #include "loa/ui/kit/theme.hpp"
@@ -22,6 +23,13 @@ class QObject;
 class QWidget;
 
 namespace loa::ui::kit::qt {
+
+// `v` logical pixels rounded to the nearest whole pixel (inputs are non-negative sizes).
+[[nodiscard]] int px(float v);
+// Space role `r` in whole pixels.
+[[nodiscard]] int spi(theme::SpaceRole r);
+// `s` (UTF-8) as a QString.
+[[nodiscard]] QString qs(std::string_view s);
 
 [[nodiscard]] QColor qcolor(theme::Color c);
 // `rgba(r, g, b, a)` for stylesheets.

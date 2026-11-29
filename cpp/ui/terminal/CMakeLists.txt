@@ -25,5 +25,5 @@ endif()
 
 loa_add_test(ui_terminal
   SOURCES tests/input_test.cpp tests/state_test.cpp tests/local_shell_test.cpp tests/view_test.cpp
-  LINK loa::ui_terminal)
+  LINK loa::ui_terminal loa::ui_kit_testkit)
 set_tests_properties(loa_ui_terminal_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

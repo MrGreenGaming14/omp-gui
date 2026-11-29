@@ -14,23 +14,17 @@
 #include <QPushButton>
 
 #include "loa/ui/terminal/view.hpp"
+#include "loa/ui/kit/testkit.hpp"
 
 using namespace loa::ui::terminal;
 
 namespace {
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_terminal_tests";
-    static char* argv[] = {name, nullptr};
-    static auto* a = new QApplication(argc, argv);
-    return *a;
-}
 Bytes b(std::string_view s) { return {s.begin(), s.end()}; }
 } // namespace
 
 TEST_CASE("re-rendering swaps the tab bar without leaking layout items") {
     // Under ASan/LSan this leaked one QLayoutItem per render (replaceWidget hands back the old item).
-    app();
+    loa::ui::kit::testkit::app();
     State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
     auto view = std::make_unique<TerminalView>();
     const int items = view->layout()->count();
@@ -41,7 +35,7 @@ TEST_CASE("re-rendering swaps the tab bar without leaking layout items") {
 }
 
 TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-trips") {
-    app();
+    loa::ui::kit::testkit::app();
     State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
     TerminalView view;
     std::vector<Message> got;
@@ -101,7 +95,7 @@ TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-tr
 
 // Regression: the first tab's PTY stayed 80x24 because the canvas's first resize, sent as it showed, named no tab.
 TEST_CASE("the first tab's canvas reports its grid for that tab") {
-    app();
+    loa::ui::kit::testkit::app();
     State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
     TerminalView view;
     std::vector<Message> got;
@@ -126,7 +120,7 @@ TEST_CASE("the first tab's canvas reports its grid for that tab") {
 // made every report cause a render that caused the next (an idle remote shell spun at 98% CPU).
 // The canvas reports its settled grid once per turn, and nothing when it did not change.
 TEST_CASE("the canvas reports its settled grid once per event-loop turn") {
-    app();
+    loa::ui::kit::testkit::app();
     State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
     TerminalView view;
     std::vector<Message> got;

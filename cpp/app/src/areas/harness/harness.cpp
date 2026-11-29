@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include "loa/ui/kit/qt.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/ui/kit/icons.hpp"
 #include "loa/ui/kit/widgets.hpp"
@@ -33,13 +34,13 @@ using loa::view::theme::Icon;
 using theme::SpaceRole;
 using theme::TextRole;
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
-int gap(SpaceRole role) { return px(theme::sp(role)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::spi;
 
 QHBoxLayout* row(SpaceRole role) {
     auto* layout = new QHBoxLayout;
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(gap(role));
+    layout->setSpacing(spi(role));
     return layout;
 }
 
@@ -236,11 +237,11 @@ QWidget* State::view_tab(std::string_view id, const Ctx& ctx, const Emit& send) 
 
     auto* body = new QWidget;
     auto* layout = new QVBoxLayout(body);
-    layout->setContentsMargins(gap(SpaceRole::M), gap(SpaceRole::M), gap(SpaceRole::M), gap(SpaceRole::M));
-    layout->setSpacing(gap(SpaceRole::M));
+    layout->setContentsMargins(spi(SpaceRole::M), spi(SpaceRole::M), spi(SpaceRole::M), spi(SpaceRole::M));
+    layout->setSpacing(spi(SpaceRole::M));
     layout->addWidget(widgets::section_header("Harnesses", {button}));
     auto* rows = new QVBoxLayout;
-    rows->setSpacing(gap(SpaceRole::S));
+    rows->setSpacing(spi(SpaceRole::S));
     const auto& selected = ctx.runtime.sessions().harness;
     for (const auto& harness : ctx.runtime.harnesses().list)
         rows->addWidget(harness_row(harness, selected ? std::optional<std::string_view>(*selected) : std::nullopt, send));
@@ -273,7 +274,7 @@ QWidget* State::harness_row(const app_runtime::Harness& harness, std::optional<s
     auto* body = new QWidget;
     auto* layout = new QVBoxLayout(body);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(gap(SpaceRole::Xs));
+    layout->setSpacing(spi(SpaceRole::Xs));
 
     auto* title = row(SpaceRole::S);
     auto* glyph = new QLabel;

@@ -33,9 +33,9 @@ using loa::view::theme::Icon;
 using theme::SpaceRole;
 using theme::TextRole;
 
-inline QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
-inline int px(float f) { return static_cast<int>(std::lround(f)); }
-inline int spi(SpaceRole r) { return px(theme::sp(r)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::spi;
+using loa::ui::kit::qt::qs;
 
 // A box of `items` (null entries skipped) with `spacing`.
 inline QWidget* box(QBoxLayout::Direction dir, std::initializer_list<QWidget*> items, int spacing = 0, QWidget* into = nullptr) {

@@ -10,18 +10,11 @@
 #include "loa/ui/kit/qt.hpp"
 
 #include "loa/ui/panel/view.hpp"
+#include "loa/ui/kit/testkit.hpp"
 
 using namespace loa::ui::panel;
 
 namespace {
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_panel_tests";
-    static char* argv[] = {name, nullptr};
-    static auto* a = qApp ? static_cast<QApplication*>(qApp) : new QApplication(argc, argv);
-    return *a;
-}
-
 struct FakeFs : files::FileSystem {
     std::expected<std::vector<files::Entry>, std::string> list(const files::Path&) const override {
         return std::vector<files::Entry>{{"src", true}, {"a.rs", false}};
@@ -30,7 +23,7 @@ struct FakeFs : files::FileSystem {
 } // namespace
 
 TEST_CASE("every pane renders") {
-    app();
+    loa::ui::kit::testkit::app();
     diff::State d;
     auto parsed = diff::parse_unified("--- a\n+++ a\n@@ -1 +1,2 @@\n-x\n+y\n+z\n--- b\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n");
     REQUIRE(parsed);
@@ -62,7 +55,7 @@ TEST_CASE("every pane renders") {
 }
 
 TEST_CASE("diff head rendered while shown is visible") {
-    app();
+    loa::ui::kit::testkit::app();
     diff::State d;
     DiffView dv;
     dv.resize(360, 400);
@@ -97,7 +90,7 @@ TEST_CASE("diff head rendered while shown is visible") {
 }
 
 TEST_CASE("diff file list keeps its label tones inside row buttons") {
-    app();
+    loa::ui::kit::testkit::app();
     diff::State d;
     auto parsed = diff::parse_unified("--- a\n+++ a\n@@ -1 +1,2 @@\n-x\n+y\n+z\n--- b\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n");
     REQUIRE(parsed);

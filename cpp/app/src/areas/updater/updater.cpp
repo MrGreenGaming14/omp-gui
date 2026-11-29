@@ -1,4 +1,5 @@
 // First: `loa/p2p/node.hpp` declares a member named `emit`, which Qt headers define away.
+#include "loa/ui/kit/qt.hpp"
 #include "loa/p2p/node.hpp"
 
 #include "updater.hpp"
@@ -36,7 +37,7 @@ using loa::app::view::settings::hold_choice_from_view;
 using loa::app::view::settings::peer_to_view;
 using loa::app::view::settings::product_to_view;
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
+using loa::ui::kit::qt::px;
 
 std::string_view trim_v(std::string_view text) {
     if (text.starts_with('v')) text.remove_prefix(1);

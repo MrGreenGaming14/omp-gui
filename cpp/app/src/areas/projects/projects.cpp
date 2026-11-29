@@ -14,6 +14,7 @@
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 
+#include "areas/result.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/app/view/settings/projects.hpp"
 #include "loa/app/watch.hpp"
@@ -26,6 +27,8 @@
 namespace loa::app::areas::projects {
 
 namespace {
+
+using loa::app::areas::to_status;
 
 namespace lp = loa::projects;
 namespace vs = loa::view::settings::projects;
@@ -48,17 +51,6 @@ constexpr std::size_t DRIVER_WORKERS = 1;
 constexpr std::size_t COPY_CHUNK = 64 * 1024;
 
 loa::app::Message wrap(projects::Message m) { return State::message(std::move(m)); }
-
-template <class T>
-std::expected<T, std::string> text(lp::Result<T> result) {
-    if (result) return std::move(*result);
-    return std::unexpected(result.error().to_string());
-}
-
-std::expected<void, std::string> text(lp::Result<> result) {
-    if (result) return {};
-    return std::unexpected(result.error().to_string());
-}
 
 bool is_dir(const std::filesystem::path& path) {
     std::error_code ec;
@@ -170,7 +162,7 @@ std::optional<std::string_view> State::context(std::string_view project) const {
 }
 
 Task State::list() const {
-    return blocking([service = service_] { return text(service.projects()); },
+    return blocking([service = service_] { return to_status(service.projects()); },
                     [](auto result) { return wrap(msg::Listed{std::move(result)}); });
 }
 
@@ -178,13 +170,13 @@ Task State::load_overview(std::string project) {
     auto request = ++overview_request_;
     return blocking(
         [service = service_, project]() -> std::expected<loa::settings::ProjectOverview, std::string> {
-            return text(service.overview(project));
+            return to_status(service.overview(project));
         },
         [request, project](auto result) { return wrap(msg::Overview{request, project, std::move(result)}); });
 }
 
 Task State::refresh_context(std::string project) const {
-    return blocking([service = service_, project] { return text(service.context(project, std::nullopt, "")); },
+    return blocking([service = service_, project] { return to_status(service.context(project, std::nullopt, "")); },
                     [project](auto result) { return wrap(msg::Context{project, std::move(result)}); });
 }
 
@@ -281,7 +273,7 @@ Task State::screen_event(screen::Intent event, Ctx& ctx) {
             [&](vs::intent::SetExcluded& s) -> Task {
                 auto project = screen_ ? screen_->project() : std::string();
                 return blocking([service = service_, session = s.session, excluded = s.excluded] {
-                    return text(service.set_excluded(session, excluded));
+                    return to_status(service.set_excluded(session, excluded));
                 },
                                 [project](auto result) { return wrap(msg::Excluded{project, std::move(result)}); });
             },
@@ -312,7 +304,7 @@ Task State::screen_event(screen::Intent event, Ctx& ctx) {
                     ctx.notify("Wait for the current project operation to finish");
                     return Task::none();
                 }
-                return blocking([service = service_, project = d.project] { return text(service.remove(project)); },
+                return blocking([service = service_, project = d.project] { return to_status(service.remove(project)); },
                                 [project = d.project](auto result) {
                                     return wrap(msg::Deleted{project, std::move(result)});
                                 });
@@ -333,7 +325,7 @@ Task State::form_event(screen::CreateIntent event, Ctx& ctx) {
                     if (creating_) creating_->failed(settings.folder->string() + " isn't a folder");
                     return Task::none();
                 }
-                return blocking([service = service_, name = c.name, settings] { return text(service.create(name, settings)); },
+                return blocking([service = service_, name = c.name, settings] { return to_status(service.create(name, settings)); },
                                 [name = c.name](auto result) { return wrap(msg::Created{name, std::move(result)}); });
             },
             [&](vs::create_intent::Cancel&) -> Task {
@@ -550,7 +542,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                     ctx.notify("Wait for the current project operation to finish, then choose the folder again");
                     return Task::none();
                 }
-                return blocking([service = service_, project, chosen] { return text(service.set_folder(project, chosen)); },
+                return blocking([service = service_, project, chosen] { return to_status(service.set_folder(project, chosen)); },
                                 [project](auto result) { return wrap(msg::FolderSet{project, std::move(result)}); });
             },
             [&](msg::FolderSet& f) -> Task {
@@ -572,7 +564,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                     [service = service_, session = m.session, project = m.project] {
                         std::optional<std::string_view> p;
                         if (project) p = *project;
-                        return text(service.move_session(session, p));
+                        return to_status(service.move_session(session, p));
                     },
                     [](auto result) { return wrap(msg::Moved{std::move(result)}); });
             },

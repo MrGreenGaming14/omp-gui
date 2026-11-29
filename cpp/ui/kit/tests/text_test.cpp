@@ -6,7 +6,7 @@
 #include <limits>
 #include <string>
 
-#include "fixture.hpp"
+#include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/kit/text.hpp"
 
 using namespace loa::ui::kit::text;
@@ -160,7 +160,7 @@ TEST_CASE("ellipsis: multibyte unicode is safe") {
 }
 
 TEST_CASE("ellipsis: real font measurement fits and ellipsizes") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     const std::string_view s = "A reasonably long session title for narrow windows";
     const float full = measure_text_width(s, 14, Font::Default);
     CHECK(full > 100.0F);

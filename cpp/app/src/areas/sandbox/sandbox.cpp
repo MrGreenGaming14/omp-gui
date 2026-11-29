@@ -54,7 +54,7 @@ constexpr float LIST_HEIGHT_SHARE = 0.6F;
 
 loa::app::Message wrap(sandbox::Message m) { return State::message(std::move(m)); }
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
+using loa::ui::kit::qt::px;
 
 QVBoxLayout* column(QWidget* w, theme::SpaceRole role) {
     auto* layout = new QVBoxLayout(w);

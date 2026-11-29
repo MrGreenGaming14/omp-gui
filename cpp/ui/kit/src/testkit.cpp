@@ -7,6 +7,15 @@
 
 namespace loa::ui::kit::testkit {
 
+QApplication& app() {
+    static int argc = 1;
+    static char name[] = "loa_tests";
+    static char* argv[] = {name, nullptr};
+    if (auto* a = qobject_cast<QApplication*>(QCoreApplication::instance())) return *a;
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
+    return *new QApplication(argc, argv);
+}
+
 void key(QWidget& target, int key, int modifiers, std::string_view text) {
     const auto mods = Qt::KeyboardModifiers(modifiers);
     const auto t = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));

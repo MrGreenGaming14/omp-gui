@@ -22,20 +22,11 @@
 #include "loa/runtime/tempfile.hpp"
 #include "loa/ui/app/local_fs.hpp"
 #include "loa/ui/app/smoke.hpp"
+#include "loa/ui/kit/testkit.hpp"
 
 using namespace loa::ui::app;
 
 namespace {
-
-QApplication& qt_app() {
-    static int argc = 1;
-    static char name[] = "loa_app_tests";
-    static char* argv[] = {name, nullptr};
-    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
-    // Leaked: destroying a QApplication during static destruction crashes in Qt's own teardown.
-    static auto* app = new QApplication(argc, argv);
-    return *app;
-}
 
 // Spins the GUI event loop until `done` or a 5 s timeout.
 template <typename F> bool pump_until(F&& done) {
@@ -51,7 +42,7 @@ template <typename F> bool pump_until(F&& done) {
 } // namespace
 
 TEST_CASE("the bridge delivers task completions on the GUI thread") {
-    auto& app = qt_app();
+    auto& app = loa::ui::kit::testkit::app();
     loa::runtime::Executor executor(2);
     AsioBridge bridge(executor, &app);
 
@@ -100,7 +91,7 @@ TEST_CASE("the bridge delivers task completions on the GUI thread") {
 }
 
 TEST_CASE("a destroyed bridge drops late completions") {
-    auto& app = qt_app();
+    auto& app = loa::ui::kit::testkit::app();
     loa::runtime::Executor executor(1);
     bool called = false;
     {
@@ -123,7 +114,7 @@ TEST_CASE("command line options") {
 
 // Every registered screen must pass; later UI issues add screens, so the list is not pinned.
 TEST_CASE("smoke screens: every registered screen passes, unknown screens are rejected") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     auto& smoke = Smoke::registry();
     const auto names = smoke.names();
     // Foundation screens only. Do not append new screens here: the loop below already runs every

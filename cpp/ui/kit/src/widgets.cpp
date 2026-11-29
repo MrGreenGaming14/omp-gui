@@ -24,9 +24,8 @@ namespace {
 using theme::SpaceRole;
 using theme::TextRole;
 
-int spi(SpaceRole r) { return static_cast<int>(std::lround(theme::sp(r))); }
-
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+using loa::ui::kit::qt::spi;
+using loa::ui::kit::qt::qs;
 
 void apply_label_style(QLabel& l, TextRole r, Tone tone) {
     l.setFont(qt::font(r));
@@ -555,6 +554,48 @@ QWidget* picker_view(std::string_view current, bool open, const std::vector<Pick
     auto* p = new Popover(head, menu, parent);
     p->own_width();
     return p;
+}
+
+QPushButton* row_button(QWidget* content, bool selected, Callback on, int height) {
+    auto* b = new LayoutButton;
+    b->setAccessibleName(QStringLiteral("row"));
+    b->setFlat(true);
+    auto* l = new QHBoxLayout(b);
+    l->setContentsMargins(spi(SpaceRole::S), 0, spi(SpaceRole::S), 0);
+    l->addWidget(content);
+    b->setFixedHeight(height);
+    qt::style_button(*b, ButtonKind::row(selected));
+    QObject::connect(b, &QPushButton::clicked, b, std::move(on));
+    return b;
+}
+
+QScrollArea* scroll_area(QWidget* owner, std::string_view name) {
+    auto* l = new QVBoxLayout(owner);
+    l->setContentsMargins(0, 0, 0, 0);
+    auto* s = new QScrollArea(owner);
+    s->setWidgetResizable(true);
+    s->setFrameShape(QFrame::NoFrame);
+    s->setAccessibleName(qs(name));
+    s->viewport()->setAutoFillBackground(false);
+    s->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
+    l->addWidget(s);
+    return s;
+}
+
+void set_rows(QScrollArea* scroll, const std::vector<QWidget*>& rows, int inset) {
+    auto* col = new QWidget;
+    auto* l = new QVBoxLayout(col);
+    l->setContentsMargins(inset, 0, inset, 0);
+    l->setSpacing(0);
+    for (auto* r : rows) l->addWidget(r);
+    l->addStretch(1);
+    // Deferred: a render can run inside Qt's own walk over these widgets (a resize while showing).
+    if (auto* old = scroll->takeWidget()) {
+        old->hide();
+        old->deleteLater();
+    }
+    scroll->setWidget(col);
+    col->setAutoFillBackground(false); // setWidget turns it on; keep the surface showing through
 }
 
 } // namespace loa::ui::kit::widgets
