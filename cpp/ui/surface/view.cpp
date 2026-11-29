@@ -391,6 +391,7 @@ SurfaceView::SurfaceView(std::shared_ptr<cs::Surface> surface, docs::Fonts fonts
         page_column_->addWidget(label(QStringLiteral("Loading"), "caption", "muted"), 0, Qt::AlignCenter);
         scroll_ = scroller(content);
         scroll_->setAccessibleName(QStringLiteral("document pages"));
+        scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded); // pages wider than the pane scroll sideways
         connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { refresh_pages(); });
         col->addWidget(scroll_, 1);
         async(this, [surface = surface_] { return surface->document(); }, [this](cs::Result<cs::Document> d) { open_document(std::move(d)); });

@@ -22,6 +22,9 @@
 class QApplication;
 class QObject;
 
+class QEvent;
+class QObject;
+
 namespace loa::ui {
 
 #define LOA_UI_COLORS(X)                                                                                              \
@@ -77,6 +80,9 @@ struct Theme {
 [[nodiscard]] const Theme& theme();
 // Makes `t` active: application palette and stylesheet.
 void apply(QApplication& app, Theme t);
+// The wheel guard `apply` installs: an unfocused combo or spin box passes the wheel to its parent;
+// true when it consumed `e`. Exposed for tests.
+bool wheel_guarded(QObject* o, QEvent* e);
 
 // The desktop's dark preference, when it states one (Qt colour scheme, else the freedesktop portal).
 [[nodiscard]] std::optional<bool> desktop_dark();

@@ -844,7 +844,7 @@ ComposerModels::ComposerModels(Workbench& wb, QTabWidget* tabs) : QObject(tabs),
         if (it->second.effort) config.effort = it->second.effort;
     });
     const auto add = [&](const char* id, const char* title, std::function<bool()> when, std::function<void()> run) {
-        wb.commands.add({.id = QLatin1String(id), .title = QLatin1String(title), .section = QStringLiteral("Models"), .when = std::move(when),
+        wb.commands.add({.id = QLatin1String(id), .title = QString::fromUtf8(title), .section = QStringLiteral("Models"), .when = std::move(when),
                          .run = [run = std::move(run)](const QString&) { run(); }});
     };
     add("models.switch", "Switch model", [this] { return wb_.runtime.active() != nullptr; }, [this] {

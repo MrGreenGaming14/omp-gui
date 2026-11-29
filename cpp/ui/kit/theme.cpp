@@ -6,7 +6,10 @@
 
 #include <toml++/toml.hpp>
 
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QComboBox>
+#include <QEvent>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -175,6 +178,17 @@ QString Theme::stylesheet() const {
                         " { background: none; border: none; }\n")
              .arg(size(Size::s))
              .arg(c(R::line_strong), c(R::text3));
+    // Tab close buttons: the Lucide X, highlighted on hover.
+    q += QStringLiteral("QTabBar::close-button { image: url(%1); border: none; border-radius: %2px; }\n"
+                        "QTabBar::close-button:hover { background: %3; }\n")
+             .arg(icon_png(Icon::X, color(R::text2), mark))
+             .arg(chip)
+             .arg(c(R::hover));
+    // Item views: the selected row keeps the text colour (and its icons) on the `selected` tint.
+    q += QStringLiteral("QAbstractItemView { selection-background-color: %1; selection-color: %2; }\n"
+                        "QAbstractItemView::item:selected, QAbstractItemView::item:selected:active,"
+                        " QAbstractItemView::item:selected:!active { background: %1; color: %2; }\n")
+             .arg(c(R::selected), c(R::text));
     q += QStringLiteral("QToolTip { background: %1; color: %2; border: 1px solid %3; border-radius: %4px; }\n"
                         "QSplitter::handle { background: %5; }\n"
                         "QFrame[frameShape=\"4\"], QFrame[frameShape=\"5\"] { border: none; background: %5; }\n"
@@ -270,7 +284,33 @@ std::pair<Theme, std::vector<std::string>> load_theme(const settings::Appearance
 
 const Theme& theme() { return active(); }
 
+namespace {
+// Combo boxes and spin boxes only take the wheel once focused, so scrolling a page never changes them.
+class WheelGuard : public QObject {
+  public:
+    using QObject::QObject;
+    bool eventFilter(QObject* o, QEvent* e) override {
+        auto* w = qobject_cast<QWidget*>(o);
+        if (!w || !(qobject_cast<QComboBox*>(w) || qobject_cast<QAbstractSpinBox*>(w))) return false;
+        if (e->type() == QEvent::Polish && w->focusPolicy() == Qt::WheelFocus) w->setFocusPolicy(Qt::StrongFocus);
+        if (e->type() == QEvent::Wheel && !w->hasFocus()) {
+            // Hand the wheel to the parent so the surrounding scroll area still scrolls.
+            if (auto* parent = w->parentWidget()) QCoreApplication::sendEvent(parent, e);
+            return true;
+        }
+        return false;
+    }
+};
+} // namespace
+
+bool wheel_guarded(QObject* o, QEvent* e) {
+    static WheelGuard guard;
+    return guard.eventFilter(o, e);
+}
+
 void apply(QApplication& app, Theme t) {
+    static const bool guarded = [&app] { return app.installEventFilter(new WheelGuard(&app)), true; }();
+    (void)guarded;
     active() = std::move(t);
     const Theme& a = active();
     QPalette p;

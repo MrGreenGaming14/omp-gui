@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSpinBox>
+#include <QScrollBar>
 #include <QTimer>
 
 #include "core/async.hpp"
@@ -285,7 +286,12 @@ class FolderDialog final : public QDialog {
         box->addWidget(text_, 2);
         save_ = button(QStringLiteral("Save"), "primary", folder_.can_write ? Callback([this] { save(); }) : Callback{});
         box->addWidget(row({label(folder_.can_write ? QString() : QStringLiteral("View only"), "caption", "muted"), save_}));
+        save_->setEnabled(false); // until a text file is open
         connect(entries_, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { enter(item); });
+        // A single click opens a file; folders open on activation, so a double click enters one level only.
+        connect(entries_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+            if (!item->data(Qt::UserRole + 1).toBool()) enter(item);
+        });
         list();
     }
 
@@ -330,6 +336,7 @@ class FolderDialog final : public QDialog {
             const bool text = QString::fromUtf8(bytes).toUtf8() == bytes;
             text_->setPlainText(text ? QString::fromUtf8(bytes) : QStringLiteral("Binary file, %1").arg(format_bytes(r->size())));
             text_->setReadOnly(!text || !folder_.can_write);
+            save_->setEnabled(!text_->isReadOnly());
         });
     }
 
@@ -580,6 +587,11 @@ void Peers::browse(const p2p::SharedFolder& folder) {
 void Peers::rebuild() {
     auto* focus = QApplication::focusWidget();
     if (focus && isAncestorOf(focus) && qobject_cast<QLineEdit*>(focus)) return; // keep what's being typed
+    // Keep the scroll position across the rebuild.
+    auto* scroll = qobject_cast<QScrollArea*>(body_->parentWidget()->parentWidget()->parentWidget());
+    const int at = scroll ? scroll->verticalScrollBar()->value() : 0;
+    if (scroll)
+        QTimer::singleShot(0, scroll, [scroll, at] { scroll->verticalScrollBar()->setValue(at); });
     clear(body_);
     body_->addWidget(node_card());
     if (!node_) {

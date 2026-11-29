@@ -145,7 +145,7 @@ Surfaces::Surfaces(Workbench& wb) : wb_(wb) {
     wb.commands.add({.id = "surfaces.browser", .title = "Open browser surface", .section = cmd_section, .run = open("url")});
     wb.commands.add({.id = "surfaces.document", .title = "Open document surface", .section = cmd_section, .run = open("path")});
     wb.commands.add({.id = "surfaces.vm", .title = "Open VNC surface", .section = cmd_section, .run = open("address")});
-    wb.window->add_tab(QStringLiteral("surfaces"), QStringLiteral("Surfaces"), Icon::Globe, this);
+    wb.window->add_tab(QStringLiteral("surfaces"), QStringLiteral("Surfaces"), Icon::Globe, this, /*listed=*/true);
 
     refresh_declared();
     list();

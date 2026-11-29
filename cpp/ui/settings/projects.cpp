@@ -352,7 +352,7 @@ void Projects::move(const std::string& session, std::optional<std::string> proje
 // ---- the project screen ---------------------------------------------------------------------------
 
 void Projects::build_page() {
-    auto* page = box(Size::xl);
+    auto* page = new QWidget;
     column(page, Size::l, Size::xl);
     header_ = box();
     delete_box_ = box();
@@ -668,13 +668,16 @@ void Projects::refresh_delete() {
                            remove(project_);
                        })});
     else
-        actions = bar({}, {button(QStringLiteral("Delete project"), "secondary", [this] { confirm_delete_ = true, refresh_delete(); })});
+        actions = bar({}, {button(QStringLiteral("Delete project"), "danger", [this] { confirm_delete_ = true, refresh_delete(); })});
     auto* body = section(QStringLiteral("Delete project"), kept, {actions});
-    // Shown on top while confirming, at the bottom otherwise.
+    // Always last on the page; the confirmation replaces it in place, scrolled into view.
     auto* page = static_cast<QVBoxLayout*>(delete_box_->parentWidget()->layout());
-    page->removeWidget(delete_box_);
-    page->insertWidget(confirm_delete_ ? 1 : page->count() - 1, delete_box_);
+    if (page->indexOf(delete_box_) != page->count() - 1) page->removeWidget(delete_box_), page->addWidget(delete_box_);
     lay(delete_box_)->addWidget(confirm_delete_ ? static_cast<QWidget*>(card(body)) : body);
+    if (auto* scroll = qobject_cast<QScrollArea*>(content_); scroll && confirm_delete_)
+        QTimer::singleShot(0, scroll, [scroll, box = QPointer<QWidget>(delete_box_)] {
+            if (box) scroll->ensureWidgetVisible(box);
+        });
 }
 
 void Projects::remove(const std::string& project) {
@@ -811,7 +814,7 @@ void Projects::create() {
 void Projects::build_form() {
     instructions_ = nullptr;
     actions_ = history_box_ = nullptr;
-    auto* page = box(Size::l);
+    auto* page = new QWidget;
     column(page, Size::l, Size::l);
     form_name_ = new QLineEdit;
     form_name_->setPlaceholderText(QStringLiteral("Launch plan"));
