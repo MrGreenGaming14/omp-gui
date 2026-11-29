@@ -29,8 +29,8 @@ b
 </session>
 
 --- replies
-ui Value { id: "g1", value: "Approve File" }
-ui Answers { id: "ask-1", answers: [AskAnswer { id: "db", selected_options: [], custom_input: Some("DuckDB") }] }
-ui Answers { id: "ask-2", answers: [AskAnswer { id: "db", selected_options: ["Postgres"], custom_input: None }, AskAnswer { id: "features", selected_options: ["Auth", "Search"], custom_input: None }, AskAnswer { id: "name", selected_options: [], custom_input: Some("loa") }] }
-ui Value { id: "sel-1", value: "Other (type your own)" }
-ui Value { id: "in-1", value: "DuckDB" }
+ui {"id":"g1","type":"extension_ui_response","value":"Approve File"}
+ui {"answers":[{"customInput":"DuckDB","id":"db","selectedOptions":[]}],"id":"ask-1","type":"extension_ui_response"}
+ui {"answers":[{"id":"db","selectedOptions":["Postgres"]},{"id":"features","selectedOptions":["Auth","Search"]},{"customInput":"loa","id":"name","selectedOptions":[]}],"id":"ask-2","type":"extension_ui_response"}
+ui {"id":"sel-1","type":"extension_ui_response","value":"Other (type your own)"}
+ui {"id":"in-1","type":"extension_ui_response","value":"DuckDB"}
