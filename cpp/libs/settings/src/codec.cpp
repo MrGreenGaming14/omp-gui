@@ -1,9 +1,10 @@
 // Conversion between the raw TOML document and `Config`. The decoder mirrors serde's
-// behavior for the Rust schema: fields in key order, serde error messages, the path of
-// the failing value (serde_path_to_error) and the paths of ignored keys (serde_ignored).
+// behavior: fields in key order, serde error messages, the path of the failing value
+// and the paths of ignored keys. Each struct lists its fields once; both directions use it.
 
 #include "loa/settings/app/codec.hpp"
 
+#include <concepts>
 #include <limits>
 #include "models/text_util.hpp"
 
@@ -52,295 +53,320 @@ Path child(const Path& path, std::string key) {
     return p;
 }
 
+// The file form of `McpServer`.
+struct McpServerRepr {
+    bool enabled = true;
+    std::optional<std::string> command, url;
+    std::vector<std::string> args;
+    std::map<std::string, std::string> env, headers;
+};
+
+enum : int { Required = 1, OmitDefault = 2 };
+
+template <class T>
+constexpr std::string_view kStruct{};
+template <class T>
+constexpr bool is_optional = false;
+template <class T>
+constexpr bool is_optional<std::optional<T>> = true;
+
+// `each(s, f)` calls `f(key, member, flags)` for every field of `T`, const or not.
+#define LOA_FIELDS(T)                                                                                                  \
+    template <>                                                                                                        \
+    constexpr std::string_view kStruct<T> = "struct " #T;                                                              \
+    template <class S, class F>                                                                                        \
+        requires std::same_as<std::remove_const_t<S>, T>                                                               \
+    void each(S& s, F&& f)
+
+LOA_FIELDS(ActiveProject) {
+    f("name", s.name, Required);
+    f("cwd", s.cwd, Required);
+}
+LOA_FIELDS(HarnessSettings) {
+    f("default", s.default_);
+    f("executables", s.executables);
+    f("approval_mode", s.approval_mode);
+}
+LOA_FIELDS(Discovery) {
+    f("mdns", s.mdns);
+    f("tailscale", s.tailscale);
+}
+LOA_FIELDS(NetworkSettings) {
+    f("port", s.port);
+    f("relay", s.relay);
+    f("discovery", s.discovery);
+}
+LOA_FIELDS(UpdaterSettings) {
+    f("check_interval_secs", s.check_interval_secs);
+    f("pins", s.pins);
+    f("github_token", s.github_token);
+    f("trusted_keys", s.trusted_keys, OmitDefault);
+}
+LOA_FIELDS(DecisionDefault) {
+    f("timeout_secs", s.timeout_secs, Required);
+    f("answer", s.answer, Required);
+    f("reason", s.reason);
+}
+LOA_FIELDS(UnattendedSettings) {
+    f("approval", s.approval);
+    f("question", s.question);
+    f("plan", s.plan);
+    f("form", s.form);
+}
+LOA_FIELDS(SurfaceSettings) {
+    f("video", s.video);
+    f("browser_capture", s.browser_capture);
+}
+LOA_FIELDS(McpServerRepr) {
+    f("enabled", s.enabled);
+    f("command", s.command);
+    f("args", s.args, OmitDefault);
+    f("env", s.env, OmitDefault);
+    f("url", s.url);
+    f("headers", s.headers, OmitDefault);
+}
+LOA_FIELDS(RemoteHost) {
+    f("host", s.host, Required);
+    f("user", s.user);
+    f("port", s.port);
+    f("proxy_jump", s.proxy_jump);
+    f("allowed_paths", s.allowed_paths);
+    f("read_only", s.read_only);
+    f("commands", s.commands);
+    f("auto_approve", s.auto_approve);
+}
+LOA_FIELDS(ProjectSettings) {
+    f("instructions", s.instructions);
+    f("pinned_files", s.pinned_files);
+    f("digest_role", s.digest_role);
+    f("token_budget", s.token_budget);
+    f("disabled_tools", s.disabled_tools);
+    f("disabled_mcp_tools", s.disabled_mcp_tools);
+}
+LOA_FIELDS(Config) {
+    f("theme", s.appearance);
+    f("pinned", s.pinned, OmitDefault);
+    f("pinned_projects", s.pinned_projects, OmitDefault);
+    f("active_project", s.active_project);
+    f("project_tabs", s.project_tabs, OmitDefault);
+    f("harness", s.harness);
+    f("network", s.network);
+    f("updater", s.updater);
+    f("unattended", s.unattended);
+    f("surfaces", s.surfaces);
+    f("mcp_servers", s.mcp_servers);
+    f("remote_hosts", s.remote_hosts);
+    f("projects", s.projects);
+}
+#undef LOA_FIELDS
+
+// Datetimes go through serde's buffered `Content` in the flattened overrides and come
+// out as strings, as in the Rust app.
+Value strip_datetimes(Value v) {
+    if (auto* d = v.as_datetime()) return Value(d->text);
+    if (auto* t = v.as_table()) {
+        for (auto& [k, e] : *t) e = strip_datetimes(std::move(e));
+    } else if (auto* a = std::get_if<Array>(&v.data)) {
+        for (auto& e : *a) e = strip_datetimes(std::move(e));
+    }
+    return v;
+}
+
 struct Decoder {
     std::vector<Path> ignored;
 
-    std::string string(const Value& v, const Path& path, std::string_view expected = "a string") {
-        if (auto* s = v.as_string()) return *s;
-        invalid_type(path, v, expected);
-    }
-
-    std::filesystem::path path_value(const Value& v, const Path& path) {
-        return std::filesystem::path(string(v, path, "path string"));
-    }
-
-    bool boolean(const Value& v, const Path& path) {
-        if (auto* b = v.as_bool()) return *b;
-        invalid_type(path, v, "a boolean");
-    }
-
-    template <typename U>
-    U uint(const Value& v, const Path& path, std::string_view name) {
-        auto* i = v.as_integer();
-        if (!i) invalid_type(path, v, name);
-        if (*i < 0 || static_cast<std::uint64_t>(*i) > std::numeric_limits<U>::max())
-            fail(path, "invalid value: integer `" + std::to_string(*i) + "`, expected " + std::string(name));
-        return static_cast<U>(*i);
-    }
-
-    const Table& table(const Value& v, const Path& path, std::string_view expected) {
+    static const Table& table(const Value& v, const Path& path, std::string_view expected) {
         if (auto* t = v.as_table()) return *t;
         invalid_type(path, v, expected);
     }
 
-    const Array& array(const Value& v, const Path& path) {
-        if (auto* a = v.as_array()) return *a;
-        invalid_type(path, v, "a sequence");
+    void get(const Value& v, const Path& path, std::string& out, std::string_view expected = "a string") {
+        auto* s = v.as_string();
+        if (!s) invalid_type(path, v, expected);
+        out = *s;
     }
 
-    std::vector<std::string> strings(const Value& v, const Path& path) {
-        std::vector<std::string> out;
-        const Array& a = array(v, path);
-        for (std::size_t i = 0; i < a.size(); ++i) out.push_back(string(a[i], child(path, "[" + std::to_string(i) + "]")));
-        return out;
+    void get(const Value& v, const Path& path, std::filesystem::path& out) {
+        std::string s;
+        get(v, path, s, "path string");
+        out = s;
     }
 
-    std::set<std::string> string_set(const Value& v, const Path& path) {
-        auto list = strings(v, path);
-        return {list.begin(), list.end()};
+    void get(const Value& v, const Path& path, bool& out) {
+        auto* b = v.as_bool();
+        if (!b) invalid_type(path, v, "a boolean");
+        out = *b;
     }
 
-    std::map<std::string, std::string> string_map(const Value& v, const Path& path) {
-        std::map<std::string, std::string> out;
-        for (const auto& [k, e] : table(v, path, "a map")) out.emplace(k, string(e, child(path, k)));
-        return out;
+    template <std::unsigned_integral U>
+        requires(!std::same_as<U, bool>)
+    void get(const Value& v, const Path& path, U& out) {
+        const std::string name = "u" + std::to_string(sizeof(U) * 8);
+        auto* i = v.as_integer();
+        if (!i) invalid_type(path, v, name);
+        if (*i < 0 || static_cast<std::uint64_t>(*i) > std::numeric_limits<U>::max())
+            fail(path, "invalid value: integer `" + std::to_string(*i) + "`, expected " + name);
+        out = static_cast<U>(*i);
     }
 
-    void ignore(const Path& path, const std::string& key) { ignored.push_back(child(path, key)); }
-
-    [[noreturn]] void missing(const Path& path, std::string_view field) {
-        fail(path, "missing field `" + std::string(field) + "`");
+    template <class T>
+    void get(const Value& v, const Path& path, std::optional<T>& out) {
+        get(v, path, out.emplace());
     }
 
-    ActiveProject active_project(const Value& v, const Path& path) {
-        const Table& t = table(v, path, "struct ActiveProject");
-        ActiveProject out;
-        bool name = false, cwd = false;
-        for (const auto& [k, e] : t) {
-            if (k == "name") out.name = string(e, child(path, k)), name = true;
-            else if (k == "cwd") out.cwd = path_value(e, child(path, k)), cwd = true;
-            else ignore(path, k);
+    template <class T>
+    void get(const Value& v, const Path& path, std::vector<T>& out) {
+        auto* a = v.as_array();
+        if (!a) invalid_type(path, v, "a sequence");
+        out.clear();
+        for (std::size_t i = 0; i < a->size(); ++i) get((*a)[i], child(path, "[" + std::to_string(i) + "]"), out.emplace_back());
+    }
+
+    void get(const Value& v, const Path& path, std::set<std::string>& out) {
+        std::vector<std::string> list;
+        get(v, path, list);
+        out = {list.begin(), list.end()};
+    }
+
+    template <class T>
+    void get(const Value& v, const Path& path, std::map<std::string, T>& out) {
+        out.clear();
+        for (const auto& [k, e] : table(v, path, "a map")) get(e, child(path, k), out[k]);
+    }
+
+    void get(const Value& v, const Path& path, Appearance& out) {
+        if (auto* s = v.as_string()) {
+            out = Appearance{ThemeRef{*s}, {}};
+            return;
         }
-        if (!name) missing(path, "name");
-        if (!cwd) missing(path, "cwd");
-        return out;
-    }
-
-    // Datetimes go through serde's buffered `Content` in the flattened overrides and come
-    // out as strings, as in the Rust app.
-    static Value strip_datetimes(Value v) {
-        if (auto* d = v.as_datetime()) return Value(d->text);
         if (auto* t = v.as_table()) {
-            for (auto& [k, e] : *t) e = strip_datetimes(std::move(e));
-        } else if (auto* a = std::get_if<Array>(&v.data)) {
-            for (auto& e : *a) e = strip_datetimes(std::move(e));
-        }
-        return v;
-    }
-
-    Appearance appearance(const Value& v, const Path& path) {
-        if (auto* s = v.as_string()) return Appearance{ThemeRef{*s}, {}};
-        if (auto* t = v.as_table()) {
-            Appearance out;
+            Appearance a;
             bool ok = true;
             for (const auto& [k, e] : *t) {
-                if (k == "name") {
-                    if (auto* s = e.as_string()) out.theme = ThemeRef{*s};
-                    else ok = false;
-                } else {
-                    out.overrides.emplace(k, strip_datetimes(e));
-                }
+                if (k != "name") a.overrides.emplace(k, strip_datetimes(e));
+                else if (auto* s = e.as_string()) a.theme = ThemeRef{*s};
+                else ok = false;
             }
-            if (ok) return out;
+            if (ok) {
+                out = std::move(a);
+                return;
+            }
         }
         fail(path, "data did not match any variant of untagged enum AppearanceRepr");
     }
 
-    HarnessSettings harness(const Value& v, const Path& path) {
-        HarnessSettings out;
-        for (const auto& [k, e] : table(v, path, "struct HarnessSettings")) {
-            Path p = child(path, k);
-            if (k == "default") out.default_ = string(e, p);
-            else if (k == "executables") {
-                for (const auto& [name, exe] : table(e, p, "a map")) out.executables.emplace(name, path_value(exe, child(p, name)));
-            } else if (k == "approval_mode") out.approval_mode = string(e, p);
-            else ignore(path, k);
-        }
-        return out;
+    void get(const Value& v, const Path& path, Relay& out) {
+        auto* s = v.as_string();
+        if (!s) fail(path, "data did not match any variant of untagged enum Relay");
+        out = Relay::from_string(*s);
     }
 
-    Relay relay(const Value& v, const Path& path) {
-        if (auto* s = v.as_string()) return Relay::from_string(*s);
-        fail(path, "data did not match any variant of untagged enum Relay");
+    void get(const Value& v, const Path& path, BrowserCapture& out) {
+        std::string s;
+        get(v, path, s, "enum BrowserCapture");
+        if (s == "screencast") out = BrowserCapture::Screencast;
+        else if (s == "virtual-display") out = BrowserCapture::VirtualDisplay;
+        else fail(path, "unknown variant `" + s + "`, expected `screencast` or `virtual-display`");
     }
 
-    NetworkSettings network(const Value& v, const Path& path) {
-        NetworkSettings out;
-        for (const auto& [k, e] : table(v, path, "struct NetworkSettings")) {
-            Path p = child(path, k);
-            if (k == "port") out.port = uint<std::uint16_t>(e, p, "u16");
-            else if (k == "relay") out.relay = relay(e, p);
-            else if (k == "discovery") {
-                for (const auto& [dk, de] : table(e, p, "struct Discovery")) {
-                    if (dk == "mdns") out.discovery.mdns = boolean(de, child(p, dk));
-                    else if (dk == "tailscale") out.discovery.tailscale = boolean(de, child(p, dk));
-                    else ignore(p, dk);
-                }
-            } else ignore(path, k);
-        }
-        return out;
-    }
-
-    UpdaterSettings updater(const Value& v, const Path& path) {
-        UpdaterSettings out;
-        for (const auto& [k, e] : table(v, path, "struct UpdaterSettings")) {
-            Path p = child(path, k);
-            if (k == "check_interval_secs") out.check_interval_secs = uint<std::uint64_t>(e, p, "u64");
-            else if (k == "pins") out.pins = string_map(e, p);
-            else if (k == "github_token") out.github_token = string(e, p);
-            else if (k == "trusted_keys") out.trusted_keys = strings(e, p);
-            else ignore(path, k);
-        }
-        return out;
-    }
-
-    DecisionDefault decision_default(const Value& v, const Path& path) {
-        DecisionDefault out;
-        bool timeout = false, answer = false;
-        for (const auto& [k, e] : table(v, path, "struct DecisionDefault")) {
-            Path p = child(path, k);
-            if (k == "timeout_secs") out.timeout_secs = uint<std::uint64_t>(e, p, "u64"), timeout = true;
-            else if (k == "answer") out.answer = string(e, p), answer = true;
-            else if (k == "reason") out.reason = string(e, p);
-            else ignore(path, k);
-        }
-        if (!timeout) missing(path, "timeout_secs");
-        if (!answer) missing(path, "answer");
-        return out;
-    }
-
-    UnattendedSettings unattended(const Value& v, const Path& path) {
-        UnattendedSettings out;
-        for (const auto& [k, e] : table(v, path, "struct UnattendedSettings")) {
-            Path p = child(path, k);
-            if (k == "approval") out.approval = decision_default(e, p);
-            else if (k == "question") out.question = decision_default(e, p);
-            else if (k == "plan") out.plan = decision_default(e, p);
-            else if (k == "form") out.form = decision_default(e, p);
-            else ignore(path, k);
-        }
-        return out;
-    }
-
-    SurfaceSettings surfaces(const Value& v, const Path& path) {
-        SurfaceSettings out;
-        for (const auto& [k, e] : table(v, path, "struct SurfaceSettings")) {
-            Path p = child(path, k);
-            if (k == "video") out.video = boolean(e, p);
-            else if (k == "browser_capture") {
-                std::string s = string(e, p, "enum BrowserCapture");
-                if (s == "screencast") out.browser_capture = BrowserCapture::Screencast;
-                else if (s == "virtual-display") out.browser_capture = BrowserCapture::VirtualDisplay;
-                else fail(p, "unknown variant `" + s + "`, expected `screencast` or `virtual-display`");
-            } else ignore(path, k);
-        }
-        return out;
-    }
-
-    McpServer mcp_server(const Value& v, const Path& path) {
-        bool enabled = true;
-        std::optional<std::string> command, url;
-        std::vector<std::string> args;
-        std::map<std::string, std::string> env, headers;
-        for (const auto& [k, e] : table(v, path, "struct McpServerRepr")) {
-            Path p = child(path, k);
-            if (k == "enabled") enabled = boolean(e, p);
-            else if (k == "command") command = string(e, p);
-            else if (k == "args") args = strings(e, p);
-            else if (k == "env") env = string_map(e, p);
-            else if (k == "url") url = string(e, p);
-            else if (k == "headers") headers = string_map(e, p);
-            else ignore(path, k);
-        }
-        McpServer out;
-        out.enabled = enabled;
-        if (command && !url && headers.empty())
-            out.transport = loa::contracts::McpStdio{std::move(*command), std::move(args), std::move(env)};
-        else if (!command && url && args.empty() && env.empty())
-            out.transport = loa::contracts::McpHttp{std::move(*url), std::move(headers)};
-        else if (command && url) fail(path, "set `command` or `url`, not both");
-        else if (!command && !url) fail(path, "set `command` (stdio) or `url` (HTTP)");
+    void get(const Value& v, const Path& path, McpServer& out) {
+        McpServerRepr r;
+        get(v, path, r);
+        out.enabled = r.enabled;
+        if (r.command && !r.url && r.headers.empty())
+            out.transport = loa::contracts::McpStdio{std::move(*r.command), std::move(r.args), std::move(r.env)};
+        else if (!r.command && r.url && r.args.empty() && r.env.empty())
+            out.transport = loa::contracts::McpHttp{std::move(*r.url), std::move(r.headers)};
+        else if (r.command && r.url) fail(path, "set `command` or `url`, not both");
+        else if (!r.command && !r.url) fail(path, "set `command` (stdio) or `url` (HTTP)");
         else fail(path, "`args` and `env` only apply to `command` servers, `headers` only to `url` ones");
-        return out;
     }
 
-    RemoteHost remote_host(const Value& v, const Path& path) {
-        RemoteHost out;
-        bool host = false;
-        for (const auto& [k, e] : table(v, path, "struct RemoteHost")) {
-            Path p = child(path, k);
-            if (k == "host") out.host = string(e, p), host = true;
-            else if (k == "user") out.user = string(e, p);
-            else if (k == "port") out.port = uint<std::uint16_t>(e, p, "u16");
-            else if (k == "proxy_jump") out.proxy_jump = string(e, p);
-            else if (k == "allowed_paths") out.allowed_paths = strings(e, p);
-            else if (k == "read_only") out.read_only = boolean(e, p);
-            else if (k == "commands") out.commands = boolean(e, p);
-            else if (k == "auto_approve") out.auto_approve = boolean(e, p);
-            else ignore(path, k);
+    template <class T>
+        requires(!kStruct<T>.empty())
+    void get(const Value& v, const Path& path, T& out) {
+        fields(table(v, path, kStruct<T>), path, out);
+    }
+
+    template <class T>
+    void fields(const Table& t, const Path& path, T& out) {
+        std::set<std::string, std::less<>> seen;
+        for (const auto& [k, e] : t) {
+            bool hit = false;
+            each(out, [&](std::string_view key, auto& member, int = 0) {
+                if (key == k) get(e, child(path, k), member), hit = true;
+            });
+            if (hit) seen.insert(k);
+            else ignored.push_back(child(path, k));
         }
-        if (!host) missing(path, "host");
+        each(out, [&](std::string_view key, auto&, int flags = 0) {
+            if ((flags & Required) && !seen.contains(key)) fail(path, "missing field `" + std::string(key) + "`");
+        });
+    }
+};
+
+struct Encoder {
+    static Value put(const std::string& s) { return s; }
+    static Value put(const std::filesystem::path& p) { return p.string(); }
+    static Value put(bool b) { return b; }
+    static Value put(const Relay& r) { return r.to_string(); }
+    static Value put(BrowserCapture c) { return std::string(to_string(c)); }
+
+    template <std::unsigned_integral U>
+        requires(!std::same_as<U, bool>)
+    static Value put(U u) {
+        return static_cast<std::int64_t>(u);
+    }
+
+    template <class C>
+    static Value list(const C& items) {
+        Array out;
+        for (const auto& e : items) out.push_back(put(e));
+        return out;
+    }
+    template <class T>
+    static Value put(const std::vector<T>& items) { return list(items); }
+    template <class T>
+    static Value put(const std::set<T>& items) { return list(items); }
+
+    template <class T>
+    static Value put(const std::map<std::string, T>& map) {
+        Table out;
+        for (const auto& [k, e] : map) out.emplace(k, put(e));
         return out;
     }
 
-    ProjectSettings project(const Value& v, const Path& path) {
-        ProjectSettings out;
-        for (const auto& [k, e] : table(v, path, "struct ProjectSettings")) {
-            Path p = child(path, k);
-            if (k == "instructions") out.instructions = string(e, p);
-            else if (k == "pinned_files") {
-                const Array& a = array(e, p);
-                for (std::size_t i = 0; i < a.size(); ++i)
-                    out.pinned_files.push_back(path_value(a[i], child(p, "[" + std::to_string(i) + "]")));
-            } else if (k == "digest_role") out.digest_role = string(e, p);
-            else if (k == "token_budget") out.token_budget = uint<std::uint32_t>(e, p, "u32");
-            else if (k == "disabled_tools") out.disabled_tools = string_set(e, p);
-            else if (k == "disabled_mcp_tools") {
-                for (const auto& [server, tools] : table(e, p, "a map"))
-                    out.disabled_mcp_tools.emplace(server, string_set(tools, child(p, server)));
-            } else ignore(path, k);
+    static Value put(const Appearance& a) {
+        if (a.overrides.empty()) return a.theme.name;
+        Table t = a.overrides;
+        t.insert_or_assign("name", a.theme.name);
+        return t;
+    }
+
+    static Value put(const McpServer& s) {
+        McpServerRepr r{.enabled = s.enabled};
+        if (auto* stdio = std::get_if<loa::contracts::McpStdio>(&s.transport)) {
+            r.command = stdio->command, r.args = stdio->args, r.env = stdio->env;
+        } else {
+            const auto& http = std::get<loa::contracts::McpHttp>(s.transport);
+            r.url = http.url, r.headers = http.headers;
         }
-        return out;
+        return put(r);
     }
 
-    template <typename T, typename F>
-    std::map<std::string, T> map_of(const Value& v, const Path& path, F each) {
-        std::map<std::string, T> out;
-        for (const auto& [k, e] : table(v, path, "a map")) out.emplace(k, (this->*each)(e, child(path, k)));
-        return out;
-    }
-
-    Config config(const Table& doc) {
-        Config out;
-        const Path root;
-        for (const auto& [k, e] : doc) {
-            Path p = child(root, k);
-            if (k == "theme") out.appearance = appearance(e, p);
-            else if (k == "pinned") out.pinned = string_set(e, p);
-            else if (k == "pinned_projects") out.pinned_projects = string_set(e, p);
-            else if (k == "active_project") out.active_project = active_project(e, p);
-            else if (k == "project_tabs") out.project_tabs = boolean(e, p);
-            else if (k == "harness") out.harness = harness(e, p);
-            else if (k == "network") out.network = network(e, p);
-            else if (k == "updater") out.updater = updater(e, p);
-            else if (k == "unattended") out.unattended = unattended(e, p);
-            else if (k == "surfaces") out.surfaces = surfaces(e, p);
-            else if (k == "mcp_servers") out.mcp_servers = map_of<McpServer>(e, p, &Decoder::mcp_server);
-            else if (k == "remote_hosts") out.remote_hosts = map_of<RemoteHost>(e, p, &Decoder::remote_host);
-            else if (k == "projects") out.projects = map_of<ProjectSettings>(e, p, &Decoder::project);
-            else ignore(root, k);
-        }
-        return out;
+    template <class T>
+        requires(!kStruct<T>.empty())
+    static Value put(const T& s) {
+        Table t;
+        each(s, [&](std::string_view key, const auto& m, int flags = 0) {
+            using M = std::remove_cvref_t<decltype(m)>;
+            if constexpr (is_optional<M>) {
+                if (m) t.emplace(std::string(key), put(*m));
+            } else if (!(flags & OmitDefault) || !(m == M{})) {
+                t.emplace(std::string(key), put(m));
+            }
+        });
+        return t;
     }
 };
 
@@ -366,139 +392,17 @@ void restore(Table& doc, const UnknownKey& key) {
     t->try_emplace(key.path.back(), key.value);
 }
 
-Array string_array(const auto& list) {
-    Array out;
-    for (const auto& s : list) out.emplace_back(std::string(s));
-    return out;
-}
-
-Table string_table(const std::map<std::string, std::string>& map) {
-    Table out;
-    for (const auto& [k, v] : map) out.emplace(k, v);
-    return out;
-}
-
-Value decision(const DecisionDefault& d) {
-    Table t{{"timeout_secs", Value(std::int64_t(d.timeout_secs))}, {"answer", Value(d.answer)}};
-    if (d.reason) t.emplace("reason", *d.reason);
-    return t;
-}
-
-Value mcp_server(const McpServer& s) {
-    Table t{{"enabled", Value(s.enabled)}};
-    if (auto* stdio = std::get_if<loa::contracts::McpStdio>(&s.transport)) {
-        t.emplace("command", stdio->command);
-        if (!stdio->args.empty()) t.emplace("args", string_array(stdio->args));
-        if (!stdio->env.empty()) t.emplace("env", string_table(stdio->env));
-    } else {
-        const auto& http = std::get<loa::contracts::McpHttp>(s.transport);
-        t.emplace("url", http.url);
-        if (!http.headers.empty()) t.emplace("headers", string_table(http.headers));
-    }
-    return t;
-}
-
-Value remote_host(const RemoteHost& h) {
-    Table t{{"host", Value(h.host)},
-            {"allowed_paths", string_array(h.allowed_paths)},
-            {"read_only", Value(h.read_only)},
-            {"commands", Value(h.commands)},
-            {"auto_approve", Value(h.auto_approve)}};
-    if (h.user) t.emplace("user", *h.user);
-    if (h.port) t.emplace("port", std::int64_t{*h.port});
-    if (h.proxy_jump) t.emplace("proxy_jump", *h.proxy_jump);
-    return t;
-}
-
-Value project(const ProjectSettings& p) {
-    Array pinned;
-    for (const auto& f : p.pinned_files) pinned.emplace_back(f.string());
-    Table mcp;
-    for (const auto& [server, tools] : p.disabled_mcp_tools) mcp.emplace(server, string_array(tools));
-    return Table{{"instructions", Value(p.instructions)},
-                 {"pinned_files", std::move(pinned)},
-                 {"digest_role", Value(p.digest_role)},
-                 {"token_budget", Value(std::int64_t{p.token_budget})},
-                 {"disabled_tools", string_array(p.disabled_tools)},
-                 {"disabled_mcp_tools", std::move(mcp)}};
-}
-
-template <typename T, typename F>
-Table table_of(const std::map<std::string, T>& map, F f) {
-    Table out;
-    for (const auto& [k, v] : map) out.emplace(k, f(v));
-    return out;
-}
-
-Table to_table(const Config& c) {
-    Table doc;
-    if (c.appearance.overrides.empty()) {
-        doc.emplace("theme", c.appearance.theme.name);
-    } else {
-        Table theme = c.appearance.overrides;
-        theme.insert_or_assign("name", c.appearance.theme.name);
-        doc.emplace("theme", std::move(theme));
-    }
-    if (!c.pinned.empty()) doc.emplace("pinned", string_array(c.pinned));
-    if (!c.pinned_projects.empty()) doc.emplace("pinned_projects", string_array(c.pinned_projects));
-    if (c.active_project)
-        doc.emplace("active_project",
-                    Table{{"name", Value(c.active_project->name)}, {"cwd", Value(c.active_project->cwd.string())}});
-    if (c.project_tabs) doc.emplace("project_tabs", true);
-
-    Table harness{{"default", Value(c.harness.default_)}};
-    Table exes;
-    for (const auto& [k, p] : c.harness.executables) exes.emplace(k, p.string());
-    harness.emplace("executables", std::move(exes));
-    if (c.harness.approval_mode) harness.emplace("approval_mode", *c.harness.approval_mode);
-    doc.emplace("harness", std::move(harness));
-
-    doc.emplace("network", Table{{"port", Value(std::int64_t{c.network.port})},
-                                 {"relay", Value(c.network.relay.to_string())},
-                                 {"discovery", Table{{"mdns", Value(c.network.discovery.mdns)},
-                                                     {"tailscale", Value(c.network.discovery.tailscale)}}}});
-
-    Table updater{{"check_interval_secs", Value(std::int64_t(c.updater.check_interval_secs))},
-                  {"pins", string_table(c.updater.pins)}};
-    if (c.updater.github_token) updater.emplace("github_token", *c.updater.github_token);
-    if (!c.updater.trusted_keys.empty()) updater.emplace("trusted_keys", string_array(c.updater.trusted_keys));
-    doc.emplace("updater", std::move(updater));
-
-    Table unattended;
-    if (c.unattended.approval) unattended.emplace("approval", decision(*c.unattended.approval));
-    if (c.unattended.question) unattended.emplace("question", decision(*c.unattended.question));
-    if (c.unattended.plan) unattended.emplace("plan", decision(*c.unattended.plan));
-    if (c.unattended.form) unattended.emplace("form", decision(*c.unattended.form));
-    doc.emplace("unattended", std::move(unattended));
-
-    doc.emplace("surfaces", Table{{"video", Value(c.surfaces.video)},
-                                  {"browser_capture", Value(std::string(to_string(c.surfaces.browser_capture)))}});
-    doc.emplace("mcp_servers", table_of(c.mcp_servers, mcp_server));
-    doc.emplace("remote_hosts", table_of(c.remote_hosts, remote_host));
-    doc.emplace("projects", table_of(c.projects, project));
-    return doc;
-}
-
 } // namespace
 
 Result<toml::Table> parse(std::string_view text) {
     auto doc = toml::parse(text);
-    if (!doc) {
-        ConfigError e;
-        e.kind = ConfigError::Kind::Parse;
-        e.message = std::move(doc.error());
-        return std::unexpected(std::move(e));
-    }
+    if (!doc) return std::unexpected(ConfigError{.kind = ConfigError::Kind::Parse, .message = std::move(doc.error())});
     return std::move(*doc);
 }
 
 Result<std::uint32_t> version_of(const toml::Table& doc) {
     auto it = doc.find("version");
-    if (it == doc.end()) {
-        ConfigError e;
-        e.kind = ConfigError::Kind::MissingVersion;
-        return std::unexpected(std::move(e));
-    }
+    if (it == doc.end()) return std::unexpected(ConfigError{.kind = ConfigError::Kind::MissingVersion});
     const auto* v = it->second.as_integer();
     if (!v || *v < 0 || *v > std::numeric_limits<std::uint32_t>::max())
         return std::unexpected(ConfigError::invalid(
@@ -511,7 +415,7 @@ Result<Config> decode(toml::Table doc) {
     Decoder decoder;
     Config config;
     try {
-        config = decoder.config(doc);
+        decoder.fields(doc, {}, config);
     } catch (DecodeError& e) {
         return std::unexpected(ConfigError::invalid(join(e.path), std::move(e.message)));
     }
@@ -522,7 +426,7 @@ Result<Config> decode(toml::Table doc) {
 }
 
 Result<std::string> encode(const Config& config) {
-    Table doc = to_table(config);
+    Table doc = std::get<Table>(Encoder::put(config).data);
     doc.insert_or_assign("version", Value(std::int64_t{CURRENT_VERSION}));
     for (const auto& key : config.unknown) restore(doc, key);
     return toml::write(doc);
