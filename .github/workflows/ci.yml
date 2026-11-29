@@ -7,8 +7,8 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  # The vendored iroh and biscuit FFI forks (cpp/libs/iroh_ffi, cpp/libs/biscuit_ffi) are
-  # prebuilt with cargo into this directory; it is cached between runs.
+  # The vendored biscuit FFI fork (cpp/libs/biscuit_ffi) is prebuilt with cargo into this
+  # directory; it is cached between runs. QUIC is ngtcp2 (CMake FetchContent) + GnuTLS.
   LOA_RUST_FFI_TARGET: ${{ github.workspace }}/.ffi-target
   CCACHE_DIR: ${{ github.workspace }}/.ccache
 jobs:
@@ -19,7 +19,7 @@ jobs:
       - name: Install the F1 packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev
+          sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libgnutls28-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v4
         with:

@@ -47,10 +47,10 @@ Everything else builds on these. Their existing public items change only with a 
 | `models` | models | The model settings service (catalog, sign-in, sign out, settings load and save over the `settings` ports) and its offline `testing` fakes |
 | `surfaces` | surfaces | `proto` (`omp/surface/1` framing and datagrams), `video` (H.264 via openh264, still frames), built-in servers `vnc`, `browser` (CDP over WebSocket, xcb virtual display) and `docs` (QtPdf, xlsx/docx), and the `hub`: built-in servers, MCP-declared surfaces, `surface_*` agent tools and `<surface>` drafts |
 | `trust` | p2p | One ed25519 node key behind the `KeyStore` port (libsecret/Keychain/Credential Manager, private key file fallback: `0600` on Unix, current-user DACL on Windows); Biscuit grants whose scope kinds come from one table; renewal and narrowing |
-| `p2p` | p2p | iroh endpoint on 31415 (`quic`), TCP+TLS fallback with in-house yamux (`tcp`, `yamux`), ALPN `Router`, mDNS and tailnet discovery, presence, peers database, grant issue/renew/revoke over `omp/control/1`, session sharing over `omp/session/1`, shared folders over `omp/folder/1` |
+| `p2p` | p2p | iroh-compatible QUIC endpoint on 31415 (`quic`: ngtcp2 + GnuTLS raw public keys, plus a self-hosted iroh-relay client), TCP+TLS fallback with in-house yamux (`tcp`, `yamux`), ALPN `Router`, mDNS and tailnet discovery, presence, peers database, grant issue/renew/revoke over `omp/control/1`, session sharing over `omp/session/1`, shared folders over `omp/folder/1` |
 | `sandbox` | sandbox | `sandbox_task`, providers (local, container, VM), runs, sync, isolated checkouts (Git worktree, Git clone, and ovnfs with `-DLOA_SANDBOX_OVNFS=ON`); the exec stub executable `loa-sandbox-stub` (`stub/main.cpp`, POSIX and Windows paths), built into `build/app/` beside `loa-qt` |
 | `updater` | updater | Release feeds, signature checks, staging, gate checks against the installed omp, swap and rollback; the `Updater` service for the Updates screen |
-| `iroh_ffi`, `biscuit_ffi` | p2p | RAII wrappers over the vendored `iroh-c-ffi` and `biscuit-capi` forks in `fork/`. These are the only non-C++ sources: cargo prebuilds them into `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, shared across checkouts |
+| `biscuit_ffi` | p2p | RAII wrappers over the vendored `biscuit-capi` fork in `fork/`. It is the only non-C++ source: cargo prebuilds it into `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, shared across checkouts |
 
 ### Presentation API
 
@@ -79,7 +79,7 @@ Transcript `*.golden` files use LF on every platform. Recorded inputs under `cpp
 
   | Library | Direct `loa::*` dependencies besides `runtime`, `core` and `contracts` |
   | --- | --- |
-  | `bus`, `sandbox`, `iroh_ffi`, `biscuit_ffi` | none |
+  | `bus`, `sandbox`, `biscuit_ffi` | none |
   | `settings` | none |
   | `harness`, `models`, `updater` | `settings` |
   | `trust` | `bus`, `biscuit_ffi` |
@@ -89,7 +89,7 @@ Transcript `*.golden` files use LF on every platform. Recorded inputs under `cpp
   | `mcp` | `settings`, `harness` |
   | `remote` | `settings`, `mcp` |
   | `surfaces` | `mcp` |
-  | `p2p` | `trust`, `bus`, `settings`, `iroh_ffi` |
+  | `p2p` | `trust`, `bus`, `settings` |
   | `view` | none (presentation API, below) |
 
   Check the `target_link_libraries` lines in `cpp/libs/<name>/CMakeLists.txt`
@@ -205,7 +205,7 @@ and `view.hpp/.cpp` is a `QWidget` subclass that renders `const State&`, emits M
 | Session ALPN | `omp/session/1` | `p2p` |
 | Folder ALPN | `omp/folder/1` | `p2p` |
 | Surface ALPN | `omp/surface/1` | `surfaces` |
-| Port | 31415, UDP (iroh) and TCP fallback | `p2p` |
+| Port | 31415, UDP (QUIC) and TCP fallback | `p2p` |
 
 Wire and disk formats are protobuf, encoded and decoded by hand with `loa::runtime::proto`; there is no `protoc` step. They stay byte-identical with earlier releases of the app, including peers still running them: every format has a golden fixture in `cpp/tests/golden`.
 

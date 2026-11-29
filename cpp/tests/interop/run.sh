@@ -26,6 +26,13 @@ ln -sfn "$rust_src" "$here/rust-src"
 cargo build --release --manifest-path "$here/rust/Cargo.toml"
 rust_bin="$CARGO_TARGET_DIR/release/loa-interop"
 
-cmake -S "$repo/cpp" -B "$build" -G Ninja -DLOA_INTEROP=ON -DLOA_INTEROP_RUST="$rust_bin"
+# The self-hosted relay the relay checks run: iroh-relay 1.5 (feature `server`), built once.
+relay_root="${LOA_IROH_RELAY_ROOT:-$HOME/.cache/loa/iroh-relay}"
+relay_bin="$relay_root/bin/iroh-relay"
+if [[ ! -x "$relay_bin" ]] || ! "$relay_bin" --version | grep -q " 1\.5\."; then
+  cargo install iroh-relay@1.5.0 --features server --locked --root "$relay_root" --target-dir "$relay_root/target"
+fi
+
+cmake -S "$repo/cpp" -B "$build" -G Ninja -DLOA_INTEROP=ON -DLOA_INTEROP_RUST="$rust_bin" -DLOA_IROH_RELAY="$relay_bin"
 cmake --build "$build" --target loa_interop_tests
-LOA_INTEROP_RUST="$rust_bin" "$build/tests/interop/loa_interop_tests" "$@"
+LOA_INTEROP_RUST="$rust_bin" LOA_IROH_RELAY="$relay_bin" "$build/tests/interop/loa_interop_tests" "$@"

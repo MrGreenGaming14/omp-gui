@@ -14,7 +14,6 @@
 #include <deque>
 #include <mutex>
 
-#include "loa/iroh_ffi/iroh.hpp"
 #include "loa/p2p/quic.hpp"
 #include "loa/p2p/tcp.hpp"
 #include "loa/p2p/wire.hpp"
@@ -31,7 +30,7 @@ std::array<std::uint8_t, 32> seed(std::uint8_t b) {
     s.fill(b);
     return s;
 }
-NodeId key(std::uint8_t b) { return NodeId{loa::iroh_ffi::endpoint_id_from_seed(seed(b))}; }
+NodeId key(std::uint8_t b) { return loa::trust::NodeIdentity::from_secret_bytes(seed(b)).public_key(); }
 
 class Capture final : public ProtocolHandler {
   public:

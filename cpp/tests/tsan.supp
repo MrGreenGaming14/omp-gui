@@ -1,5 +1,5 @@
-# ThreadSanitizer suppressions for the uninstrumented Rust FFI libraries (iroh-c-ffi, biscuit-capi).
-# They are built by cargo without -Zsanitizer=thread, so TSan cannot see tokio's/iroh's own
+# ThreadSanitizer suppressions for the uninstrumented Rust FFI library (biscuit-capi).
+# It is built by cargo without -Zsanitizer=thread, so TSan cannot see its own
 # synchronisation and reports every handoff between their threads. Only stacks that contain a
 # Rust frame are suppressed; a race between two C++ stacks is still reported.
 # Usage: TSAN_OPTIONS="suppressions=$PWD/cpp/tests/tsan.supp" (see docs/cpp-port/RECIPE.md).

@@ -1,5 +1,6 @@
-# loa::p2p — wire codec, transports (iroh QUIC through loa::iroh_ffi), discovery.
+# loa::p2p — wire codec, transports (native QUIC on ngtcp2 + GnuTLS, iroh-compatible; iroh relay client), discovery.
 include(FetchContent)
+include(LoaNgtcp2)
 
 # mjansson/mdns: one header of static functions, included by src/discovery/mdns.cpp only.
 FetchContent_Declare(loa_mdns
@@ -27,18 +28,29 @@ add_library(loa_p2p STATIC
   src/protocols/projection.cpp
   src/protocols/session.cpp
   src/quic.cpp
+  src/quic/blake3.cpp
+  src/quic/conn.cpp
+  src/quic/engine.cpp
+  src/quic/relay.cpp
+  src/quic/tls.cpp
   src/sessions.cpp
   src/tcp.cpp
   src/transport.cpp
   src/wire.cpp
   src/yamux.cpp)
 add_library(loa::p2p ALIAS loa_p2p)
-target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_source_files_properties(src/discovery/mdns.cpp PROPERTIES INCLUDE_DIRECTORIES "${loa_mdns_SOURCE_DIR}")
-target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus loa::settings PRIVATE loa::iroh_ffi OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
+target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus loa::settings PRIVATE loa::ngtcp2 OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
 
 loa_add_test(p2p SOURCES tests/discovery.cpp tests/mdns_format_golden.cpp tests/node.cpp tests/protocols.cpp tests/projection.cpp
-  tests/tcp.cpp tests/transport.cpp tests/two_nodes.cpp
+  tests/quic.cpp tests/tcp.cpp tests/transport.cpp tests/two_nodes.cpp
   tests/wire.cpp tests/yamux.cpp
-  LINK loa::p2p loa::bus loa::core loa::session loa::iroh_ffi OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
+  LINK loa::p2p loa::bus loa::core loa::session OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
 target_compile_definitions(loa_p2p_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
+# tests/quic.cpp checks the relay codec and BLAKE3 in src/quic/.
+target_include_directories(loa_p2p_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# Loopback echo latency/throughput over the QUIC transport (not a test; see docs/cpp-port/PARITY.md).
+add_executable(loa_p2p_quic_bench tests/quic_bench.cpp)
+target_link_libraries(loa_p2p_quic_bench PRIVATE loa::p2p loa::trust)
