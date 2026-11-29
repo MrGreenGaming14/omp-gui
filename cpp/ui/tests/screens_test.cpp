@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <QPushButton>
 #include <QWidget>
 
 #include "core/commands.hpp"
@@ -60,6 +61,14 @@ TEST_CASE("every panel tab opens") {
         w.open_tab(id);
         test::pump();
         CHECK(w.tabs().contains(id));
+        // The strip is rebuilt on a shown window: every checked pill keeps its row's height, never 0.
+        int checked = 0;
+        for (auto* b : w.findChildren<QPushButton*>())
+            if (b->property("look").toString() == QStringLiteral("tab") && b->isChecked() && b->isVisible()) {
+                ++checked;
+                CHECK(b->parentWidget()->height() >= b->sizeHint().height());
+            }
+        CHECK(checked > 0);
     }
 }
 

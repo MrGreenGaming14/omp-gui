@@ -485,6 +485,9 @@ void MainWindow::toggle_panel() {
 
 void MainWindow::rebuild_tabs() {
     clear(tab_strip_);
+    // Measured from the buttons: a rebuild on a shown window adds them hidden (Qt shows them on the
+    // next event-loop turn), and the layout leaves hidden widgets out of its size hint.
+    int row = 0;
     for (const auto& id : order_) {
         auto& tab = tabs_.at(id);
         if (tab.window) continue;
@@ -494,11 +497,13 @@ void MainWindow::rebuild_tabs() {
         b->setChecked(id == current_tab_);
         // Never squeezed below the label; the strip scrolls instead.
         b->setMinimumWidth(b->sizeHint().width());
+        row = std::max(row, b->sizeHint().height());
         tab_strip_->addWidget(b);
     }
     tab_strip_->addStretch(1);
     // A fixed row: the pills never scroll vertically, and the sideways scrollbar sits below them.
-    const int row = tab_strip_->sizeHint().height();
+    const auto margins = tab_strip_->contentsMargins();
+    row += margins.top() + margins.bottom();
     tab_strip_->parentWidget()->setFixedHeight(row);
     tab_scroll_->setFixedHeight(row + style()->pixelMetric(QStyle::PM_ScrollBarExtent));
     clear(tab_tools_);
