@@ -14,6 +14,7 @@
 
 #include "loa/runtime/proc.hpp"
 #include "loa/runtime/util.hpp"
+#include "util.hpp"
 
 #include <unistd.h>
 
@@ -41,11 +42,6 @@ std::string join(std::span<const std::string> items) {
     std::string out;
     for (std::size_t i = 0; i < items.size(); ++i) out += (i ? "," : "") + items[i];
     return out;
-}
-
-const std::string* str(const json::Value* object, std::string_view key) {
-    const auto* value = object ? object->find(key) : nullptr;
-    return value ? value->as_string() : nullptr;
 }
 
 // `<state_dir>/agent/models.yml`: the scripted provider at `base_url` (JSON, which is YAML).
@@ -307,19 +303,16 @@ struct OmpExecutor::Impl {
                 auto n = proc.read_out(chunk);
                 if (!n || *n == 0) break;
                 buffer.append(chunk.data(), *n);
-                std::size_t start = 0;
-                for (auto end = buffer.find('\n'); end != std::string::npos; end = buffer.find('\n', start)) {
-                    auto frame = json::parse(std::string_view(buffer).substr(start, end - start));
-                    start = end + 1;
-                    if (!frame) continue;
+                each_line(buffer, [&](std::string_view line) {
+                    auto frame = json::parse(line);
+                    if (!frame) return;
                     const auto* type = str(&*frame, "type");
                     auto whole = type && *type == "rpc_chunk" ? chunks.push(*frame) : std::optional(std::move(*frame));
-                    if (!whole) continue;
+                    if (!whole) return;
                     std::scoped_lock lock(mutex);
                     frames.push_back(std::move(*whole));
                     arrived.notify_all();
-                }
-                buffer.erase(0, start);
+                });
             }
             std::scoped_lock lock(mutex);
             closed = true;

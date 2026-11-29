@@ -11,6 +11,7 @@
 
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
+#include "util.hpp"
 #include <toml++/toml.hpp>
 
 namespace loa::mcp {
@@ -31,11 +32,6 @@ std::string trim(std::string_view s) {
     const auto first = s.find_first_not_of(" \t\r\n\f\v");
     if (first == std::string_view::npos) return {};
     return std::string(s.substr(first, s.find_last_not_of(" \t\r\n\f\v") - first + 1));
-}
-
-const std::string* str(const Json* object, std::string_view key) {
-    const auto* value = object ? object->find(key) : nullptr;
-    return value ? value->as_string() : nullptr;
 }
 
 std::optional<std::string> opt(const Json& object, std::string_view key) {

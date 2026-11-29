@@ -17,6 +17,7 @@
 #include "loa/mcp/server.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/proc.hpp"
+#include "util.hpp"
 
 namespace loa::mcp {
 
@@ -25,24 +26,6 @@ using namespace protocol;
 using Clock = std::chrono::steady_clock;
 
 namespace {
-
-const std::string* str(const Json* object, std::string_view key) {
-    const auto* value = object ? object->find(key) : nullptr;
-    return value ? value->as_string() : nullptr;
-}
-
-// Splits complete lines off `buffer` (dropping a trailing `\r`), handing each to `line`.
-template <typename F>
-void each_line(std::string& buffer, F&& line) {
-    std::size_t start = 0;
-    for (auto nl = buffer.find('\n'); nl != std::string::npos; nl = buffer.find('\n', start)) {
-        std::string_view text(buffer.data() + start, nl - start);
-        if (text.ends_with('\r')) text.remove_suffix(1);
-        line(text);
-        start = nl + 1;
-    }
-    buffer.erase(0, start);
-}
 
 // When an operation gives up: on a stop request or past the deadline.
 struct Cancel {

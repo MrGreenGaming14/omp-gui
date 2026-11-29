@@ -16,6 +16,7 @@
 #include "loa/mcp/server.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/util.hpp"
+#include "util.hpp"
 
 namespace loa::mcp {
 
@@ -83,11 +84,6 @@ Json to_result(const contracts::ToolOutput& output) {
 namespace {
 
 constexpr std::string_view DISCOVER = "server/discover";
-
-const std::string* str(const Json* object, std::string_view key) {
-    const auto* value = object ? object->find(key) : nullptr;
-    return value ? value->as_string() : nullptr;
-}
 
 bool is_request(const Json& message) { return str(&message, "method") && message.find("id"); }
 
@@ -278,15 +274,11 @@ Result<> ToolSetMcp::serve(int in_fd, int out_fd) const {
         if (n < 0) failed = std::strerror(errno);
         if (n <= 0) break;
         buffer.append(chunk, static_cast<std::size_t>(n));
-        std::size_t start = 0;
-        for (auto end = buffer.find('\n'); end != std::string::npos; end = buffer.find('\n', start)) {
-            std::string_view line(buffer.data() + start, end - start);
-            start = end + 1;
-            if (line.find_first_not_of(" \t\r") == std::string_view::npos) continue;
+        each_line(buffer, [&](std::string_view line) {
+            if (line.find_first_not_of(" \t") == std::string_view::npos) return;
             if (auto message = json::parse(line)) dispatch(std::move(*message));
             else runtime::log::debug("loa_mcp", "mcp server: unreadable message: " + message.error().msg);
-        }
-        buffer.erase(0, start);
+        });
     }
     // The client left: drop the answers still pending and wait for the calls to wind down.
     std::unique_lock lock(state->mutex);
