@@ -2,17 +2,17 @@
 
 #include <mutex>
 
-#include "loa/iroh_ffi/iroh.hpp"
 #include "loa/p2p/discovery.hpp"
+#include "loa/trust/key.hpp"
 
 using namespace loa::p2p;
 
 namespace {
 
 NodeId key(std::uint8_t b) {
-    loa::iroh_ffi::Seed s;
+    std::array<std::uint8_t, 32> s;
     s.fill(b);
-    return NodeId{loa::iroh_ffi::endpoint_id_from_seed(s)};
+    return loa::trust::NodeIdentity::from_secret_bytes(s).public_key();
 }
 
 std::vector<std::string> labels(const std::string& name) {

@@ -3,9 +3,9 @@
 // Authenticated connections: the `Transport` port, the ALPN `Router` and the
 // `FallbackDialer` (Rust `loa_p2p::transport`).
 //
-// The iroh FFI blocks the calling thread, so every call here blocks too and
-// is thread-safe; async callers run them off the executor (e.g. `asio::post`
-// to a blocking pool) the way the Rust code awaits them.
+// Every call here blocks the calling thread (each transport runs its own I/O
+// thread) and is thread-safe; async callers run them off the executor (e.g.
+// `asio::post` to a blocking pool) the way the Rust code awaits them.
 
 #include <chrono>
 #include <cstddef>
