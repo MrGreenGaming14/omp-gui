@@ -7,26 +7,16 @@
 #include <QSysInfo>
 #include <QVBoxLayout>
 
-#include <asio/co_spawn.hpp>
-#include <asio/detached.hpp>
-#include <asio/io_context.hpp>
+#include <asio/awaitable.hpp>
 
 #include "core/async.hpp"
 #include "core/main_window.hpp"
 #include "core/usage.hpp"
 #include "kit/theme.hpp"
 #include "kit/widgets.hpp"
-#include "loa/bus/bus.hpp"
-#include "loa/bus/store.hpp"
-#include "loa/harness/account_support/opener.hpp"
-#include "loa/harness/account_support/process.hpp"
-#include "loa/harness/omp/account.hpp"
-#include "loa/harness/omp/validate.hpp"
-#include "loa/harness/registry/registry.hpp"
-#include "loa/runtime/exec.hpp"
+#include "loa/harness/harness.hpp"
 #include "loa/runtime/executor.hpp"
 #include "loa/runtime/fs.hpp"
-#include "loa/settings/models.hpp"
 #include "panel/diff.hpp"
 #include "panel/tools.hpp"
 #include "sandbox/sandbox.hpp"
@@ -44,19 +34,8 @@ namespace loa::ui {
 namespace {
 
 namespace fs = std::filesystem;
-namespace omp = harness::omp;
-namespace account_support = harness::account_support;
 
 runtime::Executor* g_executor = nullptr;
-
-// Refuses every peer request: no grants are issued on this node.
-class NoGrants final : public bus::Authorize {
-  public:
-    [[nodiscard]] std::expected<void, bus::Denied> authorize(const bus::SessionId&, const bus::NodeKey&, const core::Draft&,
-                                                             const core::Dom&) const override {
-        return std::unexpected(bus::Denied{"this node has issued no grants"});
-    }
-};
 
 constexpr std::string_view USAGE = "usage: loa-qt [folder]\n       loa-qt omp-bridge [args…]\n";
 
@@ -78,47 +57,16 @@ std::string hostname() {
     return name.empty() ? std::string("this device") : name;
 }
 
-std::optional<fs::path> configured(const settings::Config& config, std::string_view id) {
-    if (auto it = config.harness.executables.find(std::string(id)); it != config.harness.executables.end()) return it->second;
-    return std::nullopt;
-}
-
-// omp's account backend plus every other harness's account, over the configured executables.
-std::shared_ptr<models::Backend> model_backend(const Services& s, const settings::Config& config) {
-    omp::OmpLaunch launch;
-    if (auto exe = configured(config, models::OMP)) launch.executable = *exe;
-    launch.cwd = s.workspace;
-    auto rpc = std::make_shared<omp::OmpService>(launch);
-    auto opener = std::make_shared<account_support::SystemUrlOpener>();
-    std::vector<std::shared_ptr<contracts::HarnessAccount>> accounts;
-    for (const auto& factory : harness::factories({s.node_key, s.omp})) {
-        if (factory->id() == models::OMP) continue;
-        if (auto account = factory->account(configured(config, factory->id()))) accounts.push_back(std::move(account));
-    }
-    return std::make_shared<models::Backend>(models::Parts{
-        .rpc = rpc,
-        .omp_account = std::make_shared<omp::OmpAccount>(rpc, opener, launch),
-        .files = std::make_shared<omp::OmpLaunch>(launch),
-        .validator = std::make_shared<omp::OmpSettingsValidator>(launch.executable,
-                                                                 std::make_shared<account_support::AsioProcessRunner>()),
-        .opener = opener,
-        .harnesses = std::move(accounts),
-        .environment = std::make_shared<settings::models::keys::ProcessEnvironment>(),
-    });
-}
-
-// The projects library's blocking digest call over `small`, run on a private event loop.
-projects::Summarize digest_call(std::shared_ptr<const SmallModel> small) {
-    return [small](std::optional<std::string> model, const std::string& instructions,
-                   const std::string& transcript) -> Result<std::pair<std::string, std::optional<std::string>>> {
-        auto [summarizer, name] = small->on(model);
-        std::optional<std::expected<std::string, std::string>> out;
-        asio::io_context io;
-        asio::co_spawn(io, [&]() -> contracts::Awaitable<void> { out = co_await summarizer->summarize(instructions, transcript); },
-                       asio::detached);
-        io.run();
-        if (!out || !*out) return fail(Errc::io, out ? out->error() : std::string("the small model gave no answer"));
-        return std::pair{std::move(**out), std::move(name)};
+// omp's one-shot small model as the projects library's digest call; empty without omp on `PATH`.
+projects::Summarize small_model() {
+    if (!runtime::fs::which("omp")) return {};
+    return [](std::optional<std::string> model, const std::string& instructions,
+              const std::string& transcript) -> Result<std::pair<std::string, std::optional<std::string>>> {
+        std::string name = model.value_or("smol");
+        while (name.starts_with('@')) name.erase(0, 1);
+        auto answer = harness::summarize(instructions, transcript, std::move(model));
+        if (!answer) return std::unexpected(std::move(answer.error()));
+        return std::pair{std::move(*answer), std::optional(std::move(name))};
     };
 }
 
@@ -137,31 +85,22 @@ QString qs(const std::string& s) { return QString::fromStdString(s); }
 
 } // namespace
 
-// ---- PeerAccess, SmallModel ---------------------------------------------------------------------
+// ---- PeerAccess ---------------------------------------------------------------------------------
 
-PeerAccess::PeerAccess() : inner_(std::make_shared<NoGrants>()) {}
-
-void PeerAccess::set(std::shared_ptr<const bus::Authorize> authorize) {
+void PeerAccess::set(bus::Authorize authorize) {
     std::unique_lock lock(mutex_);
     inner_ = std::move(authorize);
 }
 
-std::expected<void, bus::Denied> PeerAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester,
-                                                      const core::Draft& draft, const core::Dom& dom) const {
-    std::shared_ptr<const bus::Authorize> inner;
+Result<> PeerAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
+                               const core::Dom& dom) const {
+    bus::Authorize inner;
     {
         std::shared_lock lock(mutex_);
         inner = inner_;
     }
-    return inner->authorize(session, requester, draft, dom);
-}
-
-std::pair<std::shared_ptr<const contracts::Summarizer>, std::optional<std::string>> SmallModel::on(
-    std::optional<std::string_view> model) const {
-    std::string picked(base_.pick(model));
-    std::string name = picked;
-    while (name.starts_with('@')) name.erase(0, 1);
-    return {std::make_shared<omp::OneShot>(omp::OneShot(base_).with_model(std::move(picked))), std::move(name)};
+    if (!inner) return fail(Errc::permission_denied, "this node has issued no grants");
+    return inner(session, requester, draft, dom);
 }
 
 // ---- Services -----------------------------------------------------------------------------------
@@ -188,22 +127,19 @@ Result<std::unique_ptr<Services>> Services::load(std::optional<std::string> fold
                                                     .node_label = hostname()});
     s->warnings = std::move(warnings);
     s->peer_access = std::make_shared<PeerAccess>();
-    const auto grants_path = data / trust::GRANTS_FILE;
-    auto grants = trust::GrantStore::open(grants_path);
+    const auto grants_path = data / "grants.sqlite";
+    auto grants = trust::Store::open(grants_path, s->identity);
     if (!grants) return fail(Errc::io, "Can't open the grant store " + grants_path.string() + ": " + grants.error().to_string());
-    s->grants = std::make_shared<trust::GrantStore>(std::move(*grants));
+    s->grants = std::move(*grants);
     s->mcp = std::make_shared<mcp::Manager>(mcp::Manager::make(mcp::Options{}, s->config));
-    auto store = bus::Store::make(s->sessions, bus::JournalOptions{});
-    if (!store) return fail(Errc::io, "Can't open the session store " + s->sessions.string() + ": " + bus::to_string(store.error()));
-    s->library = std::make_shared<session::Library>(std::move(*store), std::make_shared<bus::Bus>(),
-                                                    trust::to_bus(s->identity.public_key()), s->peer_access);
-    const auto config = s->read_config();
-    s->models = model_backend(*s, config);
+    s->bus = std::make_shared<bus::Bus>();
+    s->library = std::make_shared<session::Library>(
+        s->sessions, *s->bus, trust::to_bus(s->identity.public_key()),
+        [access = s->peer_access](const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
+                                  const core::Dom& dom) { return access->authorize(session, requester, draft, dom); });
+    s->models = std::make_shared<models::Service>(models::default_parts());
     // Digests, compaction and the advisor run on omp's `smol` role.
-    if (auto exe = configured(config, models::OMP).or_else([] { return runtime::exec::which("omp"); })) {
-        s->small = std::make_shared<SmallModel>(omp::OneShot(*exe, s->data));
-        s->summarize = digest_call(s->small);
-    }
+    s->summarize = small_model();
     return s;
 }
 

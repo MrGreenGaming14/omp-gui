@@ -17,7 +17,7 @@
 #include <QColor>
 #include <QFont>
 
-#include "loa/settings/app/schema.hpp"
+#include "loa/settings/settings.hpp"
 
 class QApplication;
 class QObject;
@@ -70,7 +70,7 @@ struct Theme {
 
 // The theme `appearance` names (`system` resolves by `desktop_dark`), with its overrides applied.
 // Unknown themes fall back to the built-in variant; every problem is returned beside it.
-[[nodiscard]] std::pair<Theme, std::vector<std::string>> load_theme(const settings::app::Appearance& appearance,
+[[nodiscard]] std::pair<Theme, std::vector<std::string>> load_theme(const settings::Appearance& appearance,
                                                                     bool desktop_dark);
 
 // The active theme (built-in dark until `apply`).

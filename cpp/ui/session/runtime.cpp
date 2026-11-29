@@ -4,16 +4,9 @@
 #include <atomic>
 #include <format>
 
-#include <asio/co_spawn.hpp>
-#include <asio/use_awaitable.hpp>
-
 #include "core/async.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/value.hpp"
-#include "loa/harness/acp/acp.hpp"
-#include "loa/harness/codex/adapter.hpp"
-#include "loa/harness/registry/registry.hpp"
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/time.hpp"
 
 #if defined(_WIN32)
@@ -76,26 +69,20 @@ std::string new_session_id() {
     return std::format("loa-{}-{}-{}", runtime::time::now_ms(), pid, counter++);
 }
 
-// Starts (or, with `dom`, resumes) a session on `adapter`. The coroutine owns its arguments, so the
-// adapter outlives the call. Unsupported resumes are marked for `started`.
-contracts::Awaitable<std::expected<HarnessPtr, std::string>> launched(std::shared_ptr<contracts::Adapter> adapter,
-                                                                       contracts::SessionConfig config,
-                                                                       std::shared_ptr<core::PatchSink> sink,
-                                                                       std::shared_ptr<const core::Dom> dom) {
-    auto r = dom ? co_await adapter->resume(std::move(config), *dom, std::move(sink)) : co_await adapter->start(std::move(config), std::move(sink));
-    if (r) co_return HarnessPtr(std::move(*r));
-    const bool unsupported = r.error().get<contracts::AdapterError::Unsupported>() || r.error().get<contracts::AdapterError::Format>();
-    co_return std::unexpected((unsupported ? "unsupported:" : "") + r.error().message());
+// Starts (`dom` null) or resumes a session of `row` writing to `writer`.
+Result<HarnessPtr> launched(const harness::Harness& row, contracts::SessionConfig config,
+                            std::shared_ptr<bus::SessionWriter> writer, std::shared_ptr<const core::Dom> dom) {
+    auto engine = dom ? harness::Engine::start(row, std::move(config), contracts::Mode::resume, *writer, *dom)
+                      : harness::Engine::start(row, std::move(config), contracts::Mode::start, *writer);
+    if (!engine) return std::unexpected(std::move(engine.error()));
+    return hold(std::move(*engine), std::move(writer));
 }
 
-// Every harness factory the registry knows, with codex and ACP wired in.
-std::vector<std::shared_ptr<contracts::HarnessFactory>> factories(const harness::HarnessEnv& env) {
-    static std::once_flag wired;
-    std::call_once(wired, [] {
-        harness::codex::register_factory();
-        harness::acp::register_factory();
-    });
-    return harness::factories(env);
+// The availability of `row` run on `executable` (blocking).
+contracts::Availability availability(const harness::Harness& row, std::optional<std::filesystem::path> executable) {
+    if (!row.account) return {};
+    const auto ops = row.account(std::move(executable));
+    return ops.availability ? ops.availability() : contracts::Availability{};
 }
 
 } // namespace
@@ -115,9 +102,9 @@ SessionRuntime::SessionRuntime(Services& services, QObject* parent) : QObject(pa
         cwd_ = config.active_project->cwd;
     }
     access_ = config.harness.approval_mode;
-    for (const auto& f : factories({services.node_key, services.omp})) {
-        const auto it = config.harness.executables.find(std::string(f->id()));
-        add(*f, it == config.harness.executables.end() ? std::nullopt : std::optional(it->second));
+    for (const auto& row : harness::catalog()) {
+        const auto it = config.harness.executables.find(std::string(row.meta.id));
+        add(row, it == config.harness.executables.end() ? std::nullopt : std::optional(it->second));
     }
     if (const auto* h = harness(config.harness.default_); h && h->available) next_ = h->id;
     else pick_next();
@@ -130,18 +117,17 @@ SessionRuntime::~SessionRuntime() = default;
 
 // ---- harnesses ----------------------------------------------------------------------------------
 
-void SessionRuntime::add(const contracts::HarnessFactory& factory, std::optional<std::filesystem::path> executable) {
+void SessionRuntime::add(const harness::Harness& row, std::optional<std::filesystem::path> executable) {
     std::optional<std::filesystem::path> program = executable;
     if (!program) {
-        const auto text = factory.default_program();
+        const auto text = row.meta.program;
         if (auto first = text.substr(0, text.find_first_of(" \t")); !first.empty()) program = std::string(first);
     }
-    if (factory.traits().server_url) program.reset();
-    const auto found = program ? runtime::exec::which(*program) : std::nullopt;
-    auto adapter = factory.build(executable);
-    if (!adapter) return;
-    Harness h{std::string(factory.id()), std::string(factory.label()), found.has_value(), std::string("checking…"), found,
-              executable, std::nullopt, factory.traits(), std::string(factory.default_program()), std::move(adapter)};
+    if (row.meta.traits.server_url) program.reset();
+    const auto found = program ? runtime::fs::which(*program) : std::nullopt;
+    Harness h{std::string(row.meta.id), std::string(row.meta.label), found.has_value(), std::string("checking…"), found,
+              executable, std::nullopt, row.meta.traits, row.dialect ? row.dialect().caps : contracts::Caps{},
+              std::string(row.meta.program), &row};
     auto it = std::ranges::find(harnesses_, h.id, &Harness::id);
     if (it != harnesses_.end()) *it = std::move(h);
     else harnesses_.push_back(std::move(h));
@@ -167,10 +153,11 @@ void SessionRuntime::pick_next() {
 void SessionRuntime::probe() {
     for (const auto& h : harnesses_) {
         if (std::ranges::find(probing_, h.id) == probing_.end()) probing_.push_back(h.id);
-        loa::ui::spawn(this, h.adapter->availability(), [this, id = h.id, adapter = h.adapter](contracts::Availability a) {
+        async(this, [row = h.row, exe = h.configured] { return availability(*row, exe); },
+              [this, id = h.id, configured = h.configured](contracts::Availability a) {
             auto it = std::ranges::find(harnesses_, id, &Harness::id);
-            // A probe of an adapter replaced meanwhile is stale.
-            if (it == harnesses_.end() || it->adapter != adapter) return;
+            // A probe of an executable replaced meanwhile is stale.
+            if (it == harnesses_.end() || it->configured != configured) return;
             std::erase(probing_, id);
             if (a.status != contracts::AvailabilityStatus::Unknown) {
                 it->available = a.is_ready();
@@ -196,7 +183,7 @@ void SessionRuntime::switch_harness(const std::string& id) {
     if (!h || !h->available) return Q_EMIT notice(QStringLiteral("%1 is unavailable").arg(qs(h ? h->label : id)));
     if (starting_) return Q_EMIT notice(QStringLiteral("A session is already starting"));
     next_ = id;
-    services_.edit_config("harness settings", [&](settings::app::Config& c) { c.harness.default_ = id; });
+    services_.edit_config("harness settings", [&](settings::Config& c) { c.harness.default_ = id; });
     Q_EMIT harnessesChanged();
     const auto* shown = active();
     if (shown && shown->harness_id() == std::optional<std::string_view>(id)) return;
@@ -206,13 +193,12 @@ void SessionRuntime::switch_harness(const std::string& id) {
 }
 
 void SessionRuntime::set_executable(const std::string& id, std::optional<std::filesystem::path> executable) {
-    if (!services_.edit_config("harness settings", [&](settings::app::Config& c) {
+    if (!services_.edit_config("harness settings", [&](settings::Config& c) {
             if (executable) c.harness.executables.insert_or_assign(id, *executable);
             else c.harness.executables.erase(id);
         }))
         return;
-    for (const auto& f : factories({services_.node_key, services_.omp}))
-        if (f->id() == id) add(*f, executable);
+    if (const auto* row = harness::find(id)) add(*row, executable);
     probe();
 }
 
@@ -239,7 +225,7 @@ std::vector<AccessMode> SessionRuntime::access_modes() const {
 
 void SessionRuntime::set_access(const std::string& id) {
     if (id == access()) return;
-    services_.edit_config("settings", [&](settings::app::Config& c) { c.harness.approval_mode = id; });
+    services_.edit_config("settings", [&](settings::Config& c) { c.harness.approval_mode = id; });
     const auto mode = std::ranges::find(ACCESS, id, &AccessMode::id);
     const auto label = qs(mode == ACCESS.end() ? std::string_view(id) : mode->label);
     access_ = id;
@@ -286,9 +272,9 @@ void SessionRuntime::reload(LiveSession& s, core::Dom dom) {
 
 Result<LiveSession*> SessionRuntime::load(std::string_view id) {
     if (auto it = open_.find(id); it != open_.end()) return &it->second;
-    auto live = services_.library->open(id);
-    if (!live) return fail(Errc::io, std::format("Can't open session {}: {}", id, live.error().to_string()));
-    LiveSession s{SessionId(id), live->writer, live->journal, {}, {}, {}, false, {}};
+    auto writer = services_.library->open(id);
+    if (!writer) return fail(Errc::io, std::format("Can't open session {}: {}", id, writer.error().to_string()));
+    LiveSession s{SessionId(id), std::move(*writer), {}, {}, {}, false, {}};
     auto [dom, sub] = s.writer->subscribe(bus::Policy::coalescing(FEED_CAPACITY));
     s.feed.emplace(std::move(sub));
     reload(s, std::move(dom));
@@ -340,17 +326,17 @@ void SessionRuntime::start(std::optional<contracts::Prompt> prompt) {
     const auto* h = harness(*next_);
     if (!h || !h->available) return give_back(QStringLiteral("%1 is unavailable").arg(qs(*next_)), prompt);
     const auto id = SessionId(new_session_id());
-    auto live = services_.library->create(id.as_str());
-    if (!live) return give_back(QStringLiteral("Can't create session %1: %2").arg(qs(id.as_str()), qs(live.error().to_string())), prompt);
-    LiveSession s{id, live->writer, live->journal, {}, {}, {}, false, {}};
+    auto writer = services_.library->create(id.as_str());
+    if (!writer) return give_back(QStringLiteral("Can't create session %1: %2").arg(qs(id.as_str()), qs(writer.error().to_string())), prompt);
+    LiveSession s{id, std::move(*writer), {}, {}, {}, false, {}};
     auto [dom, sub] = s.writer->subscribe(bus::Policy::coalescing(FEED_CAPACITY));
     s.feed.emplace(std::move(sub));
     reload(s, std::move(dom));
     open_.insert_or_assign(id, std::move(s));
     frame_.start();
-    auto adapter = h->adapter;
-    auto sink = std::shared_ptr<core::PatchSink>(open_.at(id).writer);
-    launch(id, h->id, false, std::move(prompt), [adapter, sink](contracts::SessionConfig c) { return launched(adapter, std::move(c), sink, nullptr); });
+    launch(id, h->id, false, std::move(prompt), [row = h->row, writer = open_.at(id).writer](contracts::SessionConfig c) {
+        return launched(*row, std::move(c), writer, nullptr);
+    });
 }
 
 // Resumes the shown session on a fresh harness, sending `prompt` once it runs.
@@ -360,7 +346,7 @@ void SessionRuntime::send(contracts::Prompt prompt) {
     if (s.harness) {
         for (const auto& hook : before_send) hook(s.id, prompt);
         set_busy(s, true);
-        call(s.id, "Send", [prompt = std::move(prompt)](contracts::HarnessSession& h) mutable { return h.send(std::move(prompt)); });
+        command(s.id, "Send", std::move(prompt));
         return;
     }
     if (starting_) return give_back(QStringLiteral("A session is already starting"), prompt);
@@ -370,11 +356,11 @@ void SessionRuntime::send(contracts::Prompt prompt) {
         Q_EMIT notice(QStringLiteral("This session's harness isn't available here; continuing in a new session"));
         return continue_in_new_session(std::move(prompt));
     }
-    auto adapter = h->adapter;
     auto dom = std::make_shared<const core::Dom>(s.dom);
-    auto sink = std::shared_ptr<core::PatchSink>(s.writer);
     next_ = h->id;
-    launch(s.id, h->id, true, std::move(prompt), [adapter, dom, sink](contracts::SessionConfig c) { return launched(adapter, std::move(c), sink, dom); });
+    launch(s.id, h->id, true, std::move(prompt), [row = h->row, dom, writer = s.writer](contracts::SessionConfig c) {
+        return launched(*row, std::move(c), writer, dom);
+    });
 }
 
 void SessionRuntime::spawn(Spawn sp) {
@@ -386,21 +372,16 @@ void SessionRuntime::launch(SessionId id, std::string harness_id, bool resume, s
     starting_ = id;
     const auto* s = get(id.as_str());
     auto config = base_config(id, harness_id, s ? &s->dom : nullptr);
-    contracts::Capabilities caps{};
-    if (const auto* h = harness(harness_id)) caps = h->adapter->capabilities();
+    contracts::Caps caps{};
+    if (const auto* h = harness(harness_id)) caps = h->caps;
     const Target target{harness_id, &caps, resume};
-    contracts::HostToolRouter router;
-    for (const auto& c : contribute) c(config, router, target);
-    std::move(router).install(config);
+    for (const auto& c : contribute) c(config, target);
     emit_event(SessionEvent::Kind::Busy, id);
-    loa::ui::spawn(this, start(std::move(config)), [this, id, resume, prompt = std::move(prompt)](std::expected<HarnessPtr, std::string> r) mutable {
-        if (r) started(id, std::move(*r), {}, resume, std::move(prompt));
-        else started(id, std::nullopt, std::move(r.error()), resume, std::move(prompt));
-    });
+    async(this, [start = std::move(start), config = std::move(config)]() mutable { return start(std::move(config)); },
+          [this, id, resume, prompt = std::move(prompt)](Result<HarnessPtr> r) mutable { started(id, std::move(r), resume, std::move(prompt)); });
 }
 
-void SessionRuntime::started(const SessionId& id, std::optional<HarnessPtr> h, std::string error, bool resume,
-                             std::optional<contracts::Prompt> prompt) {
+void SessionRuntime::started(const SessionId& id, Result<HarnessPtr> h, bool resume, std::optional<contracts::Prompt> prompt) {
     if (starting_ == id) starting_.reset();
     auto it = open_.find(id.as_str());
     if (it == open_.end() && h && !resume) {
@@ -426,18 +407,18 @@ void SessionRuntime::started(const SessionId& id, std::optional<HarnessPtr> h, s
         (void)services_.library->remove(id.as_str());
         if (active_ == id) active_.reset(), emit_event(SessionEvent::Kind::Activated, std::nullopt);
         emit_event(SessionEvent::Kind::Closed, id);
-        return give_back(qs(error), prompt);
+        return give_back(qs(h.error().message()), prompt);
     }
     emit_event(SessionEvent::Kind::Busy, id);
-    if (error.starts_with("unsupported:")) {
-        Q_EMIT notice(QStringLiteral("Can't resume this session (%1); continuing in a new session").arg(qs(error.substr(12))));
+    if (h.error().code == Errc::unsupported) {
+        Q_EMIT notice(QStringLiteral("Can't resume this session (%1); continuing in a new session").arg(qs(h.error().message())));
         if (prompt) continue_in_new_session(std::move(*prompt));
-    } else if (error.find("not found") != std::string::npos) {
+    } else if (h.error().code == Errc::not_found) {
         // The harness no longer has the session's own file.
         Q_EMIT notice(QStringLiteral("This session's harness history is gone; continuing in a new session"));
         if (prompt) continue_in_new_session(std::move(*prompt));
     } else {
-        give_back(qs(error), prompt);
+        give_back(qs(h.error().message()), prompt);
     }
 }
 
@@ -457,20 +438,17 @@ void SessionRuntime::attach(LiveSession& s, HarnessPtr h) {
 void SessionRuntime::interrupt() {
     const auto* s = active();
     if (!s || !s->busy || !s->harness) return;
-    call(s->id, "Interrupt", [](contracts::HarnessSession& h) { return h.interrupt(); });
+    command(s->id, "Interrupt", contracts::Interrupt{});
 }
 
-void SessionRuntime::call(const SessionId& id, const char* what,
-                          std::function<contracts::Awaitable<contracts::Result<>>(contracts::HarnessSession&)> fn,
+void SessionRuntime::call(const SessionId& id, const char* what, std::function<Result<>(harness::Engine&)> fn,
                           std::function<void(bool)> done) {
     const auto* s = get(id.as_str());
     if (!s || !s->harness) {
         if (done) done(false);
         return Q_EMIT notice(QStringLiteral("%1: no harness runs this session").arg(QLatin1String(what)));
     }
-    auto h = s->harness;
-    auto task = [](HarnessPtr h, decltype(fn) fn) -> contracts::Awaitable<contracts::Result<>> { co_return co_await fn(*h); };
-    loa::ui::spawn(this, task(h, std::move(fn)), [this, id, what, done](contracts::Result<> r) {
+    async(this, [h = s->harness, fn = std::move(fn)] { return fn(*h); }, [this, id, what, done](Result<> r) {
         if (done) done(r.has_value());
         if (r) return;
         Q_EMIT notice(QStringLiteral("%1 failed: %2").arg(QLatin1String(what), qs(r.error().message())));
@@ -480,11 +458,16 @@ void SessionRuntime::call(const SessionId& id, const char* what,
     });
 }
 
+void SessionRuntime::command(const SessionId& id, const char* what, contracts::Command cmd, std::function<void(bool)> done) {
+    call(id, what, [cmd = std::move(cmd)](harness::Engine& h) { return h.send(cmd); }, std::move(done));
+}
+
+// Stops `h` off the GUI thread; the engine (and the writer it holds) goes with the last reference.
 void SessionRuntime::release(HarnessPtr h) {
-    auto task = [](HarnessPtr h) -> contracts::Awaitable<contracts::Result<>> { co_return co_await h->shutdown(); };
-    loa::ui::spawn(this, task(std::move(h)), [this](contracts::Result<> r) {
-        if (!r) Q_EMIT notice(qs(r.error().message()));
-    });
+    async(this, [h = std::move(h)]() mutable {
+        h->shutdown();
+        h.reset();
+    }, [] {});
 }
 
 void SessionRuntime::close(const SessionId& id, bool remove) {
@@ -493,13 +476,9 @@ void SessionRuntime::close(const SessionId& id, bool remove) {
     if (starting_ == id) starting_.reset();
     std::optional<LiveSession> s;
     if (it != open_.end()) s.emplace(std::move(it->second)), open_.erase(it);
-    std::optional<std::string> error;
-    if (remove) {
-        if (auto r = services_.library->remove(id.as_str()); !r) error = r.error().to_string();
-    } else if (auto r = services_.library->close(id.as_str()); !r) {
-        error = r.error().to_string();
-    }
-    if (error) Q_EMIT notice(QStringLiteral("Can't close session %1: %2").arg(qs(id.as_str()), qs(*error)));
+    if (!remove) (void)services_.library->close(id.as_str());
+    else if (auto r = services_.library->remove(id.as_str()); !r)
+        Q_EMIT notice(QStringLiteral("Can't delete session %1: %2").arg(qs(id.as_str()), qs(r.error().to_string())));
     if (was_active) active_.reset(), emit_event(SessionEvent::Kind::Activated, std::nullopt);
     if (!s) return;
     emit_event(SessionEvent::Kind::Closed, id);
@@ -544,7 +523,7 @@ void SessionRuntime::feed(LiveSession& s) {
     for (int guard = 0; guard < 4096; ++guard) {
         auto event = s.feed->try_recv();
         if (!event) {
-            if (event.error() == bus::TryRecvError::Closed) s.feed.reset();
+            if (s.feed->ended()) s.feed.reset();
             return;
         }
         if (std::holds_alternative<bus::event::Lagged>(*event)) {
@@ -562,7 +541,7 @@ void SessionRuntime::feed(LiveSession& s) {
         else if (auto* a = std::get_if<bus::Appends>(&*event))
             patch = std::make_shared<core::Patch>(core::Patch{a->first_seq, a->node, a->ts, core::op::Append{a->text}});
         if (!patch || patch->seq <= s.dom.seq()) continue;
-        if (!bus::apply_to(std::move(*event), s.dom)) {
+        if (auto applied = bus::apply_to(std::move(*event), s.dom); !applied || !*applied) {
             reload(s, s.writer->with_dom([](const core::Dom& dom) { return dom; }));
             emit_event(SessionEvent::Kind::Loaded, id);
             continue;
@@ -607,30 +586,33 @@ std::optional<std::string_view> turn_status(const core::Dom& dom) {
 
 Recents load_recents(const session::Library& library) {
     Recents out;
-    auto listings = library.store().list();
+    auto listings = library.list();
     if (!listings) {
-        out.problems.push_back(std::format("Can't list sessions: {}", bus::to_string(listings.error())));
+        out.problems.push_back(std::format("Can't list sessions: {}", listings.error().to_string()));
         return out;
     }
-    for (auto& listing : *listings) {
-        if (auto* bad = std::get_if<bus::listing::Unreadable>(&listing)) {
-            out.problems.push_back(std::format("Session {} can't be read: {}", bad->id, bus::to_string(bad->error)));
+    for (const auto& meta : *listings) {
+        if (!meta.error.empty()) {
+            out.problems.push_back(std::format("Session {} can't be read: {}", meta.id, meta.error));
             continue;
         }
-        const auto& info = std::get<bus::SessionInfo>(listing);
-        auto dom = library.load(info.id);
+        auto dom = library.load(meta.id);
         if (!dom) {
-            out.problems.push_back(std::format("Session {} can't be read: {}", info.id, dom.error().to_string()));
+            out.problems.push_back(std::format("Session {} can't be read: {}", meta.id, dom.error().to_string()));
             continue;
         }
         auto summary = contracts::SessionSummary::from_dom(*dom, false);
         const core::Node* root = dom->root();
         const bool keeps = !dom_turns(*dom).empty() || (root && root->attr(core::attr::PARENT_SESSION));
         if (summary && keeps) out.summaries.push_back(std::move(*summary));
-        else out.empty.push_back(info.id);
+        else out.empty.push_back(meta.id);
     }
     std::ranges::stable_sort(out.summaries, std::greater<>{}, &contracts::SessionSummary::updated);
     return out;
+}
+
+HarnessPtr hold(std::unique_ptr<harness::Engine> engine, std::shared_ptr<bus::SessionWriter> writer) {
+    return HarnessPtr(engine.release(), [writer = std::move(writer)](harness::Engine* e) { delete e; });
 }
 
 } // namespace loa::ui

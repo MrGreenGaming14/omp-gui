@@ -2,7 +2,8 @@
 
 // The session lifecycle without widgets: the harnesses sessions run on, the open sessions with their
 // live DOM copies (fed from each session writer every frame), start/resume/send/interrupt/close,
-// access modes, and the hooks features use to shape session configs and prompts.
+// access modes, and the hooks features use to shape session configs and prompts. Harness calls
+// block, so they run on the thread pool and report back on the GUI thread.
 
 #include <array>
 #include <filesystem>
@@ -17,18 +18,17 @@
 #include <QTimer>
 
 #include "core/workbench.hpp"
-#include "loa/bus/writer.hpp"
-#include "loa/contracts/account.hpp"
-#include "loa/contracts/availability.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/contracts/harness.hpp"
-#include "loa/contracts/host_tools.hpp"
 #include "loa/contracts/session.hpp"
 #include "loa/core/dom.hpp"
+#include "loa/harness/harness.hpp"
 
 namespace loa::ui {
 
 using bus::SessionId;
-using HarnessPtr = std::shared_ptr<contracts::HarnessSession>;
+// A running session; it keeps the writer it writes to alive.
+using HarnessPtr = std::shared_ptr<harness::Engine>;
 using PatchPtr = std::shared_ptr<const core::Patch>;
 
 struct Harness {
@@ -41,9 +41,12 @@ struct Harness {
     std::optional<std::filesystem::path> configured;
     // The latest probe's answer; `nullopt` while probing.
     std::optional<contracts::Availability> availability;
-    contracts::HarnessTraits traits;
+    contracts::Traits traits;
+    // What its sessions support.
+    contracts::Caps caps;
     std::string program;
-    std::shared_ptr<contracts::Adapter> adapter;
+    // The catalog row sessions start from.
+    const harness::Harness* row = nullptr;
 };
 
 // The permission picker's choices: omp's approval modes.
@@ -61,7 +64,6 @@ inline constexpr std::string_view ACCESS_DEFAULT = "always-ask";
 struct LiveSession {
     SessionId id;
     std::shared_ptr<bus::SessionWriter> writer;
-    std::shared_ptr<bus::JournalWriter> journal;
     // The DOM as the UI last saw it.
     core::Dom dom;
     std::optional<contracts::SessionSummary> summary;
@@ -96,12 +98,13 @@ struct SessionEvent {
 // What a session config contribution is for.
 struct Target {
     std::string_view harness;
-    const contracts::Capabilities* capabilities = nullptr;
+    const contracts::Caps* caps = nullptr;
     bool resume = false;
 };
 
-// A session a feature creates in the library itself (fork, rewind, compaction); it becomes active.
-using Starter = std::function<contracts::Awaitable<std::expected<HarnessPtr, std::string>>(contracts::SessionConfig)>;
+// Starts the harness of a session a feature creates in the library itself (fork, rewind,
+// compaction), which then becomes active. Runs on the thread pool; wrap the engine with `hold`.
+using Starter = std::function<Result<HarnessPtr>(contracts::SessionConfig)>;
 struct Spawn {
     SessionId id;
     std::string harness;
@@ -165,15 +168,17 @@ class SessionRuntime : public QObject {
     // Closes session `id` and stops its harness; `remove` deletes its journal too.
     void close(const SessionId& id, bool remove = false);
     void spawn(Spawn spawn);
-    // Runs `call` on session `id`'s harness; a failure becomes a notice naming `what`.
-    void call(const SessionId& id, const char* what,
-              std::function<contracts::Awaitable<contracts::Result<>>(contracts::HarnessSession&)> call,
+    // Runs `call` on session `id`'s harness on the thread pool; a failure becomes a notice naming `what`.
+    void call(const SessionId& id, const char* what, std::function<Result<>(harness::Engine&)> call,
               std::function<void(bool ok)> done = {});
+    // Sends `command` to session `id`'s harness through `call`.
+    void command(const SessionId& id, const char* what, contracts::Command command, std::function<void(bool ok)> done = {});
     // Stops every harness (app shutdown).
     void shutdown();
 
     // Features shape every session started or resumed, and every prompt sent to a running harness.
-    std::vector<std::function<void(contracts::SessionConfig&, contracts::HostToolRouter&, const Target&)>> contribute;
+    // Host tools go into `config.host_tools`.
+    std::vector<std::function<void(contracts::SessionConfig&, const Target&)>> contribute;
     std::vector<std::function<void(const SessionId&, contracts::Prompt&)>> before_send;
 
   Q_SIGNALS:
@@ -186,15 +191,14 @@ class SessionRuntime : public QObject {
 
   private:
     void emit_event(SessionEvent::Kind kind, std::optional<SessionId> id, core::NodeId node = {}, PatchPtr patch = {});
-    void add(const contracts::HarnessFactory& factory, std::optional<std::filesystem::path> executable);
+    void add(const harness::Harness& row, std::optional<std::filesystem::path> executable);
     void pick_next();
     Result<LiveSession*> load(std::string_view id);
     void attach(LiveSession& s, HarnessPtr harness);
     void reload(LiveSession& s, core::Dom dom);
     void launch(SessionId id, std::string harness, bool resume, std::optional<contracts::Prompt> prompt, Starter start);
     [[nodiscard]] contracts::SessionConfig base_config(const SessionId& id, std::string_view harness, const core::Dom* dom) const;
-    void started(const SessionId& id, std::optional<HarnessPtr> harness, std::string error, bool resume,
-                 std::optional<contracts::Prompt> prompt);
+    void started(const SessionId& id, Result<HarnessPtr> harness, bool resume, std::optional<contracts::Prompt> prompt);
     void continue_in_new_session(contracts::Prompt prompt);
     void give_back(const QString& why, const std::optional<contracts::Prompt>& prompt);
     void pump();
@@ -215,6 +219,9 @@ class SessionRuntime : public QObject {
     std::optional<SessionId> active_, starting_;
     QTimer frame_;
 };
+
+// `engine` as a `HarnessPtr` that keeps `writer` (its sink) alive.
+[[nodiscard]] HarnessPtr hold(std::unique_ptr<harness::Engine> engine, std::shared_ptr<bus::SessionWriter> writer);
 
 // The `<turn>` children of the session root, oldest first.
 [[nodiscard]] std::vector<const core::Node*> dom_turns(const core::Dom& dom);

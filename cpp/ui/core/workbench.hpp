@@ -14,15 +14,14 @@
 
 #include <QString>
 
-#include "loa/harness/omp/oneshot.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/models/service.hpp"
 #include "loa/projects/projects.hpp"
 #include "loa/runtime/error.hpp"
-#include "loa/session/library.hpp"
+#include "loa/session/session.hpp"
 #include "loa/settings/settings.hpp"
 #include "loa/trust/key.hpp"
-#include "loa/trust/keystore.hpp"
 #include "loa/trust/store.hpp"
 
 // Declared, not included: `loa/p2p/node.hpp` has a member named `emit`, which Qt defines away.
@@ -33,28 +32,15 @@ class Node;
 namespace loa::ui {
 
 // The access check every session writer asks about peer requests; refuses all until `set`.
-class PeerAccess final : public bus::Authorize {
+class PeerAccess {
   public:
-    PeerAccess();
-    void set(std::shared_ptr<const bus::Authorize> authorize);
-    [[nodiscard]] std::expected<void, bus::Denied> authorize(const bus::SessionId& session, const bus::NodeKey& requester,
-                                                             const core::Draft& draft, const core::Dom& dom) const override;
+    void set(bus::Authorize authorize);
+    [[nodiscard]] Result<> authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
+                                     const core::Dom& dom) const;
 
   private:
     mutable std::shared_mutex mutex_;
-    std::shared_ptr<const bus::Authorize> inner_;
-};
-
-// omp's one-shot small model (`omp -p`): `on(model)` is a summarizer on `model` (none: `@smol`) and
-// the model name to record.
-class SmallModel {
-  public:
-    explicit SmallModel(harness::omp::OneShot base) : base_(std::move(base)) {}
-    [[nodiscard]] std::pair<std::shared_ptr<const contracts::Summarizer>, std::optional<std::string>> on(
-        std::optional<std::string_view> model) const;
-
-  private:
-    harness::omp::OneShot base_;
+    bus::Authorize inner_;
 };
 
 struct Services {
@@ -68,17 +54,18 @@ struct Services {
     trust::KeySource key_source;
     std::string node_key, node_label;
     std::shared_ptr<PeerAccess> peer_access;
-    std::shared_ptr<trust::GrantStore> grants;
+    std::shared_ptr<trust::Store> grants;
     std::shared_ptr<mcp::Manager> mcp;
     // This node on the peer network, opened and restarted by `Peers`; null until then or when its
     // stores can't be opened.
     std::shared_ptr<p2p::Node> node;
+    // The live sessions; the library opens its writers on it.
+    std::shared_ptr<bus::Bus> bus;
     std::shared_ptr<session::Library> library;
-    // The model screens' backend over omp and the other harnesses' accounts.
-    std::shared_ptr<models::Backend> models;
-    // omp's one-shot small model for digests, compaction and the advisor; null without omp.
-    std::shared_ptr<const SmallModel> small;
-    // The same small model as the projects library's digest call; empty without omp.
+    // The model screens' service over every harness's accounts (blocking: call it off the GUI thread).
+    std::shared_ptr<models::Service> models;
+    // omp's one-shot small model (`omp -p`, `@smol` when no model is given) for digests, compaction
+    // and the advisor; blocking. Empty without omp.
     projects::Summarize summarize;
     // Shown once the window is up: a temporary key, unreadable sessions.
     std::vector<std::string> warnings;

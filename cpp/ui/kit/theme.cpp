@@ -105,10 +105,9 @@ Theme builtin(bool dark) {
     return t;
 }
 
-void flatten(const std::string& prefix, const settings::app::toml::Table& table,
-             std::vector<std::pair<std::string, const settings::app::toml::Value*>>& out) {
+void flatten(const std::string& prefix, const toml::table& table, std::vector<std::pair<std::string, const toml::node*>>& out) {
     for (const auto& [k, v] : table) {
-        const auto key = prefix.empty() ? k : prefix + "." + k;
+        const auto key = prefix.empty() ? std::string(k.str()) : prefix + "." + std::string(k.str());
         if (const auto* inner = v.as_table()) flatten(key, *inner, out);
         else out.emplace_back(key, &v);
     }
@@ -233,28 +232,38 @@ QString Theme::stylesheet() const {
 
 std::span<const std::string_view> theme_names() { return NAMES; }
 
-std::pair<Theme, std::vector<std::string>> load_theme(const settings::app::Appearance& appearance, bool desktop_dark) {
+std::pair<Theme, std::vector<std::string>> load_theme(const settings::Appearance& appearance, bool desktop_dark) {
     std::vector<std::string> errors;
-    const auto& name = appearance.theme.as_str();
+    const auto& name = appearance.theme;
     bool dark = desktop_dark;
     if (name == "dark") dark = true;
     else if (name == "light") dark = false;
     else if (name != "system") errors.push_back(std::format("unknown theme `{}`", name));
     Theme t = builtin(dark);
-    std::vector<std::pair<std::string, const settings::app::toml::Value*>> flat;
-    flatten("", appearance.overrides, flat);
+    std::vector<std::pair<std::string, const toml::node*>> flat;
+    // The overrides are TOML text; a broken one is reported and skipped.
+    toml::table overrides;
+#if TOML_EXCEPTIONS
+    try {
+        overrides = toml::parse(appearance.overrides);
+    } catch (const toml::parse_error& e) {
+        errors.push_back(std::format("overrides: {}", e.description()));
+    }
+#else
+    if (auto parsed = toml::parse(appearance.overrides)) overrides = std::move(parsed).table();
+    else errors.push_back(std::format("overrides: {}", parsed.error().description()));
+#endif
+    flatten("", overrides, flat);
     // Literal values first, so references (`role @ alpha`) see them.
     std::ranges::stable_sort(flat, {}, [](const auto& kv) {
-        const auto* s = kv.second->as_string();
+        const auto s = kv.second->template value<std::string_view>();
         return s && !s->starts_with('#');
     });
     for (const auto& [key, value] : flat) {
         if (key == "name") continue;
-        std::optional<double> number;
-        if (const auto* i = value->as_integer()) number = double(*i);
-        if (const auto* f = value->as_float()) number = *f;
-        const auto* s = value->as_string();
-        if (auto e = set(t, key, s ? *s : std::string_view{}, number)) errors.push_back(std::move(*e));
+        const auto number = value->is_number() ? value->template value<double>() : std::nullopt;
+        const auto s = value->template value<std::string_view>();
+        if (auto e = set(t, key, s.value_or(std::string_view{}), number)) errors.push_back(std::move(*e));
     }
     return {std::move(t), std::move(errors)};
 }
