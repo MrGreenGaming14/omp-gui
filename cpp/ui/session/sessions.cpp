@@ -522,7 +522,7 @@ void Sessions::show_transfer() {
         box->addLayout(actions);
     }
     box->addStretch(1);
-    wb_.window->show_screen(QStringLiteral("transfer"), scroll(page));
+    wb_.window->show_screen(QStringLiteral("transfer"), scroller(page));
 }
 
 void Sessions::register_commands() {

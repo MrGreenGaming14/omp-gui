@@ -66,7 +66,7 @@ Sidebar::Sidebar(Workbench& wb) : wb_(wb) {
     auto* list = new QWidget;
     rows_ = column(list, Size::xs, Size::xs);
     rows_->setContentsMargins(0, 0, 0, 0);
-    box->addWidget(scroll(list), 1);
+    box->addWidget(scroller(list), 1);
     box->addWidget(rule());
     updates_ = button(QStringLiteral("Updates"), "row", [this] { wb_.settings->open(QStringLiteral("updates")); });
     box->addWidget(updates_);

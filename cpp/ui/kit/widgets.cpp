@@ -119,7 +119,7 @@ QWidget* empty_state(Icon icon, const QString& title, const QString& hint) {
     return w;
 }
 
-QScrollArea* scroll(QWidget* content) {
+QScrollArea* scroller(QWidget* content) {
     auto* s = new QScrollArea;
     s->setFrameShape(QFrame::NoFrame);
     s->setWidgetResizable(true);

@@ -50,7 +50,7 @@ AgentsPane::AgentsPane(core::JobKind kind, QWidget* parent) : QWidget(parent), k
     rows_ = column(content, Size::m, Size::s);
     auto* box = new QVBoxLayout(this);
     box->setContentsMargins(0, 0, 0, 0);
-    box->addWidget(ui::scroll(content));
+    box->addWidget(scroller(content));
     // Elapsed times advance while a job runs.
     auto* tick = new QTimer(this);
     tick->setInterval(1000);

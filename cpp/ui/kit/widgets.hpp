@@ -52,7 +52,7 @@ inline void look(QWidget* w, const char* l) { style(w, "look", l); }
 // An icon, a title and a faint hint, centred.
 [[nodiscard]] QWidget* empty_state(Icon icon, const QString& title, const QString& hint);
 // A frameless scroll area over `content`, resizing it to the width.
-[[nodiscard]] QScrollArea* scroll(QWidget* content);
+[[nodiscard]] QScrollArea* scroller(QWidget* content);
 // Deletes every item and widget of `layout`.
 void clear(QLayout* layout);
 // A vertical layout on `w` with `margin` and `spacing` from the theme sizes.
