@@ -110,7 +110,14 @@ class LoginChannel {
     bool cancelled_ = false;
 };
 
-// Sign-in state and model config of one harness. Every call blocks.
+// A model provider a harness signs in to itself (omp's OAuth providers).
+struct Provider {
+    std::string id, name;
+    bool available = true, authenticated = false;
+    friend bool operator==(const Provider&, const Provider&) = default;
+};
+
+// Sign-in state and model config of one harness. Every call blocks; unset rows are unsupported.
 struct AccountOps {
     std::function<SignInState()> status;
     // Runs a login to its end; the result is also reported as `Succeeded`/`Failed`/`Cancelled`.
@@ -121,21 +128,27 @@ struct AccountOps {
     std::function<Result<ModelSettings>()> read_model;
     std::function<Result<>(const ModelSettings&)> write_model;
     std::function<Availability()> availability;
+    // Models the harness offers outside a session.
+    std::function<Result<std::vector<HarnessModel>>()> models;
+    // Per-provider sign-in (omp).
+    std::function<Result<std::vector<Provider>>()> providers;
+    std::function<Result<>(const std::string& provider, LoginChannel&)> login_provider;
+    std::function<Result<>(const std::string& provider)> logout_provider;
 };
 
 // A native session file of a harness.
 struct NativeSession {
+    std::string harness;
     std::filesystem::path path;
-    std::string id;
-    std::string title;
-    std::optional<std::filesystem::path> cwd;
-    std::int64_t updated = 0; // unix ms
+    std::optional<std::string> project, title; // project: the harness's folder grouping
+    std::int64_t modified = 0;                 // unix ms
+    std::uint64_t size = 0;
     friend bool operator==(const NativeSession&, const NativeSession&) = default;
 };
 
 struct NativeOps {
-    // Native sessions under the harness's store (or `root` when given).
-    std::function<Result<std::vector<NativeSession>>(const std::filesystem::path& root)> list;
+    // Native sessions under the user's `home`.
+    std::function<std::vector<NativeSession>(const std::filesystem::path& home)> list;
     // Reads a native session into the empty `sink`, keeping original timestamps.
     std::function<Result<>(const std::filesystem::path&, core::PatchSink&)> import;
     // Writes `dom` as a native session that imports back to an equal DOM.

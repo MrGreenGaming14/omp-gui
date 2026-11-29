@@ -154,6 +154,7 @@ struct Launch {
     runtime::ProcSpec proc;
     Wire wire = Wire::json_lines;
     std::optional<std::string> base_url; // http_sse: where the server listens
+    std::vector<std::pair<std::string, std::string>> headers; // http_sse: sent with every request
 };
 
 enum class AvailabilityStatus { Ready, NotInstalled, Unreachable, Incompatible, Failed, Unknown };

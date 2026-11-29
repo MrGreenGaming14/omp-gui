@@ -1,4 +1,4 @@
-#include "loa/harness/omp/rpc/frames.hpp"
+#include "frames.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -92,95 +92,6 @@ std::expected<std::optional<std::string>, ChunkError> Reassembler::push(const Ch
     auto bytes = std::move(partial.bytes);
     partial_.reset();
     return std::optional<std::string>(std::move(bytes));
-}
-
-struct OmpFrames::State {
-    std::mutex mutex;
-    Reassembler reassembler{DEFAULT_REASSEMBLY_LIMIT};
-};
-
-OmpFrames::OmpFrames() : state_(std::make_shared<State>()) {}
-
-Json OmpFrames::request(const Json& id, std::string_view method, Json params) const {
-    if (!params.is_object()) params = json::Object{};
-    if (!params.find("type")) params.set("type", method);
-    params.set("id", id);
-    return params;
-}
-
-Json OmpFrames::notification(std::string_view method, Json params) const {
-    Json msg = request(Json{}, method, std::move(params));
-    std::erase_if(*msg.as_object(), [](const auto& kv) { return kv.first == "id"; });
-    return msg;
-}
-
-Json OmpFrames::response(Json id, std::string_view method, RpcResult<Json> result) const {
-    if (result) return std::move(*result);
-    if (method == "host_uri_request")
-        return json::Object{{"type", "host_uri_result"}, {"id", std::move(id)}, {"isError", true}, {"error", result.error().message()}};
-    return json::Object{{"type", "host_tool_result"}, {"id", std::move(id)}, {"isError", true},
-                        {"result", json::Object{{"content", json::Array{json::Object{{"type", "text"}, {"text", result.error().message()}}}}}}};
-}
-
-std::optional<Json> OmpFrames::chunk(const Json& msg) const {
-    auto dropped = [](const std::string& why) {
-        loa::runtime::log::warn("loa_harness", "dropped an invalid chunk sequence: " + why);
-        return std::nullopt;
-    };
-    auto parsed = decode_as<Chunk>(msg);
-    if (!parsed) return dropped(parsed.error().message());
-    std::expected<std::optional<std::string>, ChunkError> assembled = std::optional<std::string>{};
-    {
-        std::scoped_lock lock(state_->mutex);
-        assembled = state_->reassembler.push(*parsed);
-    }
-    if (!assembled) return dropped(assembled.error().message);
-    if (!*assembled) return std::nullopt;
-    auto frame = json::parse(**assembled);
-    if (!frame) return dropped(frame.error().message());
-    return *frame;
-}
-
-std::optional<kit::Incoming> OmpFrames::classify(Json msg) const {
-    const auto text = [&](std::string_view key) -> std::optional<std::string> {
-        const auto* v = msg.find(key);
-        return v && v->as_string() ? std::optional(*v->as_string()) : std::nullopt;
-    };
-    const auto kind = text("type").value_or("");
-    if (kind == "rpc_chunk") {
-        auto frame = chunk(msg);
-        if (!frame) return std::nullopt;
-        const auto* nested = frame->find("type");
-        if (nested && nested->as_string() && *nested->as_string() == "rpc_chunk") {
-            loa::runtime::log::warn("loa_harness", "a reassembled frame was itself a chunk");
-            return std::nullopt;
-        }
-        return classify(std::move(*frame));
-    }
-    {
-        std::scoped_lock lock(state_->mutex);
-        if (auto err = state_->reassembler.interrupt())
-            loa::runtime::log::warn("loa_harness", "dropped an interrupted chunk sequence: " + err->message);
-        if (const auto* bytes = msg.find("maxReassembledFrameBytes"); kind == "ready" && bytes && bytes->as_u64())
-            state_->reassembler = Reassembler(*bytes->as_u64());
-    }
-    if (auto id = text("id"); kind == "response" && id) {
-        const auto* success = msg.find("success");
-        if (success && success->as_bool() && *success->as_bool()) {
-            const auto* data = msg.find("data");
-            return kit::incoming::Response{*id, data ? *data : Json{}};
-        }
-        return kit::incoming::Response{*id, std::unexpected(RpcError::Command{text("command").value_or(""), text("error").value_or(""), text("code")})};
-    }
-    if (kind == "host_tool_call" || kind == "host_uri_request") {
-        const auto* id = msg.find("id");
-        return kit::incoming::Request{id ? *id : Json{}, kind, std::move(msg)};
-    }
-    if (kind == "host_tool_cancel" || kind == "host_uri_cancel") {
-        const auto* target = msg.find("targetId");
-        return kit::incoming::Cancel{target ? *target : Json{}};
-    }
-    return kit::incoming::Notification{kind, std::move(msg)};
 }
 
 } // namespace loa::harness::omp::rpc

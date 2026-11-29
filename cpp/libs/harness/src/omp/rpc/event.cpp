@@ -1,4 +1,4 @@
-#include "loa/harness/omp/rpc/event.hpp"
+#include "event.hpp"
 
 #include <type_traits>
 #include <utility>

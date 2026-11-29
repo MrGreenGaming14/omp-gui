@@ -1,18 +1,15 @@
-#include "loa/harness/codex/mapper.hpp"
+#include "mapper.hpp"
+#include "codex.hpp"
 
 #include <algorithm>
 #include <utility>
 
-#include "loa/harness/codex/adapter.hpp"
-#include "loa/harness/kit/jsonrpc.hpp"
-#include "../kit/json_util.hpp"
-#include "../kit/try.hpp"
 
 namespace loa::harness::codex {
 namespace {
 using namespace loa::core;
-using loa::contracts::AdapterError;
-using loa::contracts::Result;
+using loa::Error;
+using loa::Result;
 namespace json = loa::runtime::json;
 using kit::jx::canonical;
 const Json* at(const Json& v, std::string_view name) { return v.find(name); }
@@ -85,6 +82,10 @@ Result<Mapper> Mapper::start(const loa::contracts::SessionConfig& config, std::s
     if (config.model_role) attrs.emplace(attr::MODEL_ROLE, *config.model_role);
     if (config.effort) attrs.emplace(attr::EFFORT, *config.effort);
     if (config.mode) attrs.emplace(attr::MODE, *config.mode);
+    if (config.parent_session) {
+        attrs.emplace(attr::PARENT_SESSION, *config.parent_session);
+        attrs.emplace(attr::FORKED_AT, static_cast<std::int64_t>(config.forked_at));
+    }
     auto root = w.insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs));
     LOA_CHECK_COMMIT(root);
     return Mapper(*root, std::move(chosen));
@@ -93,7 +94,7 @@ Result<Mapper> Mapper::start(const loa::contracts::SessionConfig& config, std::s
 Result<Mapper> Mapper::attach(const Dom& dom, const DomWriter& w) {
     const Node* root = dom.root();
     if (!root || root->kind != ElementKind::Session)
-        return std::unexpected(AdapterError::Format{"the DOM has no <session> root"});
+        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the DOM has no <session> root")));
     auto model = root->str_attr(attr::MODEL);
     Mapper mapper(root->id, model ? std::optional<std::string>(*model) : std::nullopt);
     for (const Node* child : dom.children(root->id)) {
@@ -132,7 +133,7 @@ Result<> Mapper::opened(NodeId node, std::optional<std::string_view> id, bool pr
     return {};
 }
 Result<> Mapper::begin_turn(const loa::contracts::Prompt& prompt, const DomWriter& w) {
-    if (ledger_.turn()) return std::unexpected(AdapterError::Busy{});
+    if (ledger_.turn()) return std::unexpected(::loa::Error(::loa::Errc::busy, "a turn is already running"));
     auto node = ledger_.begin(w, prompt);
     LOA_CHECK_COMMIT(node);
     return opened(*node, std::nullopt, true, w);
@@ -181,7 +182,7 @@ Result<NodeId> Mapper::ensure_turn(std::optional<std::string_view> id, const Dom
         LOA_CHECK(turn_accepted(*id, w));
     }
     if (const auto* turn = ledger_.turn()) return turn->node;
-    return std::unexpected(AdapterError::Protocol{"no turn"});
+    return std::unexpected(::loa::Error(::loa::Errc::protocol, "no turn"));
 }
 
 void Mapper::track(std::string_view id, NodeId node, Kind kind) {
@@ -703,11 +704,11 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
 
 Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contracts::Answer& response, const DomWriter& w) {
     auto it = decisions_.find(decision);
-    if (it == decisions_.end()) return std::unexpected(AdapterError::UnknownDecision{decision});
+    if (it == decisions_.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
     const Pending& pending = it->second;
     std::string_view first = response.values.empty() ? "" : std::string_view(response.values.front());
-    auto unknown = [&]() -> AdapterError {
-        return AdapterError::Protocol{"`" + std::string(first) + "` isn't an answer to this decision"};
+    auto unknown = [&]() -> loa::Error {
+        return ::loa::Error(::loa::Errc::protocol, "`" + std::string(first) + "` isn't an answer to this decision");
     };
     auto approval = [&](bool session) -> Result<std::string_view> {
         if (first == loa::core::answer::ALLOW_ONCE) return "accept";
@@ -736,7 +737,7 @@ Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contract
         else {
             auto content = json::parse(first);
             if (!content || !content->is_object())
-                return std::unexpected(AdapterError::Protocol{"a form answer must be one JSON object"});
+                return std::unexpected(::loa::Error(::loa::Errc::protocol, "a form answer must be one JSON object"));
             value = json::Object{{"action", "accept"}, {"content", std::move(*content)}};
         }
         break;
@@ -748,7 +749,7 @@ Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contract
     }
     case PendingKind::Question: {
         auto group = groups_.find(pending.group);
-        if (group == groups_.end()) return std::unexpected(AdapterError::UnknownDecision{decision});
+        if (group == groups_.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
         json::Array answers;
         for (const auto& line : response.values) answers.emplace_back(line);
         auto& pairs = group->second.answers;
