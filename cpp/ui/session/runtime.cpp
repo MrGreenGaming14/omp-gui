@@ -461,12 +461,17 @@ void SessionRuntime::interrupt() {
 }
 
 void SessionRuntime::call(const SessionId& id, const char* what,
-                          std::function<contracts::Awaitable<contracts::Result<>>(contracts::HarnessSession&)> fn) {
+                          std::function<contracts::Awaitable<contracts::Result<>>(contracts::HarnessSession&)> fn,
+                          std::function<void(bool)> done) {
     const auto* s = get(id.as_str());
-    if (!s || !s->harness) return Q_EMIT notice(QStringLiteral("%1: no harness runs this session").arg(QLatin1String(what)));
+    if (!s || !s->harness) {
+        if (done) done(false);
+        return Q_EMIT notice(QStringLiteral("%1: no harness runs this session").arg(QLatin1String(what)));
+    }
     auto h = s->harness;
     auto task = [](HarnessPtr h, decltype(fn) fn) -> contracts::Awaitable<contracts::Result<>> { co_return co_await fn(*h); };
-    loa::ui::spawn(this, task(h, std::move(fn)), [this, id, what](contracts::Result<> r) {
+    loa::ui::spawn(this, task(h, std::move(fn)), [this, id, what, done](contracts::Result<> r) {
+        if (done) done(r.has_value());
         if (r) return;
         Q_EMIT notice(QStringLiteral("%1 failed: %2").arg(QLatin1String(what), qs(r.error().message())));
         // A failed send ends the turn it was for.

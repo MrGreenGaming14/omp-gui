@@ -167,7 +167,8 @@ class SessionRuntime : public QObject {
     void spawn(Spawn spawn);
     // Runs `call` on session `id`'s harness; a failure becomes a notice naming `what`.
     void call(const SessionId& id, const char* what,
-              std::function<contracts::Awaitable<contracts::Result<>>(contracts::HarnessSession&)> call);
+              std::function<contracts::Awaitable<contracts::Result<>>(contracts::HarnessSession&)> call,
+              std::function<void(bool ok)> done = {});
     // Stops every harness (app shutdown).
     void shutdown();
 

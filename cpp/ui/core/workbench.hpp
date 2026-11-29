@@ -97,6 +97,9 @@ struct Workbench {
 
 // A one-line notice under the center content (the main window's), e.g. a failed save.
 void notify(const QString& text);
+// Shows a desktop notification (libnotify on Linux); the error says why it could not. Blocks briefly:
+// call it off the GUI thread.
+Result<> desktop_notify(const std::string& heading, const std::string& summary);
 // `what: error` as a notice.
 void report(QStringView what, const Error& error);
 
