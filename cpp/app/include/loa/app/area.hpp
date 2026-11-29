@@ -307,6 +307,10 @@ class Area {
     [[nodiscard]] virtual std::vector<PanelTab> panel_tabs() const { return {}; }
     // Draws tab `id`; null when it isn't this area's.
     [[nodiscard]] virtual QWidget* view_tab(std::string_view id, const Ctx& ctx, const Emit& send) const;
+    // Redraws tab `id` in place in `drawn`, a widget `view_tab` made for it; false when the tab
+    // is drawn anew each time. Tabs holding live widget state (a terminal's grid and focus) keep
+    // their widget across renders this way.
+    [[nodiscard]] virtual bool redraw_tab(std::string_view, QWidget&, const Ctx&) const { return false; }
     // The full-center screen, drawn while `Ctx::screen` names this area.
     [[nodiscard]] virtual QWidget* view_screen(const Ctx& ctx, const Emit& send) const;
     // Adds to the config of every session started or resumed on `target`: MCP servers,

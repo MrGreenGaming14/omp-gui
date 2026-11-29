@@ -102,6 +102,9 @@ class AppView : public QWidget {
     ui::panel::DiffView* diff_ = nullptr;
     ui::panel::FilesView* files_ = nullptr;
     ui::terminal::TerminalView* terminal_ = nullptr;
+    // The area tab's body and the tab it draws, for areas that redraw it in place.
+    QPointer<QWidget> area_body_;
+    std::string area_body_id_;
     QWidget* area_tab_ = nullptr;
     QWidget* scrim_ = nullptr;
     QWidget* overlay_ = nullptr;
@@ -115,8 +118,21 @@ class AppHost : public QObject {
 
     // Runs the first task (`App::build`'s, then `App::open_main`'s) and draws the app.
     void start(Task task);
-    // Runs `message` through `App::update` and does what it asks.
+    // Runs `message` through `App::update` and does what it asks. The redraw it needs is queued:
+    // every message pending in this event-loop turn is handled first, then the app draws once
+    // (iced's redraw on the next frame).
     void dispatch(Message message);
+    // Draws what the messages since the last draw changed, now.
+    void flush();
+
+    // What the host did, for tests and `LOA_HOST_STATS`.
+    struct Stats {
+        std::uint64_t dispatches = 0;
+        // Whole-view renders, and the scoped ones (terminal pane, composer).
+        std::uint64_t renders = 0;
+        std::uint64_t partial_renders = 0;
+    };
+    [[nodiscard]] const Stats& stats() const { return stats_; }
 
     [[nodiscard]] App& app() { return *app_; }
     // The main window, once `open_main` ran.
@@ -125,6 +141,7 @@ class AppHost : public QObject {
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    bool event(QEvent* event) override;
 
   private:
     void run(Task task);
@@ -152,8 +169,11 @@ class AppHost : public QObject {
         std::stop_source stop;
     };
     std::map<std::string, Running> subscriptions_;
-    bool rendering_ = false;
-    bool queued_render_ = false;
+    // The redraws queued since the last flush (`Dirty` bits), and whether a flush is posted.
+    unsigned dirty_ = 0;
+    bool flush_posted_ = false;
+    void mark(unsigned dirty);
+    Stats stats_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

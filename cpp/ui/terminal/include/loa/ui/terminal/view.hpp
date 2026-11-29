@@ -59,6 +59,9 @@ class Canvas : public QWidget {
     Metrics metrics_;
     bool selecting_ = false;
     std::optional<GridSize> sent_grid_;
+    // A resize report is queued to the end of the event-loop turn (see `resizeEvent`).
+    bool resize_queued_ = false;
+    void report_grid();
     struct Click {
         std::chrono::steady_clock::time_point at;
         ViewportCell cell;

@@ -6,7 +6,9 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 
 #include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/panel/agents_view.hpp"
@@ -124,4 +126,50 @@ TEST_CASE("agents view lists subagents and their controls") {
     CHECK(shows_text(jv, "cargo test"));
     CHECK(pane(agents_state).id == "agents");
     CHECK(pane(jobs_state).title == "Background Jobs");
+}
+
+// Every keystroke renders the page again; the field being typed in must keep its focus and its
+// cursor, or typing a host name lands one character in the field and the rest elsewhere.
+TEST_CASE("a form field keeps focus and cursor across renders") {
+    app();
+    tools::State s;
+    (void)s.update(tools::msg::SectionSelected{tools::Section::Hosts});
+    (void)s.update(tools::msg::FormOpen{tools::FormId::Host});
+    ToolsView view;
+    view.resize(800, 600);
+    view.show();
+    QObject::connect(&view, &ToolsView::message, [&](const tools::Message& m) {
+        (void)s.update(m);
+        view.render(s);
+    });
+    view.render(s);
+    QApplication::processEvents();
+    const auto field = [&](const char* name) -> QLineEdit* {
+        for (auto* e : view.findChildren<QLineEdit*>())
+            if (e->accessibleName() == QLatin1String(name) && e->isVisibleTo(&view)) return e;
+        return nullptr;
+    };
+    QLineEdit* host = field("Hostname");
+    REQUIRE(host != nullptr);
+    view.activateWindow();
+    host->setFocus();
+    QApplication::processEvents();
+    REQUIRE(QApplication::focusWidget() == host);
+    for (const char c : std::string_view("build.lan")) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, QString(QChar(c)));
+        QApplication::sendEvent(QApplication::focusWidget(), &press);
+        QApplication::processEvents();
+    }
+    // Back two characters, then a render with new state: the cursor stays where it was.
+    host = field("Hostname");
+    REQUIRE(host != nullptr);
+    host->setCursorPosition(7);
+    s.set_projects({{"a", "Project a"}});
+    view.render(s);
+    QApplication::processEvents();
+    QLineEdit* now = field("Hostname");
+    REQUIRE(now != nullptr);
+    CHECK(now->text() == QStringLiteral("build.lan"));
+    CHECK(QApplication::focusWidget() == now);
+    CHECK(now->cursorPosition() == 7);
 }

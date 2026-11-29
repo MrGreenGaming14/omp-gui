@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QFrame>
 #include <QGridLayout>
+#include <QApplication>
 #include <QLineEdit>
 
 #include "loa/ui/panel/tools_view.hpp"
@@ -328,6 +329,35 @@ void ToolsView::build() {
     }
     stretch(content);
     content->layout()->setContentsMargins(0, spi(SpaceRole::Xs), spi(SpaceRole::S), spi(SpaceRole::M));
+    // The field being typed in survives the rebuild: the same QLineEdit takes its counterpart's
+    // place in the new page, so focus, cursor and selection stay put (Rust's text inputs keep
+    // their state by position). Its handlers send the same form edits as the new one would.
+    auto* typing = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+    if (typing && body_->isAncestorOf(typing)) {
+        QLineEdit* fresh = nullptr;
+        int matches = 0;
+        for (auto* e : content->findChildren<QLineEdit*>())
+            if (e->accessibleName() == typing->accessibleName() && e->placeholderText() == typing->placeholderText()) {
+                fresh = e;
+                ++matches;
+            }
+        if (matches == 1 && fresh->parentWidget() && fresh->parentWidget()->layout()) {
+            const int cursor = typing->cursorPosition();
+            const int start = typing->selectionStart();
+            const int length = typing->selectionLength();
+            if (auto* old = fresh->parentWidget()->layout()->replaceWidget(fresh, typing)) {
+                delete old;
+                fresh->hide();
+                fresh->deleteLater();
+                replace(body_, pw::scroll(content, "tools body"));
+                typing->show();
+                typing->setFocus(Qt::OtherFocusReason);
+                if (length > 0) typing->setSelection(start, length);
+                else typing->setCursorPosition(cursor);
+                return;
+            }
+        }
+    }
     replace(body_, pw::scroll(content, "tools body"));
 }
 

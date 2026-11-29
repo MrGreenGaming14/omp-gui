@@ -2,6 +2,8 @@
 
 #include <doctest/doctest.h>
 
+#include <cmath>
+
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
@@ -158,4 +160,55 @@ TEST_CASE("dragging the sidebar edge keeps working across the renders it causes"
     send(QEvent::MouseMove, at + QPoint(60, 0), Qt::LeftButton);
     send(QEvent::MouseButtonRelease, at + QPoint(60, 0), Qt::NoButton);
     CHECK(state.sidebar_width() > before + 30.0F);
+}
+
+// Rust clamps the panel to leave the centre MIN_CENTER_WIDTH; the C++ centre's content asked for
+// more than that, so a wide drag pushed the panel past the window's right edge.
+TEST_CASE("dragging the panel edge wide never pushes the panel past the window") {
+    app();
+    auto state = layout::State::make({}).first;
+    state.set_tabs({{"diff", "Diff", std::nullopt}});
+    ShellView view;
+    QObject::connect(&view, &ShellView::message, [&](const layout::Message& m) {
+        (void)state.update(m);
+        view.render(state);
+    });
+    // A centre whose content wants far more than the clamp leaves it.
+    auto* center = new QWidget;
+    center->setMinimumWidth(900);
+    view.set_center(center);
+    view.resize(1200, 600);
+    view.render(state);
+    view.show();
+    QApplication::processEvents();
+
+    QWidget* edge = nullptr;
+    for (auto* w : view.findChildren<QWidget*>())
+        if (w->accessibleName() == QStringLiteral("panel edge") && w->isVisibleTo(&view)) edge = w;
+    REQUIRE(edge != nullptr);
+    const QPoint at(edge->width() / 2, edge->height() / 2);
+    const auto send = [&](QEvent::Type type, QPoint local, Qt::MouseButtons buttons) {
+        QMouseEvent e(type, local, edge->mapToGlobal(local), Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(edge, &e);
+    };
+    send(QEvent::MouseButtonPress, at, Qt::LeftButton);
+    send(QEvent::MouseMove, at - QPoint(edge->mapTo(&view, QPoint()).x(), 0), Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, at - QPoint(edge->mapTo(&view, QPoint()).x(), 0), Qt::NoButton);
+    QApplication::processEvents();
+
+    // The drag hit the clamp: the centre keeps MIN_CENTER_WIDTH.
+    CHECK(state.shown_panel_width() >= 1200.0F - state.sidebar_width() - layout::MIN_CENTER_WIDTH - 20.0F);
+    QWidget* center_box = nullptr;
+    for (auto* w : view.findChildren<QWidget*>())
+        if (w->accessibleName() == QStringLiteral("center") && w->isVisibleTo(&view)) center_box = w;
+    REQUIRE(center_box != nullptr);
+    // A centre asking for more grows the window itself past the screen.
+    CHECK(view.width() == 1200);
+    CHECK(center_box->width() >= static_cast<int>(layout::MIN_CENTER_WIDTH));
+    QWidget* panel = nullptr;
+    for (auto* w : view.findChildren<QWidget*>())
+        if (w->objectName() == QStringLiteral("panel") && w->isVisibleTo(&view)) panel = w;
+    REQUIRE(panel != nullptr);
+    CHECK(panel->mapTo(&view, QPoint(panel->width(), 0)).x() <= view.width());
+    CHECK(panel->width() == static_cast<int>(std::lround(state.shown_panel_width())));
 }
