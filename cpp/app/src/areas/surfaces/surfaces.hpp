@@ -9,6 +9,7 @@
 #include "loa/surfaces/hub/service.hpp"
 #include "loa/surfaces/hub/tools.hpp"
 #include "loa/surfaces/video/live.hpp"
+#include "loa/mcp/manager.hpp"
 
 #include <functional>
 #include <map>
@@ -120,6 +121,7 @@ class State final : public TypedArea<State> {
     Task update_typed(Message message, Ctx& ctx);
     [[nodiscard]] std::vector<PanelTab> panel_tabs() const override;
     [[nodiscard]] QWidget* view_tab(std::string_view id, const Ctx& ctx, const Emit& send) const override;
+    [[nodiscard]] bool redraw_tab(std::string_view id, QWidget& drawn, const Ctx& ctx) const override;
     void contribute(contracts::SessionConfig& config, const Target& target, const Ctx& ctx) const override;
     [[nodiscard]] std::optional<HostToolSet> host_tools(const contracts::SessionConfig& config, const Target& target,
                                                         const Ctx& ctx) const override;
@@ -151,6 +153,9 @@ class State final : public TypedArea<State> {
     std::shared_ptr<hub::SurfaceTools> tools_;
     Endpoint endpoint_;
     std::shared_ptr<mcp::Manager> mcp_;
+    // Subscribed before the first read of the declared surfaces, so a server that starts
+    // between that read and the subscription isn't missed.
+    std::optional<mcp::EventReceiver> mcp_events_;
     loa::ui::surface::Panel panel_;
     std::shared_ptr<Tabs> tabs_;
     // The `<surface>` elements recorded for each surface: session and node.

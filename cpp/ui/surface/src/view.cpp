@@ -1,6 +1,8 @@
 #include "loa/ui/surface/view.hpp"
 
+#include <bit>
 #include <cmath>
+#include <functional>
 #include <format>
 
 #include <QFocusEvent>
@@ -16,6 +18,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -36,6 +39,11 @@ using Icon = loa::view::theme::Icon;
 
 // An object, not a function, so argument-dependent lookup can't pick `kit::theme::sp` instead.
 constexpr auto sp = [](th::SpaceRole r) { return static_cast<int>(std::lround(th::sp(r))); };
+
+// iced's default line height, relative to the text size.
+constexpr float ICED_LINE_HEIGHT = 1.3F;
+// The height of one line of `role` text as iced lays it out.
+int line_height(th::TextRole role) { return static_cast<int>(std::lround(ICED_LINE_HEIGHT * th::text_size(role))); }
 
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
@@ -70,12 +78,50 @@ QLabel* icon_label(Icon icon, th::TextRole role = th::TextRole::Body, Tone tone 
     return l;
 }
 
+// Rust `theme::field`: label-size text padded [Xs, S] inside a one-pixel border.
 QLineEdit* field(std::string_view placeholder) {
     auto* e = new QLineEdit;
     e->setPlaceholderText(qs(placeholder));
     e->setAccessibleName(qs(placeholder));
     e->setFont(kit::qt::font(th::TextRole::Label));
+    e->setStyleSheet(QStringLiteral("QLineEdit { padding: 0px %1px; }").arg(sp(th::SpaceRole::S)));
+    e->setFixedHeight(line_height(th::TextRole::Label) + 2 * sp(th::SpaceRole::Xs) + 2);
     return e;
+}
+
+// Rust `theme::choice`: caption-size text padded only across.
+QPushButton* choice(std::string_view label, std::function<void()> on) {
+    auto* b = kit::widgets::text_button(label, ButtonKind::row(false), std::move(on));
+    b->setFont(kit::qt::font(th::TextRole::Caption));
+    return b;
+}
+
+// Styles `b` as a row button, selected or not, padded only across like Rust's `pad_x(S)`, one
+// line of `role` text high.
+void style_pad_x(QPushButton& b, bool selected, th::TextRole role) {
+    kit::qt::style_button(b, ButtonKind::row(selected));
+    const QString key = b.property("loa_kit").toString();
+    b.setStyleSheet(b.styleSheet() +
+                    QStringLiteral("*[loa_kit=\"%1\"] { padding-top: 0px; padding-bottom: 0px; }").arg(key));
+    b.setFixedHeight(line_height(role));
+}
+
+// A scroll area drawn over its parent's background, as iced's `scrollable`.
+void see_through(QScrollArea& scroll) {
+    scroll.viewport()->setAutoFillBackground(false);
+    if (auto* w = scroll.widget()) w->setAutoFillBackground(false);
+    scroll.setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
+}
+
+// Rust `theme::list_row`: a full-width row padded [Xs, S].
+QPushButton* list_row(QLayout* content) {
+    auto* b = new kit::LayoutButton;
+    content->setContentsMargins(sp(th::SpaceRole::S), sp(th::SpaceRole::Xs), sp(th::SpaceRole::S), sp(th::SpaceRole::Xs));
+    b->setLayout(content);
+    b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    b->setMinimumHeight(content->sizeHint().height());
+    kit::qt::style_button(*b, ButtonKind::row(false));
+    return b;
 }
 
 void set_text(QLineEdit* e, const std::string& s) {
@@ -257,8 +303,10 @@ DocumentView::DocumentView(QWidget* parent) : QScrollArea(parent) {
     setFrameShape(QFrame::NoFrame);
     content_ = new QWidget;
     pages_ = new QVBoxLayout(content_);
-    pages_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    // Rust: a plain column of pages, no padding, from the left edge.
+    pages_->setContentsMargins(0, 0, 0, 0);
     setWidget(content_);
+    see_through(*this);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { scrolled(); });
 }
 
@@ -269,8 +317,29 @@ void DocumentView::scrolled() {
 }
 
 void DocumentView::render(const DocumentMode& mode) {
+    std::vector<std::uintptr_t> key;
+    float zoom_bits = mode.zoom();
+    key.push_back(std::bit_cast<std::uint32_t>(zoom_bits));
+    key.push_back(mode.loading());
+    key.push_back(reinterpret_cast<std::uintptr_t>(mode.failure()));
+    key.push_back(reinterpret_cast<std::uintptr_t>(mode.image()));
+    if (const auto* pages = mode.pages())
+        for (std::size_t i = 0; i < pages->sizes().size(); ++i) {
+            const auto* rendered = pages->rendered(i);
+            key.push_back(rendered ? reinterpret_cast<std::uintptr_t>(rendered->second.data.data()) : 0);
+        }
+    if (key == drawn_) return;
+    drawn_ = std::move(key);
+    const int scroll = verticalScrollBar()->value();
     clear(pages_);
+    // Keeps the reader's place while the new pages are laid out.
+    QTimer::singleShot(0, this, [this, scroll] { verticalScrollBar()->setValue(scroll); });
     pages_->setSpacing(static_cast<int>(std::lround(page_gap())));
+    // Loading and failures sit in the middle of the tab; pages from the top left. iced lays a lone
+    // image out at the viewport's height, so Rust shows it at the left, centred vertically.
+    pages_->setAlignment(mode.loading() || mode.failure() ? Qt::AlignCenter
+                         : mode.image()                   ? Qt::AlignLeft | Qt::AlignVCenter
+                                                          : Qt::AlignLeft | Qt::AlignTop);
     const float zoom = mode.zoom();
     const auto zoomed = [zoom](Size s) { return QSize(static_cast<int>(s.width * zoom), static_cast<int>(s.height * zoom)); };
     if (mode.loading()) {
@@ -362,14 +431,21 @@ void TabView::render(const State& state) {
         body_->setCurrentWidget(viewer_);
     } else if (const auto* doc = state.document()) {
         viewer_->render(nullptr);
-        const auto zoom = [this](std::string_view label, Message m) {
+        // Rust: three label-size row buttons padded only across, side by side without a gap.
+        auto* zooms = new QWidget;
+        auto* zr = new QHBoxLayout(zooms);
+        zr->setContentsMargins(0, 0, 0, 0);
+        zr->setSpacing(0);
+        const auto zoom = [this, zr](std::string_view label, Message m) {
             auto* b = kit::widgets::text_button(label, ButtonKind::row(false), [this, m] { emit message(m); });
             b->setAccessibleName(qs(label));
-            return b;
+            style_pad_x(*b, false, th::TextRole::Label);
+            zr->addWidget(b);
         };
-        chips_->addWidget(zoom("\u2212", msg::ZoomOut{}));
-        chips_->addWidget(zoom(std::format("{:.0f}%", doc->zoom() * 100.0F), msg::ZoomReset{}));
-        chips_->addWidget(zoom("+", msg::ZoomIn{}));
+        zoom("\u2212", msg::ZoomOut{});
+        zoom(std::format("{:.0f}%", doc->zoom() * 100.0F), msg::ZoomReset{});
+        zoom("+", msg::ZoomIn{});
+        chips_->addWidget(zooms);
         document_->render(*doc);
         body_->setCurrentWidget(document_);
     }
@@ -395,15 +471,24 @@ PickerView::PickerView(QWidget* parent) : QWidget(parent) {
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* listed = new QWidget;
     list_ = new QVBoxLayout(listed);
     list_->setContentsMargins(0, 0, 0, 0);
     list_->setSpacing(0);
     list_->setAlignment(Qt::AlignTop);
     scroll->setWidget(listed);
+    see_through(*scroll);
     // About seven rows of entries show before the list scrolls.
     scroll->setFixedHeight(static_cast<int>(7.0F * (th::text_size(th::TextRole::Label) + 3.0F * th::sp(th::SpaceRole::Xs))));
-    auto* card = kit::widgets::card(scroll);
+    // Rust: a card padded half the extra-small space.
+    auto* card = new QWidget;
+    card->setObjectName(QStringLiteral("loa-surface-picker-list"));
+    auto* framed = new QVBoxLayout(card);
+    const int pad = static_cast<int>(std::lround(th::sp(th::SpaceRole::Xs) / 2.0F));
+    framed->setContentsMargins(pad, pad, pad, pad);
+    framed->addWidget(scroll);
+    kit::qt::style_container(*card, kit::Surface::Card);
     col->addWidget(card);
     error_ = warning("");
     col->addWidget(error_);
@@ -413,11 +498,21 @@ void PickerView::render(const FilePicker& picker) {
     up_->setEnabled(picker.has_parent());
     set_text(path_, picker.path());
     clear(list_);
-    if (picker.entries().empty()) list_->addWidget(hint("No folders or documents here"));
+    if (picker.entries().empty()) {
+        auto* empty = hint("No folders or documents here");
+        empty->setContentsMargins(sp(th::SpaceRole::S), sp(th::SpaceRole::Xs), sp(th::SpaceRole::S), sp(th::SpaceRole::Xs));
+        list_->addWidget(empty);
+    }
     for (const auto& entry : picker.entries()) {
         picker::Message m = entry.is_dir ? picker::Message{picker::msg::Enter{entry.path}} : picker::Message{picker::msg::Choose{entry.path}};
-        list_->addWidget(kit::widgets::menu_row(entry.is_dir ? Icon::Folder : Icon::FileText, entry.name, false,
-                                                [this, m] { emit message(m); }));
+        auto* r = new QHBoxLayout;
+        r->setSpacing(sp(th::SpaceRole::S));
+        r->addWidget(icon_label(entry.is_dir ? Icon::Folder : Icon::FileText));
+        r->addWidget(body(entry.name), 1);
+        auto* row = list_row(r);
+        row->setAccessibleName(qs(entry.name));
+        connect(row, &QPushButton::clicked, this, [this, m] { emit message(m); });
+        list_->addWidget(row);
     }
     error_->setVisible(picker.error().has_value());
     error_->setText(picker.error() ? qs(*picker.error()) : QString());
@@ -433,13 +528,30 @@ PanelView::PanelView(QWidget* parent) : QWidget(parent) {
     auto* strip = new QHBoxLayout;
     strip->setSpacing(sp(th::SpaceRole::Xs));
     strip->setContentsMargins(sp(th::SpaceRole::S), sp(th::SpaceRole::Xs), sp(th::SpaceRole::S), sp(th::SpaceRole::Xs));
-    tabs_ = new QHBoxLayout;
+    // Rust: the tabs scroll sideways under a thin (Xs/2) bar instead of squeezing.
+    tabs_scroll_ = new QScrollArea;
+    tabs_scroll_->setAccessibleName(QStringLiteral("surface tabs"));
+    tabs_scroll_->setWidgetResizable(true);
+    tabs_scroll_->setFrameShape(QFrame::NoFrame);
+    tabs_scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    tabs_scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    tabs_scroll_->horizontalScrollBar()->setProperty("loaThin", true);
+    auto* tabs_host = new QWidget;
+    tabs_ = new QHBoxLayout(tabs_host);
     tabs_->setContentsMargins(0, 0, 0, 0);
-    strip->addLayout(tabs_, 1);
+    tabs_scroll_->setWidget(tabs_host);
+    see_through(*tabs_scroll_);
+    strip->addWidget(tabs_scroll_, 1);
     launcher_button_ = new QPushButton;
     launcher_button_->setObjectName(QStringLiteral("loa-surface-launcher-button"));
     launcher_button_->setAccessibleName(QStringLiteral("Open a surface"));
     launcher_button_->setIcon(kit::qicon(Icon::Plus, th::TextRole::Body, Tone::Muted));
+    {
+        // Rust: Body-size icon padded Xs all round.
+        const int s = static_cast<int>(std::lround(th::text_size(th::TextRole::Body)));
+        launcher_button_->setIconSize(QSize(s, s));
+        launcher_button_->setFixedSize(s + 2 * sp(th::SpaceRole::Xs), s + 2 * sp(th::SpaceRole::Xs));
+    }
     connect(launcher_button_, &QPushButton::clicked, this, [this] { emit message(panel::msg::Launcher{}); });
     strip->addWidget(launcher_button_);
     col->addLayout(strip);
@@ -458,6 +570,7 @@ PanelView::PanelView(QWidget* parent) : QWidget(parent) {
     launcher_->setWidgetResizable(true);
     launcher_->setFrameShape(QFrame::NoFrame);
     launcher_->setWidget(build_launcher());
+    see_through(*launcher_);
     body_->addWidget(launcher_);
     body_->addWidget(tab_);
     col->addWidget(body_, 1);
@@ -486,10 +599,8 @@ QWidget* PanelView::build_launcher() {
     ur->addWidget(url_, 1);
     ur->addWidget(open_);
     browser_note_ = hint("");
-    screencast_ = kit::widgets::text_button("Headless screencast", ButtonKind::row(false),
-                                            [this] { emit message(msg::Capture{Capture::Screencast}); });
-    virtual_display_ = kit::widgets::text_button("Headed on a virtual display", ButtonKind::row(false),
-                                                 [this] { emit message(msg::Capture{Capture::VirtualDisplay}); });
+    screencast_ = choice("Headless screencast", [this] { emit message(msg::Capture{Capture::Screencast}); });
+    virtual_display_ = choice("Headed on a virtual display", [this] { emit message(msg::Capture{Capture::VirtualDisplay}); });
     auto* choices = new QWidget;
     auto* cr = new QHBoxLayout(choices);
     cr->setContentsMargins(0, 0, 0, 0);
@@ -596,8 +707,8 @@ void PanelView::render_launcher(const Panel& panel) {
         browser_note_->setStyleSheet(qs("color: " + kit::qt::css(kit::color(Tone::Warn))));
     }
     const auto& missing = capture.virtual_display_missing;
-    kit::qt::style_button(*screencast_, ButtonKind::row(capture.selected == Capture::Screencast));
-    kit::qt::style_button(*virtual_display_, ButtonKind::row(capture.selected == Capture::VirtualDisplay));
+    style_pad_x(*screencast_, capture.selected == Capture::Screencast, th::TextRole::Caption);
+    style_pad_x(*virtual_display_, capture.selected == Capture::VirtualDisplay, th::TextRole::Caption);
     virtual_display_->setEnabled(!missing);
     std::optional<std::string> note;
     if (missing) {
@@ -609,6 +720,8 @@ void PanelView::render_launcher(const Panel& panel) {
     }
     capture_note_->setVisible(note.has_value());
     capture_note_->setText(note ? qs(*note) : QString());
+    // Rust: the missing virtual display is a warning, the other notes hints.
+    capture_note_->setStyleSheet(qs("color: " + kit::qt::css(kit::color(missing ? Tone::Warn : Tone::Muted))));
 
 #if defined(LOA_REMOTE_VIDEO)
     const auto& video = panel.video();
@@ -673,13 +786,19 @@ void PanelView::render(const Panel& panel) {
     tabs.reserve(panel.tabs().size());
     for (const auto& t : panel.tabs()) {
         const auto& info = t.state.info();
-        auto* close = kit::widgets::icon_button(Icon::X, "Close", [this, uri = info.uri] { emit message(surface::panel::msg::Close{uri}); });
+        auto* close = kit::widgets::icon_button(Icon::X, th::TextRole::Caption, "Close",
+                                                [this, uri = info.uri] { emit message(surface::panel::msg::Close{uri}); });
         close->setAccessibleName(QStringLiteral("Close %1").arg(qs(info.name)));
         tabs.push_back(kit::widgets::Tab{t.label, SurfaceKindStyle::of(t.server, info.mode).icon,
                                          panel.active() && *panel.active() == info.uri,
                                          [this, uri = info.uri] { emit message(surface::panel::msg::Select{uri}); }, close});
     }
-    tabs_->addWidget(kit::widgets::tab_strip(tabs), 1);
+    auto* strip = kit::widgets::tab_strip(tabs);
+    // Tabs keep their natural width; past the panel's width the strip scrolls.
+    strip->setMinimumWidth(strip->sizeHint().width());
+    tabs_->addWidget(strip, 1);
+    // iced draws the thin bar over the tabs' bottom edge rather than below them.
+    tabs_scroll_->setFixedHeight(strip->sizeHint().height());
     kit::qt::style_button(*launcher_button_, ButtonKind::tab(panel.active() == nullptr));
 
     const State* state = panel.active() ? panel.surface(*panel.active()) : nullptr;

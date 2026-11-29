@@ -148,7 +148,9 @@ Tabs::~Tabs() = default;
 State::State(std::shared_ptr<hub::SurfaceHub> hub, std::shared_ptr<hub::SurfaceTools> tools, std::shared_ptr<mcp::Manager> mcp,
              loa::ui::surface::Panel panel)
     : hub_(std::move(hub)), tools_(std::move(tools)), mcp_(std::move(mcp)), panel_(std::move(panel)),
-      tabs_(std::make_shared<Tabs>()) {}
+      tabs_(std::make_shared<Tabs>()) {
+    if (mcp_) mcp_events_ = mcp_->events();
+}
 
 State::~State() = default;
 
@@ -433,6 +435,16 @@ QWidget* State::view_tab(std::string_view id, const Ctx&, const Emit& send) cons
     return view;
 }
 
+// The tab keeps its view: a new one per render lost the focus of the URL, path and address fields
+// after every keystroke.
+bool State::redraw_tab(std::string_view id, QWidget& drawn, const Ctx&) const {
+    if (id != TAB) return false;
+    auto* view = qobject_cast<loa::ui::surface::PanelView*>(&drawn);
+    if (!view) return false;
+    view->render(panel_);
+    return true;
+}
+
 void State::contribute(contracts::SessionConfig& config, const Target& target, const Ctx&) const {
     if (!target.capabilities || target.capabilities->host_tools || !target.capabilities->mcp_servers) return;
     if (endpoint_)
@@ -462,10 +474,10 @@ Subscriptions State::subscription() const {
         ptr_key("surfaces.hub", hub_), [hub = hub_](Task::Emit send, std::stop_token stop, loa::runtime::Executor& executor) {
             executor.spawn(hub_events(hub->events(), std::move(send), std::move(stop)));
         }});
-    if (mcp_)
+    if (mcp_events_)
         out.push_back(subscription::Stream{
-            ptr_key("surfaces.mcp", mcp_), [mcp = mcp_](Task::Emit send, std::stop_token stop, loa::runtime::Executor& executor) {
-                executor.spawn(mcp_events(mcp->events(), std::move(send), std::move(stop)));
+            ptr_key("surfaces.mcp", mcp_), [events = *mcp_events_](Task::Emit send, std::stop_token stop, loa::runtime::Executor& executor) {
+                executor.spawn(mcp_events(events, std::move(send), std::move(stop)));
             }});
     return out;
 }

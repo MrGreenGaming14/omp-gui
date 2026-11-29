@@ -74,6 +74,9 @@ class DocumentView : public QScrollArea {
     void scrolled();
     QWidget* content_ = nullptr;
     QVBoxLayout* pages_ = nullptr;
+    // What the shown pages were drawn from; a render with the same key keeps them (and the
+    // scroll position) as they are.
+    std::vector<std::uintptr_t> drawn_;
 };
 
 // One open surface: the header (name, notice, chips or zoom) over its mode's view (`tab/mod.rs`).
@@ -129,6 +132,7 @@ class PanelView : public QWidget {
     QWidget* build_launcher();
     void render_launcher(const Panel& panel);
 
+    QScrollArea* tabs_scroll_ = nullptr;
     QHBoxLayout* tabs_ = nullptr;
     QPushButton* launcher_button_ = nullptr;
     QStackedWidget* body_ = nullptr;
