@@ -107,10 +107,10 @@ QScrollArea* scroll(QWidget* content, bool center) {
     if (center) {
         content->setMaximumWidth(px(theme::width(LayoutRole::ContentWidth)));
         l->addStretch(1);
-        l->addWidget(content, 100);
+        l->addWidget(content, 100, Qt::AlignTop);
         l->addStretch(1);
     } else {
-        l->addWidget(content);
+        l->addWidget(content, 0, Qt::AlignTop);
     }
     area->setWidget(inner);
     return area;
