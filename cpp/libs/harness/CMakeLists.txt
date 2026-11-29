@@ -33,7 +33,6 @@ target_sources(loa_harness PRIVATE
   src/acp/acp.cpp
   src/acp/host.cpp
   src/acp/mapper.cpp
-  src/acp/wire.cpp
   src/opencode/client.cpp
   src/opencode/event.cpp
   src/opencode/mapper.cpp
@@ -74,7 +73,6 @@ loa_add_test(harness
   SOURCES
     tests/kit/jsonrpc_test.cpp
     tests/kit/ledger_test.cpp
-    tests/kit/mapper_test.cpp
     tests/kit/proc_test.cpp
     tests/kit/residual_test.cpp
     tests/kit/rpc_test.cpp

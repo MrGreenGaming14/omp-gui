@@ -4,12 +4,7 @@
 
 namespace loa::harness::kit {
 
-using loa::contracts::AdapterError;
 using loa::contracts::SessionState;
-
-Awaitable<loa::contracts::Result<>> HarnessOpsBase::set_model(loa::contracts::ModelSelection) const {
-    co_return std::unexpected(AdapterError(AdapterError::Unsupported{harness(), "set_model"}));
-}
 
 struct StateWatch::Impl {
     mutable std::mutex mutex;

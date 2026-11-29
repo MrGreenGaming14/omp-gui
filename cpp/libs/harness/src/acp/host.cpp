@@ -26,12 +26,12 @@
 
 #include "../kit/os_error.hpp"
 #include "../kit/sync.hpp"
-#include "loa/harness/acp/wire.hpp"
 #include "loa/harness/kit/proc.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/text_utf8.hpp"
 #include "../kit/try.hpp"
+#include "wire.hpp"
 
 namespace loa::harness::acp {
 
@@ -65,6 +65,13 @@ template <typename T>
 RpcResult<T> params(wire::Decoded<T> decoded) {
     if (!decoded) return std::unexpected(fail(INVALID_PARAMS, std::move(decoded).error()));
     return std::move(*decoded);
+}
+
+// The struct `name` of a request, and its `path` (`terminalId` for terminals).
+RpcResult<std::pair<wire::Fields, std::string>> request_of(const Json& v, std::string_view name, std::string_view key = "path") {
+    return params(wire::Fields::of(v, name).and_then([&](const wire::Fields& f) {
+        return f.str(key).transform([&](std::string s) { return std::pair{f, std::move(s)}; });
+    }));
 }
 
 RpcError unknown(std::string_view id) { return fail(INVALID_PARAMS, std::format("unknown terminal {}", id)); }
@@ -174,8 +181,6 @@ std::expected<std::shared_ptr<Host>, loa::Error> Host::create(const fs::path& cw
     return std::shared_ptr<Host>(new Host(std::move(*root)));
 }
 
-Host::~Host() { release_all(); }
-
 std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
     const fs::path p(path);
     fs::path rel;
@@ -189,14 +194,19 @@ std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
 
 kit::Awaitable<RpcResult<Json>> Host::serve(std::string method, Json request) const {
     if (method == "fs/read_text_file") {
-        auto req = params(wire::decode_read_text_file(request));
+        auto req = request_of(request, "ReadTextFileRequest");
         if (!req) co_return std::unexpected(std::move(req).error());
-        auto path = resolve(req->path);
-        if (!path) co_return std::unexpected(io_error(req->path, path.error()));
+        auto line = params(req->first.opt_uint<std::uint32_t>("line", "u32"));
+        if (!line) co_return std::unexpected(std::move(line).error());
+        auto limit = params(req->first.opt_uint<std::uint32_t>("limit", "u32"));
+        if (!limit) co_return std::unexpected(std::move(limit).error());
+        const std::string& at = req->second;
+        auto path = resolve(at);
+        if (!path) co_return std::unexpected(io_error(at, path.error()));
         auto text = read_to_string(*path);
-        if (!text) co_return std::unexpected(io_error(req->path, text.error()));
-        const std::size_t skip = req->line ? (*req->line > 0 ? *req->line - 1 : 0) : 0;
-        const std::size_t take = req->limit ? *req->limit : std::numeric_limits<std::size_t>::max();
+        if (!text) co_return std::unexpected(io_error(at, text.error()));
+        const std::size_t skip = *line && **line > 0 ? **line - 1 : 0;
+        const std::size_t take = *limit ? **limit : std::numeric_limits<std::size_t>::max();
         std::string out;
         std::size_t index = 0;
         std::size_t taken = 0;
@@ -213,17 +223,20 @@ kit::Awaitable<RpcResult<Json>> Host::serve(std::string method, Json request) co
         co_return Json(Object{{"content", std::move(out)}});
     }
     if (method == "fs/write_text_file") {
-        auto req = params(wire::decode_write_text_file(request));
+        auto req = request_of(request, "WriteTextFileRequest");
         if (!req) co_return std::unexpected(std::move(req).error());
-        auto path = resolve(req->path);
-        if (!path) co_return std::unexpected(io_error(req->path, path.error()));
+        auto content = params(req->first.str("content"));
+        if (!content) co_return std::unexpected(std::move(content).error());
+        const std::string& at = req->second;
+        auto path = resolve(at);
+        if (!path) co_return std::unexpected(io_error(at, path.error()));
         if (path->has_parent_path()) {
             std::error_code ec;
             fs::create_directories(path->parent_path(), ec);
-            if (ec) co_return std::unexpected(io_error(req->path, os_error(ec.value())));
+            if (ec) co_return std::unexpected(io_error(at, os_error(ec.value())));
         }
-        auto written = write_file(*path, req->content);
-        if (!written) co_return std::unexpected(io_error(req->path, written.error()));
+        auto written = write_file(*path, *content);
+        if (!written) co_return std::unexpected(io_error(at, written.error()));
         co_return Json();
     }
     if (method == "terminal/create") co_return create_terminal(request);
@@ -250,35 +263,23 @@ kit::Awaitable<RpcResult<Json>> Host::serve(std::string method, Json request) co
         }
     }
     // `kill` keeps the terminal so its output stays readable; `release` forgets it.
-    if (method == "terminal/kill") {
-        auto terminal = this->terminal(request);
+    if (method == "terminal/kill" || method == "terminal/release") {
+        auto terminal = this->terminal(request, method == "terminal/release");
         if (!terminal) co_return std::unexpected(std::move(terminal).error());
         (*terminal)->kill();
-        co_return Json(Object{});
-    }
-    if (method == "terminal/release") {
-        auto ref = params(wire::decode_terminal_ref(request));
-        if (!ref) co_return std::unexpected(std::move(ref).error());
-        std::shared_ptr<Terminal> terminal;
-        {
-            std::scoped_lock lock(mutex_);
-            auto it = terminals_.find(ref->terminal_id);
-            if (it == terminals_.end()) co_return std::unexpected(unknown(ref->terminal_id));
-            terminal = std::move(it->second);
-            terminals_.erase(it);
-        }
-        terminal->kill();
         co_return Json(Object{});
     }
     co_return std::unexpected(fail(METHOD_NOT_FOUND, std::format("method not found: {}", method)));
 }
 
-RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request) const {
-    LOA_BIND(ref, params(wire::decode_terminal_ref(request)));
+RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request, bool release) const {
+    LOA_BIND(ref, request_of(request, "TerminalRef", "terminalId"));
     std::scoped_lock lock(mutex_);
-    auto it = terminals_.find(ref->terminal_id);
-    if (it == terminals_.end()) return std::unexpected(unknown(ref->terminal_id));
-    return it->second;
+    auto it = terminals_.find(ref->second);
+    if (it == terminals_.end()) return std::unexpected(unknown(ref->second));
+    auto terminal = it->second;
+    if (release) terminals_.erase(it);
+    return terminal;
 }
 
 void Host::release_all() const {
@@ -298,13 +299,13 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
         if (!resolved) return std::unexpected(io_error(*req->cwd, resolved.error()));
         cwd = std::move(*resolved);
     }
-    std::vector<wire::EnvVariable> env = req->env.value_or(std::vector<wire::EnvVariable>{});
+    const auto& env = req->env;
     // The command is looked up on the PATH it runs with; the last entry wins, as in `envs`.
     std::optional<std::string_view> path_var;
     for (auto it = env.rbegin(); it != env.rend(); ++it)
         if (loa::runtime::exec::is_path_var(it->name)) { path_var = it->value; break; }
     const fs::path program = loa::runtime::exec::resolve_in(fs::path(req->command), path_var);
-    const std::vector<std::string> args = req->args.value_or(std::vector<std::string>{});
+    const auto& args = req->args;
     auto start_failed = [&](const loa::Error& e) {
         return fail(INTERNAL, std::format("can't run `{}`: {}", req->command, e.message()));
     };
