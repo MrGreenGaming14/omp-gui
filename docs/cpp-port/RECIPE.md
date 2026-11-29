@@ -116,6 +116,27 @@ Grant tokens cross the other way through `cpp/tests/format_golden_gen`: `LOA_TRU
 ./build/libs/trust/loa_trust_tests -tc='a token minted here*'`, then `cargo run -- verify-token /tmp/t.bin` there prints
 `RUST VERIFY OK <grant id>`.
 
+### Running the tests under ThreadSanitizer
+
+```sh
+unset LD_PRELOAD   # a preloaded library (e.g. a shell or GPU hook) breaks the sanitizer runtime
+cmake -S cpp -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_C_FLAGS="-fsanitize=thread -O1 -g" -DCMAKE_CXX_FLAGS="-fsanitize=thread -O1 -g" \
+  -DCMAKE_JOB_POOLS=link=1 -DCMAKE_JOB_POOL_LINK=link
+CMAKE_BUILD_PARALLEL_LEVEL=2 cmake --build build-tsan --target loa_<name>_tests
+TSAN_OPTIONS="suppressions=$PWD/cpp/tests/tsan.supp halt_on_error=0" \
+  setarch "$(uname -m)" -R ./build-tsan/libs/<name>/loa_<name>_tests
+```
+
+- `setarch -R` disables ASLR: TSan's shadow mapping fails ("unexpected memory mapping") under the kernel's high-entropy
+  mmap randomization.
+- `cpp/tests/tsan.supp` suppresses only stacks containing a Rust frame (v0 symbols `_R…`, Rust std/registry sources,
+  biscuit's `loa_bsc_*`): the iroh and biscuit FFI libraries are built by cargo without TSan instrumentation, so their
+  tokio synchronisation is invisible and every handoff reads as a race. Any report without a Rust frame is real.
+- Never hold a `std::mutex` lock across `co_await` (the coroutine may resume on another executor thread), and complete
+  blocking work through `loa::runtime::offload` / `loa::runtime::Completion` (`loa/runtime/asio/offload.hpp`) rather than
+  posting from a detached thread: a raw post races the context's destructor.
+
 ## Crate → library map
 
 The Rust workspace on `origin/main` has 27 crates. Each maps to one C++ target; the general rule (`cpp/libs/<crate without loa->`) holds except where noted.
