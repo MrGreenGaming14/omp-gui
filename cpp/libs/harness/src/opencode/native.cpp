@@ -21,9 +21,7 @@ using loa::core::ElementKind;
 using loa::core::Node;
 using loa::core::NodeId;
 using json::Value;
-
 inline loa::Error io_error(int err) { return loa::Error(loa::Errc::io, std::strerror(err)); }
-
 Result<Value> object(std::string_view text, const Node& node, std::string_view name) {
     auto value = kit::jx::parse_object(text);
     if (!value) return kit::format(std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message());
@@ -31,24 +29,19 @@ Result<Value> object(std::string_view text, const Node& node, std::string_view n
 }
 
 Result<Value> oc(const Node& node) { return object(node.str_attr("x-oc").value_or(""), node, "x-oc of node"); }
-
 using kit::jx::put;
-
 std::string_view str(const Node& node, std::string_view name) { return node.str_attr(name).value_or(""); }
-
 std::pair<std::string_view, std::string_view> split_model(std::string_view model) {
     const auto slash = model.find('/');
     return slash == std::string_view::npos ? std::pair{""sv, model} : std::pair{model.substr(0, slash), model.substr(slash + 1)};
 }
 
 struct Out { std::string id; Value info; json::Array parts; };
-
 class Context {
   public:
     std::string_view session_id;
     std::string_view model;
     std::string_view cwd;
-
     Result<> turn(const Dom& dom, const Node& turn, json::Array& messages) const {
         const auto started = turn.int_attr(attr::STARTED).value_or(0);
         const std::string user_id = turn.str_attr(attr::ID).transform([](std::string_view s) { return std::string(s); })
@@ -127,7 +120,6 @@ class Context {
         out.push_back(Out{generated, std::move(info), {}});
         synthetic = out.size() - 1; return *synthetic;
     }
-
     static Result<Value> call(const Dom& dom, const Node& node) {
         LOA_BIND(parsed, oc(node));
         Value part = std::move(*parsed);

@@ -58,7 +58,6 @@ fs::path config_dir(const char* variable, std::string_view fallback) {
 namespace residual {
 
 std::string attr_name(std::string_view harness) { return "x-" + std::string(harness); }
-
 Obj take(Obj& obj, std::span<const std::string_view> keep) {
     Obj gone;
     std::erase_if(obj, [&](auto& entry) {

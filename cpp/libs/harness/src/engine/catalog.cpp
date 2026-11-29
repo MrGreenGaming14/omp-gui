@@ -32,7 +32,6 @@ std::vector<contracts::HarnessAccount> accounts() {
 }
 
 Result<> open_url(std::string_view url) { return account::open_url(url); }
-
 std::vector<contracts::NativeSession> discover_native(const std::filesystem::path& home) {
     std::vector<contracts::NativeSession> out;
     for (const auto& h : catalog())

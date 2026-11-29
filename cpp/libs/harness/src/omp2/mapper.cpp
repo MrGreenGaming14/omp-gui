@@ -33,7 +33,6 @@ Tag tag_from_wire(std::string_view wire) {
 }
 // A property name without the wire `custom:` prefix.
 std::string prop_from_wire(std::string_view wire) { return std::string(wire.starts_with("custom:") ? wire.substr(7) : wire); }
-
 std::optional<Handle> handle_of(const Json* v) { auto n = v ? v->as_u64() : std::nullopt; return n ? std::optional(Handle{*n}) : std::nullopt; }
 // An optional handle: absent or `null` is `nullopt`; `false` when it is something else.
 bool opt_handle(const Json* v, std::optional<Handle>& out) { out = handle_of(v); return out || !v || v->is_null(); }
@@ -47,7 +46,6 @@ enum class Element { Turn, User, Block, Call, Input, Result, Usage, Todo, Job, S
 enum class Rule { Root, Flatten, Assistant, Element, Ext };
 enum class TargetKind { Unset, Root, Flat, Assistant, Node };
 struct ResolvedRule { Rule rule; std::optional<Element> element; };
-
 loa::Error bad(std::string_view what) { return ::loa::Error(::loa::Errc::protocol, "malformed omp2 event: " + std::string(what)); }
 loa::Error unknown(Handle h) {
     return ::loa::Error(::loa::Errc::protocol, "omp2 named node " + std::to_string(h.value) + ", which it never inserted");
@@ -219,7 +217,6 @@ struct Omp2Mapper::Impl {
     struct Approval { std::string prompt_id; bool allow_session; };
     struct Select { Json id; std::vector<std::string> options; };
     using Pending = std::variant<Approval, Select>;
-
     kit::TurnLedger<std::string> ledger_;
     std::uint64_t high_water_ = 0;
     std::map<Handle, Node> tree_;
@@ -232,9 +229,7 @@ struct Omp2Mapper::Impl {
     std::map<Id, bool> open_;
     std::unordered_map<std::string, Id> calls_;
     std::unordered_map<Id, Pending> decisions_;
-
     explicit Impl(kit::TurnLedger<std::string> ledger) : ledger_(std::move(ledger)) {}
-
     loa::Result<Id> begin(const DomWriter& w, const contracts::Prompt& prompt) {
         Attrs attrs{{std::string(attr::STATUS), "running"}, {std::string(attr::STARTED), w.now()}};
         LOA_BIND(turn, w.commit(Draft{ledger_.session, core::op::Insert{ledger_.session, turn_index(), ElementKind::Turn, std::move(attrs), {}}}));
@@ -265,7 +260,6 @@ struct Omp2Mapper::Impl {
         turn_ = id;
         if (ledger_.turn() && ledger_.turn()->node != id) ledger_.adopt(id);
     }
-
     Result frame(const DomWriter& w, const Json& msg, std::string_view type) {
         if (type == "agent_end") {
             for (const auto& [decision, ignored] : std::exchange(decisions_, {})) {
@@ -311,7 +305,6 @@ struct Omp2Mapper::Impl {
         if (turn) { LOA_CHECK(w.set(*turn, attr::STATUS, TurnStatus::Waiting)); ledger_.wait(*decision); }
         return {};
     }
-
     Result dom(const DomWriter& w, const Json& msg, std::string_view kind) {
         if (tree_.empty() && kind != "snapshot@1") {
             if (!ids_.empty()) return std::unexpected(bad("a resumed session must start with a snapshot"));
@@ -344,7 +337,6 @@ struct Omp2Mapper::Impl {
         if (kind == "snapshot@1") return reset(w, kit::jx::get(msg, "/data"));
         return std::unexpected(bad("an unknown record kind"));
     }
-
     loa::Result<const Node*> node(Handle h) const {
         if (auto it = tree_.find(h); it != tree_.end()) return &it->second;
         return std::unexpected(unknown(h));
@@ -538,7 +530,6 @@ struct Omp2Mapper::Impl {
         }
         return r;
     }
-
     Result materialize(const DomWriter& w, Handle h, bool live) {
         LOA_BIND(resolved, rule_of(h));
         switch (resolved->rule) {
@@ -684,7 +675,6 @@ struct Omp2Mapper::Impl {
         }
         return {};
     }
-
     Result stream(const DomWriter& w, std::uint32_t sid, std::string_view operation,
                   std::optional<std::pair<Handle, std::string>> bound, std::optional<std::string> text) {
         if (operation == "open") {
@@ -795,7 +785,6 @@ struct Omp2Mapper::Impl {
         for (auto child : children) LOA_CHECK(reconcile(w, child));
         return {};
     }
-
     loa::Result<std::optional<Json>> answer(Id decision, const contracts::Answer& answer, const DomWriter& w) {
         auto it = decisions_.find(decision);
         if (it == decisions_.end()) return kit::unknown_decision(decision);
@@ -835,7 +824,6 @@ Omp2Mapper::Omp2Mapper(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Omp2Mapper::Omp2Mapper(Omp2Mapper&&) noexcept = default;
 Omp2Mapper& Omp2Mapper::operator=(Omp2Mapper&&) noexcept = default;
 Omp2Mapper::~Omp2Mapper() = default;
-
 Omp2Mapper Omp2Mapper::from_dom(const Dom& dom) {
     auto impl = std::make_unique<Impl>(kit::TurnLedger<std::string>::from_dom(dom));
     for (const auto& node : dom.iter()) {

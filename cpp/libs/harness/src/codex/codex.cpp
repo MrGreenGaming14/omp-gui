@@ -19,7 +19,6 @@ using kit::jx::str_at;
 namespace {
 
 constexpr std::string_view EFFORTS[] = {"none", "minimal", "low", "medium", "high", "xhigh"};
-
 std::string toml_table(const std::map<std::string, std::string>& entries) {
     std::string out = "{";
     for (const auto& [key, value] : entries) {

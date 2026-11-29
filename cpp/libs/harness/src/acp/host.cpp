@@ -30,14 +30,11 @@ namespace fs = std::filesystem;
 template <typename T = Json> using RpcResult = HostResult<T>;
 using RpcError = HostError;
 using loa::runtime::json::Object;
-
 constexpr std::int64_t METHOD_NOT_FOUND = -32601;
 constexpr std::int64_t INVALID_PARAMS = -32602;
 constexpr std::int64_t INTERNAL = -32603;
 constexpr std::int64_t RESOURCE_NOT_FOUND = -32002;
-
 RpcError fail(std::int64_t code, std::string message) { return HostError{code, std::move(message)}; }
-
 RpcError io_error(std::string_view path, const loa::Error& err) {
     std::int64_t code = INTERNAL;
     if (err.code == Errc::permission_denied) code = INVALID_PARAMS;
@@ -64,9 +61,7 @@ RpcResult<std::optional<std::uint64_t>> count(const Json& v, std::string_view ke
 }
 
 RpcError unknown(std::string_view id) { return fail(INVALID_PARAMS, std::format("unknown terminal {}", id)); }
-
 using loa::runtime::text::valid_utf8;
-
 std::expected<std::string, loa::Error> read_to_string(const fs::path& path) {
     std::error_code ec;
     if (fs::is_directory(path, ec)) return std::unexpected(os_error(EISDIR));
@@ -143,7 +138,6 @@ struct Host::Terminal {
 #endif
 
     explicit Terminal(std::optional<std::size_t> limit) : output(limit) {}
-
     // Ends the command and everything it started; idempotent.
     void kill() {
         std::scoped_lock lock(mutex);
@@ -155,7 +149,6 @@ struct Host::Terminal {
         if (!reaped && pid > 0) ::kill(-pid, SIGKILL);
 #endif
     }
-
     void finish(Json status) {
         {
             std::scoped_lock lock(mutex);

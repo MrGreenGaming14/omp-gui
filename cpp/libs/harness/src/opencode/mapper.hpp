@@ -12,7 +12,6 @@ namespace loa::harness::opencode {
 
 namespace json = loa::runtime::json;
 inline constexpr std::string_view HARNESS = "opencode";
-
 struct RootInfo {
     std::string session_id, node;
     std::optional<std::string> cwd, project, model, model_role, effort;
@@ -31,14 +30,12 @@ class Mapper {
     using DomWriter = loa::core::DomWriter;
     using Result = loa::Result<>;
     struct Impl;
-
     [[nodiscard]] static loa::Result<Mapper> start(const DomWriter& w, RootInfo info);
     // Rebuilds the mapper's view of a session from its DOM (resume, fork).
     [[nodiscard]] static loa::Result<Mapper> from_dom(const loa::core::Dom& dom);
     Mapper(Mapper&&) noexcept;
     Mapper& operator=(Mapper&&) noexcept;
     ~Mapper();
-
     [[nodiscard]] NodeId root() const;
     [[nodiscard]] const std::string& native_id() const;
     // After a native fork.
@@ -47,7 +44,6 @@ class Mapper {
     [[nodiscard]] const std::optional<std::string>& model() const;
     [[nodiscard]] Result set_model(const DomWriter& w, std::string_view model);
     [[nodiscard]] loa::contracts::SessionState state() const;
-
     // The `<turn>` and user `<message>` of a prompt sent as native message `message_id`.
     [[nodiscard]] loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by);
     [[nodiscard]] Result fail_turn(const DomWriter& w, NodeId turn, std::string_view message);

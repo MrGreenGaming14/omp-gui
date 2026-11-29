@@ -235,7 +235,6 @@ Result<> JsonDoc::set(KeyPath path, std::optional<std::string_view> value) {
 }
 
 std::string JsonDoc::render() const { return json::dump_pretty(json::Value(root_)) + "\n"; }
-
 Result<TomlDoc> TomlDoc::parse(std::string_view text, std::string_view what) {
 #if TOML_EXCEPTIONS
     try {
@@ -266,7 +265,6 @@ struct Item {
 class Scanner {
   public:
     explicit Scanner(std::string_view text) : s_(text) {}
-
     std::vector<Item> items() {
         std::vector<Item> out;
         Path section;
@@ -306,7 +304,6 @@ class Scanner {
     void skip_blank() { while (peek(' ') || peek('\t')) ++p_; }
     // Past the rest of the line, its comment and its newline.
     void to_line_end() { p_ = std::min(s_.find('\n', p_), s_.size() - 1) + 1; }
-
     std::string simple_key() {
         std::string key;
         if (peek('"')) {
@@ -326,7 +323,6 @@ class Scanner {
         }
         return key;
     }
-
     Path key_path() {
         Path path;
         do {
@@ -337,7 +333,6 @@ class Scanner {
         } while (peek('.'));
         return path;
     }
-
     void string() {
         if (s_.substr(p_).starts_with("\"\"\"") || s_.substr(p_).starts_with("'''")) {
             const std::string_view delim = s_.substr(p_, 3);
@@ -354,7 +349,6 @@ class Scanner {
         while (p_ < s_.size() && s_[p_] != q) p_ += q == '"' && s_[p_] == '\\' ? 2 : 1;
         ++p_;
     }
-
     void value() {
         if (peek('"') || peek('\'')) return string();
         if (!peek('[') && !peek('{')) {
@@ -374,7 +368,6 @@ class Scanner {
             }
         }
     }
-
     std::string_view s_;
     std::size_t p_ = 0;
 };
@@ -452,7 +445,6 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
         ++existing;
     }
     if (existing < parents.size() && !value) return {};
-
     const std::vector<Item> items = Scanner(text_).items();
     auto found = std::ranges::find_if(items, [&](const Item& i) { return !i.header && same(i.path, path); });
     std::string text = text_;

@@ -149,7 +149,6 @@ Result<> Mapper::set_effort(std::string_view effort, const DomWriter& w) {
     LOA_CHECK_COMMIT(w.set(ledger_.session, attr::EFFORT, effort)); return {};
 }
 Result<> Mapper::set_mode(SessionMode mode, const DomWriter& w) { LOA_CHECK_COMMIT(w.set(ledger_.session, attr::MODE, mode)); return {}; }
-
 Result<NodeId> Mapper::ensure_turn(std::optional<std::string_view> id, const DomWriter& w) {
     bool open = !ledger_.turn() || (id && turn_id_ && *id != *turn_id_);
     if (open) {

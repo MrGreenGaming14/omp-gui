@@ -39,9 +39,7 @@ constexpr std::string_view DEFAULT_TOOLS[] = {"read", "edit", "write", "bash",  
 // `--config` overlay that turns omp's memory off (quoted: YAML 1.1 reads a bare `off` as false).
 constexpr std::string_view MEMORY_OFF = "memory:\n  backend: \"off\"\n";
 constexpr auto RENAME_ACK = std::chrono::seconds(30);
-
 fs::path state_dir() { return runtime::fs::data_dir("loa").value_or(fs::temp_directory_path()) / "omp"; }
-
 Result<fs::path> state_file(std::string_view name, std::string_view content) {
     const auto dir = state_dir();
     std::error_code ec;
@@ -118,7 +116,6 @@ struct Chunks {
     std::optional<std::string> id;
     std::uint64_t count = 0, next = 0, length = 0;
     std::string bytes;
-
     std::optional<std::string> interrupt() {
         if (!id) return std::nullopt;
         return "chunk sequence `" + *std::exchange(id, std::nullopt) + "` was interrupted by another frame";
@@ -148,7 +145,6 @@ struct Chunks {
 
 // What the reader thread learns before `open` may look: the `ready` frame and chunk state.
 struct Wire { std::mutex mutex; std::condition_variable cv; std::optional<Json> ready; Chunks chunks; };
-
 Framing framing(const std::shared_ptr<Wire>& wire) {
     Framing f;
     f.request = [](const Json& id, std::string_view method, Json params) {
@@ -215,7 +211,6 @@ Result<> handshake(Engine& e, Wire& wire) {
 
 // Command `type` with `fields` (the framing adds `type` and `id`); the response's `data`.
 Result<Json> command(Engine& e, std::string_view type, Object fields = {}) { return e.request(type, Json(std::move(fields))); }
-
 struct State {
     std::shared_ptr<Wire> wire = std::make_shared<Wire>();
     std::optional<Mapper> mapper;

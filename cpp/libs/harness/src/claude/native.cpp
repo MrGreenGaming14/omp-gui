@@ -28,7 +28,6 @@ constexpr std::string_view HARNESS = "claude-code";
 constexpr std::string_view X_ENVELOPE = "x-claude", X_BLOCK = "x-claude-block", X_LINE = "x-claude-line";
 constexpr std::string_view X_PART = "x-claude-part", X_CONTENT = "x-claude-content", X_SPLIT = "x-claude-split";
 constexpr std::string_view X_FILE = "x-claude-file", X_PATH = "x-path";
-
 const J* field(const J* value, std::string_view name) { return value ? value->find(name) : nullptr; }
 std::optional<std::string> string(const J* value) {
     if (value) if (auto* s = value->as_string()) return *s;
@@ -144,7 +143,6 @@ std::optional<std::string> call_title(const J* input) {
 struct Subagent { std::string id; std::optional<std::string> type, description; };
 struct CallState { NodeId node; std::int64_t started; bool answered = false; std::optional<NodeId> job; std::optional<J> input; };
 struct Line { std::string text; std::optional<J> json; };
-
 class Importer {
     PatchSink& sink;
     NodeId root;
@@ -387,7 +385,6 @@ class Writer {
     std::optional<std::string> last_uuid;
     std::unordered_map<NodeId, std::string> call_lines, call_ids;
     std::optional<std::pair<NodeId, std::string>> assistant;
-
     std::optional<std::string> call_id(NodeId id) const {
         if (auto* node = dom.get(id)) if (auto own = node->str_attr(attr::CALL_ID)) return std::string(*own);
         if (auto it = call_ids.find(id); it != call_ids.end()) return it->second;

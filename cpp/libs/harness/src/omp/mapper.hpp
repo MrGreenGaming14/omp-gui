@@ -9,7 +9,6 @@ namespace loa::harness::omp {
 
 inline constexpr std::string_view COMMANDS = "available_commands_update";
 inline constexpr std::string_view RENAME = "/rename";
-
 struct Sent { std::string id; loa::contracts::Prompt prompt; };
 using Json = loa::runtime::json::Value;
 struct InputFrame { Json frame; };

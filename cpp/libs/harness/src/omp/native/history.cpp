@@ -23,7 +23,6 @@ namespace {
 constexpr std::size_t MAX_PREFIX_BYTES = 64 * 1024;
 
 template <typename T> using IoResult = std::expected<T, Error>;
-
 Error io_error(const std::error_code& ec, std::string_view what = {}) {
     const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
                     : ec == std::errc::permission_denied ? ErrorCode::permission_denied : ErrorCode::io;

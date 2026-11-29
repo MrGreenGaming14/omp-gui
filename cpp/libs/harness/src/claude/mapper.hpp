@@ -8,13 +8,10 @@ namespace loa::harness::claude {
 
 inline constexpr std::string_view UUID_ATTR = "x-claude-uuid";
 using Json = harness::Json;
-
 struct Write { Json value; friend bool operator==(const Write&, const Write&) = default; };
 struct Mcp { std::string request_id; std::string server; Json message; friend bool operator==(const Mcp&, const Mcp&) = default; };
 using Output = std::variant<Write, Mcp>;
-
 [[nodiscard]] Json control_response(std::string_view request_id, std::expected<Json, std::string> outcome);
-
 class Mapper {
     template <typename T = void> using R = loa::Result<T>;
     using NodeId = loa::core::NodeId;
@@ -42,7 +39,6 @@ class Mapper {
     struct Call { NodeId node; std::optional<NodeId> job; };
     struct Pending { std::string request_id; loa::core::DecisionKind kind; std::string tool; Json input; std::optional<Json> suggestions;
         std::vector<std::pair<NodeId, std::optional<loa::contracts::Answer>>> decisions; };
-
     Mapper(Sink sink, NodeId root, std::optional<std::string> native_id, std::optional<std::string> model, std::optional<loa::core::SessionMode> mode)
         : sink_(sink), ledger_(root), native_id_(std::move(native_id)), model_(std::move(model)), mode_(mode) {}
     [[nodiscard]] loa::core::DomWriter w() const { return loa::core::DomWriter(*sink_); }
@@ -69,7 +65,6 @@ class Mapper {
     [[nodiscard]] R<> resume_turn();
     [[nodiscard]] R<> ext(std::string_view kind, const Json& raw);
     [[nodiscard]] static Json permission_response(const Pending& pending);
-
     Sink sink_;
     kit::TurnLedger<Key> ledger_;
     std::optional<std::string> native_id_;

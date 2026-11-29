@@ -22,7 +22,6 @@ using Attrs = core::Attrs;
 constexpr std::string_view harness = "codex", x_line = "x-line", x_codex = "x-codex", x_parts = "x-codex-parts";
 constexpr std::string_view x_line_end = "x-line-end", x_codex_end = "x-codex-end", x_implicit = "x-codex-implicit";
 constexpr std::string_view x_raw = "x-codex-raw", x_raw_end = "x-codex-raw-end", reasoning_separator = "\n\n";
-
 [[noreturn]] void fail(std::string detail) { throw ::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + std::move(detail)); }
 template <typename T> T ok(loa::Result<T> r) {
     if (!r) throw ::loa::Error(r.error());
@@ -89,7 +88,6 @@ struct Line {
 };
 enum class CallLine { Function, Custom, LocalShell };
 struct Turn { NodeId node; std::optional<std::string> id; bool implicit = false, replied = false; std::vector<NodeId> open_calls; };
-
 class Importer {
   public:
     Importer(core::PatchSink& sink, std::string_view node) : sink_(sink), node_(node) {}
@@ -324,7 +322,6 @@ class Importer {
         }
         put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l)); return true;
     }
-
     core::PatchSink& sink_;
     std::string node_;
     std::int64_t ts_ = 0;
@@ -517,7 +514,6 @@ class Exporter {
             {"info", Obj{{"total_token_usage", tokens}, {"last_token_usage", std::move(tokens)}, {"model_context_window", nullptr}}},
             {"rate_limits", nullptr}}))));
     }
-
     const core::Dom& dom_;
     std::vector<std::pair<std::int64_t, std::string>> lines_;
     std::int64_t key_ = -1, ts_ = 0;

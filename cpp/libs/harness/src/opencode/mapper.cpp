@@ -36,7 +36,6 @@ constexpr std::string_view TOOL_FIELDS[] = {"/id",   "/sessionID", "/messageID",
                                             "/tool", "/state/raw", "/state/title", "/state/output", "/state/error"};
 constexpr std::string_view USER_FIELDS[] = {"/id", "/sessionID", "/role", "/time/created"};
 constexpr std::string_view ASSISTANT_FIELDS[] = {"/id", "/sessionID"};
-
 struct Todo { std::string content, status, priority; };
 
 // A todo list (`[{content, status, priority?}]`); `nullopt` when malformed.
@@ -137,7 +136,6 @@ struct ToolState {
     std::string input, oc;
     // Output or error text, and whether it is an error.
     std::optional<std::pair<std::string, bool>> output;
-
     static ToolState of(const Value& part) {
         const std::string native = kit::jx::opt(part, "/state/status").value_or("pending");
         ToolState t;
@@ -193,7 +191,6 @@ struct Mapper::Impl {
     struct Place { NodeId parent; std::optional<NodeId> call, turn; };
     // The user message `begin_turn` inserted, waiting for its native text part.
     struct Binding { std::string message; NodeId node; std::string text; };
-
     NodeId root_;
     std::string native_id_, session_oc_;
     std::optional<std::string> title_, revert_;
@@ -213,11 +210,8 @@ struct Mapper::Impl {
     std::vector<std::pair<NodeId, Todo>> todos_;
     std::unordered_map<std::string, Child> children_;
     std::optional<std::string> model_;
-
     Impl(NodeId root, std::optional<std::string> model) : root_(root), ledger_(root), model_(std::move(model)) {}
-
     std::optional<NodeId> active() const { const auto* turn = ledger_.turn(); return turn ? std::optional(turn->node) : std::nullopt; }
-
     loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by) {
         if (active()) return kit::busy();
         const auto ts = w.now();
@@ -229,12 +223,10 @@ struct Mapper::Impl {
         open_turn(message_id, *turn, ts);
         bind_ = Binding{std::string(message_id), *message, std::string(text)}; return *turn;
     }
-
     void open_turn(std::string_view message_id, NodeId turn, std::int64_t ts) {
         turns_.insert_or_assign(std::string(message_id), turn);
         adopt(turn, ts, model_);
     }
-
     void adopt(NodeId turn, std::int64_t ts, std::optional<std::string> model) {
         turn_seq_.push_back(turn);
         current_ = TurnState{};
@@ -242,7 +234,6 @@ struct Mapper::Impl {
         current_.model = std::move(model);
         ledger_.adopt(turn);
     }
-
     Result apply_event(const DomWriter& w, const Value& event) {
         const auto type = sv(event, "/type");
         if (!type) return {};
@@ -294,7 +285,6 @@ struct Mapper::Impl {
         if (t == "question.asked") return question_asked(w, p, std::nullopt);
         return replied(w, t, p);
     }
-
     // `permission.replied`, `question.replied` and `question.rejected`.
     Result replied(const DomWriter& w, std::string_view type, const Value& p) {
         const std::string request = str_or(p, "/requestID");
@@ -318,7 +308,6 @@ struct Mapper::Impl {
         }
         return {};
     }
-
     Result session_updated(const DomWriter& w, const Value& info) {
         if (auto title = sv(info, "/title"); title && (!title_ || *title_ != *title)) {
             LOA_CHECK(w.set(root_, attr::TITLE, CValue(*title)));
@@ -333,7 +322,6 @@ struct Mapper::Impl {
         }
         return sync_attr(w, root_, xattr::OC, session_oc_, kit::jx::rest(info, SESSION_FIELDS));
     }
-
     Result session_error(const DomWriter& w, const Value& error) {
         if (error.is_null()) return {};
         const bool aborted = sv(error, "/name") == std::optional<std::string_view>("MessageAbortedError");
@@ -341,14 +329,12 @@ struct Mapper::Impl {
         if (aborted) return {};
         return w.ext(active().value_or(root_), HARNESS, "session.error", json::dump(error)).transform([](auto&&) {});
     }
-
     Result message_updated(const DomWriter& w, const Value& info) {
         auto id = sv(info, "/id");
         if (!id) return kit::protocol("message without id");
         if (sv(info, "/role") == std::optional<std::string_view>("user")) return user_message(w, std::string(*id), info);
         return assistant_message(w, std::string(*id), info);
     }
-
     Result user_message(const DomWriter& w, const std::string& id, const Value& info) {
         auto oc = kit::jx::rest(info, USER_FIELDS);
         if (auto it = messages_.find(id); it != messages_.end()) return sync_attr(w, it->second.turn, xattr::OC, it->second.oc, oc);
@@ -372,7 +358,6 @@ struct Mapper::Impl {
             current_.model = std::move(model);
         messages_.insert_or_assign(id, Msg{turn, true, std::nullopt, std::move(oc), std::nullopt, false, false}); return {};
     }
-
     Result assistant_message(const DomWriter& w, const std::string& id, const Value& info) {
         auto model = model_at(info, "/providerID", "/modelID");
         if (model) model_ = model;
@@ -413,7 +398,6 @@ struct Mapper::Impl {
         if (summary && completed) return record_compaction(w, id, turn);
         return {};
     }
-
     Result record_compaction(const DomWriter& w, const std::string& message_id, NodeId turn) {
         auto it = messages_.find(message_id);
         if (it == messages_.end() || it->second.compacted) return {};
@@ -432,7 +416,6 @@ struct Mapper::Impl {
         if (it->second.model) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*it->second.model));
         return w.insert(root_, K::Compaction, std::move(attrs), std::move(summary)).transform([](auto&&) {});
     }
-
     Result message_removed(const DomWriter& w, const std::string& message_id) {
         auto it = messages_.find(message_id);
         if (it == messages_.end()) return {};
@@ -461,7 +444,6 @@ struct Mapper::Impl {
         for (NodeId node : doomed) LOA_CHECK(w.remove(node));
         return {};
     }
-
     Result part_delta(const DomWriter& w, const std::string& part, std::string_view field, std::string_view delta) {
         auto it = parts_.find(part);
         auto* text = field == "text" && it != parts_.end() ? std::get_if<TextPart>(&it->second.kind) : nullptr;
@@ -469,7 +451,6 @@ struct Mapper::Impl {
         LOA_CHECK(w.append(text->node, std::string(delta)));
         text->text.append(delta); return {};
     }
-
     Result part_updated(const DomWriter& w, const Value& part) {
         auto id = sv(part, "/id");
         if (!id) return kit::protocol("part without id");
@@ -485,7 +466,6 @@ struct Mapper::Impl {
         if (type == "tool") return tool_part(w, key, owner_id, part, owner.turn);
         return ext_part(w, key, owner_id, part, owner.turn);
     }
-
     Result text_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, const Owner& owner, bool thinking) {
         const std::string full = str_or(part, "/text");
         auto oc = kit::jx::rest(part, TEXT_FIELDS);
@@ -520,7 +500,6 @@ struct Mapper::Impl {
         }
         parts_.insert_or_assign(id, Part{owner.turn, message, std::move(oc), TextPart{node, full, status}}); return {};
     }
-
     Result tool_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, NodeId turn) {
         const ToolState tool = ToolState::of(part);
         if (auto it = parts_.find(id); it != parts_.end()) {
@@ -567,7 +546,6 @@ struct Mapper::Impl {
             if (auto parsed = parse_todos(kit::jx::at(state, "/input/todos"))) return sync_todos(w.at(tool.ended.value_or(w.now())), *parsed);
         return {};
     }
-
     // Marks the child session's job `status` once it stops running.
     Result end_job(const DomWriter& w, NodeId job, JobStatus status, std::optional<std::int64_t> ended) {
         for (auto& [_, child] : children_) {
@@ -578,7 +556,6 @@ struct Mapper::Impl {
         }
         return {};
     }
-
     Result task_job(const DomWriter& w, const std::string& part, NodeId turn, const Value& state) {
         auto it = parts_.find(part);
         auto* call = it == parts_.end() ? nullptr : std::get_if<Call>(&it->second.kind);
@@ -605,7 +582,6 @@ struct Mapper::Impl {
         default: return {};
         }
     }
-
     Result ext_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, NodeId turn) {
         auto text = json::dump(kit::jx::without(part, EXT_FIELDS));
         if (sv(part, "/type") == std::optional<std::string_view>("step-finish") && active() == turn) {
@@ -626,7 +602,6 @@ struct Mapper::Impl {
                                           {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}), text));
         parts_.insert_or_assign(id, Part{turn, message, std::string(), ExtPart{*node, std::move(text)}}); return {};
     }
-
     Result close_active(const DomWriter& w, std::optional<TurnStatus> forced) {
         const auto turn = active();
         if (!turn) return {};
@@ -674,7 +649,6 @@ struct Mapper::Impl {
             if (auto it = turns_.find(bind_->message); it != turns_.end() && it->second == *turn) bind_.reset();
         return {};
     }
-
     Result sync_todos(const DomWriter& w, const std::vector<Todo>& todos) {
         for (std::size_t i = 0; i < todos.size(); ++i) {
             const Todo& todo = todos[i];
@@ -704,7 +678,6 @@ struct Mapper::Impl {
         }
         return {};
     }
-
     Place request_place(const Value& request, std::optional<std::string_view> child) const {
         if (child)
             if (auto it = children_.find(std::string(*child)); it != children_.end() && it->second.call && it->second.turn)
@@ -714,11 +687,9 @@ struct Mapper::Impl {
         if (auto turn = active()) return {*turn, std::nullopt, turn};
         return {root_, std::nullopt, std::nullopt};
     }
-
     bool seen(std::string_view request_id) const {
         return std::ranges::any_of(decisions_, [&](const auto& d) { return d.second.request_id == request_id; });
     }
-
     Result waiting(const DomWriter& w, NodeId node, const std::string& request_id, Pending pending) {
         pending.request_id = request_id;
         pending.waiting = true;
@@ -728,7 +699,6 @@ struct Mapper::Impl {
         ledger_.wait(node);
         return w.set(ledger_.turn()->node, attr::STATUS, CValue(TurnStatus::Waiting));
     }
-
     Result permission_asked(const DomWriter& w, const Value& request, std::optional<std::string_view> child) {
         const std::string id = str_or(request, "/id"), permission = str_or(request, "/permission");
         if (seen(id)) return {};
@@ -756,7 +726,6 @@ struct Mapper::Impl {
         LOA_BIND(node, w.insert(place.parent, K::Decision, std::move(attrs), std::move(body)));
         return waiting(w, *node, id, Pending{.turn = place.turn});
     }
-
     Result question_asked(const DomWriter& w, const Value& request, std::optional<std::string_view> child) {
         const std::string id = str_or(request, "/id");
         if (seen(id)) return {};
@@ -779,7 +748,6 @@ struct Mapper::Impl {
         }
         return {};
     }
-
     loa::Result<std::optional<Reply>> plan_reply(NodeId decision, const Answer& answer) const {
         auto it = decisions_.find(decision);
         if (it == decisions_.end() || !it->second.waiting) return kit::unknown_decision(decision);
@@ -811,7 +779,6 @@ struct Mapper::Impl {
         for (auto& row : answers) rows.emplace_back(json::Array(row.begin(), row.end()));
         return Reply{"/question/" + id + "/reply", Value(json::Object{{"answers", std::move(rows)}})};
     }
-
     Result record_answer(const DomWriter& w, NodeId decision, const Answer& answer) {
         auto it = decisions_.find(decision);
         if (it == decisions_.end() || !it->second.waiting) return kit::unknown_decision(decision);
@@ -831,21 +798,18 @@ struct Mapper::Impl {
         if (answer.reason) LOA_CHECK(w.set(decision, attr::REASON, CValue(*answer.reason)));
         LOA_CHECK(w.close(decision, CValue(DecisionStatus::Answered))); return resume_turn(w, turn);
     }
-
     Result resume_turn(const DomWriter& w, std::optional<NodeId> turn) const {
         if (!turn || turn != active()) return {};
         for (const auto& [_, d] : decisions_)
             if (d.waiting && d.turn == turn) return {};
         return w.set(*turn, attr::STATUS, CValue(TurnStatus::Running));
     }
-
     std::vector<NodeId> waiting_on(std::string_view request_id) const {
         std::vector<NodeId> out;
         for (const auto& [node, d] : decisions_)
             if (d.waiting && d.request_id == request_id) out.push_back(node);
         return out;
     }
-
     Result request_closed(const DomWriter& w, const std::string& request_id) {
         std::vector<std::optional<NodeId>> turns;
         for (NodeId node : waiting_on(request_id)) {
@@ -858,7 +822,6 @@ struct Mapper::Impl {
         for (auto turn : turns) LOA_CHECK(resume_turn(w, turn));
         return {};
     }
-
     void index_turn(const Dom& dom, const Node& turn) {
         turn_seq_.push_back(turn.id);
         if (auto id = turn.str_attr(attr::ID)) {
@@ -913,7 +876,6 @@ struct Mapper::Impl {
             if (id) parts_.insert_or_assign(std::string(*id), Part{turn.id, std::move(message), std::move(oc), std::move(*kind)});
         }
     }
-
     void index_decision(const Node& node, NodeId turn) {
         auto request_id = node.str_attr(attr::REQUEST_ID);
         if (!request_id) return;
@@ -942,7 +904,6 @@ Mapper::Mapper(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Mapper::Mapper(Mapper&&) noexcept = default;
 Mapper& Mapper::operator=(Mapper&&) noexcept = default;
 Mapper::~Mapper() = default;
-
 NodeId Mapper::root() const { return impl_->root_; }
 const std::string& Mapper::native_id() const { return impl_->native_id_; }
 const std::optional<std::string>& Mapper::model() const { return impl_->model_; }
@@ -969,7 +930,6 @@ Mapper::Result Mapper::message_updated(const DomWriter& w, const Value& info) { 
 Mapper::Result Mapper::part_updated(const DomWriter& w, const Value& part) { return impl_->part_updated(w, part); }
 loa::Result<std::optional<Reply>> Mapper::plan_reply(NodeId decision, const Answer& answer) const { return impl_->plan_reply(decision, answer); }
 Mapper::Result Mapper::record_answer(const DomWriter& w, NodeId decision, const Answer& answer) { return impl_->record_answer(w, decision, answer); }
-
 loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     const Value& native = info.native;
     std::string native_id = str_or(native, "/id");

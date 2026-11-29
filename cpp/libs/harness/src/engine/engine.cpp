@@ -53,7 +53,6 @@ Result<std::unique_ptr<Engine>> Engine::start(const Harness& harness, contracts:
 }
 
 Engine::~Engine() { shutdown(); }
-
 void Engine::inbound(std::optional<Json> frame, const Error* closed) {
     {
         std::scoped_lock lock(state_mutex_);
@@ -93,7 +92,6 @@ void Engine::sync_state() {
 }
 
 SessionState Engine::state() const { std::scoped_lock lock(state_mutex_); return state_; }
-
 Result<> Engine::send(contracts::Command command) {
     if (!allowed(dialect_.caps, command)) return kit::unsupported(harness_, COMMAND_NAMES[command.index()]);
     const auto now = state();
@@ -145,7 +143,6 @@ void Engine::shutdown() {
 }
 
 Result<Json> Engine::request(std::string_view method, Json params, ms timeout) { return transport_->request(method, std::move(params), timeout); }
-
 Result<> Engine::notify(std::string_view method, Json params) {
     Json frame = json::Object{{"method", method}};
     if (!params.is_null()) frame.set("params", std::move(params));
@@ -162,15 +159,10 @@ Result<> Engine::respond(const Json& id, Result<Json> result) {
 }
 
 std::string Engine::next_request_id() const { return transport_->next_id(); }
-
 Result<> Engine::write(const Json& frame) { return transport_->write(frame); }
-
 Result<Json> Engine::http(std::string_view method, std::string_view path, const Json* body) { return transport_->http(method, path, body); }
-
 void Engine::listen(std::string path) { transport_->listen(std::move(path)); }
-
 void Engine::spawn(std::function<void()> job) { jobs_.emplace_back(std::move(job)); }
-
 void Engine::locked(const std::function<void()>& f) { std::scoped_lock lock(dialect_mutex_); f(); sync_state(); }
 
 // ---------------------------------------------------------------- kit

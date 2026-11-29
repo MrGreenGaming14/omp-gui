@@ -11,7 +11,6 @@
 namespace loa::harness::acp {
 
 using Json = loa::runtime::json::Value;
-
 inline constexpr std::string_view X_MODE = "x-acp-mode";
 inline constexpr std::string_view X_AGENT = "x-acp-agent";
 
@@ -41,19 +40,16 @@ struct Reject { Json id; std::string message; friend bool operator==(const Rejec
 struct Cancel { friend bool operator==(const Cancel&, const Cancel&) = default; };
 } // namespace reply
 using Reply = std::variant<reply::Respond, reply::Reject, reply::Cancel>;
-
 class AcpMapper {
   public:
     // Writes under the `<session>` `root`; assistant messages carry `model`.
     AcpMapper(core::NodeId root, std::optional<std::string> model);
     AcpMapper(AcpMapper&&) noexcept;
     ~AcpMapper();
-
     loa::Result<std::vector<Reply>> apply(Input input, const core::DomWriter& w);
     loa::Result<std::optional<Reply>> answer(core::NodeId decision, const contracts::Answer& answer, const core::DomWriter& w);
     [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const;
     kit::TurnLedger<std::string>& ledger_mut();
-
     // Takes over the todos and mode a resumed session already has.
     void adopt(const core::Dom& dom);
     [[nodiscard]] core::NodeId root() const { return ledger().session; }
@@ -63,7 +59,6 @@ class AcpMapper {
     loa::Result<> model_changed(const core::DomWriter& w, std::string_view model);
     [[nodiscard]] std::optional<std::string_view> mode_id() const;
     loa::Result<> mode_changed(const core::DomWriter& w, std::string_view mode_id);
-
     struct Impl;
 
   private:

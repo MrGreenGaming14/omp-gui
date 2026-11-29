@@ -19,9 +19,7 @@ namespace {
 
 constexpr std::string_view HOST_SERVER = "loa-host";
 constexpr std::string_view EFFORTS[] = {"low", "medium", "high", "xhigh"};
-
 std::string str(const Json* v) { return std::string(kit::jx::str_of(v).value_or("")); }
-
 std::vector<std::string> command_args(const contracts::SessionConfig& config, const std::vector<std::string>& resume) {
     std::vector<std::string> args{"--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
                                   "--forward-subagent-text", "--include-partial-messages", "--permission-prompt-tool", "stdio"};
@@ -114,9 +112,7 @@ Json mcp_handle(const Engine& e, const Json& message) {
 }
 
 struct State { std::optional<Mapper> mapper; std::optional<std::vector<contracts::HarnessModel>> models; std::uint64_t next = 1; };
-
 Result<Json> control(Engine& e, std::string_view subtype, Json request) { return e.request(subtype, std::move(request)); }
-
 Framing framing() {
     Framing f;
     f.request = [](const Json& id, std::string_view method, Json params) {

@@ -33,13 +33,11 @@ class TailBuffer {
 class Host {
   public:
     struct Terminal;
-
     // A host for `cwd`; fails when it can't be canonicalized.
     [[nodiscard]] static std::expected<std::shared_ptr<Host>, loa::Error> create(const std::filesystem::path& cwd);
     ~Host() { release_all(); }
     Host(const Host&) = delete;
     Host& operator=(const Host&) = delete;
-
     [[nodiscard]] const std::filesystem::path& root() const noexcept { return root_; }
     // `path` (absolute, or relative to the root) inside the root; `..`, and symlinks that lead
     // out, are refused (`ErrorCode::permission_denied`).
@@ -52,7 +50,6 @@ class Host {
     explicit Host(std::filesystem::path root) : root_(std::move(root)) {}
     [[nodiscard]] HostResult<> create_terminal(const Json& request) const;
     [[nodiscard]] HostResult<std::shared_ptr<Terminal>> terminal(const Json& request, bool release = false) const;
-
     std::filesystem::path root_;
     mutable std::mutex mutex_;
     mutable std::map<std::string, std::shared_ptr<Terminal>> terminals_;

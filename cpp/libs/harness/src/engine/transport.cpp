@@ -15,7 +15,6 @@ namespace json = runtime::json;
 namespace {
 
 constexpr std::size_t ERR_TAIL = 4096;
-
 std::optional<std::pair<std::string, Result<Json>>> jsonrpc_response(const Json& msg) {
     const Json* id = msg.find("id");
     if (!id || id->is_null() || msg.find("method")) return std::nullopt;
@@ -29,7 +28,6 @@ std::optional<std::pair<std::string, Result<Json>>> jsonrpc_response(const Json&
 }
 
 void curl_init() { static const bool done = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; (void)done; }
-
 struct Easy {
     CURL* h = nullptr;
     curl_slist* headers = nullptr;
@@ -147,7 +145,6 @@ Result<> Transport::write(const Json& frame) {
 }
 
 std::string Transport::next_id() { std::scoped_lock lock(pending_mutex_); return kit::id_key(Json(static_cast<std::uint64_t>(next_id_))); }
-
 Result<Json> Transport::request(std::string_view method, Json params, ms timeout) {
     std::future<Result<Json>> reply;
     Json frame;

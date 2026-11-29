@@ -19,7 +19,6 @@ namespace {
 
 constexpr std::string_view HARNESS = "acp", LOG = "loa::harness::acp";
 constexpr std::int64_t PROTOCOL_VERSION = 1;
-
 struct Agent { std::string_view name; std::vector<std::string> args; };
 const Agent AGENTS[] = {{"opencode", {"acp"}}, {"gemini", {"--experimental-acp"}}};
 

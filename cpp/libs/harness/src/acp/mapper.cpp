@@ -16,15 +16,12 @@ using kit::attrs_of;
 namespace json = loa::runtime::json;
 using Out = loa::Result<>;
 using Replies = loa::Result<std::vector<Reply>>;
-
 constexpr std::string_view HARNESS = "acp";
 constexpr std::string_view X_OPTION_IDS = "x-acp-option-ids", X_OPTION_KINDS = "x-acp-option-kinds",
                            X_OPTION = "x-acp-option", X_STOP_REASON = "x-acp-stop-reason", X_PRIORITY = "x-acp-priority";
 
 const std::string* str_of(const Json& v, std::string_view key) { const Json* item = v.find(key); return item ? item->as_string() : nullptr; }
-
 bool is_str(const Json* v, std::string_view s) { return v && v->as_string() && *v->as_string() == s; }
-
 Out ext_contents(const DomWriter& w, NodeId node, std::vector<Json>& items) {
     for (auto& item : items) LOA_CHECK(w.ext(node, HARNESS, "tool_call_content", kit::jx::canonical(std::move(item))));
     return {};
@@ -116,7 +113,6 @@ struct AcpMapper::Impl {
     };
     struct Todo { NodeId node; std::string text; TodoState state; std::optional<std::string> priority; };
     struct Pending { Json rpc_id; std::vector<PermissionOption> options; };
-
     kit::TurnLedger<std::string> ledger;
     Turn turn;
     std::optional<std::string> model, native, mode_id;
@@ -124,7 +120,6 @@ struct AcpMapper::Impl {
     std::map<NodeId, Pending> decisions;
     // A running `session/load`, whose replayed history is skipped.
     std::optional<std::string> replay;
-
     NodeId root() const { return ledger.session; }
     std::optional<NodeId> turn_node() const { const auto* t = ledger.turn(); return t ? std::optional(t->node) : std::nullopt; }
     Out ext_here(const DomWriter& w, std::string_view kind, std::string raw) const {
@@ -135,14 +130,12 @@ struct AcpMapper::Impl {
         LOA_CHECK(w.set(std::get<0>(*turn.message), attr::STATUS, Value(MessageStatus::Done)));
         turn.message.reset(); return {};
     }
-
     Out mode_changed(const DomWriter& w, std::string_view id) {
         if (mode_id == id) return {};
         mode_id = std::string(id);
         LOA_CHECK(w.set(root(), X_MODE, Value(id)));
         return w.set(root(), attr::MODE, Value(id == "plan" ? SessionMode::Plan : SessionMode::Normal));
     }
-
     Replies end_turn(const DomWriter& w, TurnEnd end) {
         auto node = turn_node();
         if (!node) return std::vector<Reply>{};
@@ -169,7 +162,6 @@ struct AcpMapper::Impl {
         }
         LOA_CHECK(ledger.end_turn(w, turn_status)); return replies;
     }
-
     Replies cancel_decisions(const DomWriter& w) {
         std::vector<Reply> replies;
         for (auto& [node, pending] : std::exchange(decisions, {})) {
@@ -180,7 +172,6 @@ struct AcpMapper::Impl {
         if (const auto* t = ledger.turn(); t && !replies.empty()) LOA_CHECK(w.set(t->node, attr::STATUS, Value(TurnStatus::Running)));
         return replies;
     }
-
     Out update(const DomWriter& w, Json update) {
         const std::string* kind_ptr = str_of(update, "sessionUpdate");
         if (!kind_ptr) return ext_here(w, "malformed", json::dump(update));
@@ -206,7 +197,6 @@ struct AcpMapper::Impl {
             std::erase_if(*object, [](const auto& field) { return field.first == "sessionUpdate"; });
         return ext_here(w, kind, json::dump(update));
     }
-
     Out chunk(const DomWriter& w, MessageKind kind, std::string_view update_kind, const Json& update) {
         std::optional<std::string> message_id;
         if (const std::string* id = str_of(update, "messageId")) message_id = *id;
@@ -227,7 +217,6 @@ struct AcpMapper::Impl {
         LOA_BIND(node, w.insert(*t, ElementKind::Message, std::move(attrs), *text));
         turn.message.emplace(*node, kind, std::move(message_id)); return {};
     }
-
     // A checked (`tool_call_ok`) tool call or update.
     loa::Result<std::optional<NodeId>> tool_call(const DomWriter& w, const Json& fields) {
         auto t = turn_node();
@@ -270,7 +259,6 @@ struct AcpMapper::Impl {
         else LOA_CHECK(finish_call(w, node, status, std::exchange(call.content, {}), std::exchange(call.raw_output, std::nullopt)));
         return node;
     }
-
     struct PlanEntry { std::string content; std::optional<std::string> priority; TodoState state; };
     Out plan(const DomWriter& w, const Json& update) {
         std::vector<PlanEntry> entries;
@@ -307,7 +295,6 @@ struct AcpMapper::Impl {
         for (std::size_t i = keep; i < todos.size(); ++i) LOA_CHECK(w.remove(todos[i].node));
         todos.erase(todos.begin() + static_cast<std::ptrdiff_t>(keep), todos.end()); return {};
     }
-
     // `{toolCall, options: [{optionId, name, kind}…]}`, checked by `apply`.
     Out permission(const DomWriter& w, Json rpc_id, const Json& tool, std::vector<PermissionOption> offered) {
         auto title = kit::jx::opt(tool, "/title");
@@ -338,7 +325,6 @@ struct AcpMapper::Impl {
         ledger.wait(*node);
         decisions.insert_or_assign(*node, Pending{std::move(rpc_id), std::move(offered)}); return {};
     }
-
     loa::Result<std::vector<Reply>> apply(Input& in, const DomWriter& w);
 };
 
@@ -346,18 +332,15 @@ AcpMapper::AcpMapper(NodeId root, std::optional<std::string> model)
     : impl_(std::make_unique<Impl>(Impl{.ledger = kit::TurnLedger<std::string>(root), .model = std::move(model)})) {}
 AcpMapper::AcpMapper(AcpMapper&&) noexcept = default;
 AcpMapper::~AcpMapper() = default;
-
 const kit::TurnLedger<std::string>& AcpMapper::ledger() const { return impl_->ledger; }
 kit::TurnLedger<std::string>& AcpMapper::ledger_mut() { return impl_->ledger; }
 void AcpMapper::adopt_native(std::string_view id) { impl_->native = std::string(id); }
-
 std::optional<std::string_view> AcpMapper::mode_id() const {
     if (impl_->mode_id) return std::string_view(*impl_->mode_id);
     return std::nullopt;
 }
 
 loa::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) { return impl_->apply(in, w); }
-
 loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWriter& w) {
     auto lift = [](auto r) -> loa::Result<std::vector<Reply>> {
         if (!r) return std::unexpected(std::move(r).error());

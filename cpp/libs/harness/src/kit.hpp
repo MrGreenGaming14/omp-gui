@@ -35,7 +35,6 @@ namespace loa::harness::kit {
 
 using core::NodeId;
 using Obj = runtime::json::Object;
-
 inline std::unexpected<Error> protocol(std::string msg) { return fail(Errc::protocol, std::move(msg)); }
 inline std::unexpected<Error> format(std::string msg) { return fail(Errc::parse, "malformed native session: " + std::move(msg)); }
 inline std::unexpected<Error> unsupported(std::string_view harness, std::string_view what) {
@@ -44,9 +43,7 @@ inline std::unexpected<Error> unsupported(std::string_view harness, std::string_
 inline std::unexpected<Error> unknown_decision(NodeId id) { return fail(Errc::not_found, "unknown decision " + core::to_string(id)); }
 inline std::unexpected<Error> closed() { return fail(Errc::closed, "the session is closed"); }
 inline std::unexpected<Error> busy() { return fail(Errc::busy, "a turn is already running"); }
-
 inline core::Attrs attrs_of(std::initializer_list<std::pair<std::string_view, core::Value>> pairs) { return core::into_attrs(pairs); }
-
 inline std::string_view trim(std::string_view s) {
     const auto b = s.find_first_not_of(" \t\r\n\v\f");
     if (b == std::string_view::npos) return {};
@@ -145,7 +142,6 @@ template <typename K> struct OpenTurn { NodeId node; std::unordered_map<K, NodeI
 template <typename K> class TurnLedger {
   public:
     explicit TurnLedger(NodeId session) : session(session) {}
-
     // A resumed session: its last turn when still open.
     [[nodiscard]] static TurnLedger from_dom(const core::Dom& dom) {
         using namespace core;
@@ -162,7 +158,6 @@ template <typename K> class TurnLedger {
                 ledger.turn_->waiting.push_back(n.id);
         return ledger;
     }
-
     [[nodiscard]] contracts::SessionState state() const {
         using contracts::SessionState;
         if (closed_) return SessionState::Closed;
@@ -170,7 +165,6 @@ template <typename K> class TurnLedger {
         return turn_->waiting.empty() ? SessionState::Running : SessionState::Waiting;
     }
     [[nodiscard]] const OpenTurn<K>* turn() const { return turn_ ? &*turn_ : nullptr; }
-
     Result<NodeId> begin(const core::DomWriter& w, const contracts::Prompt& p) { return begin_with(w, &p); }
     // Opens a turn with the user's message when there is one.
     Result<NodeId> begin_with(const core::DomWriter& w, const contracts::Prompt* prompt) {
@@ -203,7 +197,6 @@ template <typename K> class TurnLedger {
     void answered(NodeId decision) {
         if (turn_) std::erase(turn_->waiting, decision);
     }
-
     // Cancels what is still open (as `error` when the turn failed), closes the turn and reports
     // each step to `hook`.
     template <typename Hook> Result<> end_turn(const core::DomWriter& w, core::TurnStatus status, Hook&& hook) {
@@ -224,7 +217,6 @@ template <typename K> class TurnLedger {
     }
     Result<> end_turn(const core::DomWriter& w, core::TurnStatus status) { return end_turn(w, status, [](const EndEvent<K>&) {}); }
     void close() { closed_ = true; }
-
     NodeId session;
 
   private:

@@ -29,11 +29,9 @@ class Mapper {
     static R<Mapper> start(const loa::contracts::SessionConfig& config, std::string_view thread_id,
                            std::optional<std::string_view> model, const W& w);
     static R<Mapper> attach(const loa::core::Dom& dom, const W& w);
-
     [[nodiscard]] loa::contracts::SessionState state() const { return ledger_.state(); }
     [[nodiscard]] std::optional<std::string_view> turn_id() const { return turn_id_; }
     [[nodiscard]] std::optional<std::string_view> model() const { return model_; }
-
     R<> begin_turn(const loa::contracts::Prompt& prompt, const W& w);
     R<> turn_accepted(std::string_view id, const W& w);
     R<> turn_rejected(std::string_view message, const W& w);
@@ -51,7 +49,6 @@ class Mapper {
     enum class PendingKind { Command, FileChange, Question, Form, Url, Permissions };
     struct Pending { Json rpc_id; PendingKind kind; bool session_option = false; std::string group; std::string question; Json permissions; };
     struct InputGroup { Json rpc_id; std::size_t waiting; loa::runtime::json::Object answers; };
-
     Mapper(NodeId session, std::optional<std::string> model) : ledger_(session), model_(std::move(model)) {}
     R<NodeId> ensure_turn(std::optional<std::string_view> id, const W& w);
     R<> opened(NodeId node, std::optional<std::string_view> id, bool prompted, const W& w);
@@ -73,7 +70,6 @@ class Mapper {
     R<> decide(const Json& id, const Json& params, loa::core::DecisionKind kind, loa::core::Attrs attrs, std::string text,
                Pending pending, const W& w);
     R<std::optional<Reply>> approval(Json id, const Json& params, std::string title, std::string body, Pending pending, const W& w);
-
     loa::harness::kit::TurnLedger<std::string> ledger_;
     std::optional<std::string> model_;
     std::vector<NodeId> turns_;

@@ -17,7 +17,6 @@ namespace {
 
 constexpr std::string_view HARNESS = "omp2";
 constexpr std::string_view THINKING_LEVELS[] = {"off", "minimal", "low", "medium", "high", "xhigh"};
-
 Framing framing() {
     Framing f;
     f.request = [](const Json& id, std::string_view method, Json params) {
@@ -39,7 +38,6 @@ Framing framing() {
 }
 
 struct State { std::optional<Omp2Mapper> mapper; };
-
 void keep(Engine& e, State& s, const Json& msg, std::string_view kind, std::string_view detail) {
     core::Attrs attrs{{std::string(core::attr::HARNESS), std::string(HARNESS)}, {std::string(core::attr::TYPE), std::string(kind)},
                       {"x-error", std::string(detail)}};

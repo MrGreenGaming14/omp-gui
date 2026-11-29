@@ -16,7 +16,6 @@ using kit::jx::str_at;
 namespace {
 
 constexpr std::string_view DEFAULT_URL = "http://127.0.0.1:4096";
-
 std::optional<Json> provider_model(std::string_view model) {
     auto split = kit::split_model(model);
     if (!split) return std::nullopt;
@@ -30,9 +29,7 @@ std::string base_url(const contracts::SessionConfig& c) {
 }
 
 struct State { std::optional<Mapper> mapper; core::SessionMode mode = core::SessionMode::Normal; };
-
 Result<Json> post(Engine& e, const std::string& path, Json body) { return e.http("POST", path, &body); }
-
 Json mcp_transport(const contracts::McpServerSpec& server) {
     if (auto* http = std::get_if<contracts::McpHttp>(&server.transport))
         return Object{{"type", "remote"}, {"url", http->url}, {"headers", Object(http->headers.begin(), http->headers.end())}};
