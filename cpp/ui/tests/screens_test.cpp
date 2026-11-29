@@ -7,6 +7,8 @@
 
 #include "core/commands.hpp"
 #include "core/main_window.hpp"
+#include "core/usage.hpp"
+#include "session/transcript.hpp"
 #include "support/fixtures.hpp"
 
 using namespace loa::ui;
@@ -90,4 +92,39 @@ TEST_CASE("the palette opens over the window") {
     a.window().palette().toggle();
     test::pump();
     CHECK_FALSE(a.window().palette().isVisible());
+}
+
+TEST_CASE("the chat transcript draws decision cards") {
+    test::App a;
+    CHECK(static_cast<bool>(a.wb().transcript->decision_card));
+}
+
+TEST_CASE("Usage opens on the first click and again without a second instance") {
+    test::App a;
+    a.window().show();
+    for (int i = 0; i < 2; ++i) {
+        open_usage(a.wb());
+        test::pump();
+        CHECK(a.window().screen() == QStringLiteral("usage"));
+        a.window().close_screen();
+        test::pump();
+    }
+    CHECK(a.window().findChildren<Usage*>().size() == 1);
+}
+
+TEST_CASE("the palette lists each panel tab once") {
+    test::App a;
+    int agents = 0;
+    for (const auto& c : a.wb().commands.list()) agents += c.title == QStringLiteral("Open Agents tab");
+    CHECK(agents == 1);
+}
+
+TEST_CASE("full-screen chat hides the sidebar and toggles back") {
+    test::App a;
+    a.window().show();
+    test::pump();
+    a.window().full_screen(QStringLiteral("chat"));
+    CHECK_FALSE(a.window().sidebar().isVisible());
+    a.window().full_screen(QStringLiteral("chat"));
+    CHECK(a.window().sidebar().isVisible());
 }
