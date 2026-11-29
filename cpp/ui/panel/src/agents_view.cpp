@@ -68,7 +68,7 @@ void AgentsView::render(const agents::State& state) {
         }
         if (job.running()) add(head, action("Cancel", send(m::Cancel{n})));
         if (!job.output().empty()) add(head, action(job.expanded() ? "Collapse" : "Expand", send(m::Toggle{n})));
-        head->setMinimumHeight(px(list_row_height()));
+        head->setFixedHeight(px(list_row_height()));
         col->addWidget(head);
 
         if (job.expanded()) {

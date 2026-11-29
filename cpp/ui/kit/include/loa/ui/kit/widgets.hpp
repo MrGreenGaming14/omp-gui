@@ -99,6 +99,11 @@ struct Tab {
 };
 // A row of pill tabs.
 [[nodiscard]] QWidget* tab_strip(const std::vector<Tab>& tabs, QWidget* parent = nullptr);
+// Rust's `scrolling_strip`: `strip` (a `tab_strip`) in a horizontal scroll area with a thin bar
+// under it, so tabs that do not fit scroll instead of being cut; the vertical wheel scrolls sideways.
+// `offset`, when given, outlives the widget: it restores the scroll position on a rebuild and tracks
+// every change (Rust keeps it in the scrollable's id state).
+[[nodiscard]] QWidget* scrolling_strip(QWidget* strip, int* offset = nullptr, QWidget* parent = nullptr);
 
 // An entry of a `side_nav`: its label, the group heading it sits under (none for ungrouped),
 // whether it is the selected one, and what picking it does.

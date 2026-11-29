@@ -443,6 +443,12 @@ void ShellView::render(const layout::State& state) {
 
 void ShellView::apply(const Task& task) {
     for (const auto& o : task.ops) {
+        if (const auto* s = std::get_if<op::SnapTo>(&o); s && s->id == layout::PANEL_TABS_ID && s->x) {
+            // Applied now if the bar has a range, else once the next build lays the tabs out.
+            panel_tabs_snap_ = s->x;
+            if (panel_tabs_bar_ && panel_tabs_bar_->maximum() > 0) emit panel_tabs_bar_->rangeChanged(0, panel_tabs_bar_->maximum());
+            continue;
+        }
         const auto* f = std::get_if<op::Focus>(&o);
         if (!f || f->id != sidebar::SEARCH_ID) continue;
         // Not placed yet (the frame is hidden): the next render focuses it.
@@ -736,7 +742,16 @@ QWidget* ShellView::build_panel(const layout::State& frame) {
         const auto id = t.id;
         tabs.push_back(kw::Tab{t.title, t.icon, active == t.id, [this, id] { send(layout::msg::SelectTab{id}); }, trailing});
     }
-    bl->addWidget(kw::tab_strip(tabs), 1);
+    auto* scroller = static_cast<QScrollArea*>(kw::scrolling_strip(kw::tab_strip(tabs), &panel_tabs_offset_));
+    scroller->setObjectName(qs(layout::PANEL_TABS_ID));
+    panel_tabs_bar_ = scroller->horizontalScrollBar();
+    connect(panel_tabs_bar_, &QScrollBar::rangeChanged, this, [this](int, int max) {
+        if (!panel_tabs_snap_ || max <= 0) return;
+        panel_tabs_offset_ = static_cast<int>(std::lround(*panel_tabs_snap_ * static_cast<float>(max)));
+        panel_tabs_snap_.reset();
+        panel_tabs_bar_->setValue(panel_tabs_offset_);
+    });
+    bl->addWidget(scroller, 1);
     if (active && !frame.is_detached(*active)) {
         const std::string id(*active);
         auto* detach = kw::icon_button(Icon::ExternalLink, "Open in a window", [this, id] { send(layout::msg::Emit{in::DetachTab{id}}); });

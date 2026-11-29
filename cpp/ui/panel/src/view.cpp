@@ -486,6 +486,7 @@ void SessionTreeView::render(const session_tree::State& state) {
             l->addWidget(pick(s->title.empty() ? s->id : s->title, s->current, s->on_path), 1);
             if (!s->current) l->addWidget(w::text_button("Open", ButtonKind::ghost(), [this, i] { emit message(session_tree::msg::Open{i}); }));
         } else if (const auto* f = std::get_if<k::ForkPoint>(&r.kind)) {
+            l->setSpacing(px(theme::sp(SpaceRole::S))); // Rust: the fork point row is spaced S, the others Xs
             auto* icon = new QLabel;
             icon->setPixmap(kit::muted(Icon::GitCompare, theme::text_size(TextRole::Caption)));
             l->addWidget(icon);

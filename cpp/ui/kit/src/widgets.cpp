@@ -10,6 +10,9 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QWheelEvent>
 #include <QVBoxLayout>
 
 #include "loa/ui/kit/layout_button.hpp"
@@ -293,6 +296,55 @@ QWidget* tab_strip(const std::vector<Tab>& tabs, QWidget* parent) {
     }
     r->addStretch(1);
     return w;
+}
+
+namespace {
+// Turns the vertical wheel over a horizontal strip into sideways scrolling (Rust `wheel_tabs`).
+class SidewaysWheel final : public QObject {
+  public:
+    SidewaysWheel(QScrollArea* area, int* offset) : QObject(area), area_(area), offset_(offset) {}
+    bool eventFilter(QObject*, QEvent* e) override {
+        if (e->type() != QEvent::Wheel) return false;
+        const auto* w = static_cast<QWheelEvent*>(e);
+        const QPoint px = w->pixelDelta();
+        const QPoint deg = w->angleDelta();
+        // A wheel notch (120 eighths of a degree) is one line, 40 px like Rust's `WHEEL_LINE`.
+        const int dy = !px.isNull() ? (px.y() != 0 ? px.y() : px.x()) : (deg.y() != 0 ? deg.y() : deg.x()) * 40 / 120;
+        auto* bar = area_->horizontalScrollBar();
+        bar->setValue(bar->value() - dy);
+        if (offset_) *offset_ = bar->value();
+        return true;
+    }
+
+  private:
+    QScrollArea* area_;
+    int* offset_;
+};
+}  // namespace
+
+QWidget* scrolling_strip(QWidget* strip, int* offset, QWidget* parent) {
+    auto* area = new QScrollArea(parent);
+    area->setAccessibleName(QStringLiteral("tab scroller"));
+    area->setFrameShape(QFrame::NoFrame);
+    area->setWidgetResizable(true);
+    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    auto* bar = area->horizontalScrollBar();
+    bar->setProperty("loaThin", true);
+    area->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"));
+    area->setWidget(strip);
+    // Room for the strip plus the thin bar below it, so the bar never covers a tab.
+    const int thin = std::max(1, static_cast<int>(std::lround(theme::sp(SpaceRole::Xs) / 2.0F)));
+    area->setFixedHeight(strip->sizeHint().height() + thin);
+    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    area->setMinimumWidth(0);
+    area->viewport()->installEventFilter(new SidewaysWheel(area, offset));
+    if (offset) {
+        // Only user scrolling moves the remembered offset; layout passes (which clamp) re-apply it.
+        QObject::connect(bar, &QScrollBar::rangeChanged, bar, [bar, offset](int, int) { bar->setValue(*offset); });
+        QObject::connect(bar, &QScrollBar::actionTriggered, bar, [bar, offset](int) { *offset = bar->sliderPosition(); });
+    }
+    return area;
 }
 
 QWidget* side_nav(std::optional<std::string_view> title, const std::vector<NavItem>& items, QWidget* body, QWidget* parent) {

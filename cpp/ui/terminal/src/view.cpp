@@ -90,19 +90,22 @@ bool printable(const QString& t) { return !t.isEmpty() && t[0].unicode() >= 0x20
 
 } // namespace
 
-Metrics measure(const QFont& font) {
-    static constexpr std::string_view SAMPLE = "MMMMMMMMMMMMMMMMMMMM";
-    // The canvas paints at this whole pixel size, so the cells are measured at it too; a point-sized font's
-    // fractional size measured narrower and runs overflowed the grid.
-    const int pixels = QFontInfo(font).pixelSize();
-    QFont painted = font;
-    painted.setPixelSize(pixels);
-    const QFontMetricsF fm(painted);
-    const auto size = static_cast<float>(pixels);
-    return Metrics{size, static_cast<float>(fm.horizontalAdvance(qs(SAMPLE))) / static_cast<float>(SAMPLE.size()), size * LINE_HEIGHT};
+static QFont grid_font(float font_size) {
+    QFont f = loa::ui::kit::qt::font(TextRole::Mono);
+    f.setPixelSize(std::max(1, px(font_size)));
+    // Unhinted, like Rust's cosmic-text: fractional advances, so the cell is alacritty's width
+    // (hinting rounded the advance up a fraction of a pixel per cell).
+    f.setHintingPreference(QFont::PreferNoHinting);
+    return f;
 }
 
-Metrics default_metrics() { return measure(loa::ui::kit::qt::font(TextRole::Mono)); }
+Metrics measure(float font_size) {
+    static constexpr std::string_view SAMPLE = "MMMMMMMMMMMMMMMMMMMM";
+    const QFontMetricsF fm(grid_font(font_size));
+    return Metrics{font_size, static_cast<float>(fm.horizontalAdvance(qs(SAMPLE))) / static_cast<float>(SAMPLE.size()), font_size * LINE_HEIGHT};
+}
+
+Metrics default_metrics() { return measure(theme::text_size(TextRole::Label)); }
 
 // ---- Canvas -------------------------------------------------------------------------------------
 
@@ -119,7 +122,11 @@ Canvas::Canvas(QWidget* parent) : QWidget(parent) {
 void Canvas::render(TabId tab, const Emulator* emulator, Metrics metrics) {
     tab_ = tab;
     emulator_ = emulator;
-    metrics_ = metrics;
+    // The state names the font size; the cells come from the font (the state is built without Qt).
+    if (metrics.font_size != metrics_.font_size || !measured_) {
+        metrics_ = measure(metrics.font_size);
+        measured_ = true;
+    }
     update();
 }
 
@@ -135,8 +142,7 @@ void Canvas::paintEvent(QPaintEvent*) {
     const auto size = emulator_->size();
     const std::size_t rows = std::max<std::uint16_t>(size.rows, 1), cols = std::max<std::uint16_t>(size.cols, 2);
     const float cw = metrics_.cell_width, ch = metrics_.cell_height;
-    QFont base = loa::ui::kit::qt::font(TextRole::Mono);
-    base.setPixelSize(std::max(1, px(metrics_.font_size)));
+    const QFont base = grid_font(metrics_.font_size);
     const auto& overrides = emulator_->colors();
     for (std::size_t row = 0; row < rows; ++row) {
         // Runs of one text style share a font and pen; each glyph is drawn at its own cell, so the font's own
