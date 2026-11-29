@@ -7,6 +7,7 @@
 #include <chrono>
 #include <fstream>
 #include <system_error>
+#include <tuple>
 #include <unordered_set>
 
 #include "loa/runtime/fs.hpp"
@@ -123,10 +124,7 @@ std::expected<std::vector<ProjectSession>, Error> matching_sessions(const fs::pa
     std::vector<ProjectSession> sessions;
     const fs::directory_iterator end;
     for (; subdirs != end; subdirs.increment(ec)) {
-        if (ec) {
-            ec.clear();
-            continue;
-        }
+        if (ec) { ec.clear(); continue; }
         if (!fs::is_directory(subdirs->symlink_status(ec)) || ec) { ec.clear(); continue; }
         const fs::path dir = subdirs->path();
         fs::directory_iterator entries(dir, ec);
@@ -169,9 +167,7 @@ std::expected<void, Error> remove_sessions(
 std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path& agent_dir, const fs::path& folder) {
     LOA_BIND(sessions, detail::matching_sessions(agent_dir, folder));
     std::ranges::sort(*sessions, [](const ProjectSession& a, const ProjectSession& b) {
-        if (a.modified != b.modified) return a.modified > b.modified;
-        if (a.path != b.path) return a.path < b.path;
-        return a.id < b.id;
+        return std::tie(b.modified, a.path, a.id) < std::tie(a.modified, b.path, b.id);
     });
     std::unordered_set<std::string> seen;
     std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; });

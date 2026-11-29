@@ -339,27 +339,31 @@ Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::launch(SessionConfig 
     if (!spawned) co_return std::unexpected(rpc_error(spawned.error()));
     auto client = std::move(spawned->client);
     auto events = std::move(spawned->events);
-    const std::array<rpc::Command, 3> setup{
-        rpc::command::SetEventFilter{std::nullopt, rpc::MessageUpdates::Delta},
-        rpc::command::SetSubagentSubscription{rpc::SubagentLevel::Events},
-        rpc::command::SetAskDialog{true}};
-    for (const auto& command : setup) {
-        auto done = co_await client.request(command);
-        if (!done) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(done.error())); }
-    }
-    if (!session.host_tools.empty()) {
-        std::vector<rpc::HostToolDefinition> tools;
-        for (const auto& tool : session.host_tools) {
-            auto schema = loa::runtime::json::parse(tool.input_schema);
-            if (!schema) { (void)co_await client.shutdown(config.shutdown_grace);
-                co_return std::unexpected(AdapterError(AdapterError::Protocol{schema.error().message()})); }
-            tools.push_back({tool.name, std::nullopt, tool.description, std::move(*schema), std::nullopt, "essential"});
+    auto setup = [&]() -> Awaitable<Result<rpc::SessionState>> {
+        const std::array<rpc::Command, 3> commands{rpc::command::SetEventFilter{std::nullopt, rpc::MessageUpdates::Delta},
+                                                   rpc::command::SetSubagentSubscription{rpc::SubagentLevel::Events},
+                                                   rpc::command::SetAskDialog{true}};
+        for (const auto& command : commands)
+            if (auto done = co_await client.request(command); !done) co_return std::unexpected(rpc_error(done.error()));
+        if (!session.host_tools.empty()) {
+            std::vector<rpc::HostToolDefinition> tools;
+            for (const auto& tool : session.host_tools) {
+                auto schema = loa::runtime::json::parse(tool.input_schema);
+                if (!schema) co_return std::unexpected(AdapterError(AdapterError::Protocol{schema.error().message()}));
+                tools.push_back({tool.name, std::nullopt, tool.description, std::move(*schema), std::nullopt, "essential"});
+            }
+            if (auto done = co_await client.request(rpc::command::SetHostTools{std::move(tools)}); !done)
+                co_return std::unexpected(rpc_error(done.error()));
         }
-        auto done = co_await client.request(rpc::command::SetHostTools{std::move(tools)});
-        if (!done) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(done.error())); }
+        auto state = co_await client.request<rpc::SessionState>(rpc::command::GetState{});
+        if (!state) co_return std::unexpected(rpc_error(state.error()));
+        co_return std::move(*state);
+    };
+    auto current = co_await setup();
+    if (!current) {
+        (void)co_await client.shutdown(config.shutdown_grace);
+        co_return std::unexpected(current.error());
     }
-    auto current = co_await client.request<rpc::SessionState>(rpc::command::GetState{});
-    if (!current) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(current.error())); }
     DomWriter writer(*sink);
     auto set = [&](std::string_view name, loa::core::Value value) -> Result<> {
         LOA_COMMIT(result, writer.set(root, name, std::move(value)));
@@ -374,21 +378,26 @@ Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::launch(SessionConfig 
     auto executor = co_await asio::this_coro::executor;
     asio::co_spawn(executor, [shared, events = std::move(events), responder]() mutable -> Awaitable<void> {
         while (auto incoming = co_await events.recv()) {
-            if (auto* frame = std::get_if<rpc::incoming::Event>(&*incoming)) {
-                if (auto applied = co_await shared->feed(InputFrame{rpc::Frame{frame->event}}, &responder); !applied) {
-                    shared->fail(applied.error().message()); co_return;
-                }
-            } else if (auto* ui = std::get_if<rpc::incoming::Ui>(&*incoming)) {
-                if (auto applied = co_await shared->feed(InputFrame{rpc::Frame{ui->request}}, &responder); !applied) {
-                    shared->fail(applied.error().message()); co_return;
-                }
-            } else if (auto* exited = std::get_if<rpc::incoming::Exited>(&*incoming)) {
+            if (auto* exited = std::get_if<rpc::incoming::Exited>(&*incoming)) {
                 shared->fail("omp exited (" + (exited->status ? exited->status->to_string() : "unknown") + "): " + exited->stderr);
+                co_return;
+            }
+            auto* event = std::get_if<rpc::incoming::Event>(&*incoming);
+            rpc::Frame frame = event ? rpc::Frame{event->event} : rpc::Frame{std::get<rpc::incoming::Ui>(*incoming).request};
+            if (auto applied = co_await shared->feed(InputFrame{std::move(frame)}, &responder); !applied) {
+                shared->fail(applied.error().message());
                 co_return;
             }
         }
     }, asio::detached);
     co_return std::make_unique<OmpSession>(std::move(client), std::move(shared), config.shutdown_grace);
+}
+Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::relaunch(SessionConfig config, const loa::core::Dom& dom,
+                                                                      std::shared_ptr<loa::core::PatchSink> sink) const {
+    auto file = session_file(dom);
+    if (!file) co_return std::unexpected(file.error());
+    auto title = dom.root()->str_attr(loa::core::attr::TITLE);
+    co_return co_await launch(std::move(config), Target::resume(file->second), std::move(sink), file->first, title && !title->empty());
 }
 Awaitable<Result<SessionPtr>> OmpAdapter::start(SessionConfig config, std::shared_ptr<loa::core::PatchSink> sink) const {
     auto root = loa::harness::kit::insert_root(DomWriter(*sink), HARNESS, config);
@@ -399,21 +408,13 @@ Awaitable<Result<SessionPtr>> OmpAdapter::start(SessionConfig config, std::share
 }
 Awaitable<Result<SessionPtr>> OmpAdapter::resume(SessionConfig config, const loa::core::Dom& dom,
                                                   std::shared_ptr<loa::core::PatchSink> sink) const {
-    auto file = session_file(dom);
-    if (!file) co_return std::unexpected(file.error());
-    auto title = dom.root()->str_attr(loa::core::attr::TITLE);
-    auto launched = co_await launch(std::move(config), Target::resume(file->second), std::move(sink), file->first,
-                                    title && !title->empty());
+    auto launched = co_await relaunch(std::move(config), dom, std::move(sink));
     if (!launched) co_return std::unexpected(launched.error());
     co_return std::move(*launched);
 }
 Awaitable<Result<SessionPtr>> OmpAdapter::fork(SessionConfig config, const loa::core::Dom& dom,
                                                 std::shared_ptr<loa::core::PatchSink> sink) const {
-    auto file = session_file(dom);
-    if (!file) co_return std::unexpected(file.error());
-    auto title = dom.root()->str_attr(loa::core::attr::TITLE);
-    auto launched = co_await launch(std::move(config), Target::resume(file->second), std::move(sink), file->first,
-                                    title && !title->empty());
+    auto launched = co_await relaunch(std::move(config), dom, std::move(sink));
     if (!launched) co_return std::unexpected(launched.error());
     auto result = co_await (*launched)->client().request<rpc::CancellationResult>(rpc::command::Fork{});
     if (!result) co_return std::unexpected(rpc_error(result.error()));
@@ -421,7 +422,7 @@ Awaitable<Result<SessionPtr>> OmpAdapter::fork(SessionConfig config, const loa::
     auto current = co_await (*launched)->client().request<rpc::SessionState>(rpc::command::GetState{});
     if (!current) co_return std::unexpected(rpc_error(current.error()));
     if (current->session_file) {
-        auto set = DomWriter(*(*launched)->shared()->sink).set(file->first, native::X_SESSION_FILE, *current->session_file);
+        auto set = DomWriter(*(*launched)->shared()->sink).set(dom.root()->id, native::X_SESSION_FILE, *current->session_file);
         if (!set) co_return std::unexpected(commit_error(std::move(set.error())));
     }
     co_return std::move(*launched);

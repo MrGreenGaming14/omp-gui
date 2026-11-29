@@ -11,7 +11,8 @@
 #include "loa/core/schema.hpp"
 #include "loa/runtime/time.hpp"
 
-namespace loa::harness::omp::native::detail {
+namespace loa::harness::omp::native {
+using namespace detail;
 
 namespace json = loa::runtime::json;
 namespace attr = loa::core::attr;
@@ -28,16 +29,13 @@ namespace {
 
 std::string_view str_or_empty(const Node& node, std::string_view name) { return node.str_attr(name).value_or(""); }
 
-// The `id` of a parsed JSON line, when it is a string.
-const json::Value* id_of(const std::optional<json::Value>& line) { return line ? line->find("id") : nullptr; }
+json::Array text_content(const std::string& text) { return json::Array{json::Object{{"type", "text"}, {"text", text}}}; }
 
 // Builds entries for DOM content that has no raw line.
 class Writer {
   public:
-    // Id of the last entry written, the parent of the next one.
-    json::Value parent;
-    // Entry ids already in the file.
-    std::unordered_set<std::string> used;
+    json::Value parent; // id of the last entry written, the parent of the next one
+    std::unordered_set<std::string> used; // entry ids already in the file
     std::vector<json::Object> entries;
 
     void compaction(const Node& node) {
@@ -57,11 +55,7 @@ class Writer {
             const std::optional<Role> role = role_attr ? loa::core::parse<Role>(*role_attr) : std::nullopt;
             if (item->kind == ElementKind::Message && role == Role::User) {
                 assistant(dom, turn.id, group, ts);
-                json::Object message{
-                    {"role", "user"},
-                    {"content", json::Array{json::Object{{"type", "text"}, {"text", item->text}}}},
-                    {"timestamp", ts},
-                };
+                json::Object message{{"role", "user"}, {"content", text_content(item->text)}, {"timestamp", ts}};
                 emit(item->id, ts, "message", {{"message", std::move(message)}});
             } else if ((item->kind == ElementKind::Message && role == Role::Assistant) || item->kind == ElementKind::Call) {
                 group.push_back(item);
@@ -71,8 +65,7 @@ class Writer {
     }
 
   private:
-    // Indices of synthesized compactions waiting for the next entry's id.
-    std::vector<std::size_t> first_kept_;
+    std::vector<std::size_t> first_kept_; // synthesized compactions waiting for the next entry's id
 
     // Appends an entry with the base fields and links it to the previous one.
     void emit(NodeId node, std::int64_t ts, std::string_view kind, json::Object fields) {
@@ -82,23 +75,17 @@ class Writer {
         for (std::size_t index : first_kept_)
             if (index < entries.size()) set(entries[index], "firstKeptEntryId", id);
         first_kept_.clear();
-        json::Object entry;
-        entry.emplace_back("type", std::string(kind));
-        entry.emplace_back("id", id);
-        entry.emplace_back("parentId", std::exchange(parent, json::Value(id)));
-        entry.emplace_back("timestamp", loa::runtime::time::format_iso_ms(ts));
+        json::Object entry{{"type", std::string(kind)}, {"id", id}, {"parentId", std::exchange(parent, json::Value(id))},
+                           {"timestamp", loa::runtime::time::format_iso_ms(ts)}};
         for (auto& [name, value] : fields) set(entry, name, std::move(value));
         entries.push_back(std::move(entry));
     }
 
     // Inserts or replaces, keeping an existing key's position.
     static void set(json::Object& map, std::string_view key, json::Value value) {
-        for (auto& member : map)
-            if (member.first == key) {
-                member.second = std::move(value);
-                return;
-            }
-        map.emplace_back(std::string(key), std::move(value));
+        auto it = std::ranges::find_if(map, [&](const auto& member) { return member.first == key; });
+        if (it != map.end()) it->second = std::move(value);
+        else map.emplace_back(std::string(key), std::move(value));
     }
 
     // Writes the pending assistant messages and calls, then the call results.
@@ -106,7 +93,6 @@ class Writer {
         if (group.empty()) return;
         const NodeId first = group.front()->id;
         json::Array content;
-        content.reserve(group.size());
         std::optional<std::string_view> model;
         bool has_call = false;
         for (const Node* item : group) {
@@ -116,12 +102,8 @@ class Writer {
                 const auto inputs = dom.children_of_kind(item->id, ElementKind::Input);
                 if (!inputs.empty())
                     if (auto parsed = json::parse(inputs.front()->text); parsed && parsed->is_object()) arguments = std::move(*parsed);
-                json::Object block{
-                    {"type", "toolCall"},
-                    {"id", str_or_empty(*item, attr::CALL_ID)},
-                    {"name", str_or_empty(*item, attr::TOOL)},
-                    {"arguments", std::move(arguments)},
-                };
+                json::Object block{{"type", "toolCall"}, {"id", str_or_empty(*item, attr::CALL_ID)},
+                                   {"name", str_or_empty(*item, attr::TOOL)}, {"arguments", std::move(arguments)}};
                 if (auto intent = item->str_attr(attr::TITLE)) block.emplace_back("intent", *intent);
                 content.emplace_back(std::move(block));
                 continue;
@@ -132,13 +114,9 @@ class Writer {
             content.emplace_back(thinking ? json::Object{{"type", "thinking"}, {"thinking", item->text}}
                                           : json::Object{{"type", "text"}, {"text", item->text}});
         }
-        std::string_view provider = "unknown";
-        std::string_view model_name = model.value_or("unknown");
-        if (model)
-            if (const auto slash = model->find('/'); slash != std::string_view::npos) {
-                provider = model->substr(0, slash);
-                model_name = model->substr(slash + 1);
-            }
+        const auto slash = model ? model->find('/') : std::string_view::npos;
+        const std::string_view provider = slash == std::string_view::npos ? "unknown" : model->substr(0, slash);
+        const std::string_view model_name = slash == std::string_view::npos ? model.value_or("unknown") : model->substr(slash + 1);
         const Node* usage = nullptr;
         for (const Node* item : group) {
             if (item->kind != ElementKind::Message) continue;
@@ -162,24 +140,14 @@ class Writer {
             if (status == "error") stop_reason = "error";
             else if (status == "cancelled") stop_reason = "aborted";
         }
-        json::Object message{
-            {"role", "assistant"},
-            {"content", std::move(content)},
-            {"api", "unknown"},
-            {"provider", provider},
-            {"model", model_name},
-            {"usage",
-             json::Object{
-                 {"input", count(attr::INPUT_TOKENS)},
-                 {"output", count(attr::OUTPUT_TOKENS)},
-                 {"cacheRead", count(attr::CACHE_READ_TOKENS)},
-                 {"cacheWrite", count(attr::CACHE_WRITE_TOKENS)},
-                 {"totalTokens", count(attr::INPUT_TOKENS) + count(attr::OUTPUT_TOKENS)},
-                 {"cost", json::Object{{"input", 0}, {"output", 0}, {"cacheRead", 0}, {"cacheWrite", 0}, {"total", cost}}},
-             }},
-            {"stopReason", stop_reason},
-            {"timestamp", ts},
-        };
+        json::Object usage_json{
+            {"input", count(attr::INPUT_TOKENS)}, {"output", count(attr::OUTPUT_TOKENS)},
+            {"cacheRead", count(attr::CACHE_READ_TOKENS)}, {"cacheWrite", count(attr::CACHE_WRITE_TOKENS)},
+            {"totalTokens", count(attr::INPUT_TOKENS) + count(attr::OUTPUT_TOKENS)},
+            {"cost", json::Object{{"input", 0}, {"output", 0}, {"cacheRead", 0}, {"cacheWrite", 0}, {"total", cost}}}};
+        json::Object message{{"role", "assistant"}, {"content", std::move(content)}, {"api", "unknown"},
+                             {"provider", provider}, {"model", model_name}, {"usage", std::move(usage_json)},
+                             {"stopReason", stop_reason}, {"timestamp", ts}};
         emit(first, ts, "message", {{"message", std::move(message)}});
 
         for (const Node* call : group) {
@@ -187,14 +155,9 @@ class Writer {
             const auto results = dom.children_of_kind(call->id, ElementKind::Result);
             if (results.empty()) continue;
             const Node* result = results.front();
-            json::Object result_message{
-                {"role", "toolResult"},
-                {"toolCallId", str_or_empty(*call, attr::CALL_ID)},
-                {"toolName", str_or_empty(*call, attr::TOOL)},
-                {"content", json::Array{json::Object{{"type", "text"}, {"text", result->text}}}},
-                {"isError", result->bool_attr(attr::IS_ERROR).value_or(false)},
-                {"timestamp", ts},
-            };
+            json::Object result_message{{"role", "toolResult"}, {"toolCallId", str_or_empty(*call, attr::CALL_ID)},
+                                        {"toolName", str_or_empty(*call, attr::TOOL)}, {"content", text_content(result->text)},
+                                        {"isError", result->bool_attr(attr::IS_ERROR).value_or(false)}, {"timestamp", ts}};
             emit(result->id, ts, "message", {{"message", std::move(result_message)}});
         }
         group.clear();
@@ -203,7 +166,7 @@ class Writer {
 
 } // namespace
 
-Result<std::string> run_export(const Dom& dom) {
+Result<std::string> export_string(const Dom& dom) {
     const Node* session = dom.root();
     if (!session || session->kind != ElementKind::Session)
         return std::unexpected(AdapterError::Format{"the DOM has no <session> root"});
@@ -236,43 +199,31 @@ Result<std::string> run_export(const Dom& dom) {
     }
     if (!raws.empty()) {
         // The last entry in the file is the leaf of the imported active path.
-        auto parsed = json::parse(raws.back().second);
-        const std::optional<json::Value> leaf = parsed ? std::optional<json::Value>(std::move(*parsed)) : std::nullopt;
+        auto leaf = json::parse(raws.back().second);
         const json::Value* type = leaf ? leaf->find("type") : nullptr;
-        const bool is_entry = type && type->as_string() && *type->as_string() != "title" && *type->as_string() != "session";
-        if (const json::Value* id = id_of(leaf); is_entry && id && id->is_string()) writer.parent = *id;
+        const json::Value* id = leaf ? leaf->find("id") : nullptr;
+        if (type && type->as_string() && *type->as_string() != "title" && *type->as_string() != "session" && id && id->is_string())
+            writer.parent = *id;
     } else {
         const std::string_view id = session->str_attr(attr::NATIVE_ID).or_else([&] { return session->str_attr(attr::ID); }).value_or("");
-        json::Object header{
-            {"type", "session"},
-            {"version", 3},
-            {"id", id},
-            {"timestamp", loa::runtime::time::format_iso_ms(session->int_attr(attr::CREATED).value_or(0))},
-            {"cwd", str_or_empty(*session, attr::CWD)},
-        };
+        json::Object header{{"type", "session"}, {"version", 3}, {"id", id},
+                            {"timestamp", loa::runtime::time::format_iso_ms(session->int_attr(attr::CREATED).value_or(0))},
+                            {"cwd", str_or_empty(*session, attr::CWD)}};
         if (auto title = session->str_attr(attr::TITLE)) header.emplace_back("title", *title);
-        out += to_line(json::Value(std::move(header)));
-        out += '\n';
+        out += to_line(json::Value(std::move(header))) + '\n';
     }
 
     for (const Node* child : dom.children(session->id)) {
         if (child->kind == ElementKind::Turn) {
             bool has_line = false;
-            for (const Node& node : dom.descendants(child->id))
-                if (node.attrs.contains(X_LINE)) {
-                    has_line = true;
-                    break;
-                }
+            for (const Node& node : dom.descendants(child->id)) has_line = has_line || node.attrs.contains(X_LINE);
             if (!has_line) writer.turn(dom, *child);
         } else if (child->kind == ElementKind::Compaction && !child->attrs.contains(X_LINE)) {
             writer.compaction(*child);
         }
     }
-    for (auto& entry : writer.entries) {
-        out += to_line(json::Value(std::move(entry)));
-        out += '\n';
-    }
+    for (auto& entry : writer.entries) out += to_line(json::Value(std::move(entry))) + '\n';
     return out;
 }
 
-} // namespace loa::harness::omp::native::detail
+} // namespace loa::harness::omp::native

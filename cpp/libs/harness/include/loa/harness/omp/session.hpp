@@ -73,6 +73,9 @@ class OmpAdapter final : public loa::contracts::Adapter {
     [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<std::unique_ptr<OmpSession>>>
     launch(loa::contracts::SessionConfig config, Target target, std::shared_ptr<loa::core::PatchSink> sink,
            loa::core::NodeId root, bool titled) const;
+    // `launch` resuming the native session file `dom` names.
+    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<std::unique_ptr<OmpSession>>>
+    relaunch(loa::contracts::SessionConfig config, const loa::core::Dom& dom, std::shared_ptr<loa::core::PatchSink> sink) const;
 };
 
 } // namespace loa::harness::omp

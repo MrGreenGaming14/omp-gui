@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <format>
-#include <iterator>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,20 +18,10 @@
 namespace loa::harness::omp::native {
 
 namespace json = loa::runtime::json;
-namespace attr = loa::core::attr;
+using namespace loa::core;
 using loa::contracts::AdapterError;
 using loa::contracts::Result;
-using loa::core::Attrs;
-using loa::core::CallStatus;
-using loa::core::Draft;
-using loa::core::ElementKind;
-using loa::core::MessageKind;
-using loa::core::MessageStatus;
-using loa::core::NodeId;
-using loa::core::Role;
-using loa::core::SessionMode;
-using loa::core::TurnStatus;
-using loa::core::Value;
+using namespace detail;
 
 namespace {
 
@@ -41,44 +30,31 @@ constexpr std::uint64_t VERSION = 3;
 
 // One non-blank, valid JSON object line of the file.
 struct Line {
-    // Position among the file's valid lines.
-    std::int64_t line = 0;
-    // The line as it goes back out: verbatim, or re-serialized after a migration.
-    std::string raw;
+    std::int64_t line = 0; // position among the file's valid lines
+    std::string raw; // as it goes back out: verbatim, or re-serialized after a migration
     json::Object json;
-    // A migration changed `json`, so `raw` must be rebuilt from it.
-    bool changed = false;
-    // Unix milliseconds of the entry.
+    bool changed = false; // a migration changed `json`, so `raw` must be rebuilt
     std::int64_t ts = 0;
 };
 
 // The member `key` (the last one, as serde_json keeps for duplicate keys).
 const json::Value* get(const json::Object& map, std::string_view key) {
-    for (auto it = map.rbegin(); it != map.rend(); ++it)
-        if (it->first == key) return &it->second;
-    return nullptr;
+    auto it = std::ranges::find_if(map.rbegin(), map.rend(), [&](const auto& m) { return m.first == key; });
+    return it == map.rend() ? nullptr : &it->second;
 }
-
-json::Value* get_mut(json::Object& map, std::string_view key) {
-    for (auto it = map.rbegin(); it != map.rend(); ++it)
-        if (it->first == key) return &it->second;
-    return nullptr;
-}
+json::Value* get_mut(json::Object& map, std::string_view key) { return const_cast<json::Value*>(get(map, key)); }
 
 std::optional<std::string_view> str_field(const json::Object& map, std::string_view key) {
     const json::Value* v = get(map, key);
     const std::string* s = v ? v->as_string() : nullptr;
-    if (!s) return std::nullopt;
-    return std::string_view(*s);
+    return s ? std::optional<std::string_view>(*s) : std::nullopt;
 }
+std::string string_field(const json::Object& map, std::string_view key) { return std::string(str_field(map, key).value_or("")); }
 
 // Inserts or replaces, keeping an existing key's position (serde_json `preserve_order`).
 void insert(json::Object& map, std::string_view key, json::Value value) {
-    if (json::Value* slot = get_mut(map, key)) {
-        *slot = std::move(value);
-        return;
-    }
-    map.emplace_back(std::string(key), std::move(value));
+    if (json::Value* slot = get_mut(map, key)) *slot = std::move(value);
+    else map.emplace_back(std::string(key), std::move(value));
 }
 
 // serde_json `preserve_order` `Map::remove`: a swap remove.
@@ -89,11 +65,7 @@ void swap_remove(json::Object& map, std::string_view key) {
     map.pop_back();
 }
 
-bool is_blank(std::string_view s) {
-    return std::ranges::all_of(s, [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); });
-}
-
-// Every non-blank line that parses as a JSON object. Malformed lines are skipped, as omp's
+// Every non-blank line that parses as a JSON object; malformed lines are skipped, as omp's
 // lenient loader does.
 std::vector<Line> parse_lines(std::string_view text) {
     std::vector<Line> out;
@@ -102,49 +74,40 @@ std::vector<Line> parse_lines(std::string_view text) {
         std::string_view raw = text.substr(0, end);
         text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
         if (raw.ends_with('\r')) raw.remove_suffix(1);
-        if (is_blank(raw)) continue;
+        if (std::ranges::all_of(raw, [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); })) continue;
         auto parsed = json::parse(raw);
-        if (!parsed) continue;
-        json::Object* object = parsed->as_object();
-        if (!object) continue;
-        out.push_back(Line{static_cast<std::int64_t>(out.size()), std::string(raw), std::move(*object), false, 0});
+        if (!parsed || !parsed->as_object()) continue;
+        out.push_back(Line{static_cast<std::int64_t>(out.size()), std::string(raw), std::move(*parsed->as_object())});
     }
     return out;
 }
 
-// Brings a file to version 3 the way omp's session migrations do.
-//
-// v1 entries get ids from their position among the logical entries (header at 0, so the first
-// entry is `00000001`), a linear parent chain, and compaction `firstKeptEntryIndex` (which
-// counts the header) becomes `firstKeptEntryId`. v2 `hookMessage` roles become `custom`.
+// Brings a file to version 3 the way omp's session migrations do. v1 entries get ids from
+// their position among the logical entries (header at 0, so the first entry is `00000001`), a
+// linear parent chain, and compaction `firstKeptEntryIndex` (which counts the header) becomes
+// `firstKeptEntryId`. v2 `hookMessage` roles become `custom`.
 void migrate(Line& header, std::vector<Line>& entries) {
     const json::Value* raw_version = get(header.json, "version");
     const std::optional<double> version = raw_version ? raw_version->as_f64() : std::nullopt;
     if (version && *version >= static_cast<double>(VERSION)) return;
     if (!version || *version < 2.0) {
         std::vector<std::string> ids;
-        ids.reserve(entries.size());
         for (std::size_t i = 1; i <= entries.size(); ++i) ids.push_back(std::format("{:08x}", i));
         json::Value parent;
         for (std::size_t i = 0; i < entries.size(); ++i) {
             Line& entry = entries[i];
             insert(entry.json, "id", ids[i]);
-            insert(entry.json, "parentId", std::move(parent));
-            parent = ids[i];
-            std::optional<std::uint64_t> kept_index;
-            if (str_field(entry.json, "type") == "compaction")
-                if (const json::Value* index = get(entry.json, "firstKeptEntryIndex")) kept_index = index->as_u64();
-            if (kept_index) {
-                if (*kept_index >= 1 && *kept_index - 1 < ids.size())
-                    insert(entry.json, "firstKeptEntryId", ids[*kept_index - 1]);
+            insert(entry.json, "parentId", std::exchange(parent, json::Value(ids[i])));
+            const json::Value* index = get(entry.json, "firstKeptEntryIndex");
+            if (auto kept = index && str_field(entry.json, "type") == "compaction" ? index->as_u64() : std::nullopt) {
+                if (*kept >= 1 && *kept - 1 < ids.size()) insert(entry.json, "firstKeptEntryId", ids[*kept - 1]);
                 swap_remove(entry.json, "firstKeptEntryIndex");
             }
             entry.changed = true;
         }
     }
     for (Line& entry : entries) {
-        if (str_field(entry.json, "type") != "message") continue;
-        json::Value* message = get_mut(entry.json, "message");
+        json::Value* message = str_field(entry.json, "type") == "message" ? get_mut(entry.json, "message") : nullptr;
         json::Object* fields = message ? message->as_object() : nullptr;
         if (fields && str_field(*fields, "role") == "hookMessage") {
             insert(*fields, "role", "custom");
@@ -177,39 +140,33 @@ std::vector<std::size_t> active_path(const std::vector<Line>& entries) {
     return path;
 }
 
-void put(Attrs& attrs, std::string_view name, Value value) { attrs.insert_or_assign(std::string(name), std::move(value)); }
-
 // Attributes of an `<ext>` that keeps `line` as its text.
 Attrs ext_attrs(std::string_view kind, const Line& line) {
-    Attrs attrs;
-    put(attrs, attr::HARNESS, detail::HARNESS);
-    put(attrs, attr::TYPE, kind);
-    put(attrs, detail::X_LINE, line.line);
-    return attrs;
+    return {{std::string(attr::HARNESS), detail::HARNESS}, {std::string(attr::TYPE), kind}, {std::string(detail::X_LINE), line.line}};
 }
 
 // Adds the entry's raw line and position to an element's attributes.
-void mark(Attrs& attrs, const Line& entry) {
-    put(attrs, detail::X_ENTRY, entry.raw);
-    put(attrs, detail::X_LINE, entry.line);
+Attrs marked(Attrs attrs, const Line& entry) {
+    attrs.insert_or_assign(std::string(detail::X_ENTRY), entry.raw);
+    attrs.insert_or_assign(std::string(detail::X_LINE), entry.line);
+    return attrs;
 }
 
-AdapterError commit_error(loa::core::CommitError error) { return AdapterError::Commit{std::move(error)}; }
+bool flag(const json::Object& map, std::string_view key) {
+    const json::Value* v = get(map, key);
+    return v && v->as_bool() && *v->as_bool();
+}
 
-// The turn entries are currently added to.
 struct OpenTurn {
     NodeId node;
-    // Timestamp of the last entry placed in the turn: its `ended`.
-    std::int64_t last_ts;
-    // Status set at close, from the last assistant `stopReason`.
-    TurnStatus status;
-    // `<call>` nodes by the harness's tool call id.
-    std::unordered_map<std::string, NodeId> calls;
+    std::int64_t last_ts; // of the last entry placed in the turn: its `ended`
+    TurnStatus status; // from the last assistant `stopReason`
+    std::unordered_map<std::string, NodeId> calls; // by tool call id
 };
 
 class Importer {
   public:
-    Importer(loa::core::PatchSink& sink, NodeId session) : sink_(sink), session_(session) {}
+    Importer(PatchSink& sink, NodeId session) : sink_(sink), session_(session) {}
 
     Result<NodeId> insert(NodeId parent, ElementKind kind, Attrs attrs, std::string text, std::int64_t ts) {
         LOA_COMMIT(patch, sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts));
@@ -224,42 +181,28 @@ class Importer {
     // Maps one entry of the active path.
     Result<> entry(const Line& entry) {
         const json::Object& json = entry.json;
-        const std::int64_t ts = entry.ts;
         const std::string_view type = str_field(json, "type").value_or("");
         if (type == "message") return message(entry);
         if (type == "compaction") return compaction(entry);
+        std::optional<std::pair<std::string_view, Value>> update;
         if (type == "model_change") {
             const auto role = str_field(json, "role");
-            if (auto model = str_field(json, "model"); model && (!role || *role == "default"))
-                if (auto r = set(session_, attr::MODEL, *model, ts); !r) return r;
-            return ext(entry, type);
+            if (auto model = str_field(json, "model"); model && (!role || *role == "default")) update.emplace(attr::MODEL, *model);
+        } else if (type == "thinking_level_change") {
+            if (auto level = str_field(json, "thinkingLevel")) update.emplace(attr::EFFORT, *level);
+        } else if (type == "mode_change") {
+            update.emplace(attr::MODE, str_field(json, "mode") == "plan" ? SessionMode::Plan : SessionMode::Normal);
+        } else if (type == "title_change") {
+            if (auto title = str_field(json, "title")) update.emplace(attr::TITLE, *title);
         }
-        if (type == "thinking_level_change") {
-            if (auto level = str_field(json, "thinkingLevel"))
-                if (auto r = set(session_, attr::EFFORT, *level, ts); !r) return r;
-            return ext(entry, type);
-        }
-        if (type == "mode_change") {
-            const SessionMode mode = str_field(json, "mode") == "plan" ? SessionMode::Plan : SessionMode::Normal;
-            if (auto r = set(session_, attr::MODE, mode, ts); !r) return r;
-            return ext(entry, type);
-        }
-        if (type == "title_change") {
-            if (auto title = str_field(json, "title"))
-                if (auto r = set(session_, attr::TITLE, *title, ts); !r) return r;
-            return ext(entry, type);
-        }
+        if (update) LOA_CHECK(set(session_, update->first, std::move(update->second), entry.ts));
         return ext(entry, type);
     }
 
     // Keeps an entry as `<ext type>` under the open turn, or the session.
     Result<> ext(const Line& entry, std::string_view kind) {
-        NodeId parent = session_;
-        if (turn_) {
-            turn_->last_ts = entry.ts;
-            parent = turn_->node;
-        }
-        LOA_BIND(node, insert(parent, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts));
+        if (turn_) turn_->last_ts = entry.ts;
+        LOA_CHECK(insert(turn_ ? turn_->node : session_, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts));
         return {};
     }
 
@@ -267,7 +210,7 @@ class Importer {
         if (!turn_) return {};
         OpenTurn open = std::move(*turn_);
         turn_.reset();
-        if (auto r = set(open.node, attr::STATUS, open.status, open.last_ts); !r) return r;
+        LOA_CHECK(set(open.node, attr::STATUS, open.status, open.last_ts));
         return set(open.node, attr::ENDED, open.last_ts, open.last_ts);
     }
 
@@ -277,117 +220,82 @@ class Importer {
         const json::Object* message = raw ? raw->as_object() : nullptr;
         if (!message) return ext(entry, "message");
         const std::string_view role = str_field(*message, "role").value_or("");
-        if (role == "user") {
-            const json::Value* synthetic = get(*message, "synthetic");
-            const bool is_synthetic = synthetic && synthetic->as_bool() && *synthetic->as_bool();
-            if (!is_synthetic && str_field(*message, "attribution") != "agent") return user(entry, *message);
-        } else if (role == "assistant") {
-            return assistant(entry, *message);
-        } else if (role == "toolResult") {
-            return tool_result(entry, *message);
-        }
+        if (role == "user" && !flag(*message, "synthetic") && str_field(*message, "attribution") != "agent") return user(entry, *message);
+        if (role == "assistant") return assistant(entry, *message);
+        if (role == "toolResult") return tool_result(entry, *message);
         return ext(entry, std::format("message:{}", role));
     }
 
     Result<> user(const Line& entry, const json::Object& message) {
-        if (auto r = close_turn(); !r) return r;
-        const std::int64_t ts = entry.ts;
+        LOA_CHECK(close_turn());
         const auto id = str_field(entry.json, "id");
-        Attrs turn_attrs;
-        if (id) put(turn_attrs, attr::ID, *id);
-        put(turn_attrs, attr::STATUS, TurnStatus::Running);
-        put(turn_attrs, attr::STARTED, ts);
-        LOA_BIND(turn, insert(session_, ElementKind::Turn, std::move(turn_attrs), "", ts));
-        turns_.push_back(*turn);
-        turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}};
-
-        Attrs attrs;
-        put(attrs, attr::ROLE, Role::User);
-        put(attrs, attr::STATUS, MessageStatus::Done);
-        if (id) put(attrs, attr::ID, *id);
-        mark(attrs, entry);
-        LOA_BIND(node, insert(*turn, ElementKind::Message, std::move(attrs), content_text(get(message, "content")), ts));
+        Attrs turn_attrs{{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), entry.ts}};
+        Attrs attrs{{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done}};
+        if (id) {
+            turn_attrs.emplace(attr::ID, *id);
+            attrs.emplace(attr::ID, *id);
+        }
+        LOA_BIND(turn, start_turn(std::move(turn_attrs), entry.ts));
+        LOA_CHECK(insert(*turn, ElementKind::Message, marked(std::move(attrs), entry), content_text(get(message, "content")), entry.ts));
         return {};
     }
 
     Result<> assistant(const Line& entry, const json::Object& message) {
         const std::int64_t ts = entry.ts;
-        LOA_BIND(opened, open_turn(ts));
-        const NodeId turn = *opened;
+        NodeId turn;
+        if (turn_) turn = turn_->node;
+        else {
+            LOA_BIND(started, start_turn({{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), ts}}, ts));
+            turn = *started;
+        }
         std::optional<std::string> model;
-        const auto provider_field = str_field(message, "provider");
-        const auto model_field = str_field(message, "model");
-        if (provider_field && model_field) model = std::format("{}/{}", *provider_field, *model_field);
-        else if (model_field) model = std::string(*model_field);
-        else if (provider_field) model = std::string(*provider_field);
+        const auto provider = str_field(message, "provider"), model_name = str_field(message, "model");
+        if (provider && model_name) model = std::format("{}/{}", *provider, *model_name);
+        else if (model_name || provider) model = std::string(model_name ? *model_name : *provider);
 
-        bool marked = false;
+        bool marked_once = false;
+        auto mark_first = [&](Attrs attrs) { return std::exchange(marked_once, true) ? attrs : marked(std::move(attrs), entry); };
         std::optional<NodeId> last_message;
         const json::Value* content = get(message, "content");
         const json::Array* blocks = content ? content->as_array() : nullptr;
-        const json::Array empty_blocks;
-        for (const json::Value& value : blocks ? *blocks : empty_blocks) {
+        static const json::Array none;
+        for (const json::Value& value : blocks ? *blocks : none) {
             const json::Object* block = value.as_object();
             if (!block) continue;
             const auto kind = str_field(*block, "type");
             if (kind == "text" || kind == "thinking") {
                 const bool thinking = kind == "thinking";
-                Attrs attrs;
-                put(attrs, attr::ROLE, Role::Assistant);
-                put(attrs, attr::STATUS, MessageStatus::Done);
-                if (thinking) put(attrs, attr::KIND, MessageKind::Thinking);
-                if (model) put(attrs, attr::MODEL, *model);
-                if (!marked) {
-                    mark(attrs, entry);
-                    marked = true;
-                }
-                const std::string text(str_field(*block, thinking ? "thinking" : "text").value_or(""));
-                LOA_BIND(node, insert(turn, ElementKind::Message, std::move(attrs), text, ts));
+                Attrs attrs{{std::string(attr::ROLE), Role::Assistant}, {std::string(attr::STATUS), MessageStatus::Done}};
+                if (thinking) attrs.emplace(attr::KIND, MessageKind::Thinking);
+                if (model) attrs.emplace(attr::MODEL, *model);
+                LOA_BIND(node, insert(turn, ElementKind::Message, mark_first(std::move(attrs)), string_field(*block, thinking ? "thinking" : "text"), ts));
                 last_message = *node;
             } else if (kind == "toolCall") {
                 const auto call_id = str_field(*block, "id");
-                Attrs attrs;
-                put(attrs, attr::TOOL, str_field(*block, "name").value_or(""));
-                put(attrs, attr::STATUS, CallStatus::Running);
-                put(attrs, attr::STARTED, ts);
-                if (call_id) put(attrs, attr::CALL_ID, *call_id);
-                if (auto intent = str_field(*block, "intent")) put(attrs, attr::TITLE, *intent);
-                if (!marked) {
-                    mark(attrs, entry);
-                    marked = true;
-                }
-                LOA_BIND(call, insert(turn, ElementKind::Call, std::move(attrs), "", ts));
+                Attrs attrs{{std::string(attr::TOOL), string_field(*block, "name")}, {std::string(attr::STATUS), CallStatus::Running},
+                            {std::string(attr::STARTED), ts}};
+                if (call_id) attrs.emplace(attr::CALL_ID, *call_id);
+                if (auto intent = str_field(*block, "intent")) attrs.emplace(attr::TITLE, *intent);
+                LOA_BIND(call, insert(turn, ElementKind::Call, mark_first(std::move(attrs)), "", ts));
                 const json::Value* arguments = get(*block, "arguments");
-                std::string input = arguments ? detail::to_line(*arguments) : "{}";
-                Attrs input_attrs;
-                put(input_attrs, attr::FORMAT, "json");
-                if (auto r = insert(*call, ElementKind::Input, std::move(input_attrs), std::move(input), ts); !r)
-                    return std::unexpected(std::move(r.error()));
+                LOA_CHECK(insert(*call, ElementKind::Input, {{std::string(attr::FORMAT), "json"}}, arguments ? detail::to_line(*arguments) : "{}", ts));
                 if (call_id && turn_) turn_->calls.insert_or_assign(std::string(*call_id), *call);
             }
         }
-        if (!marked)
-            if (auto r = ext(entry, "message"); !r) return r;
+        if (!marked_once) LOA_CHECK(ext(entry, "message"));
         const json::Value* usage_value = get(message, "usage");
         if (const json::Object* usage = usage_value ? usage_value->as_object() : nullptr) {
-            const NodeId target = last_message.value_or(turn);
             Attrs attrs;
-            const std::pair<std::string_view, std::string_view> counts[] = {
-                {attr::INPUT_TOKENS, "input"},
-                {attr::OUTPUT_TOKENS, "output"},
-                {attr::CACHE_READ_TOKENS, "cacheRead"},
-                {attr::CACHE_WRITE_TOKENS, "cacheWrite"},
-            };
-            for (const auto& [name, key] : counts) {
+            for (auto [name, key] : {std::pair{attr::INPUT_TOKENS, "input"}, std::pair{attr::OUTPUT_TOKENS, "output"},
+                                     std::pair{attr::CACHE_READ_TOKENS, "cacheRead"}, std::pair{attr::CACHE_WRITE_TOKENS, "cacheWrite"}}) {
                 const json::Value* count = get(*usage, key);
-                if (auto n = count ? count->as_i64() : std::nullopt) put(attrs, name, *n);
+                if (auto n = count ? count->as_i64() : std::nullopt) attrs.emplace(name, *n);
             }
             if (const json::Value* cost = get(*usage, "cost"))
                 if (const json::Value* total = cost->find("total"))
-                    if (auto value = total->as_f64()) put(attrs, attr::COST, *value);
-            if (model) put(attrs, attr::MODEL, *model);
-            if (auto r = insert(target, ElementKind::Usage, std::move(attrs), "", ts); !r)
-                return std::unexpected(std::move(r.error()));
+                    if (auto value = total->as_f64()) attrs.emplace(attr::COST, *value);
+            if (model) attrs.emplace(attr::MODEL, *model);
+            LOA_CHECK(insert(last_message.value_or(turn), ElementKind::Usage, std::move(attrs), "", ts));
         }
         if (turn_) {
             turn_->last_ts = ts;
@@ -403,52 +311,35 @@ class Importer {
             if (auto it = turn_->calls.find(std::string(*id)); it != turn_->calls.end()) call = it->second;
         if (!call) return ext(entry, "message");
         const std::int64_t ts = entry.ts;
-        const json::Value* error = get(message, "isError");
-        const bool is_error = error && error->as_bool() && *error->as_bool();
-        Attrs attrs;
-        put(attrs, attr::IS_ERROR, is_error);
-        mark(attrs, entry);
-        if (auto r = insert(*call, ElementKind::Result, std::move(attrs), content_text(get(message, "content")), ts); !r)
-            return std::unexpected(std::move(r.error()));
-        if (auto r = set(*call, attr::STATUS, is_error ? CallStatus::Error : CallStatus::Done, ts); !r) return r;
-        if (auto r = set(*call, attr::ENDED, ts, ts); !r) return r;
+        const bool is_error = flag(message, "isError");
+        LOA_CHECK(insert(*call, ElementKind::Result, marked({{std::string(attr::IS_ERROR), is_error}}, entry),
+                         content_text(get(message, "content")), ts));
+        LOA_CHECK(set(*call, attr::STATUS, is_error ? CallStatus::Error : CallStatus::Done, ts));
+        LOA_CHECK(set(*call, attr::ENDED, ts, ts));
         if (turn_) turn_->last_ts = ts;
         return {};
     }
 
     Result<> compaction(const Line& entry) {
-        Value::List covers;
-        covers.reserve(turns_.size());
-        for (NodeId turn : turns_) covers.emplace_back(turn);
-        Attrs attrs;
-        put(attrs, attr::COVERS, std::move(covers));
+        Value::List covers(turns_.begin(), turns_.end());
+        Attrs attrs{{std::string(attr::COVERS), std::move(covers)}, {std::string(attr::CREATED), entry.ts}};
         const json::Value* tokens_value = get(entry.json, "tokensBefore");
-        if (auto tokens = tokens_value ? tokens_value->as_i64() : std::nullopt) put(attrs, attr::TOKENS_BEFORE, *tokens);
-        put(attrs, attr::CREATED, entry.ts);
-        mark(attrs, entry);
-        const std::string summary(str_field(entry.json, "summary").value_or(""));
-        LOA_BIND(node, insert(session_, ElementKind::Compaction, std::move(attrs), summary, entry.ts));
+        if (auto tokens = tokens_value ? tokens_value->as_i64() : std::nullopt) attrs.emplace(attr::TOKENS_BEFORE, *tokens);
+        LOA_CHECK(insert(session_, ElementKind::Compaction, marked(std::move(attrs), entry), string_field(entry.json, "summary"), entry.ts));
         return {};
     }
 
-    // The open turn, starting one without a user message when none is open.
-    Result<NodeId> open_turn(std::int64_t ts) {
-        if (turn_) return turn_->node;
-        Attrs attrs;
-        put(attrs, attr::STATUS, TurnStatus::Running);
-        put(attrs, attr::STARTED, ts);
-        auto turn = insert(session_, ElementKind::Turn, std::move(attrs), "", ts);
-        if (!turn) return turn;
+    Result<NodeId> start_turn(Attrs attrs, std::int64_t ts) {
+        LOA_BIND(turn, insert(session_, ElementKind::Turn, std::move(attrs), "", ts));
         turns_.push_back(*turn);
         turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}};
         return *turn;
     }
 
-    loa::core::PatchSink& sink_;
+    PatchSink& sink_;
     NodeId session_;
     std::optional<OpenTurn> turn_;
-    // Every `<turn>` inserted so far, in order.
-    std::vector<NodeId> turns_;
+    std::vector<NodeId> turns_; // every `<turn>` inserted so far
 };
 
 } // namespace
@@ -462,88 +353,61 @@ std::string content_text(const json::Value* content) {
     bool first = true;
     for (const json::Value& block : *blocks) {
         const json::Value* type = block.find("type");
-        if (!type || !type->as_string() || *type->as_string() != "text") continue;
         const json::Value* text = block.find("text");
-        if (!text || !text->as_string()) continue;
-        if (!first) out += '\n';
+        if (!type || !type->as_string() || *type->as_string() != "text" || !text || !text->as_string()) continue;
+        if (!std::exchange(first, false)) out += '\n';
         out += *text->as_string();
-        first = false;
     }
     return out;
 }
 
-namespace detail {
-
-Result<> run_import(std::string_view text, loa::core::PatchSink& sink, std::string_view node) {
+Result<> import_str(std::string_view text, PatchSink& sink, std::string_view node) {
     std::vector<Line> lines = parse_lines(text);
-    const auto no_header = [] { return std::unexpected(AdapterError(AdapterError::Format{"the file has no session header"})); };
-    std::size_t next = 0;
-    if (next == lines.size()) return no_header();
+    std::size_t next = !lines.empty() && str_field(lines[0].json, "type") == "title" ? 1 : 0;
+    if (next >= lines.size()) return std::unexpected(AdapterError(AdapterError::Format{"the file has no session header"}));
     std::optional<Line> title_slot;
-    if (str_field(lines[next].json, "type") == "title") {
-        title_slot = std::move(lines[next++]);
-        if (next == lines.size()) return no_header();
-    }
+    if (next) title_slot = std::move(lines[0]);
     Line header = std::move(lines[next++]);
     if (str_field(header.json, "type") != "session" || !str_field(header.json, "id"))
         return std::unexpected(AdapterError::Format{std::format("line {} isn't a session header", header.line)});
-    std::vector<Line> entries(std::make_move_iterator(lines.begin() + static_cast<std::ptrdiff_t>(next)),
-                              std::make_move_iterator(lines.end()));
+    std::vector<Line> entries(std::make_move_iterator(lines.begin() + static_cast<std::ptrdiff_t>(next)), std::make_move_iterator(lines.end()));
 
     migrate(header, entries);
-    if (header.changed) header.raw = to_line(header.json);
-    for (Line& line : entries)
-        if (line.changed) line.raw = to_line(line.json);
-
     const auto timestamp = [](const Line& line) -> std::optional<std::int64_t> {
         auto stamp = str_field(line.json, "timestamp");
         return stamp ? loa::runtime::time::parse_iso_ms(*stamp) : std::nullopt;
     };
+    if (header.changed) header.raw = to_line(header.json);
     header.ts = timestamp(header).value_or(0);
     std::int64_t previous = header.ts;
     for (Line& entry : entries) {
-        entry.ts = timestamp(entry).value_or(previous);
-        previous = entry.ts;
+        if (entry.changed) entry.raw = to_line(entry.json);
+        previous = entry.ts = timestamp(entry).value_or(previous);
     }
 
     std::optional<std::string_view> title;
     if (title_slot) title = str_field(title_slot->json, "title");
     if (!title) title = str_field(header.json, "title");
     const std::string_view id = str_field(header.json, "id").value_or("");
-    Attrs attrs;
-    put(attrs, attr::ID, id);
-    put(attrs, attr::HARNESS, HARNESS);
-    put(attrs, attr::NODE, node);
-    put(attrs, attr::CREATED, header.ts);
-    put(attrs, attr::SCHEMA, static_cast<std::int64_t>(loa::core::SCHEMA_VERSION));
-    put(attrs, attr::NATIVE_ID, id);
-    if (auto cwd = str_field(header.json, "cwd")) put(attrs, attr::CWD, *cwd);
-    if (title) put(attrs, attr::TITLE, *title);
-    put(attrs, X_ENTRY, header.raw);
-    put(attrs, X_LINE, header.line);
+    Attrs attrs{{std::string(attr::ID), id}, {std::string(attr::HARNESS), HARNESS}, {std::string(attr::NODE), node},
+                {std::string(attr::CREATED), header.ts}, {std::string(attr::SCHEMA), static_cast<std::int64_t>(SCHEMA_VERSION)},
+                {std::string(attr::NATIVE_ID), id}, {std::string(X_ENTRY), header.raw}, {std::string(X_LINE), header.line}};
+    if (auto cwd = str_field(header.json, "cwd")) attrs.emplace(attr::CWD, *cwd);
+    if (title) attrs.emplace(attr::TITLE, *title);
     LOA_COMMIT(root, sink.commit_at(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), ""), header.ts));
     const NodeId session = root->node;
 
     Importer importer(sink, session);
-    if (title_slot)
-        if (auto r = importer.insert(session, ElementKind::Ext, ext_attrs("title", *title_slot), title_slot->raw, header.ts); !r)
-            return std::unexpected(std::move(r.error()));
-
+    if (title_slot) LOA_CHECK(importer.insert(session, ElementKind::Ext, ext_attrs("title", *title_slot), title_slot->raw, header.ts));
     std::vector<bool> on_path(entries.size(), false);
     for (std::size_t index : active_path(entries)) {
         on_path[index] = true;
-        if (auto r = importer.entry(entries[index]); !r) return r;
+        LOA_CHECK(importer.entry(entries[index]));
     }
-    if (auto r = importer.close_turn(); !r) return r;
-    for (std::size_t index = 0; index < entries.size(); ++index) {
-        if (on_path[index]) continue;
-        const Line& entry = entries[index];
-        if (auto r = importer.insert(session, ElementKind::Ext, ext_attrs("branch", entry), entry.raw, entry.ts); !r)
-            return std::unexpected(std::move(r.error()));
-    }
+    LOA_CHECK(importer.close_turn());
+    for (std::size_t index = 0; index < entries.size(); ++index)
+        if (!on_path[index]) LOA_CHECK(importer.insert(session, ElementKind::Ext, ext_attrs("branch", entries[index]), entries[index].raw, entries[index].ts));
     return {};
 }
-
-} // namespace detail
 
 } // namespace loa::harness::omp::native

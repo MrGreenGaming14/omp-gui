@@ -16,11 +16,7 @@ namespace fs = std::filesystem;
 using loa::contracts::AdapterError;
 using loa::contracts::Result;
 
-namespace {
-
 using kit::detail::io_error;
-
-} // namespace
 
 Result<> import(const fs::path& path, loa::core::PatchSink& sink, std::string_view node) {
     errno = 0;
@@ -30,12 +26,6 @@ Result<> import(const fs::path& path, loa::core::PatchSink& sink, std::string_vi
     if (in.bad()) return std::unexpected(io_error(errno ? errno : EIO));
     return import_str(text, sink, node);
 }
-
-Result<> import_str(std::string_view text, loa::core::PatchSink& sink, std::string_view node) {
-    return detail::run_import(text, sink, node);
-}
-
-Result<std::string> export_string(const loa::core::Dom& dom) { return detail::run_export(dom); }
 
 Result<> OmpNative::import(const fs::path& path, loa::core::PatchSink& sink) const {
     return native::import(path, sink, "");
