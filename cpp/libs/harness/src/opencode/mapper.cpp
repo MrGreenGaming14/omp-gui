@@ -1215,7 +1215,6 @@ loa::contracts::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) 
     mapper.title_ = std::move(title);
     mapper.revert_ = std::move(revert);
     return out;
-    return mapper;
 }
 
 loa::contracts::Result<Mapper> Mapper::from_dom(const Dom& dom) {
