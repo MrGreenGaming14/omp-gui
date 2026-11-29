@@ -1,9 +1,11 @@
 #include "kit/icons.hpp"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 
 #include <QFile>
+#include <QIconEngine>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QSvgRenderer>
@@ -54,20 +56,46 @@ QPixmap pixmap(Icon icon, Size size, Role role) {
     return out;
 }
 
-QIcon qicon(Icon icon, Size size, Role role) {
-    const qreal r = dpr();
-    const int px = int(theme().size(size) * r);
-    const auto make = [&](const QColor& c) {
-        auto p = QPixmap::fromImage(render_icon(icon, px, c));
-        p.setDevicePixelRatio(r);
+namespace {
+
+// Colours resolve from the live theme at paint time, so icons follow a theme switch.
+class ThemedIconEngine final : public QIconEngine {
+public:
+    ThemedIconEngine(Icon icon, Size size, Role role) : icon_(icon), size_(size), role_(role) {}
+    QIconEngine* clone() const override { return new ThemedIconEngine(*this); }
+    QSize actualSize(const QSize& s, QIcon::Mode, QIcon::State) override {
+        const int n = theme().size(size_);
+        return QSize(n, n).boundedTo(s);
+    }
+    QPixmap pixmap(const QSize& s, QIcon::Mode mode, QIcon::State) override {
+        const QColor c = mode == QIcon::Disabled ? theme().color(role_, Alpha::disabled) : theme().color(role_);
+        const int px = std::max(1, std::min(s.width(), s.height()));
+        if (cache_.isNull() || cache_.width() != px || color_ != c) {
+            cache_ = QPixmap::fromImage(render_icon(icon_, px, c));
+            color_ = c;
+        }
+        return cache_;
+    }
+    QPixmap scaledPixmap(const QSize& s, QIcon::Mode mode, QIcon::State state, qreal scale) override {
+        auto p = pixmap(s * scale, mode, state);
+        p.setDevicePixelRatio(scale);
         return p;
-    };
-    QIcon out;
-    const auto normal = make(theme().color(role));
-    // Selected rows sit on the `selected` tint, not the accent: keep the icon as drawn.
-    for (const auto mode : {QIcon::Normal, QIcon::Active, QIcon::Selected}) out.addPixmap(normal, mode);
-    out.addPixmap(make(theme().color(role, Alpha::disabled)), QIcon::Disabled);
-    return out;
-}
+    }
+    void paint(QPainter* p, const QRect& r, QIcon::Mode mode, QIcon::State state) override {
+        const qreal scale = p->device() ? p->device()->devicePixelRatioF() : dpr();
+        p->drawPixmap(r, scaledPixmap(r.size(), mode, state, scale));
+    }
+
+private:
+    Icon icon_;
+    Size size_;
+    Role role_;
+    QPixmap cache_;
+    QColor color_;
+};
+
+} // namespace
+
+QIcon qicon(Icon icon, Size size, Role role) { return QIcon(new ThemedIconEngine(icon, size, role)); }
 
 } // namespace loa::ui

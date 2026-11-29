@@ -253,6 +253,7 @@ void Sidebar::rebuild() {
     std::optional<std::string> active_project = live && live->summary ? live->summary->project : std::nullopt;
     std::optional<std::string> highlighted = shown_project ? shown_project : live ? active_project : wb_.runtime.project();
     const auto order = this->order();
+    std::vector<std::string> listed; // sessions already under the expanded project stay out of Recents
     for (const auto& p : projects) {
         if (!query.isEmpty() && !qs(p).toLower().contains(query)) continue;
         auto* row = button(qs(p), "row", [this, p] { wb_.projects->open(p); });
@@ -272,7 +273,7 @@ void Sidebar::rebuild() {
         if (highlighted != p) continue;
         int shown = 0, more = 0;
         for (const auto& id : order)
-            if (const auto* s = session(id); s && s->project == p) (shown < 8 ? (add_session_row(rows_, *s, true), ++shown) : ++more);
+            if (const auto* s = session(id); s && s->project == p) (shown < 8 ? (add_session_row(rows_, *s, true), listed.push_back(id), ++shown) : ++more);
         if (more > 0) rows_->addWidget(button(QStringLiteral("%1 more").arg(more), "ghost", [this, p] { wb_.projects->open(p); }));
     }
     int pinned = 0, recent = 0;
@@ -281,6 +282,8 @@ void Sidebar::rebuild() {
         if (s.pinned) {
             if (pinned++ == 0) rows_->addWidget(header(QStringLiteral("Pinned")));
             add_session_row(rows_, s, false);
+        } else if (std::ranges::find(listed, id) != listed.end()) {
+            continue;
         } else if (recent < recent_pages_ * 50) {
             if (recent++ == 0) rows_->addWidget(header(QStringLiteral("Recents")));
             add_session_row(rows_, s, false);
@@ -324,8 +327,10 @@ MainWindow::MainWindow(Workbench& wb, QWidget* session_page) : wb_(wb), session_
     center->addWidget(pages_, 1);
     notice_ = label({}, "label", "warn");
     // The line keeps its height while empty, so the content above never jumps.
+    // ...and never widens the window: the text elides, the tooltip holds it whole.
     auto keep = notice_->sizePolicy();
     keep.setRetainSizeWhenHidden(true);
+    keep.setHorizontalPolicy(QSizePolicy::Ignored);
     notice_->setSizePolicy(keep);
     notice_->hide();
     notice_timer_ = new QTimer(this);
@@ -418,7 +423,7 @@ void MainWindow::full_screen(const QString& what) {
 }
 
 void MainWindow::notify(const QString& text, const char* tone) {
-    notice_->setText(text);
+    notice_->setText(notice_->fontMetrics().elidedText(text, Qt::ElideRight, std::max(center_->width() - theme().size(Size::s) * 2, 80)));
     notice_->setProperty("tone", QString::fromLatin1(tone));
     notice_->style()->unpolish(notice_);
     notice_->style()->polish(notice_);

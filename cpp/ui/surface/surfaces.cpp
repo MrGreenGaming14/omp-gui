@@ -132,6 +132,8 @@ Surfaces::Surfaces(Workbench& wb) : wb_(wb) {
     tabs_->setDocumentMode(true);
     tabs_->setTabsClosable(true);
     tabs_->tabBar()->setElideMode(Qt::ElideRight);
+    // The style's base line under document-mode tabs draws bright in the dark theme.
+    tabs_->tabBar()->setDrawBase(false);
     tabs_->addTab(scroller(build_launcher()), qicon(Icon::Plus), QString());
     tabs_->setTabToolTip(0, QStringLiteral("Open a surface"));
     // The launcher stays; the close button side differs per platform.
@@ -184,6 +186,9 @@ QWidget* Surfaces::build_launcher() {
     col->addWidget(vm_section());
     declared_ = section(col, QStringLiteral("From MCP servers"));
     col->addStretch();
+    // The launcher takes the pane's width: no row's minimum may widen it past the viewport.
+    col->setSizeConstraint(QLayout::SetNoConstraint);
+    w->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     return w;
 }
 
@@ -457,9 +462,12 @@ void Surfaces::listed(std::vector<surfaces::Listed> listed) {
         declared = declared || !vm;
         (vm ? vms_ : declared_)->addWidget(row);
     }
-    if (!declared)
-        declared_->addWidget(label(QStringLiteral("No MCP server declares a surface. Surface servers added in Tools show up here."),
-                                   "caption", "muted"));
+    if (!declared) {
+        auto* note = label(QStringLiteral("No MCP server declares a surface. Surface servers added in Tools show up here."),
+                           "caption", "muted");
+        note->setWordWrap(true);
+        declared_->addWidget(note);
+    }
 }
 
 void Surfaces::refresh_declared() {
