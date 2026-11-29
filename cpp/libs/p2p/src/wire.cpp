@@ -2,7 +2,7 @@
 
 #include <format>
 
-#include "loa/bus/proto.hpp"
+#include "loa/bus/bus.hpp"
 
 namespace loa::p2p::wire {
 
@@ -31,13 +31,13 @@ Result<std::optional<std::string>> recv_frame(RecvHalf& rx) {
 }
 
 std::string to_wire(const core::Patch& patch) {
-    const auto bytes = bus::proto::encode_patch(patch);
+    const auto bytes = bus::encode_patch(patch);
     return {bytes.begin(), bytes.end()};
 }
 
 Result<core::Patch> patch(std::string_view wire) {
-    auto patch = bus::proto::decode_patch(std::span(reinterpret_cast<const std::uint8_t*>(wire.data()), wire.size()));
-    if (!patch) return fail(Errc::protocol, bus::proto::to_string(patch.error()));
+    auto patch = bus::decode_patch(std::span(reinterpret_cast<const std::uint8_t*>(wire.data()), wire.size()));
+    if (!patch) return fail(Errc::protocol, patch.error().msg);
     return std::move(*patch);
 }
 

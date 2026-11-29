@@ -4,7 +4,7 @@
 #include <format>
 #include <ranges>
 
-#include "loa/bus/store.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/time.hpp"
@@ -121,7 +121,11 @@ NodeStatus Node::status() const {
     return parts_->status;
 }
 
-std::shared_ptr<bus::Authorize> Node::authorizer() const { return parts_->access; }
+bus::Authorize Node::authorizer() const {
+    return [access = parts_->access](const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft, const core::Dom& dom) {
+        return access->authorize(session, requester, draft, dom);
+    };
+}
 
 const std::shared_ptr<trust::Store>& Node::grant_store() const noexcept { return parts_->grants; }
 

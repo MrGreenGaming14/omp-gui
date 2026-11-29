@@ -8,7 +8,7 @@
 #include <thread>
 
 #include "loa/bus/bus.hpp"
-#include "loa/bus/store.hpp"
+#include "loa/bus/journal.hpp"
 #include "loa/p2p/node.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "loa/runtime/time.hpp"
@@ -18,10 +18,6 @@ using namespace loa;
 using namespace loa::p2p;
 using namespace std::chrono_literals;
 namespace attr = core::attr;
-
-struct Discard final : bus::Persist {
-    std::expected<void, bus::PersistError> append(const core::Patch&) override { return {}; }
-};
 
 struct Peer {
     runtime::TempDir dir;
@@ -34,15 +30,13 @@ struct Peer {
     }
 
     void open(std::string name, std::vector<AddedProtocol> added = {}) {
-        auto store = bus::Store::make(dir.path() / "sessions");
-        REQUIRE(store);
         auto config = NodeConfig::make(dir.path() / "node", std::move(name), "1.0");
         config.bind = "127.0.0.1:0";
         config.mdns = false;
         config.tailscale = std::nullopt;
         config.presence_interval = 3600s;
         config.renew_margin_ms = trust::DEFAULT_TTL_MS + 60'000; // held grants are always due
-        config.sessions = std::make_shared<bus::Store>(std::move(*store));
+        config.sessions = dir.path() / "sessions";
         const std::array<std::uint8_t, 32> seed{static_cast<std::uint8_t>(config.name.at(0)), 7};
         auto opened = Node::open(std::move(config), trust::NodeIdentity::from_secret_bytes(seed),
                                  trust::key_source::Memory{"test"}, std::make_shared<BusSessions>(bus));
@@ -58,7 +52,7 @@ struct Peer {
     // A live session `id` with one turn holding a user prompt; returns the turn.
     core::NodeId session(const std::string& id, const std::string& prompt = "Why does it fail?") {
         const auto k = trust::to_bus(node->key());
-        auto writer = bus->open(bus::WriterConfig{bus::SessionId(id), k, k, {}, std::make_unique<Discard>(), node->authorizer()});
+        auto writer = bus->open(bus::WriterConfig{bus::SessionId(id), k, k, {}, nullptr, node->authorizer()});
         REQUIRE(writer);
         const auto ts = runtime::time::now_ms();
         using core::Draft, core::ElementKind, core::Value;

@@ -19,15 +19,9 @@
 #include <variant>
 #include <vector>
 
+#include "loa/bus/bus.hpp"
 #include "loa/core/dom.hpp"
 #include "loa/trust/store.hpp"
-
-namespace loa::bus {
-class Authorize;
-class SessionWriter;
-class Bus;
-class Store;
-} // namespace loa::bus
 
 namespace loa::p2p {
 
@@ -307,7 +301,7 @@ struct NodeConfig {
     std::string app_version;
     std::chrono::milliseconds presence_interval{30'000}; // peer probes and grant renewal
     std::int64_t renew_margin_ms = 3 * 60'000;           // held grants renew this long before they expire
-    std::shared_ptr<const bus::Store> sessions;          // where forks of peers' sessions go; null disables forking
+    std::optional<std::filesystem::path> sessions;       // the journal root forks of peers' sessions go to; none disables forking
 
     // `0.0.0.0:DEFAULT_PORT`, relay off, mDNS on, `tailscale` from `PATH`, presence every 30 s, renewal 3 min early.
     [[nodiscard]] static NodeConfig make(std::filesystem::path data_dir, std::string name, std::string app_version);
@@ -354,7 +348,7 @@ class Node : public std::enable_shared_from_this<Node> {
     [[nodiscard]] const NodeId& key() const noexcept;
     [[nodiscard]] NodeStatus status() const;
     // The `Authorize` every session writer this node owns must use: drive grants on the draft's target.
-    [[nodiscard]] std::shared_ptr<bus::Authorize> authorizer() const;
+    [[nodiscard]] bus::Authorize authorizer() const;
     [[nodiscard]] const std::shared_ptr<trust::Store>& grant_store() const noexcept;
     [[nodiscard]] NodeEvents events();
 

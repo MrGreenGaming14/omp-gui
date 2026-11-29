@@ -6,7 +6,7 @@
 #include <thread>
 #include <type_traits>
 
-#include "loa/bus/writer.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/p2p/node.hpp"
 #include "loa/runtime/db.hpp"
 
@@ -189,7 +189,7 @@ class Peers {
 inline constexpr trust::Action SESSION_ACTIONS[4] = {trust::Action::view, trust::Action::fork, trust::Action::suggest,
                                                      trust::Action::drive};
 
-class GrantAccess final : public bus::Authorize {
+class GrantAccess {
   public:
     explicit GrantAccess(std::shared_ptr<const trust::Store> store) : store_(std::move(store)) {}
     // Proven grants neither expired nor revoked at `now`.
@@ -202,8 +202,9 @@ class GrantAccess final : public bus::Authorize {
                                  std::optional<core::NodeId> node) const;
     // Whether `peer` proved `action` on a non-session `resource` (sandbox, SSH, surface, folder).
     [[nodiscard]] bool covers(const NodeId& peer, const trust::Resource& resource, trust::Action action) const;
-    [[nodiscard]] std::expected<void, bus::Denied> authorize(const bus::SessionId& session, const bus::NodeKey& requester,
-                                                             const core::Draft& draft, const core::Dom& dom) const override;
+    // `bus::Authorize`: drafts of peers holding a drive grant on the turn they touch.
+    [[nodiscard]] Result<> authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
+                                     const core::Dom& dom) const;
 
   private:
     std::shared_ptr<const trust::Store> store_;

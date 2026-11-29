@@ -108,19 +108,12 @@ bool GrantAccess::covers(const NodeId& peer, const trust::Resource& resource, Ac
     return false;
 }
 
-core::NodeId target(const core::Draft& draft) {
-    return std::visit(
-        [](const auto& d) -> core::NodeId {
-            if constexpr (requires { d.parent; }) return d.parent;
-            else return d.node;
-        },
-        draft.v);
-}
+core::NodeId target(const core::Draft& draft) { return draft.node; }
 
-std::expected<void, bus::Denied> GrantAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester,
-                                                        const core::Draft& draft, const core::Dom& dom) const {
+Result<> GrantAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
+                                const core::Dom& dom) const {
     if (allows_in(trust::from_bus(requester), dom, Action::drive, target(draft))) return {};
-    return std::unexpected(bus::Denied{"no drive grant on " + session.str() + " for this peer"});
+    return fail(Errc::permission_denied, "no drive grant on " + session.str() + " for this peer");
 }
 
 // ---------------------------------------------------------------- grant handshake
