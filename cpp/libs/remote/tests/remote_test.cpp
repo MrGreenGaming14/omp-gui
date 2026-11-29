@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <atomic>
+#include <mutex>
 
 #include "loa/remote/config.hpp"
 #include "loa/remote/resolve.hpp"
@@ -433,4 +435,48 @@ TEST_CASE("shells open a pty, take input, resize and report their exit") {
     const auto nowhere = rig->service->open_shell("nowhere", 80, 24);
     REQUIRE_FALSE(nowhere);
     CHECK(nowhere.error().kind() == ErrorKind::unknown_host);
+}
+
+// Regression: the reader held the session lock through each 20 ms poll and took it straight back,
+// so a writer waiting on the same unfair mutex starved; keys typed into a remote shell stalled
+// for seconds. Every key must get through while a reader sits in `read`.
+TEST_CASE("writes reach a shell while its reader waits for output") {
+    REQUIRE_SSHD();
+    const auto rig = setup(HostLimits{}).build();
+    auto shell = rig->service->open_shell("box", 80, 24);
+    REQUIRE_MESSAGE(shell, (shell ? "" : shell.error().message()));
+    std::atomic<bool> stop{false};
+    std::string seen;
+    std::mutex seen_mu;
+    std::thread reading([&] {
+        while (!stop) {
+            const auto r = shell->reader.read_for(std::chrono::milliseconds(200));
+            if (!r) continue;
+            if (r->kind == ShellRead::Kind::closed) return;
+            std::lock_guard g(seen_mu);
+            seen += r->data;
+        }
+    });
+    // Let the reader settle into its wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    constexpr int KEYS = 40;
+    auto slowest = std::chrono::steady_clock::duration::zero();
+    for (int i = 0; i < KEYS; ++i) {
+        const auto at = std::chrono::steady_clock::now();
+        CHECK(shell->writer.write("x"));
+        slowest = std::max(slowest, std::chrono::steady_clock::now() - at);
+    }
+    CHECK(shell->writer.write("\r"));
+    const bool echoed = eventually([&] {
+        std::lock_guard g(seen_mu);
+        return seen.find(std::string(KEYS, 'x')) != std::string::npos;
+    });
+    stop = true;
+    (void)shell->writer.close();
+    reading.join();
+    CHECK(echoed);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(slowest).count();
+    CAPTURE(ms);
+    // A write waits at most for one poll slice, not for the reader to let go by chance.
+    CHECK(ms < 200);
 }

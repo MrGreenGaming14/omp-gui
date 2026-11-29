@@ -1,5 +1,9 @@
 #include "loa/remote/pty.hpp"
 
+#include <poll.h>
+
+#include <algorithm>
+
 #include <libssh/callbacks.h>
 
 #include "ops.hpp"
@@ -72,6 +76,7 @@ std::optional<ShellRead> ShellReader::read_for(std::chrono::milliseconds timeout
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     char buf[16 * 1024];
     for (;;) {
+        socket_t fd = SSH_INVALID_SOCKET;
         {
             std::lock_guard lock(link.mu);
             if (!c.done) {
@@ -82,17 +87,22 @@ std::optional<ShellRead> ShellReader::read_for(std::chrono::milliseconds timeout
                 if (ssh_channel_is_closed(c.channel) || ssh_is_connected(link.ssh) == 0) {
                     c.done = true;
                 } else {
-                    const int polled = ssh_channel_poll_timeout(c.channel, detail::SLICE_MS, 0);
-                    if (polled == SSH_ERROR) c.done = true;
-                    // At EOF the poll returns at once; the close follows.
-                    if (polled == SSH_EOF && !ssh_channel_is_closed(c.channel)) {
-                        ssh_channel_poll_timeout(c.channel, detail::SLICE_MS, 1);
-                    }
+                    // Non-blocking: takes in what the socket holds. At EOF the close follows.
+                    const int out = ssh_channel_poll(c.channel, 0);
+                    const int err = ssh_channel_poll(c.channel, 1);
+                    if (out == SSH_ERROR || err == SSH_ERROR) c.done = true;
+                    else if (out > 0 || err > 0) continue; // read it now
                 }
+                fd = ssh_get_fd(link.ssh);
             }
             if (c.done) return ShellRead::closed_with(c.exit_status);
         }
-        if (std::chrono::steady_clock::now() >= deadline) return std::nullopt;
+        // The wait for the server runs without the session lock: holding it through the poll, then
+        // taking it straight back, starved writers on the same (unfair) mutex for seconds.
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return std::nullopt;
+        pollfd p{fd, POLLIN, 0};
+        (void)::poll(&p, 1, static_cast<int>(std::min<std::int64_t>(left.count(), detail::SLICE_MS)));
     }
 }
 
