@@ -280,9 +280,9 @@ class Peers final : public sb::PeerLink {
 } // namespace
 
 TEST_CASE("the registry lists factories in kind order and probes this machine") {
-    const auto factories = sb::ProviderRegistry::builtin().factories();
+    const auto factories = sb::provider_factories();
     std::vector<sb::SandboxKind> kinds;
-    for (const auto& factory : factories) kinds.push_back(factory->kind());
+    for (const auto& factory : factories) kinds.push_back(factory.kind);
 #ifdef LOA_SANDBOX_VM
     CHECK(kinds == std::vector<sb::SandboxKind>{sb::SandboxKind::Local, sb::SandboxKind::Docker, sb::SandboxKind::Firecracker,
                                                  sb::SandboxKind::Vm, sb::SandboxKind::Ssh, sb::SandboxKind::Peer});
@@ -292,17 +292,17 @@ TEST_CASE("the registry lists factories in kind order and probes this machine") 
 
     sb::Machine machine{std::nullopt, nullptr};
     sb::SandboxConfig config;
-    const auto local = block_on(sb::LocalFactory().probe(machine, config));
+    const auto local = block_on(sb::provider_factory(sb::SandboxKind::Local).probe(machine, config));
     CHECK(local == sb::ProviderStatus{sb::SandboxKind::Local, sb::Availability::Unavailable, std::string(sb::NO_STUB)});
-    CHECK_FALSE(sb::LocalFactory().build(machine, config));
-    CHECK(block_on(sb::PeerFactory().probe(machine, config)).detail == "Peer networking is not running");
+    CHECK_FALSE(sb::provider_factory(sb::SandboxKind::Local).build(machine, config));
+    CHECK(block_on(sb::provider_factory(sb::SandboxKind::Peer).probe(machine, config)).detail == "Peer networking is not running");
 
     machine.stub = LOA_SANDBOX_STUB_PATH;
     machine.peers = std::make_shared<Peers>();
-    CHECK(block_on(sb::LocalFactory().probe(machine, config)).availability == sb::Availability::Ready);
-    const auto peers = block_on(sb::PeerFactory().probe(machine, config));
+    CHECK(block_on(sb::provider_factory(sb::SandboxKind::Local).probe(machine, config)).availability == sb::Availability::Ready);
+    const auto peers = block_on(sb::provider_factory(sb::SandboxKind::Peer).probe(machine, config));
     CHECK(peers == sb::ProviderStatus{sb::SandboxKind::Peer, sb::Availability::Ready, "laptop, key2"});
-    auto provider = sb::PeerFactory().build(machine, config);
+    auto provider = sb::provider_factory(sb::SandboxKind::Peer).build(machine, config);
     REQUIRE(provider);
     CHECK(provider->describe() == "a peer node; set options.peer to one of key1 (laptop), key2");
     sb::SandboxSpec spec{"n", "/ws", {}, {}};
@@ -313,7 +313,7 @@ TEST_CASE("the registry lists factories in kind order and probes this machine") 
 
     sb::SandboxConfig ssh_config;
     ssh_config.ssh_hosts = {"build-box"};
-    CHECK(sb::SshFactory::hosts(ssh_config) == std::vector<std::string>{"build-box"});
+    CHECK(sb::ssh_hosts(ssh_config) == std::vector<std::string>{"build-box"});
     CHECK(sb::SshProvider("/usr/bin/ssh", {"one"}, "/stub").describe() == "the SSH host one (options.host may name another)");
 
     sb::SandboxService service(config, nullptr);
@@ -343,10 +343,10 @@ TEST_CASE("docker and qemu command lines match the Rust providers") {
                                                 "console=ttyS0 root=/dev/vda rw"});
     sb::Machine machine{std::nullopt, nullptr};
     sb::SandboxConfig config;
-    const auto fc = block_on(sb::FirecrackerFactory().probe(machine, config));
+    const auto fc = block_on(sb::provider_factory(sb::SandboxKind::Firecracker).probe(machine, config));
     CHECK(fc.kind == sb::SandboxKind::Firecracker);
     CHECK(fc.availability != sb::Availability::Ready);
-    CHECK_FALSE(sb::QemuFactory().build(machine, config));
+    CHECK_FALSE(sb::provider_factory(sb::SandboxKind::Vm).build(machine, config));
 #endif
 }
 

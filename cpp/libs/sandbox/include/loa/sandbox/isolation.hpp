@@ -1,83 +1,43 @@
 #pragma once
 
-// Isolated checkouts and their changes relative to the opening snapshot (Rust
-// `loa_sandbox::isolation`). A `CheckoutBackend` makes the checkout: a `git worktree`, or a
-// clone where worktrees can't be made. No Git command here changes the source index, HEAD or
-// working tree; the checkout owns its own index.
+// Isolated checkouts and their changes relative to the opening snapshot. A checkout is a `git
+// worktree`, a clone where worktrees can't be made, or (with `LOA_SANDBOX_OVNFS`) an installed
+// ovnfs. No Git command here changes the source index, HEAD or working tree.
 
 #include <cstddef>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "loa/sandbox/channel.hpp"
 
 namespace loa::sandbox {
 
-// Makes and removes checkouts of a repository's HEAD.
-class CheckoutBackend {
-  public:
-    virtual ~CheckoutBackend() = default;
-    [[nodiscard]] virtual std::string_view name() const = 0;
-    // Makes the checkout `name` of `repo` and returns its root.
-    [[nodiscard]] virtual Result<std::filesystem::path> create(const std::filesystem::path& repo, std::string_view name) const = 0;
-    [[nodiscard]] virtual Result<> remove(const std::filesystem::path& repo, std::string_view name,
-                                          const std::filesystem::path& checkout) const = 0;
-};
-
-class GitWorktree final : public CheckoutBackend {
-  public:
-    [[nodiscard]] std::string_view name() const override { return "git worktree"; }
-    [[nodiscard]] Result<std::filesystem::path> create(const std::filesystem::path& repo, std::string_view name) const override;
-    [[nodiscard]] Result<> remove(const std::filesystem::path& repo, std::string_view name,
-                                  const std::filesystem::path& checkout) const override;
-};
-
-// A clone has a private Git directory, so it can be made where a linked worktree can't.
-class GitClone final : public CheckoutBackend {
-  public:
-    [[nodiscard]] std::string_view name() const override { return "git clone"; }
-    [[nodiscard]] Result<std::filesystem::path> create(const std::filesystem::path& repo, std::string_view name) const override;
-    [[nodiscard]] Result<> remove(const std::filesystem::path& repo, std::string_view name,
-                                  const std::filesystem::path& checkout) const override;
-};
-
-#ifdef LOA_SANDBOX_OVNFS
-// An ovnfs checkout, which owns its Git directory too (Rust feature `ovnfs`, CMake option
-// `LOA_SANDBOX_OVNFS`).
-class Ovnfs final : public CheckoutBackend {
-  public:
-    [[nodiscard]] std::string_view name() const override { return "ovnfs"; }
-    [[nodiscard]] Result<std::filesystem::path> create(const std::filesystem::path& repo, std::string_view name) const override;
-    [[nodiscard]] Result<> remove(const std::filesystem::path& repo, std::string_view name,
-                                  const std::filesystem::path& checkout) const override;
-};
-#endif
+struct CheckoutBackend;
 
 // The isolation `IsolatedCheckout::create` uses on this machine.
 [[nodiscard]] std::string_view backend_name();
 
-// An isolated checkout, removed when destroyed. `patch` includes unstaged, staged and new files
-// relative to its opening snapshot.
+// An isolated checkout, removed when destroyed.
 class IsolatedCheckout {
   public:
     [[nodiscard]] static Result<IsolatedCheckout> create(const std::filesystem::path& workspace);
 
-    IsolatedCheckout(IsolatedCheckout&& other) noexcept;
+    IsolatedCheckout(IsolatedCheckout&& other) noexcept
+        : repo_(std::move(other.repo_)), name_(std::move(other.name_)), root_(std::move(other.root_)), path_(std::move(other.path_)),
+          baseline_(std::move(other.baseline_)), backend_(std::exchange(other.backend_, nullptr)) {}
     IsolatedCheckout& operator=(IsolatedCheckout&&) = delete;
-    IsolatedCheckout(const IsolatedCheckout&) = delete;
-    IsolatedCheckout& operator=(const IsolatedCheckout&) = delete;
     ~IsolatedCheckout();
 
     [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
-    // A binary capable unified Git patch of the changes since the checkout was made.
+    // A binary capable unified Git patch of unstaged, staged and new files since it was made.
     [[nodiscard]] Result<std::string> patch() const;
 
   private:
     IsolatedCheckout() = default;
     [[nodiscard]] Result<std::string> stage(const std::vector<std::string>& args) const;
-    [[nodiscard]] Result<> remove() const;
 
     std::filesystem::path repo_;
     std::string name_;
@@ -87,11 +47,10 @@ class IsolatedCheckout {
     const CheckoutBackend* backend_ = nullptr;
 };
 
-// Applies a patch from `IsolatedCheckout::patch` to the repository that holds `workspace`.
-// Checks the whole patch first, so a patch that doesn't apply cleanly changes nothing.
+// Applies a patch from `IsolatedCheckout::patch` to the repository that holds `workspace`,
+// checking the whole patch first so one that doesn't apply cleanly changes nothing.
 [[nodiscard]] Result<> apply_patch(const std::filesystem::path& workspace, std::string_view patch);
 
-// One file a patch touches.
 struct PatchFile {
     std::string path;
     std::size_t added = 0;

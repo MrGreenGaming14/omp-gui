@@ -15,24 +15,18 @@ namespace loa::sandbox {
 
 namespace {
 
-// Answers to one request; `closed` once the stub disconnected.
+// Answers to one request; `closed` once it is done or the stub disconnected.
 struct Route {
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<proto::Response> queue;
     bool closed = false;
 
-    void push(proto::Response response) {
+    void push(std::optional<proto::Response> response, bool close) {
         {
             std::scoped_lock lock(mutex);
-            queue.push_back(std::move(response));
-        }
-        ready.notify_all();
-    }
-    void close() {
-        {
-            std::scoped_lock lock(mutex);
-            closed = true;
+            if (response) queue.push_back(std::move(*response));
+            closed |= close;
         }
         ready.notify_all();
     }
@@ -46,10 +40,24 @@ struct Route {
     }
 };
 
-// The error for an answer that isn't the one asked for.
 loa::Error refused(const proto::Response& response) {
     if (const auto* e = std::get_if<proto::response::Error>(&response)) return error::stub(e->message);
     return error::stub("unexpected answer " + proto::debug(response));
+}
+
+Result<> hello(ByteReader& reader, proto::Bytes& buf) {
+    auto magic = proto::skip_to_magic(reader);
+    if (!magic) return std::unexpected(magic.error());
+    auto frame = proto::read_frame(reader, buf);
+    if (!frame) return std::unexpected(frame.error());
+    if (!*magic || !*frame) return std::unexpected(error::disconnected());
+    auto response = proto::decode_response(buf);
+    if (!response) return std::unexpected(response.error());
+    const auto* r = std::get_if<proto::response::Ready>(&*response);
+    if (!r) return std::unexpected(refused(*response));
+    if (r->version != proto::VERSION)
+        return std::unexpected(error::stub(std::format("stub speaks protocol {}, the host speaks {}", r->version, proto::VERSION)));
+    return {};
 }
 
 } // namespace
@@ -58,40 +66,17 @@ struct StubClient::State {
     std::mutex mutex;
     // None once the stub disconnected.
     std::optional<std::map<std::uint32_t, std::shared_ptr<Route>>> routes{std::in_place};
-
-    void disconnect() {
-        std::optional<std::map<std::uint32_t, std::shared_ptr<Route>>> routes_left;
-        {
-            std::scoped_lock lock(mutex);
-            routes_left.swap(routes);
-        }
-        if (routes_left) {
-            for (auto& [_, route] : *routes_left) route->close();
-        }
-    }
 };
 
 namespace {
 
-// Reads the hello, reports it on `ready`, then hands each answer to its request until the
-// stream ends.
+// Reports the hello on `ready`, then hands each answer to its request until the stream ends,
+// when every route is closed so waiting callers see `disconnected`.
 void route(std::unique_ptr<ByteReader> reader, std::shared_ptr<StubClient::State> state, std::promise<Result<>> ready) {
     proto::Bytes buf;
-    Result<> hello;
-    auto magic = proto::skip_to_magic(*reader);
-    if (!magic) {
-        hello = std::unexpected(magic.error());
-    } else {
-        auto frame = proto::read_frame(*reader, buf);
-        if (!frame) hello = std::unexpected(frame.error());
-        else if (!*magic || !*frame) hello = std::unexpected(error::disconnected());
-        else if (auto response = proto::decode_response(buf); !response) hello = std::unexpected(response.error());
-        else if (const auto* r = std::get_if<proto::response::Ready>(&*response); !r) hello = std::unexpected(refused(*response));
-        else if (r->version != proto::VERSION)
-            hello = std::unexpected(error::stub(std::format("stub speaks protocol {}, the host speaks {}", r->version, proto::VERSION)));
-    }
-    const bool connected = hello.has_value();
-    ready.set_value(std::move(hello));
+    auto greeted = hello(*reader, buf);
+    const bool connected = greeted.has_value();
+    ready.set_value(std::move(greeted));
     while (connected) {
         auto frame = proto::read_frame(*reader, buf);
         if (!frame || !*frame) break;
@@ -105,42 +90,38 @@ void route(std::unique_ptr<ByteReader> reader, std::shared_ptr<StubClient::State
         {
             std::scoped_lock lock(state->mutex);
             if (!state->routes) break;
-            auto it = state->routes->find(*id);
-            if (it != state->routes->end()) {
+            if (auto it = state->routes->find(*id); it != state->routes->end()) {
                 target = it->second;
                 if (done) state->routes->erase(it);
             }
         }
         // A missing route only means the caller stopped listening.
-        if (target) {
-            target->push(std::move(*response));
-            if (done) target->close();
-        }
+        if (target) target->push(std::move(*response), done);
     }
-    // Closing every route wakes waiting callers with `Disconnected`.
-    state->disconnect();
+    std::optional<std::map<std::uint32_t, std::shared_ptr<Route>>> left;
+    {
+        std::scoped_lock lock(state->mutex);
+        left.swap(state->routes);
+    }
+    if (left) {
+        for (auto& [_, r] : *left) r->push(std::nullopt, true);
+    }
 }
 
 } // namespace
-
-StubClient::StubClient(std::unique_ptr<ByteWriter> writer, std::shared_ptr<State> state)
-    : writer_(std::move(writer)), state_(std::move(state)) {}
-
-StubClient::~StubClient() = default;
 
 Result<std::shared_ptr<StubClient>> StubClient::connect_blocking(Channel channel) {
     auto state = std::make_shared<State>();
     std::promise<Result<>> ready;
     auto hello = ready.get_future();
     std::thread(route, std::move(channel.reader), state, std::move(ready)).detach();
-    auto connected = hello.get();
-    if (!connected) return std::unexpected(connected.error());
+    if (auto connected = hello.get(); !connected) return std::unexpected(connected.error());
     return std::make_shared<StubClient>(std::move(channel.writer), std::move(state));
 }
 
 contracts::Awaitable<Result<std::shared_ptr<StubClient>>> StubClient::connect(Channel channel) {
     auto shared = std::make_shared<Channel>(std::move(channel));
-    co_return co_await loa::runtime::offload([shared] { return connect_blocking(std::move(*shared)); });
+    co_return co_await runtime::offload([shared] { return connect_blocking(std::move(*shared)); });
 }
 
 Result<> StubClient::send(const proto::Request& request) const {
@@ -182,15 +163,15 @@ Result<proto::Bytes> StubClient::run_blocking(proto::ExecRequest exec) const {
 Result<> StubClient::shutdown_blocking() const { return send(proto::request::Shutdown{}); }
 
 contracts::Awaitable<Result<ExecOutput>> StubClient::exec(proto::ExecRequest exec) const {
-    co_return co_await loa::runtime::offload([this, exec = std::move(exec)]() mutable { return exec_blocking(std::move(exec)); });
+    co_return co_await runtime::offload([this, exec = std::move(exec)]() mutable { return exec_blocking(std::move(exec)); });
 }
 
 contracts::Awaitable<Result<proto::Bytes>> StubClient::run(proto::ExecRequest exec) const {
-    co_return co_await loa::runtime::offload([this, exec = std::move(exec)]() mutable { return run_blocking(std::move(exec)); });
+    co_return co_await runtime::offload([this, exec = std::move(exec)]() mutable { return run_blocking(std::move(exec)); });
 }
 
 contracts::Awaitable<Result<>> StubClient::shutdown() const {
-    co_return co_await loa::runtime::offload([this] { return shutdown_blocking(); });
+    co_return co_await runtime::offload([this] { return shutdown_blocking(); });
 }
 
 } // namespace loa::sandbox

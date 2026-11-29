@@ -1,6 +1,6 @@
 #pragma once
 
-// The app-hosted `sandbox_task` tool and the worker/provider lifecycle (Rust `loa_sandbox::tool`).
+// The app-hosted `sandbox_task` tool and the worker/provider lifecycle.
 
 #include <chrono>
 #include <condition_variable>
@@ -25,15 +25,11 @@ class WorkerJournal;
 // Name registered with an adapter; it does not replace omp's own `task`.
 inline constexpr std::string_view TASK_TOOL = "sandbox_task";
 
-// One sandbox task's arguments.
 struct SandboxTaskArgs {
-    // Complete instructions for the worker.
     std::string task;
     SandboxKind kind = SandboxKind::Local;
     SandboxOptions options;
-    // Work on an isolated checkout and return a patch.
-    bool isolation = false;
-    // Instructions of the agent the worker plays.
+    bool isolation = false; // work on an isolated checkout and return a patch
     std::optional<std::string> agent;
     std::optional<std::string> model_role;
 
@@ -41,8 +37,7 @@ struct SandboxTaskArgs {
     [[nodiscard]] static std::expected<SandboxTaskArgs, std::string> from_json(const contracts::Json& json);
 };
 
-// The worker's answer and, for an isolated run, a unified diff of its checkout against its
-// initial state, to apply deliberately.
+// The worker's answer and, for an isolated run, a unified diff of its checkout.
 struct SandboxTaskResult {
     std::string session_id;
     std::optional<std::string> final_message;
@@ -53,18 +48,14 @@ struct SandboxTaskResult {
     friend bool operator==(const SandboxTaskResult&, const SandboxTaskResult&) = default;
 };
 
-// A `sandbox_task` call as it starts.
 struct SandboxRun {
     std::uint64_t run = 0;
-    // Session that called the tool.
-    std::string parent;
-    // The worker's session id.
-    std::string worker;
+    std::string parent; // the session that called the tool
+    std::string worker; // the worker's session id
     SandboxKind kind = SandboxKind::Local;
     std::string task;
     bool isolated = false;
-    // The workspace the task works on (the original, not the checkout).
-    std::filesystem::path workspace;
+    std::filesystem::path workspace; // the original, not the checkout
     friend bool operator==(const SandboxRun&, const SandboxRun&) = default;
 };
 
@@ -86,18 +77,16 @@ struct Failed {
 };
 } // namespace event
 
-// What happens to `sandbox_task` calls, for the app to show.
 using SandboxEvent = std::variant<event::Started, event::Finished, event::Failed>;
 
-// A broadcast of `SandboxEvent`s (Rust `tokio::sync::broadcast`, capacity 256): every receiver
-// sees every event sent after it subscribed; a slow one loses the oldest.
+// A broadcast (capacity 256): every receiver sees every event sent after it subscribed; a slow
+// one loses the oldest.
 class SandboxEvents {
   public:
     class Receiver {
       public:
-        // The next event, waiting up to `timeout` for one.
         [[nodiscard]] std::optional<SandboxEvent> recv(std::chrono::milliseconds timeout = std::chrono::seconds(30));
-        [[nodiscard]] std::optional<SandboxEvent> try_recv();
+        [[nodiscard]] std::optional<SandboxEvent> try_recv() { return recv(std::chrono::milliseconds(0)); }
 
       private:
         friend class SandboxEvents;
@@ -124,14 +113,11 @@ namespace loa::sandbox {
 // The host-owned tool. The adapter, credentials and journal never enter a `SandboxSpec`.
 class SandboxTask final : public contracts::Tool<SandboxTaskArgs> {
   public:
-    // The tool for sessions like `templ`, whose runs go to `events`.
     SandboxTask(std::shared_ptr<const contracts::Adapter> adapter, contracts::SessionConfig templ,
                 std::shared_ptr<const WorkerJournal> journal, std::vector<std::shared_ptr<SandboxProvider>> providers,
                 std::shared_ptr<SandboxEvents> events);
 
-    // The kinds with a provider.
     [[nodiscard]] std::vector<SandboxKind> kinds() const;
-
     // Runs the host worker and always stops its sandbox, including on worker errors.
     [[nodiscard]] contracts::Awaitable<Result<SandboxTaskResult>> execute(SandboxTaskArgs args) const;
 
