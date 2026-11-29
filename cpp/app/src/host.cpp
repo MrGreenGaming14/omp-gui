@@ -299,6 +299,9 @@ void AppView::render_center(const App& app) {
 // active project (of every project without one).
 void AppView::render_start(const App& app) {
     const auto& ctx = app.ctx;
+    // Unparenting the composer drops its focus; the rebuilt page gives it back.
+    QPointer<QWidget> focused = QApplication::focusWidget();
+    if (focused && !composer_->isAncestorOf(focused)) focused = nullptr;
     if (composer_->parent()) composer_->setParent(nullptr);
     clear(start_layout_);
     const bool starting = ctx.runtime.sessions().starting().has_value();
@@ -355,6 +358,10 @@ void AppView::render_start(const App& app) {
     start_layout_->addStretch(1);
     start_layout_->addWidget(lane);
     start_layout_->addStretch(1);
+    if (focused && start_page_->isVisible()) {
+        lane->show();
+        focused->setFocus();
+    }
 }
 
 void AppView::render_panel(const App& app) {
