@@ -1,11 +1,7 @@
 #pragma once
 
-// Shared test fixtures (CMake option `LOA_CORE_TESTKIT`, target `loa::core_testkit`).
-// `loa::bus` implements its `Authorize`/`Persist` ports for `AllowAll`,
-// `DenyAll` and `MemoryPersist` in its own testkit.
+// Shared test fixture (`loa::core_testkit`): a fluent session DOM builder.
 
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,22 +10,6 @@
 #include "loa/core/dom.hpp"
 
 namespace loa::core::testkit {
-
-// Grants every request.
-struct AllowAll {};
-// Refuses every request.
-struct DenyAll {};
-
-// Keeps every persisted patch in memory; copies share the list.
-struct MemoryPersist {
-    struct Shared {
-        std::mutex mutex;
-        std::vector<Patch> patches;
-    };
-    std::shared_ptr<Shared> patches = std::make_shared<Shared>();
-    // When set, appends fail with this message.
-    std::optional<std::string> fail;
-};
 
 // Fluent session tree builder. Each call adds one node under the latest
 // fitting parent and records it as `last`. Fixture errors abort the test.

@@ -17,19 +17,19 @@ DomFixture DomFixture::new_session() {
     Attrs attrs{{std::string(attr::ID), "s1"}, {std::string(attr::HARNESS), "omp"}, {std::string(attr::NODE), "k"},
                 {std::string(attr::CREATED), 1}};
     auto patch = f.dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs)), 1);
-    if (!patch) fail("fixture session: " + to_string(patch.error()));
+    if (!patch) fail("fixture session: " + patch.error().msg);
     f.session = f.last = patch->node;
     return f;
 }
 
 NodeId DomFixture::add(NodeId parent, ElementKind kind, Attrs attrs, std::string_view text) {
     auto patch = dom.commit(Draft::insert(parent, kind, std::move(attrs), std::string(text)), 0);
-    if (!patch) fail("fixture insert " + std::string(as_str(kind)) + ": " + to_string(patch.error()));
+    if (!patch) fail("fixture insert " + std::string(as_str(kind)) + ": " + patch.error().msg);
     return last = patch->node;
 }
 
 DomFixture& DomFixture::commit(Draft draft) {
-    if (auto patch = dom.commit(std::move(draft), 0); !patch) fail("fixture commit: " + to_string(patch.error()));
+    if (auto patch = dom.commit(std::move(draft), 0); !patch) fail("fixture commit: " + patch.error().msg);
     return *this;
 }
 

@@ -1,11 +1,12 @@
 #pragma once
 
-// The session DOM: a typed tree that only changes by applying patches.
+// The session DOM: a typed tree that only changes by applying patches. A `Draft` is a wanted
+// change; the session's single writer (a `PatchSink`) orders it into a `Patch` (seq, ts, new id).
 
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,19 +14,75 @@
 #include <variant>
 #include <vector>
 
-#include "loa/core/patch.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/value.hpp"
 #include "loa/runtime/error.hpp"
+#include "loa/runtime/time.hpp"
 
 namespace loa::core {
 
-// One element. Read only outside this library: a `Dom` hands out `const Node*`.
+namespace op {
+// Add a node under `parent` at `index` among its children (`nullopt` appends).
+// `parent` is `NodeId::DOCUMENT` for the root.
+struct Insert {
+    NodeId parent;
+    std::optional<std::uint32_t> index;
+    ElementKind kind;
+    Attrs attrs;
+    std::string text;
+    friend bool operator==(const Insert&, const Insert&) = default;
+};
+// Set an attribute, or clear it with `nullopt`. The name `TEXT` replaces the node text.
+struct Set {
+    std::string name;
+    std::optional<Value> value;
+    friend bool operator==(const Set&, const Set&) = default;
+};
+// Append to the node text (streaming tokens).
+struct Append {
+    std::string text;
+    friend bool operator==(const Append&, const Append&) = default;
+};
+// Remove the node and its subtree.
+struct Remove {
+    friend bool operator==(const Remove&, const Remove&) = default;
+};
+} // namespace op
+
+using Op = std::variant<op::Insert, op::Set, op::Append, op::Remove>;
+
+// One committed change. `seq` starts at 1 and has no gaps within a journal.
+struct Patch {
+    std::uint64_t seq = 0;
+    // The node the patch acts on; for `Insert` the id of the new node.
+    NodeId node;
+    std::int64_t ts = 0; // unix ms
+    Op op;
+    friend bool operator==(const Patch&, const Patch&) = default;
+};
+
+// A change that has not been ordered yet: the op plus the node it targets (the parent for inserts).
+struct Draft {
+    NodeId node;
+    Op op;
+
+    [[nodiscard]] static Draft insert(NodeId parent, ElementKind kind, Attrs attrs = {}, std::string text = {});
+    [[nodiscard]] static Draft insert_at(NodeId parent, std::uint32_t index, ElementKind kind, Attrs attrs = {},
+                                         std::string text = {});
+    [[nodiscard]] static Draft set(NodeId node, std::string name, Value value);
+    [[nodiscard]] static Draft clear(NodeId node, std::string name);
+    [[nodiscard]] static Draft set_text(NodeId node, std::string text);
+    [[nodiscard]] static Draft append(NodeId node, std::string text);
+    [[nodiscard]] static Draft remove(NodeId node);
+
+    friend bool operator==(const Draft&, const Draft&) = default;
+};
+
+// One element. Read only outside this library.
 struct Node {
     NodeId id;
     ElementKind kind;
-    // `NodeId::DOCUMENT` for the root.
-    NodeId parent;
+    NodeId parent; // `NodeId::DOCUMENT` for the root
     std::vector<NodeId> children;
     Attrs attrs;
     std::string text;
@@ -38,84 +95,17 @@ struct Node {
     friend bool operator==(const Node&, const Node&) = default;
 };
 
-namespace apply_error {
-struct Sequence {
-    std::uint64_t expected;
-    std::uint64_t got;
-    friend bool operator==(const Sequence&, const Sequence&) = default;
-};
-struct MissingNode {
-    NodeId node;
-    friend bool operator==(const MissingNode&, const MissingNode&) = default;
-};
-struct IdReused {
-    NodeId got;
-    NodeId next;
-    friend bool operator==(const IdReused&, const IdReused&) = default;
-};
-struct RootExists {
-    friend bool operator==(const RootExists&, const RootExists&) = default;
-};
-struct Index {
-    NodeId parent;
-    std::uint32_t index;
-    std::size_t len;
-    friend bool operator==(const Index&, const Index&) = default;
-};
-struct Schema {
-    SchemaError error;
-    friend bool operator==(const Schema&, const Schema&) = default;
-};
-} // namespace apply_error
-
-using ApplyError = std::variant<apply_error::Sequence, apply_error::MissingNode, apply_error::IdReused,
-                                apply_error::RootExists, apply_error::Index, apply_error::Schema>;
-
-namespace parts_error {
-struct Duplicate {
-    NodeId node;
-    friend bool operator==(const Duplicate&, const Duplicate&) = default;
-};
-struct Link {
-    NodeId child;
-    NodeId parent;
-    friend bool operator==(const Link&, const Link&) = default;
-};
-struct Unreachable {
-    NodeId node;
-    friend bool operator==(const Unreachable&, const Unreachable&) = default;
-};
-struct Roots {
-    std::size_t count;
-    friend bool operator==(const Roots&, const Roots&) = default;
-};
-struct NextId {
-    NodeId next;
-    NodeId max;
-    friend bool operator==(const NextId&, const NextId&) = default;
-};
-} // namespace parts_error
-
-using PartsError = std::variant<parts_error::Duplicate, parts_error::Link, parts_error::Unreachable,
-                                parts_error::Roots, parts_error::NextId>;
-
-[[nodiscard]] std::string to_string(const ApplyError& e);
-[[nodiscard]] std::string to_string(const PartsError& e);
-[[nodiscard]] loa::Error to_error(const ApplyError& e);
-[[nodiscard]] loa::Error to_error(const PartsError& e);
-
 class Dom;
 
-// `Dom::descendants` and `Dom::iter`: parents before children, document order.
+// Parents before children, document order. Single pass.
 class Descendants {
   public:
     class iterator {
       public:
         using value_type = Node;
         using difference_type = std::ptrdiff_t;
-        using reference = const Node&;
         iterator() = default;
-        reference operator*() const { return *cur_; }
+        const Node& operator*() const { return *cur_; }
         const Node* operator->() const { return cur_; }
         iterator& operator++() {
             cur_ = owner_->next();
@@ -131,10 +121,8 @@ class Descendants {
         const Node* cur_ = nullptr;
     };
 
-    // Single pass: `begin` starts consuming.
     iterator begin() { return {this, next()}; }
     std::default_sentinel_t end() const { return {}; }
-    // The next node, or `nullptr` when done.
     const Node* next();
 
   private:
@@ -144,48 +132,35 @@ class Descendants {
     std::vector<NodeId> stack_;
 };
 
-// A session tree. Build one by applying patches from sequence 1, or from a
-// snapshot with `Dom::from_parts`.
 class Dom {
   public:
     Dom() = default;
 
-    // Rebuilds a DOM from snapshot data: every node, the next free id and the
-    // sequence of the last applied patch.
-    [[nodiscard]] static std::expected<Dom, PartsError> from_parts(std::vector<Node> nodes, NodeId next_id,
-                                                                   std::uint64_t seq);
+    // Rebuilds a DOM from snapshot data. Fails with `corrupt` on a broken tree.
+    [[nodiscard]] static Result<Dom> from_parts(std::vector<Node> nodes, NodeId next_id, std::uint64_t seq);
 
-    // Sequence number of the last applied patch. 0 for a new DOM.
     [[nodiscard]] std::uint64_t seq() const noexcept { return seq_; }
-    // The lowest id an insert may use.
     [[nodiscard]] NodeId next_id() const noexcept { return NodeId{last_id_ + 1}; }
     [[nodiscard]] const Node* root() const;
     [[nodiscard]] const Node* get(NodeId id) const;
     [[nodiscard]] bool contains(NodeId id) const { return nodes_.contains(id); }
-    // Number of nodes.
     [[nodiscard]] std::size_t size() const noexcept { return nodes_.size(); }
     [[nodiscard]] bool empty() const noexcept { return nodes_.empty(); }
 
-    // Children of `id` in order. Empty when `id` doesn't exist.
     [[nodiscard]] std::vector<const Node*> children(NodeId id) const;
-    // Children of `id` of one kind, in order.
     [[nodiscard]] std::vector<const Node*> children_of_kind(NodeId id, ElementKind kind) const;
-    // `id` and everything under it, parents before children, in document order.
     [[nodiscard]] Descendants descendants(NodeId id) const;
-    // Every node in document order.
     [[nodiscard]] Descendants iter() const;
-    // Parents of `id` from the nearest up to the root.
+    // Parents of `id`, nearest first.
     [[nodiscard]] std::vector<const Node*> ancestors(NodeId id) const;
 
     // Orders `draft` as the next patch without applying it.
     [[nodiscard]] Patch prepare(Draft draft, std::int64_t ts) const;
-    // Orders `draft` as the next patch and applies it.
-    [[nodiscard]] std::expected<Patch, ApplyError> commit(Draft draft, std::int64_t ts);
-    // Applies the next patch. On error the DOM is unchanged.
-    [[nodiscard]] std::expected<void, ApplyError> apply(const Patch& patch);
-    // Every rule `apply` enforces, without applying, so a writer can reject a
-    // patch before persisting it.
-    [[nodiscard]] std::expected<void, ApplyError> check(const Patch& patch) const;
+    [[nodiscard]] Result<Patch> commit(Draft draft, std::int64_t ts);
+    // Applies the next patch; on error the DOM is unchanged.
+    [[nodiscard]] Result<> apply(const Patch& patch);
+    // Every rule `apply` enforces, without applying.
+    [[nodiscard]] Result<> check(const Patch& patch) const;
 
     friend bool operator==(const Dom&, const Dom&) = default;
 
@@ -194,9 +169,71 @@ class Dom {
 
     std::unordered_map<NodeId, Node> nodes_;
     std::optional<NodeId> root_;
-    // Highest id ever inserted. Ids at or below it are never accepted again.
-    std::uint64_t last_id_ = 0;
+    std::uint64_t last_id_ = 0; // ids at or below it are never accepted again
     std::uint64_t seq_ = 0;
+};
+
+using loa::runtime::time::now_ms;
+
+// The write side of a session. Two implementations: `MemorySink` and `bus::SessionWriter`.
+class PatchSink {
+  public:
+    virtual ~PatchSink() = default;
+    // Commits `draft` stamped `ts` (unix ms). Never blocks on subscribers.
+    [[nodiscard]] virtual Result<Patch> commit_at(Draft draft, std::int64_t ts) = 0;
+    [[nodiscard]] Result<Patch> commit(Draft draft) { return commit_at(std::move(draft), now_ms()); }
+};
+
+// Keeps the DOM and every patch in memory (imports, previews, tests).
+class MemorySink final : public PatchSink {
+  public:
+    MemorySink() = default;
+    explicit MemorySink(Dom dom) : dom_(std::move(dom)) {}
+
+    [[nodiscard]] Dom dom() const;
+    [[nodiscard]] std::vector<Patch> patches() const;
+    template <class F>
+    decltype(auto) with_dom(F&& read) const {
+        std::scoped_lock lock(mutex_);
+        return std::forward<F>(read)(static_cast<const Dom&>(dom_));
+    }
+
+    [[nodiscard]] Result<Patch> commit_at(Draft draft, std::int64_t ts) override;
+
+  private:
+    mutable std::mutex mutex_;
+    Dom dom_;
+    std::vector<Patch> patches_;
+};
+
+// Convention-shaped drafts every harness, sandbox and hub writes.
+class DomWriter {
+  public:
+    explicit DomWriter(PatchSink& sink) : sink_(&sink) {}
+
+    // A writer that stamps every patch, and `ended`, with `ts` (imports keep original times).
+    [[nodiscard]] DomWriter at(std::int64_t ts) const {
+        DomWriter w = *this;
+        w.ts_ = ts;
+        return w;
+    }
+    [[nodiscard]] std::int64_t now() const { return ts_ ? *ts_ : now_ms(); }
+
+    Result<NodeId> commit(Draft draft) const;
+    Result<NodeId> insert(NodeId parent, ElementKind kind, Attrs attrs = {}, std::string text = {}) const;
+    Result<> set(NodeId node, std::string_view name, Value value) const;
+    Result<> clear(NodeId node, std::string_view name) const;
+    Result<> remove(NodeId node) const;
+    Result<> append(NodeId node, std::string text) const;
+    Result<> set_text(NodeId node, std::string text) const;
+    // Ends a turn, call, job or decision: `status`, then `ended`.
+    Result<> close(NodeId node, Value status) const;
+    // An `<ext>` keeping harness data the schema has no place for.
+    Result<NodeId> ext(NodeId parent, std::string_view harness, std::string_view kind, std::string raw) const;
+
+  private:
+    PatchSink* sink_;
+    std::optional<std::int64_t> ts_;
 };
 
 } // namespace loa::core

@@ -107,17 +107,18 @@ bool unlisted_ok(const ElementSpec& spec, std::string_view name) {
     return spec.open || name.starts_with(EXTENSION_PREFIX);
 }
 
-std::expected<void, SchemaError> validate_attr(const ElementSpec& spec, std::string_view name, const Value& value) {
+Result<> validate_attr(const ElementSpec& spec, std::string_view name, const Value& value) {
     const ElementKind kind = spec.kind;
     const AttrSpec* a = spec.attr(name);
     if (!a) {
         if (unlisted_ok(spec, name)) return {};
-        return std::unexpected(schema_error::UnknownAttr{kind, std::string(name)});
+        return fail(Errc::invalid_argument, std::format("<{}> has no attribute `{}`", as_str(kind), name));
     }
     const ValueType got = value.type();
-    if (got != a->ty) return std::unexpected(schema_error::Type{kind, std::string(name), a->ty, got});
+    if (got != a->ty)
+        return fail(Errc::invalid_argument, std::format("<{} {}> expects {}, got {}", as_str(kind), name, debug_name(a->ty), debug_name(got)));
     if (auto text = value.as_str(); text && !a->values.empty() && std::ranges::find(a->values, *text) == a->values.end())
-        return std::unexpected(schema_error::EnumValue{kind, std::string(name), std::string(*text)});
+        return fail(Errc::invalid_argument, std::format("<{} {}> doesn't allow `{}`", as_str(kind), name, *text));
     return {};
 }
 
@@ -130,57 +131,32 @@ const AttrSpec* ElementSpec::attr(std::string_view name) const noexcept {
 
 const ElementSpec& spec(ElementKind kind) noexcept { return specs[static_cast<std::size_t>(kind)]; }
 
-std::string to_string(const SchemaError& e) {
-    using namespace schema_error;
-    return std::visit(
-        [](const auto& v) -> std::string {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, Parent>) {
-                std::string parent = v.parent ? std::format("<{}>", as_str(*v.parent)) : "the document";
-                return std::format("<{}> can't sit under {}", as_str(v.child), parent);
-            } else if constexpr (std::is_same_v<T, UnknownAttr>) {
-                return std::format("<{}> has no attribute `{}`", as_str(v.kind), v.name);
-            } else if constexpr (std::is_same_v<T, Type>) {
-                return std::format("<{} {}> expects {}, got {}", as_str(v.kind), v.name, debug_name(v.expected),
-                                   debug_name(v.got));
-            } else if constexpr (std::is_same_v<T, EnumValue>) {
-                return std::format("<{} {}> doesn't allow `{}`", as_str(v.kind), v.name, v.value);
-            } else if constexpr (std::is_same_v<T, Required>) {
-                return std::format("<{}> requires attribute `{}`", as_str(v.kind), v.name);
-            } else {
-                return std::format("`{}` takes a string", TEXT);
-            }
-        },
-        e);
-}
-
-loa::Error to_error(const SchemaError& e) { return {ErrorCode::invalid_argument, to_string(e)}; }
-
-std::expected<void, SchemaError> validate_insert(std::optional<ElementKind> parent, ElementKind kind,
+Result<> validate_insert(std::optional<ElementKind> parent, ElementKind kind,
                                                  const Attrs& attrs) {
     const ElementSpec& s = spec(kind);
     const bool parent_ok = parent ? std::ranges::find(s.parents, *parent) != s.parents.end() : s.parents.empty();
-    if (!parent_ok) return std::unexpected(schema_error::Parent{kind, parent});
+    if (!parent_ok)
+        return fail(Errc::invalid_argument, std::format("<{}> can't sit under {}", as_str(kind), parent ? std::format("<{}>", as_str(*parent)) : "the document"));
     for (const auto& [name, value] : attrs)
         if (auto ok = validate_attr(s, name, value); !ok) return ok;
     for (const AttrSpec& a : s.attrs)
-        if (a.required && !attrs.contains(a.name)) return std::unexpected(schema_error::Required{kind, a.name});
+        if (a.required && !attrs.contains(a.name)) return fail(Errc::invalid_argument, std::format("<{}> requires attribute `{}`", as_str(kind), a.name));
     return {};
 }
 
-std::expected<void, SchemaError> validate_set(ElementKind kind, std::string_view name, const Value* value) {
+Result<> validate_set(ElementKind kind, std::string_view name, const Value* value) {
     const ElementSpec& s = spec(kind);
     if (name == TEXT) {
         if (!value || value->as_str()) return {};
-        return std::unexpected(schema_error::TextType{});
+        return fail(Errc::invalid_argument, std::format("`{}` takes a string", TEXT));
     }
     if (value) return validate_attr(s, name, *value);
     if (const AttrSpec* a = s.attr(name)) {
-        if (a->required) return std::unexpected(schema_error::Required{kind, a->name});
+        if (a->required) return fail(Errc::invalid_argument, std::format("<{}> requires attribute `{}`", as_str(kind), a->name));
         return {};
     }
     if (unlisted_ok(s, name)) return {};
-    return std::unexpected(schema_error::UnknownAttr{kind, std::string(name)});
+    return fail(Errc::invalid_argument, std::format("<{}> has no attribute `{}`", as_str(kind), name));
 }
 
 } // namespace loa::core

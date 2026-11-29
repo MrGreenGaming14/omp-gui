@@ -39,25 +39,18 @@ std::vector<NodeId> live_only_in(const Dom& dom, const Dom& other) {
 
 } // namespace
 
-std::string to_string(const Inexpressible& e) {
-    if (auto* v = std::get_if<inexpressible::Added>(&e))
-        return std::format("node {} exists only in the target state and ids are never reused", v->node.value);
-    return std::format("node {} has an attribute named `{}`, which a set patch can't write",
-                       std::get<inexpressible::TextAttr>(e).node.value, TEXT);
-}
-
 RewindPlan plan(const Dom& current, const Dom& target) {
     auto cancel = live_only_in(current, target);
     std::ranges::reverse(cancel);
     auto d = drafts(current, target);
-    Apply apply = d ? Apply(Drafts{std::move(*d)}) : Apply(Fork{target.seq(), std::move(d.error())});
+    Apply apply = d ? Apply(Drafts{std::move(*d)}) : Apply(Fork{target.seq(), std::move(d.error().msg)});
     return {std::move(cancel), live_only_in(target, current), std::move(apply)};
 }
 
-std::expected<std::vector<Draft>, Inexpressible> drafts(const Dom& old_dom, const Dom& new_dom) {
+Result<std::vector<Draft>> drafts(const Dom& old_dom, const Dom& new_dom) {
     for (const Node& n : new_dom.iter()) {
         const Node* o = old_dom.get(n.id);
-        if (!o || !same(*o, n)) return std::unexpected(inexpressible::Added{n.id});
+        if (!o || !same(*o, n)) return fail(Errc::unsupported, std::format("node {} exists only in the target and ids are never reused", n.id.value));
     }
     std::unordered_set<NodeId> removed;
     std::vector<Draft> out, sets;
@@ -76,8 +69,9 @@ std::expected<std::vector<Draft>, Inexpressible> drafts(const Dom& old_dom, cons
             const Value* was = o.attr(name);
             const Value* now = n->attr(name);
             if (was && now && same_value(*was, *now)) continue;
-            if (name == TEXT) return std::unexpected(inexpressible::TextAttr{o.id});
-            sets.push_back({Draft::Set{o.id, std::string(name), now ? std::optional<Value>(*now) : std::nullopt}});
+            if (name == TEXT)
+                return fail(Errc::unsupported, std::format("node {} has an attribute named `{}`", o.id.value, TEXT));
+            sets.push_back(now ? Draft::set(o.id, std::string(name), *now) : Draft::clear(o.id, std::string(name)));
         }
         if (o.text != n->text) {
             if (!o.text.empty() && n->text.starts_with(o.text))
