@@ -22,17 +22,8 @@ add_library(loa_surfaces STATIC
   src/pixels.cpp
   src/proto.cpp
   src/video.cpp
+  src/browser.cpp
   src/vnc.cpp
-  src/browser/cdp.cpp
-  src/browser/chrome.cpp
-  src/browser/error.cpp
-  src/browser/input.cpp
-  src/browser/keys.cpp
-  src/browser/process.cpp
-  src/browser/server.cpp
-  src/browser/structured.cpp
-  src/browser/x11.cpp
-  src/browser/xvfb.cpp
   src/hub/dom.cpp
   src/hub/endpoint.cpp
   src/hub/error.cpp
