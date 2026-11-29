@@ -30,6 +30,25 @@ std::optional<PeerInfo> peer_of(const Row& r) {
     return peer;
 }
 
+// `found` first, then the `old` ones it lacks unless `replace`; `old` when `found` is empty.
+std::vector<SocketAddr> merge_addresses(std::span<const SocketAddr> old, std::vector<SocketAddr> found, bool replace) {
+    if (found.empty()) return {old.begin(), old.end()};
+    if (!replace)
+        for (const auto& a : old)
+            if (std::ranges::find(found, a) == found.end()) found.push_back(a);
+    return found;
+}
+
+// Folds a later sighting in: mDNS replaces addresses, the others add to them.
+void merge(NearbyPeer& into, NearbyPeer seen) {
+    if (seen.source != NearbySource::incoming) into.source = seen.source;
+    into.seen_ms = seen.seen_ms;
+    if (seen.name) into.name = std::move(seen.name);
+    if (seen.app_version) into.app_version = std::move(seen.app_version);
+    if (!seen.protocols.empty()) into.protocols = std::move(seen.protocols);
+    into.addresses = merge_addresses(into.addresses, std::move(seen.addresses), seen.source == NearbySource::mdns);
+}
+
 std::string addresses_json(std::span<const SocketAddr> addresses) {
     json::Array array(addresses.begin(), addresses.end());
     return json::dump(json::Value(std::move(array)));

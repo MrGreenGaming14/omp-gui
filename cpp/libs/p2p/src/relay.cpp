@@ -1,37 +1,31 @@
+// The iroh relay client: QUIC packets as relay datagrams over a WebSocket (TLS for https URLs).
+
+#include <blake3.h>
 #include <fcntl.h>
 #include <gnutls/crypto.h>
-#include <gnutls/gnutls.h>
 #include <netdb.h>
-#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/eventfd.h>
-#include <sys/socket.h>
 #include <unistd.h>
-#include <blake3.h>
-#include <algorithm>
+
 #include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <cstring>
+#include <deque>
 #include <format>
-#include <optional>
+
 #include "loa/core/base64.hpp"
 #include "loa/runtime/log.hpp"
-
 #include "quic.hpp"
 
 namespace loa::p2p::quic {
 namespace {
 
-// Relay frame types (iroh-relay `protos::{common,relay,handshake}`).
-namespace relay_frame {
-constexpr std::uint8_t SERVER_CHALLENGE = 0, CLIENT_AUTH = 1, SERVER_CONFIRMS_AUTH = 2, SERVER_DENIES_AUTH = 3,
-                              CLIENT_TO_RELAY_DATAGRAM = 4, RELAY_TO_CLIENT_DATAGRAM = 6,
-                              RELAY_TO_CLIENT_DATAGRAM_BATCH = 7, PING = 9, PONG = 10;
-} // namespace relay_frame
-
 using namespace std::chrono_literals;
+
+// Relay frame types (iroh-relay `protos::{common,relay,handshake}`).
+constexpr std::uint8_t SERVER_CHALLENGE = 0, CLIENT_AUTH = 1, SERVER_CONFIRMS_AUTH = 2, SERVER_DENIES_AUTH = 3,
+                       CLIENT_TO_RELAY_DATAGRAM = 4, RELAY_TO_CLIENT_DATAGRAM = 6, RELAY_TO_CLIENT_DATAGRAM_BATCH = 7,
+                       PING = 9, PONG = 10;
 
 constexpr char DOMAIN_SEP_CHALLENGE[] = "iroh-relay handshake v1 challenge signature";
 constexpr char WS_GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -84,18 +78,7 @@ struct WsMessage {
     std::string payload;
 };
 
-} // namespace
-
-static Key blake3_hash(std::span<const std::uint8_t> input) {
-    blake3_hasher h;
-    blake3_hasher_init(&h);
-    blake3_hasher_update(&h, input.data(), input.size());
-    Key out;
-    blake3_hasher_finalize(&h, out.data(), out.size());
-    return out;
-}
-
-static Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material) {
+Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material) {
     blake3_hasher h;
     blake3_hasher_init_derive_key_raw(&h, context.data(), context.size());
     blake3_hasher_update(&h, material.data(), material.size());
@@ -104,39 +87,6 @@ static Key blake3_derive_key(std::string_view context, std::span<const std::uint
     return out;
 }
 
-Result<RelayUrl> RelayUrl::parse(std::string_view url) {
-    const auto invalid = [&] { return fail(Errc::invalid_argument, std::format("invalid address \"{}\": not a relay URL", url)); };
-    RelayUrl out;
-    out.tls = url.starts_with("https://");
-    if (!out.tls && !url.starts_with("http://")) return invalid();
-    const auto rest = url.substr(out.tls ? 8 : 7);
-    const auto slash = rest.find('/');
-    const auto authority = rest.substr(0, slash);
-    std::string path(slash == std::string_view::npos ? "/" : rest.substr(slash));
-    path = path.substr(0, path.find_first_of("?#"));
-    if (authority.empty()) return invalid();
-    std::string_view port;
-    if (authority.front() == '[') {
-        const auto close = authority.find(']');
-        if (close == std::string_view::npos) return invalid();
-        out.host = authority.substr(1, close - 1);
-        if (authority.size() > close + 1) {
-            if (authority[close + 1] != ':') return invalid();
-            port = authority.substr(close + 2);
-        }
-    } else {
-        const auto colon = authority.rfind(':');
-        out.host = authority.substr(0, colon);
-        if (colon != std::string_view::npos) port = authority.substr(colon + 1);
-    }
-    if (out.host.empty() || !std::ranges::all_of(port, [](char c) { return c >= '0' && c <= '9'; })) return invalid();
-    out.port = port.empty() ? (out.tls ? "443" : "80") : std::string(port);
-    out.path = path.substr(0, path.rfind('/') + 1) + "relay";
-    return out;
-}
-
-namespace {
-namespace relay_frame {
 std::vector<std::uint8_t> client_auth(const trust::NodeIdentity& identity, std::span<const std::uint8_t, 16> challenge) {
     const auto signature = identity.sign(blake3_derive_key(DOMAIN_SEP_CHALLENGE, challenge));
     const auto& key = identity.public_key().as_bytes();
@@ -155,11 +105,6 @@ std::vector<std::uint8_t> datagram(const Key& to, std::span<const std::uint8_t> 
     return out;
 }
 
-} // namespace relay_frame
-} // namespace
-
-namespace {
-
 class RelayClient final : public Relay {
   public:
     RelayClient(RelayUrl url, trust::NodeIdentity identity, OnDatagram on_datagram)
@@ -175,7 +120,7 @@ class RelayClient final : public Relay {
         {
             std::scoped_lock lock(mutex_);
             if (queue_.size() >= MAX_QUEUE) return;
-            queue_.push_back(relay_frame::datagram(to, packet));
+            queue_.push_back(datagram(to, packet));
         }
         wake();
     }
@@ -427,15 +372,15 @@ struct Session {
     Result<> handshake() {
         auto frame = read_frame();
         if (!frame) return std::unexpected(frame.error());
-        if (frame->first == relay_frame::SERVER_CHALLENGE) {
+        if (frame->first == SERVER_CHALLENGE) {
             if (frame->second.size() != 16) return relay_error("bad server challenge");
-            const auto auth = relay_frame::client_auth(client.identity_, bytes(frame->second).first<16>());
+            const auto auth = client_auth(client.identity_, bytes(frame->second).first<16>());
             if (auto w = send_ws(WS_BINARY, auth); !w) return w;
             frame = read_frame();
             if (!frame) return std::unexpected(frame.error());
         }
-        if (frame->first == relay_frame::SERVER_CONFIRMS_AUTH) return {};
-        if (frame->first != relay_frame::SERVER_DENIES_AUTH) return relay_error("unexpected handshake frame");
+        if (frame->first == SERVER_CONFIRMS_AUTH) return {};
+        if (frame->first != SERVER_DENIES_AUTH) return relay_error("unexpected handshake frame");
         auto body = bytes(frame->second);
         const auto len = read_varint(body);
         const auto reason = len && *len <= body.size() ? std::string(reinterpret_cast<const char*>(body.data()), *len) : "";
@@ -448,14 +393,14 @@ struct Session {
         if (message.opcode == WS_PING) return send_ws(WS_PONG, body);
         if (message.opcode != WS_BINARY) return {};
         const auto type = read_varint(body);
-        if (type == relay_frame::PING) {
+        if (type == PING) {
             if (body.size() != 8) return relay_error("bad ping");
-            std::vector<std::uint8_t> pong{relay_frame::PONG};
+            std::vector<std::uint8_t> pong{PONG};
             pong.insert(pong.end(), body.begin(), body.end());
             return send_ws(WS_BINARY, pong);
         }
-        const bool batch = type == relay_frame::RELAY_TO_CLIENT_DATAGRAM_BATCH;
-        if (type != relay_frame::RELAY_TO_CLIENT_DATAGRAM && !batch) return {}; // gone, health, status, restarting
+        const bool batch = type == RELAY_TO_CLIENT_DATAGRAM_BATCH;
+        if (type != RELAY_TO_CLIENT_DATAGRAM && !batch) return {}; // gone, health, status, restarting
         if (body.size() < 32 + (batch ? 3u : 1u)) return relay_error("bad datagram frame");
         Key from;
         std::copy_n(body.begin(), 32, from.begin());
@@ -522,6 +467,37 @@ void RelayClient::run() {
 }
 
 } // namespace
+
+Result<RelayUrl> RelayUrl::parse(std::string_view url) {
+    const auto invalid = [&] { return fail(Errc::invalid_argument, std::format("invalid address \"{}\": not a relay URL", url)); };
+    RelayUrl out;
+    out.tls = url.starts_with("https://");
+    if (!out.tls && !url.starts_with("http://")) return invalid();
+    const auto rest = url.substr(out.tls ? 8 : 7);
+    const auto slash = rest.find('/');
+    const auto authority = rest.substr(0, slash);
+    std::string path(slash == std::string_view::npos ? "/" : rest.substr(slash));
+    path = path.substr(0, path.find_first_of("?#"));
+    if (authority.empty()) return invalid();
+    std::string_view port;
+    if (authority.front() == '[') {
+        const auto close = authority.find(']');
+        if (close == std::string_view::npos) return invalid();
+        out.host = authority.substr(1, close - 1);
+        if (authority.size() > close + 1) {
+            if (authority[close + 1] != ':') return invalid();
+            port = authority.substr(close + 2);
+        }
+    } else {
+        const auto colon = authority.rfind(':');
+        out.host = authority.substr(0, colon);
+        if (colon != std::string_view::npos) port = authority.substr(colon + 1);
+    }
+    if (out.host.empty() || !std::ranges::all_of(port, [](char c) { return c >= '0' && c <= '9'; })) return invalid();
+    out.port = port.empty() ? (out.tls ? "443" : "80") : std::string(port);
+    out.path = path.substr(0, path.rfind('/') + 1) + "relay";
+    return out;
+}
 
 std::unique_ptr<Relay> Relay::start(RelayUrl url, trust::NodeIdentity identity, OnDatagram on_datagram) {
     return std::make_unique<RelayClient>(std::move(url), std::move(identity), std::move(on_datagram));

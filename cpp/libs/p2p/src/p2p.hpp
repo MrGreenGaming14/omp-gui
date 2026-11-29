@@ -2,6 +2,7 @@
 
 // The node's private parts: transports, peers, discovery, grant checks and the protocol handlers.
 
+#include <algorithm>
 #include <set>
 #include <thread>
 #include <type_traits>
@@ -84,11 +85,6 @@ class Net {
 
 // ---- discovery (discovery.cpp) ----
 
-// `found` first, then the `old` ones it lacks unless `replace`; `old` when `found` is empty.
-[[nodiscard]] std::vector<SocketAddr> merge_addresses(std::span<const SocketAddr> old, std::vector<SocketAddr> found,
-                                                      bool replace);
-// Folds a later sighting in: mDNS replaces addresses, the others add to them.
-void merge(NearbyPeer& into, NearbyPeer seen);
 // `host[:port]` (port defaults to `DEFAULT_PORT`) resolved to distinct `ip:port` texts.
 [[nodiscard]] Result<std::vector<SocketAddr>> resolve(std::string_view address, std::uint16_t default_port = DEFAULT_PORT);
 [[nodiscard]] std::uint16_t port_of(std::string_view addr);
@@ -103,19 +99,14 @@ struct ServiceRecord {
 };
 // A resolved announcement as a nearby node; none when incomplete.
 [[nodiscard]] std::optional<NearbyPeer> parse_service(const ServiceRecord& service);
-// Announces this node and browses the LAN.
+// Announces this node and browses the LAN; the goodbye goes out on destruction.
 class Mdns {
   public:
-    struct Impl;
     static Result<std::unique_ptr<Mdns>> start(const NodeId& node, std::uint16_t udp_port, std::uint16_t tcp_port,
                                                const std::string& name);
-    ~Mdns();
-    std::optional<NearbyPeer> next(); // blocks for the next node found; none once stopped
-    void stop();                      // the goodbye goes out on destruction
-
-  private:
-    explicit Mdns(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> impl_;
+    virtual ~Mdns() = default;
+    virtual std::optional<NearbyPeer> next() = 0; // blocks for the next node found; none once stopped
+    virtual void stop() = 0;
 };
 // Proves which node answers at an address.
 using NodeProbe = std::function<std::optional<NodeId>(const SocketAddr& address)>;
