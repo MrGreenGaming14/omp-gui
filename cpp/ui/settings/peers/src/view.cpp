@@ -17,6 +17,7 @@
 
 #include "settings_widgets.hpp"
 #include "strings.hpp"
+#include "loa/ui/kit/qt.hpp"
 
 namespace loa::ui::settings::peers {
 
@@ -110,6 +111,8 @@ void PeersView::render(const State& state) {
     // Peers, nearby and adding by key.
     auto* sort = new QComboBox;
     sort->setAccessibleName(QStringLiteral("Sort peers"));
+    // Rust `pick`: Label-size text.
+    sort->setFont(loa::ui::kit::qt::font(TextRole::Label));
     for (auto s : PEER_SORTS) sort->addItem(qs(as_str(s)));
     sort->setCurrentIndex(static_cast<int>(state.sort));
     QObject::connect(sort, &QComboBox::activated, sort, [post](int i) { post(Message::local(l::Sort{PEER_SORTS.at(static_cast<std::size_t>(i))})); });

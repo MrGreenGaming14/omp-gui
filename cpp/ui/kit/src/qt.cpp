@@ -149,6 +149,17 @@ std::string app_qss(const TokenSet& t) {
     q += std::format("QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {}; color: {}; border: 1px solid {}; "
                      "border-radius: {}px; padding: {}px; selection-background-color: {}; }}\n",
                      side, text, line, chip, pad, selection);
+    // iced's text_input draws its border inside the padding; QLineEdit puts it outside and adds
+    // its own text margins (1px above and below, 2px at the sides) inside, so the stylesheet
+    // padding is what is left of iced's.
+    constexpr int BORDER = 1;
+    constexpr int QLINEEDIT_MARGIN_Y = 1;
+    constexpr int QLINEEDIT_MARGIN_X = 2;
+    q += std::format("QLineEdit {{ padding: {}px {}px; }}\n", std::max(0, pad - BORDER - QLINEEDIT_MARGIN_Y),
+                     std::max(0, pad - BORDER - QLINEEDIT_MARGIN_X));
+    // The same for pick lists: QComboBox adds 1px above and below its text line.
+    constexpr int QCOMBOBOX_MARGIN_Y = 1;
+    q += std::format("QComboBox {{ padding-top: {0}px; padding-bottom: {0}px; }}\n", std::max(0, pad - BORDER - QCOMBOBOX_MARGIN_Y));
     q += std::format("QLineEdit:hover, QTextEdit:hover, QPlainTextEdit:hover, QComboBox:hover {{ border-color: {}; }}\n", strong);
     q += std::format("QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:on {{ border-color: {}; }}\n", accent);
     q += std::format("QCheckBox::indicator {{ border: 1px solid {}; border-radius: {}px; background: transparent; }}\n", strong, chip);
