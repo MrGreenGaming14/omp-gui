@@ -42,11 +42,6 @@ Result<> check_supported(const SessionConfig& config) {
     return {};
 }
 
-Result<Mapper> resumed(const loa::core::Dom& dom) {
-    LOA_BIND(mapper, Mapper::from_dom(dom));
-    if (mapper->native_id().empty()) return std::unexpected(AdapterError::Format{"session has no OpenCode native_id"});
-    return mapper;
-}
 } // namespace
 
 std::vector<HarnessModel> provider_models(const Value& providers) {
@@ -121,6 +116,12 @@ struct OpenCodeSession::Impl {
 
 OpenCodeSession::OpenCodeSession(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 OpenCodeSession::~OpenCodeSession() = default;
+
+static SessionPtr open_session(Client client, std::shared_ptr<PatchSink> sink, Mapper mapper, const SessionConfig& config, EventStream events) {
+    return SessionPtr(new OpenCodeSession(std::make_unique<OpenCodeSession::Impl>(
+        std::move(client), std::move(sink), std::move(mapper), config.context,
+        config.mode.value_or(loa::core::SessionMode::Normal), std::move(events))));
+}
 
 Awaitable<Result<>> OpenCodeSession::send(Prompt prompt) const {
     auto& inner = *impl_;
@@ -327,44 +328,39 @@ Awaitable<Result<SessionPtr>> OpenCodeAdapter::start(SessionConfig config, std::
     root.effort = config.effort; root.mode = config.mode; root.native = std::move(*native);
     auto mapper = Mapper::start(writer, std::move(root));
     if (!mapper) co_return std::unexpected(mapper.error());
-    co_return SessionPtr(new OpenCodeSession(std::make_unique<OpenCodeSession::Impl>(
-        std::move(client), std::move(sink), std::move(*mapper), config.context,
-        config.mode.value_or(loa::core::SessionMode::Normal), std::move(*events))));
+    co_return open_session(std::move(client), std::move(sink), std::move(*mapper), config, std::move(*events));
+}
+
+// Resume (`fork` false) or fork the native session behind `dom`.
+static Awaitable<Result<SessionPtr>> reopen(const std::string& base, const std::optional<ServerAuth>& auth, SessionConfig config,
+                                     const loa::core::Dom& dom, std::shared_ptr<PatchSink> sink, bool fork) {
+    auto mapper = Mapper::from_dom(dom);
+    if (!mapper) co_return std::unexpected(mapper.error());
+    if (mapper->native_id().empty()) co_return std::unexpected(AdapterError::Format{"session has no OpenCode native_id"});
+    Client client(base, config.cwd.string(), auth);
+    auto events = client.events();
+    if (!events) co_return std::unexpected(events.error());
+    const std::string path = "/session/" + mapper->native_id();
+    auto response = fork ? client.request("POST", path + "/fork", object({})) : client.request("GET", path);
+    if (!response) co_return std::unexpected(response.error());
+    DomWriter writer(*sink);
+    if (fork) {
+        const auto* id = response->find("id");
+        if (!id || !id->as_string()) co_return std::unexpected(AdapterError::Protocol{"fork response has no id"});
+        if (auto changed = mapper->set_native_id(writer, *id->as_string()); !changed) co_return std::unexpected(changed.error());
+    }
+    if (auto cancelled = mapper->cancel_turn(writer); !cancelled) co_return std::unexpected(cancelled.error());
+    co_return open_session(std::move(client), std::move(sink), std::move(*mapper), config, std::move(*events));
 }
 
 Awaitable<Result<SessionPtr>> OpenCodeAdapter::resume(SessionConfig config, const loa::core::Dom& dom,
                                                        std::shared_ptr<PatchSink> sink) const {
-    auto mapper = resumed(dom);
-    if (!mapper) co_return std::unexpected(mapper.error());
-    Client client(base_, config.cwd.string(), auth_);
-    auto events = client.events();
-    if (!events) co_return std::unexpected(events.error());
-    auto response = client.request("GET", "/session/" + mapper->native_id());
-    if (!response) co_return std::unexpected(response.error());
-    DomWriter writer(*sink);
-    if (auto cancelled = mapper->cancel_turn(writer); !cancelled) co_return std::unexpected(cancelled.error());
-    co_return SessionPtr(new OpenCodeSession(std::make_unique<OpenCodeSession::Impl>(
-        std::move(client), std::move(sink), std::move(*mapper), config.context,
-        config.mode.value_or(loa::core::SessionMode::Normal), std::move(*events))));
+    co_return co_await reopen(base_, auth_, std::move(config), dom, std::move(sink), false);
 }
 
 Awaitable<Result<SessionPtr>> OpenCodeAdapter::fork(SessionConfig config, const loa::core::Dom& dom,
                                                      std::shared_ptr<PatchSink> sink) const {
-    auto mapper = resumed(dom);
-    if (!mapper) co_return std::unexpected(mapper.error());
-    Client client(base_, config.cwd.string(), auth_);
-    auto events = client.events();
-    if (!events) co_return std::unexpected(events.error());
-    auto response = client.request("POST", "/session/" + mapper->native_id() + "/fork", object({}));
-    if (!response) co_return std::unexpected(response.error());
-    const auto* id = response->find("id");
-    if (!id || !id->as_string()) co_return std::unexpected(AdapterError::Protocol{"fork response has no id"});
-    DomWriter writer(*sink);
-    if (auto changed = mapper->set_native_id(writer, *id->as_string()); !changed) co_return std::unexpected(changed.error());
-    if (auto cancelled = mapper->cancel_turn(writer); !cancelled) co_return std::unexpected(cancelled.error());
-    co_return SessionPtr(new OpenCodeSession(std::make_unique<OpenCodeSession::Impl>(
-        std::move(client), std::move(sink), std::move(*mapper), config.context,
-        config.mode.value_or(loa::core::SessionMode::Normal), std::move(*events))));
+    co_return co_await reopen(base_, auth_, std::move(config), dom, std::move(sink), true);
 }
 
 Result<> OpenCodeAdapter::import(const std::filesystem::path& path, PatchSink& sink) const {

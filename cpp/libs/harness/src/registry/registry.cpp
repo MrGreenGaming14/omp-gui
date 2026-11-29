@@ -74,47 +74,51 @@ void register_build(std::string_view id, HarnessBuild build) {
     builds().insert_or_assign(std::string(id), std::move(build));
 }
 
+namespace {
+
+// Builds of the harnesses that don't register themselves.
+HarnessBuild default_build(std::string_view id) {
+    using loa::contracts::Adapter;
+    using loa::contracts::HarnessAccount;
+    using Exe = std::optional<std::filesystem::path>;
+    if (id == native::OMP)
+        return {[](const HarnessEnv& env, Exe exe) -> std::shared_ptr<Adapter> {
+                    omp::OmpAdapterConfig config(env.node, env.omp_dir);
+                    config.approval_mode = std::string(OMP_APPROVAL_MODES[0]);
+                    if (exe) config.executable = std::move(*exe);
+                    return std::make_shared<omp::OmpAdapter>(std::move(config));
+                },
+                [](const HarnessEnv&, Exe exe) -> std::shared_ptr<HarnessAccount> {
+                    omp::OmpLaunch launch;
+                    launch.executable = exe.value_or(std::filesystem::path("omp"));
+                    return std::make_shared<omp::OmpAccount>(std::make_shared<omp::OmpService>(launch),
+                                                             std::make_shared<account_support::SystemUrlOpener>(), launch);
+                }};
+    if (id == OMP2)
+        return {[](const HarnessEnv&, Exe exe) -> std::shared_ptr<Adapter> {
+                    return std::make_shared<omp2::Omp2Adapter>(exe.value_or(std::filesystem::path(omp2::EXECUTABLE)));
+                }, {}};
+    if (id == claude::HARNESS)
+        return {[](const HarnessEnv&, Exe exe) -> std::shared_ptr<Adapter> {
+                    return std::make_shared<claude::ClaudeAdapter>(exe.value_or("claude"));
+                },
+                [](const HarnessEnv&, Exe exe) -> std::shared_ptr<HarnessAccount> {
+                    return std::make_shared<claude::ClaudeCode>(
+                        exe.value_or("claude"), config_dir("CLAUDE_CONFIG_DIR", ".claude") / "settings.json",
+                        std::make_shared<account_support::AsioProcessRunner>());
+                }};
+    return {};
+}
+
+} // namespace
+
 std::vector<std::shared_ptr<loa::contracts::HarnessFactory>> factories(const HarnessEnv& env) {
     opencode::register_factory();
     std::vector<std::shared_ptr<loa::contracts::HarnessFactory>> out;
     std::scoped_lock lock(builds_mutex);
     for (const auto& entry : ENTRIES) {
         auto it = builds().find(entry.id);
-        if (it == builds().end() && entry.id == native::OMP) {
-            HarnessBuild omp_build{
-                [](const HarnessEnv& env, std::optional<std::filesystem::path> exe) -> std::shared_ptr<loa::contracts::Adapter> {
-                    omp::OmpAdapterConfig config(env.node, env.omp_dir);
-                    config.approval_mode = std::string(OMP_APPROVAL_MODES[0]);
-                    if (exe) config.executable = std::move(*exe);
-                    return std::make_shared<omp::OmpAdapter>(std::move(config));
-                },
-                [](const HarnessEnv&, std::optional<std::filesystem::path> exe) -> std::shared_ptr<loa::contracts::HarnessAccount> {
-                    omp::OmpLaunch launch;
-                    launch.executable = exe.value_or(std::filesystem::path("omp"));
-                    return std::make_shared<omp::OmpAccount>(std::make_shared<omp::OmpService>(launch),
-                                                             std::make_shared<account_support::SystemUrlOpener>(), launch);
-                }};
-            out.push_back(std::make_shared<Entry>(entry, std::move(omp_build), env));
-        } else if (it == builds().end() && entry.id == OMP2) {
-            HarnessBuild omp2_build{
-                [](const HarnessEnv&, std::optional<std::filesystem::path> exe) -> std::shared_ptr<loa::contracts::Adapter> {
-                    return std::make_shared<omp2::Omp2Adapter>(exe.value_or(std::filesystem::path(omp2::EXECUTABLE)));
-                }, {}};
-            out.push_back(std::make_shared<Entry>(entry, std::move(omp2_build), env));
-        } else if (it == builds().end() && entry.id == claude::HARNESS) {
-            HarnessBuild build;
-            build.adapter = [](const HarnessEnv&, std::optional<std::filesystem::path> exe) -> std::shared_ptr<loa::contracts::Adapter> {
-                return std::make_shared<claude::ClaudeAdapter>(exe.value_or("claude"));
-            };
-            build.account = [](const HarnessEnv&, std::optional<std::filesystem::path> exe) {
-                return std::make_shared<claude::ClaudeCode>(
-                    exe.value_or("claude"), config_dir("CLAUDE_CONFIG_DIR", ".claude") / "settings.json",
-                    std::make_shared<account_support::AsioProcessRunner>());
-            };
-            out.push_back(std::make_shared<Entry>(entry, std::move(build), env));
-        } else {
-            out.push_back(std::make_shared<Entry>(entry, it == builds().end() ? HarnessBuild{} : it->second, env));
-        }
+        out.push_back(std::make_shared<Entry>(entry, it == builds().end() ? default_build(entry.id) : it->second, env));
     }
     return out;
 }
@@ -136,10 +140,7 @@ AcpLaunch acp_launch(std::optional<std::filesystem::path> exe, std::optional<std
         if (auto found = exec::which_in(std::filesystem::path(agent.name), path_var))
             return {std::move(*found), args_of(agent), std::nullopt};
     std::string names;
-    for (const auto& agent : ACP_AGENTS) {
-        if (!names.empty()) names += ", ";
-        names += agent.name;
-    }
+    for (const auto& agent : ACP_AGENTS) names += (names.empty() ? "" : ", ") + std::string(agent.name);
     return {std::filesystem::path(ACP_AGENTS[0].name), args_of(ACP_AGENTS[0]), "no ACP agent on PATH (looked for " + names + ")"};
 }
 
