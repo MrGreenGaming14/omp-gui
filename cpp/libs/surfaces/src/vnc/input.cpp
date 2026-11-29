@@ -1,5 +1,3 @@
-// Surface input to RFB messages. Port of `loa-surfaces/src/vnc/input.rs`.
-
 #include "loa/surfaces/vnc/input.hpp"
 
 #include <algorithm>

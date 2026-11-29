@@ -1,7 +1,6 @@
 #pragma once
 
-// The `surface_*` agent tools: one `Tool` each, on a `ToolSet` per scope. Port
-// of `loa-surfaces/src/hub/tools.rs`.
+// The `surface_*` agent tools: one `Tool` each, on a `ToolSet` per scope.
 
 #include <atomic>
 #include <cstdint>

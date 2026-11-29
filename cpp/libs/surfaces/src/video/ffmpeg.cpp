@@ -1,5 +1,3 @@
-// Port of `loa-surfaces/src/proto/video/ffmpeg.rs`.
-
 #include "loa/surfaces/video/ffmpeg.hpp"
 
 #include <fcntl.h>

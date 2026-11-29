@@ -1,5 +1,3 @@
-// Port of `loa-surfaces/src/proto/video/decode.rs`; `rusty_h264` maps to openh264.
-
 #include "loa/surfaces/video/decode.hpp"
 
 #include <wels/codec_api.h>

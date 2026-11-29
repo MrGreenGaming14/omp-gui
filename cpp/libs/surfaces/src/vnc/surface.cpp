@@ -1,6 +1,3 @@
-// One RFB connection as a pixel surface, with reconnect, and the `vm` surface
-// server. Port of `loa-surfaces/src/vnc/{surface,server}.rs`.
-
 #include "loa/surfaces/vnc/surface.hpp"
 
 #include <asio.hpp>

@@ -1,8 +1,7 @@
 #pragma once
 
-// RGBA pictures to H.264/HEVC access units: the `VideoEncoder` port, the
-// software H.264 encoder (openh264) and `LiveEncoder`. Port of
-// `loa-surfaces/src/proto/video/encode.rs`.
+// RGBA pictures to H.264/HEVC access units: the `VideoEncoder` port, the software H.264 encoder
+// (openh264) and `LiveEncoder`.
 
 #include <cstddef>
 #include <cstdint>

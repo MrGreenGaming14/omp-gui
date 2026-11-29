@@ -1,7 +1,6 @@
 #pragma once
 
-// One RFB connection as a pixel surface, with reconnect, and the `vm` surface
-// server. Port of `loa-surfaces/src/vnc/{surface,server}.rs`.
+// One RFB connection as a pixel surface, with reconnect, and the `vm` surface server.
 
 #include <cstdint>
 #include <map>

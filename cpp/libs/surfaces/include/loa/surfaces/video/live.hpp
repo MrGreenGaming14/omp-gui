@@ -1,8 +1,7 @@
 #pragma once
 
-// Live video: `VideoSurface` codes a surface's pictures as H.264/HEVC with a
-// probed hardware encoder (software H.264 bridging), or passes them on. Port of
-// `loa-surfaces/src/proto/video/mod.rs`.
+// Live video: `VideoSurface` codes a surface's pictures as H.264/HEVC with a probed hardware
+// encoder (software H.264 bridging), or passes them on.
 
 #include <memory>
 #include <optional>

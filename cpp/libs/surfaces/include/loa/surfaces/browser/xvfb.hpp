@@ -1,7 +1,6 @@
 #pragma once
 
-// Launcher for an Xvfb virtual display. Port of
-// `loa-surfaces/src/browser/xvfb.rs`. Linux only.
+// Launcher for an Xvfb virtual display. Linux only.
 
 #if defined(__linux__)
 

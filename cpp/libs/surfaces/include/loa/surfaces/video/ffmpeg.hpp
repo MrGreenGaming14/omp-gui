@@ -1,9 +1,7 @@
 #pragma once
 
-// Low-latency ffmpeg hardware encoders, selected by actually coding pictures.
-// Raw Annex B output is split at inserted AUDs, or after a short quiet period
-// so a picture needn't wait for the next one. Port of
-// `loa-surfaces/src/proto/video/ffmpeg.rs`.
+// Low-latency ffmpeg hardware encoders, selected by actually coding pictures. Raw Annex B output is
+// split at inserted AUDs, or after a short quiet period so a picture needn't wait for the next one.
 
 #include <array>
 #include <filesystem>

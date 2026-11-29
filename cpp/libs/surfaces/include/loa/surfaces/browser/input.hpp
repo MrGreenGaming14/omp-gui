@@ -1,8 +1,6 @@
 #pragma once
 
-// Translation of surface input into CDP `Input.*` commands, and the US
-// keyboard layout as data. Port of `loa-surfaces/src/browser/input.rs` and
-// chromiumoxide's `keys.rs`.
+// Translation of surface input into CDP `Input.*` commands, and the US keyboard layout as data.
 
 #include <chrono>
 #include <cstdint>

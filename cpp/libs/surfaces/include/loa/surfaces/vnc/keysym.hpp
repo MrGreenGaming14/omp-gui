@@ -1,7 +1,6 @@
 #pragma once
 
 // W3C `KeyboardEvent.key` values to X11 keysyms, as RFB KeyEvents carry them.
-// Port of `loa-surfaces/src/vnc/keysym.rs`.
 
 #include <cstdint>
 #include <optional>

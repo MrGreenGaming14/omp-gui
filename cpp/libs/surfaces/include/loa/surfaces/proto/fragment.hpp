@@ -1,9 +1,8 @@
 #pragma once
 
-// Frames split into datagram-sized fragments and reassembled on the viewer
-// (port of `loa-surfaces/src/proto/fragment.rs`). Nothing is resent: incomplete
-// or older frames are dropped once a newer one completes, and a video loss
-// skips to the next keyframe, asking for one.
+// Frames split into datagram-sized fragments and reassembled on the viewer. Nothing is resent:
+// incomplete or older frames are dropped once a newer one completes, and a video loss skips to the
+// next keyframe, asking for one.
 
 #include <cstddef>
 #include <cstdint>

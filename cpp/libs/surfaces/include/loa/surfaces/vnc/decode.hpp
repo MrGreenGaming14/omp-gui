@@ -1,10 +1,9 @@
 #pragma once
 
 // RFB rectangle decoders, one per encoding, kept in the `Decoders` registry.
-// Port of `loa-surfaces/src/vnc/decode.rs`.
 //
-// A pixel decoder reads one rectangle into a scratch picture the size of the
-// rectangle; the caller then blits it into the framebuffer.
+// A pixel decoder reads one rectangle into a scratch picture the size of the rectangle; the caller
+// then blits it into the framebuffer.
 
 #include <cstddef>
 #include <cstdint>

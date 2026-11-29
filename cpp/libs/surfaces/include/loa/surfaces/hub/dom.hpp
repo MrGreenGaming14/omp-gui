@@ -1,8 +1,7 @@
 #pragma once
 
-// `<surface>` elements: a surface opened during a session, recorded under the
-// turn or tool call that opened it, or the session itself. Port of
-// `loa-surfaces/src/hub/dom.rs`.
+// `<surface>` elements: a surface opened during a session, recorded under the turn or tool call
+// that opened it, or the session itself.
 
 #include "loa/contracts/surface.hpp"
 #include "loa/core/patch.hpp"

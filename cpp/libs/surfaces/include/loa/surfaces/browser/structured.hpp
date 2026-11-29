@@ -1,8 +1,7 @@
 #pragma once
 
-// Structured reads of a page for the agent: URL and title, readable text, and
-// an outline of the interactive elements. Port of
-// `loa-surfaces/src/browser/structured.rs`.
+// Structured reads of a page for the agent: URL and title, readable text, and an outline of the
+// interactive elements.
 
 #include <cstdint>
 #include <string>

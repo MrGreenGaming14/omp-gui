@@ -1,5 +1,3 @@
-// RFB rectangle decoders. Port of `loa-surfaces/src/vnc/decode.rs`.
-
 #include "loa/surfaces/vnc/decode.hpp"
 
 #include <zlib.h>

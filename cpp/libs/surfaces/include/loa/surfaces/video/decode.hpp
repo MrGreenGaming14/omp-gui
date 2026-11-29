@@ -1,8 +1,7 @@
 #pragma once
 
-// Rebuilding a surface picture from its frames: stills and in-process H.264
-// (one picture per access unit; openh264). HEVC is left to viewers that decode
-// it. Port of `loa-surfaces/src/proto/video/decode.rs`.
+// Rebuilding a surface picture from its frames: stills and in-process H.264 (one picture per access
+// unit; openh264). HEVC is left to viewers that decode it.
 
 #include <cstdint>
 #include <memory>

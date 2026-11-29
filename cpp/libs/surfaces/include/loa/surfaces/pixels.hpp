@@ -1,10 +1,8 @@
 #pragma once
 
-// RGBA pictures and the still codecs every surface and viewer shares. Port of
-// `loa-surfaces/src/pixels.rs`.
+// RGBA pictures and the still codecs every surface and viewer shares.
 //
-// Pixels are 8 bit RGBA, straight alpha, row major, no padding: the layout of
-// `Encoding::Rgba`.
+// Pixels are 8 bit RGBA, straight alpha, row major, no padding: the layout of `Encoding::Rgba`.
 
 #include <array>
 #include <cstddef>

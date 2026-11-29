@@ -1,7 +1,6 @@
 #pragma once
 
-// Surface input to RFB PointerEvent and KeyEvent messages. Port of
-// `loa-surfaces/src/vnc/input.rs`.
+// Surface input to RFB PointerEvent and KeyEvent messages.
 
 #include <cstdint>
 #include <vector>

@@ -1,5 +1,3 @@
-// W3C key values to X11 keysyms. Port of `loa-surfaces/src/vnc/keysym.rs`.
-
 #include "loa/surfaces/vnc/keysym.hpp"
 
 #include <array>

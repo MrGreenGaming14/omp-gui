@@ -1,7 +1,6 @@
 #pragma once
 
-// RFB wire format (RFC 6143): the handshake constants and the client to server
-// messages. Port of `loa-surfaces/src/vnc/proto.rs`.
+// RFB wire format (RFC 6143): the handshake constants and the client to server messages.
 
 #include <array>
 #include <cstddef>

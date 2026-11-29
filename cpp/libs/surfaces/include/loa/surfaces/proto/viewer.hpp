@@ -1,6 +1,6 @@
 #pragma once
 
-// Viewer side of `omp/surface/1` (port of `loa-surfaces/src/proto/viewer.rs`).
+// Viewer side of `omp/surface/1`.
 
 #include <cstdint>
 #include <memory>

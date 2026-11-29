@@ -1,14 +1,12 @@
 #pragma once
 
-// A surface a third party MCP server declares, viewed through its own
-// `surface_*` tools. Port of `loa-surfaces/src/hub/mcp_surface.rs`.
+// A surface a third party MCP server declares, viewed through its own `surface_*` tools.
 //
-// The frame and input stream (`omp/surface/1`) is not reachable through MCP
-// alone, so the picture comes from `surface_screenshot` (taken when a viewer
-// subscribes, after each input and twice a second while watched) and input
-// goes out as `surface_click`, `surface_type` and `surface_scroll` calls.
-// Mouse moves, drags and keys other than Enter have no tool and are not
-// sent. Document surfaces are read once with `resources/read`.
+// The frame and input stream (`omp/surface/1`) is not reachable through MCP alone, so the picture
+// comes from `surface_screenshot` (taken when a viewer subscribes, after each input and twice a
+// second while watched) and input goes out as `surface_click`, `surface_type` and `surface_scroll`
+// calls. Mouse moves, drags and keys other than Enter have no tool and are not sent. Document
+// surfaces are read once with `resources/read`.
 
 #include <memory>
 #include <string>

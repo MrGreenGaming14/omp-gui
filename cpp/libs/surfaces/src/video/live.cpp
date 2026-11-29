@@ -1,5 +1,3 @@
-// Port of `loa-surfaces/src/proto/video/mod.rs`.
-
 #include "loa/surfaces/video/live.hpp"
 
 #include <asio/co_spawn.hpp>

@@ -1,5 +1,3 @@
-// RFB wire format and errors. Port of `loa-surfaces/src/vnc/{mod,proto}.rs`.
-
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <openssl/des.h>
 #include <openssl/crypto.h>
@@ -47,6 +45,13 @@ std::string debug_str(std::string_view s) {
     return out + "\"";
 }
 
+// `String::from_utf8_lossy`: invalid sequences become U+FFFD.
+std::string lossy(std::string_view s) {
+    std::string out;
+    for (const char32_t c : detail::utf8_decode(s)) out += detail::utf8_encode(c);
+    return out;
+}
+
 class FnPasswords final : public PasswordSource {
   public:
     explicit FnPasswords(std::function<std::optional<std::string>(std::string_view)> fn) : fn_(std::move(fn)) {}
@@ -76,12 +81,7 @@ asio::awaitable<std::string> read_string(Reader& rd) {
     if (len > MAX_STRING) detail::fail(RfbError::protocol(std::format("string of {} bytes", len)));
     std::vector<std::uint8_t> bytes(len);
     co_await rd.read_exact(bytes);
-    // from_utf8_lossy: invalid sequences become U+FFFD.
-    std::string text;
-    for (const char32_t c : detail::utf8_decode({reinterpret_cast<const char*>(bytes.data()), bytes.size()})) {
-        text += detail::utf8_encode(c);
-    }
-    co_return text;
+    co_return lossy({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
 }
 
 asio::awaitable<void> security_result(Reader& rd, std::uint32_t version) {
@@ -92,36 +92,13 @@ asio::awaitable<void> security_result(Reader& rd, std::uint32_t version) {
 
 } // namespace
 
-RfbError RfbError::security(std::vector<std::uint8_t> types) {
-    RfbError e(Kind::Security, {});
-    e.types_ = std::move(types);
-    return e;
+RfbError RfbError::security(const std::vector<std::uint8_t>& types) {
+    std::string list;
+    for (std::size_t i = 0; i < types.size(); ++i) list += std::format("{}{}", i == 0 ? "" : ", ", types[i]);
+    return {Kind::Security, "no supported security type among [" + list + "]"};
 }
 
-std::string RfbError::message() const {
-    switch (kind_) {
-    case Kind::Io: return "i/o: " + detail_;
-    case Kind::Timeout: return std::format("connecting to {} timed out", detail_);
-    case Kind::Protocol: return "protocol error: " + detail_;
-    case Kind::Refused: return "the server refused the connection: " + detail_;
-    case Kind::Auth: return "authentication failed: " + detail_;
-    case Kind::NoPassword: return "no password available for endpoint " + detail_;
-    case Kind::Security: {
-        std::string list = "[";
-        for (std::size_t i = 0; i < types_.size(); ++i) list += std::format("{}{}", i == 0 ? "" : ", ", types_[i]);
-        return "no supported security type among " + list + "]";
-    }
-    case Kind::Zlib: return "zlib: " + detail_;
-    case Kind::Key: return "no X11 keysym for key " + debug_str(detail_);
-    case Kind::ForwardButton: return "RFB pointer events have no forward button";
-    case Kind::Disconnected: return "not connected, reconnecting";
-    }
-    return detail_;
-}
-
-loa::contracts::surface::SurfaceError RfbError::to_surface_error() const {
-    return loa::contracts::surface::SurfaceError::backend(message());
-}
+RfbError RfbError::key(std::string_view key) { return {Kind::Key, "no X11 keysym for key " + debug_str(key)}; }
 
 std::shared_ptr<PasswordSource> password_fn(std::function<std::optional<std::string>(std::string_view)> fn) {
     return std::make_shared<FnPasswords>(std::move(fn));
@@ -157,10 +134,9 @@ void Msg::write(std::vector<std::uint8_t>& buf) const {
 
 RfbResult<std::uint32_t> parse_version(std::span<const std::uint8_t> banner) {
     const std::string_view raw(reinterpret_cast<const char*>(banner.data()), banner.size());
-    std::string lossy;
-    for (const char32_t c : detail::utf8_decode(raw)) lossy += detail::utf8_encode(c);
-    const auto bad = [&] { return std::unexpected(RfbError::protocol("bad version banner " + debug_str(lossy))); };
-    if (lossy != raw || !raw.starts_with("RFB ") || !raw.ends_with('\n')) return bad();
+    const std::string text = lossy(raw);
+    const auto bad = [&] { return std::unexpected(RfbError::protocol("bad version banner " + debug_str(text))); };
+    if (text != raw || !raw.starts_with("RFB ") || !raw.ends_with('\n')) return bad();
     const std::string_view rest = raw.substr(4, raw.size() - 5);
     const auto dot = rest.find('.');
     if (dot == std::string_view::npos) return bad();
@@ -235,23 +211,11 @@ std::u32string utf8_decode(std::string_view s) {
 }
 
 std::string utf8_encode(char32_t c) {
-    std::string out;
     const auto u = std::uint32_t(c);
-    if (u < 0x80) {
-        out += char(u);
-    } else if (u < 0x800) {
-        out += char(0xC0 | (u >> 6U));
-        out += char(0x80 | (u & 0x3FU));
-    } else if (u < 0x10000) {
-        out += char(0xE0 | (u >> 12U));
-        out += char(0x80 | ((u >> 6U) & 0x3FU));
-        out += char(0x80 | (u & 0x3FU));
-    } else {
-        out += char(0xF0 | (u >> 18U));
-        out += char(0x80 | ((u >> 12U) & 0x3FU));
-        out += char(0x80 | ((u >> 6U) & 0x3FU));
-        out += char(0x80 | (u & 0x3FU));
-    }
+    if (u < 0x80) return std::string(1, char(u));
+    const int extra = u < 0x800 ? 1 : u < 0x10000 ? 2 : 3;
+    std::string out(1, char(((0xFF00U >> (extra + 1)) & 0xFFU) | (u >> (6 * extra))));
+    for (int i = extra - 1; i >= 0; --i) out += char(0x80 | ((u >> (6 * i)) & 0x3FU));
     return out;
 }
 

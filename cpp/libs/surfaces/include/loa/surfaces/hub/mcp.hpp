@@ -1,8 +1,7 @@
 #pragma once
 
-// Surfaces declared as MCP resources: `uri` is the `surface://` uri, `name` the
-// label, `_meta["omp/surface"]` the pixel size and mode; documents set `mimeType`.
-// Port of `loa-surfaces/src/hub/mcp.rs`.
+// Surfaces declared as MCP resources: `uri` is the `surface://` uri, `name` the label,
+// `_meta["omp/surface"]` the pixel size and mode; documents set `mimeType`.
 
 #include <expected>
 #include <optional>

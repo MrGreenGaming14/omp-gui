@@ -1,8 +1,7 @@
 #pragma once
 
-// The transport port of one `omp/surface/1` connection (a reliable stream plus
-// size-limited unreliable datagrams, as QUIC gives) and an in-memory pair.
-// Port of `loa-surfaces/src/proto/transport.rs`.
+// The transport port of one `omp/surface/1` connection (a reliable stream plus size-limited
+// unreliable datagrams, as QUIC gives) and an in-memory pair.
 
 #include <cstddef>
 #include <cstdint>

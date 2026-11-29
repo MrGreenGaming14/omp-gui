@@ -1,8 +1,7 @@
 #pragma once
 
-// Frame fan-out (`FrameFeed`) and the input clock (`InputLog`) that stamps
-// `Frame::input_seq`, shared by every pixel surface. Port of
-// `loa-surfaces/src/feed.rs`.
+// Frame fan-out (`FrameFeed`) and the input clock (`InputLog`) that stamps `Frame::input_seq`,
+// shared by every pixel surface.
 
 #include <atomic>
 #include <cstddef>

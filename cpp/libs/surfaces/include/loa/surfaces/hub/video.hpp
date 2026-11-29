@@ -1,9 +1,7 @@
 #pragma once
 
-// Live video for viewers across the network (CMake option
-// `LOA_SURFACES_REMOTE_VIDEO`, the Rust `remote-video` feature): browser tabs
-// and VMs are coded as H.264/HEVC for peers that decode it. Port of
-// `loa-surfaces/src/hub/video.rs`.
+// Live video for viewers across the network (CMake option `LOA_SURFACES_REMOTE_VIDEO`, the Rust
+// `remote-video` feature): browser tabs and VMs are coded as H.264/HEVC for peers that decode it.
 
 #include <atomic>
 #include <memory>

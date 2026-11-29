@@ -1,10 +1,9 @@
 #pragma once
 
-// Protobuf messages of `omp/surface/1` and their contract conversions (port of
-// `loa-surfaces/src/proto/wire.rs`). The stream carries length delimited
-// `StreamMessage`s, each datagram one `Datagram`. Unknown body tags decode as
-// `body == std::nullopt` and are skipped. Enum fields hold the raw wire `int32`
-// like prost, so unknown values survive a round trip.
+// Protobuf messages of `omp/surface/1` and their contract conversions. The stream carries length
+// delimited `StreamMessage`s, each datagram one `Datagram`. Unknown body tags decode as `body ==
+// std::nullopt` and are skipped. Enum fields hold the raw wire `int32` like prost, so unknown
+// values survive a round trip.
 
 #include <cstdint>
 #include <expected>
