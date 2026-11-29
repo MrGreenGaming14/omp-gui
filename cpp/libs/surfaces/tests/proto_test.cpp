@@ -36,7 +36,8 @@ TEST_CASE("pixel sessions deliver frames and inputs") {
                 auto ex = co_await asio::this_coro::executor;
                 auto surface = pixel_surface(ex);
                 auto [server, client] = memory_pair(ex, c.max_datagram);
-                asio::co_spawn(ex, serve(surface, std::move(server)), asio::detached);
+                bool served = false;
+                asio::co_spawn(ex, serve(surface, std::move(server)), [&](std::exception_ptr, auto) { served = true; });
                 auto opened = co_await open(std::move(client), surface->info_.uri, ViewerOptions{ALL});
                 REQUIRE(opened);
                 auto& viewer = std::get<PixelViewer>(*opened);
@@ -55,6 +56,8 @@ TEST_CASE("pixel sessions deliver frames and inputs") {
                 REQUIRE(surface->inputs.size() == 1);
                 CHECK(std::get<cs::input::Text>(surface->inputs[0].input).text == "hi");
                 viewer.close();
+                co_await wait_until([&] { return served; });
+                CHECK(served);
             });
         }
     }

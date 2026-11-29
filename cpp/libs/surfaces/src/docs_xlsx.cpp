@@ -6,1020 +6,512 @@
 #include <chrono>
 #include <cmath>
 #include <format>
-#include <limits>
 #include <unordered_map>
-#include <utility>
-#include <variant>
 
 #include "loa/surfaces/docs.hpp"
 #include "ooxml.hpp"
 
 namespace loa::surfaces::docs::detail {
 
+namespace {
+
+constexpr std::uint32_t MAX_ROWS = 1'048'576, MAX_COLUMNS = 16'384, RENDER_ROWS = 50, RENDER_COLUMNS = 20;
+constexpr float COLUMN_WIDTH = 64.0F, ROW_HEIGHT = 20.0F, ROW_HEADER_WIDTH = 40.0F, CELL_PADDING = 3.0F;
+constexpr std::uint64_t MAX_BLOCK_CELLS = 10'000;
+
 struct Failure {
     Error error;
 };
+[[noreturn]] void invalid(std::string msg) { throw Failure{Error(Errc::parse, std::move(msg))}; }
+[[noreturn]] void reject(std::string msg) { throw Failure{Error(Errc::invalid_argument, std::move(msg))}; }
 
+using Pos = std::pair<std::uint32_t, std::uint32_t>; // row, column
+std::uint64_t key(Pos p) { return std::uint64_t{p.first} << 32 | p.second; }
 
-namespace xlsx {
-inline constexpr std::uint32_t MAX_ROWS = 1'048'576;
-inline constexpr std::uint32_t MAX_COLUMNS = 16'384;
-inline constexpr std::uint32_t RENDER_ROWS = 50;
-inline constexpr std::uint32_t RENDER_COLUMNS = 20;
-inline constexpr float COLUMN_WIDTH = 64.0F;
-inline constexpr float ROW_HEIGHT = 20.0F;
-inline constexpr float ROW_HEADER_WIDTH = 40.0F;
-inline constexpr float CELL_PADDING = 3.0F;
+std::string column_name(std::uint32_t col) { return (col < 26 ? "" : column_name(col / 26 - 1)) + char('A' + col % 26); }
+std::string address(Pos p) { return column_name(p.second) + std::to_string(std::uint64_t{p.first} + 1); }
 
-std::string column_name(std::uint32_t col);
-[[nodiscard]] std::string address(std::uint32_t row, std::uint32_t col);
-[[nodiscard]] std::string general(double v);
-} // namespace xlsx
+// `B3`, `$B$3`, `b3` -> (2, 1).
+std::optional<Pos> parse_cell(std::string_view s) {
+    if (s.starts_with('$')) s.remove_prefix(1);
+    std::uint64_t col = 0;
+    std::size_t i = 0;
+    for (; i < s.size() && std::isalpha(static_cast<unsigned char>(s[i])); ++i) col = std::min<std::uint64_t>(col * 26 + (std::toupper(s[i]) - 'A') + 1, UINT32_MAX);
+    if (i < s.size() && s[i] == '$') ++i;
+    std::uint32_t row = 0;
+    const auto [end, ec] = std::from_chars(s.data() + i, s.data() + s.size(), row);
+    if (i == s.size() || ec != std::errc{} || end != s.data() + s.size() || row < 1 || row > MAX_ROWS || col < 1 || col > MAX_COLUMNS) return std::nullopt;
+    return Pos{row - 1, std::uint32_t(col - 1)};
+}
 
-inline constexpr std::uint64_t MAX_BLOCK_CELLS = 10'000;
-
-struct SheetInfo {
-    std::string name;
-    std::uint32_t rows = 0;
-    std::uint32_t columns = 0;
-    std::optional<std::string> start;
-    friend bool operator==(const SheetInfo&, const SheetInfo&) = default;
-};
+// ---- cells --------------------------------------------------------------------------------
 
 struct Cell {
-    template <typename T, int Kind>
-    struct Of {
-        T value{};
-        friend bool operator==(const Of&, const Of&) = default;
-    };
-    template <int Kind>
-    struct Time {
-        std::optional<double> serial;
-        std::string iso;
-        friend bool operator==(const Time&, const Time&) = default;
-    };
-    struct Empty {
-        friend bool operator==(const Empty&, const Empty&) = default;
-    };
-    using String = Of<std::string, 0>;
-    using Float = Of<double, 1>;
-    using Int = Of<std::int64_t, 2>;
-    using Bool = Of<bool, 3>;
-    using Error = Of<std::string, 4>;
-    using DateTime = Time<0>;
-    using Duration = Time<1>;
-
-    std::variant<Empty, String, Float, Int, Bool, Error, DateTime, Duration> v;
-    friend bool operator==(const Cell&, const Cell&) = default;
+    enum class Kind : std::uint8_t { Empty, String, Float, Bool, Error, DateTime, Duration } kind = Kind::Empty;
+    double num = 0;
+    std::string text; // string, error, ISO date or duration
+    bool serial = true; // date times from `t="d"` have no serial
 };
-
-struct CellOut {
-    std::string address;
-    Cell value;
-    std::optional<std::string> formula;
-    friend bool operator==(const CellOut&, const CellOut&) = default;
-};
-
-struct CellBlock {
-    std::string sheet;
-    std::string range;
-    std::vector<std::vector<CellOut>> rows;
-    friend bool operator==(const CellBlock&, const CellBlock&) = default;
-};
-
-
-
-namespace {
-
-using xlsx::MAX_COLUMNS;
-using xlsx::MAX_ROWS;
-
-constexpr std::size_t MAX_HASHES = 64;
-
-constexpr float LEFT = 0.0F;
-constexpr float CENTER = 0.5F;
-constexpr float RIGHT = 1.0F;
-
-using Pos = std::pair<std::uint32_t, std::uint32_t>;
-
-struct Area {
-    Pos start;
-    Pos end;
-    [[nodiscard]] std::uint64_t len() const {
-        return (std::uint64_t{end.first} - start.first + 1) * (std::uint64_t{end.second} - start.second + 1);
-    }
-    [[nodiscard]] Area include(Pos p) const {
-        return {{std::min(start.first, p.first), std::min(start.second, p.second)},
-                {std::max(end.first, p.first), std::max(end.second, p.second)}};
-    }
-};
-
-std::uint64_t key(Pos p) { return (std::uint64_t{p.first} << 32) | p.second; }
-
-[[noreturn]] void fail(std::string message) { throw Failure{Error(Errc::parse, std::move(message))}; }
-[[noreturn]] void reject(std::string message) { throw Failure{Error(Errc::invalid_argument, std::move(message))}; }
-
-std::uint64_t sat_u64(double v) {
-    if (!(v > 0)) return 0;
-    return v >= 18446744073709551615.0 ? std::numeric_limits<std::uint64_t>::max() : static_cast<std::uint64_t>(v);
-}
-
-std::int64_t sat_i64(double v) {
-    if (std::isnan(v)) return 0;
-    if (v >= 9223372036854775807.0) return std::numeric_limits<std::int64_t>::max();
-    return v <= -9223372036854775808.0 ? std::numeric_limits<std::int64_t>::min() : static_cast<std::int64_t>(v);
-}
-
-double fract(double v) { return v - std::trunc(v); }
 
 std::string iso_datetime(double v, bool is_1904) {
-    const double time = fract(v);
-    std::uint64_t milli = sat_u64(std::round(fract(time * 86400.0) * 1000.0));
-    std::uint64_t secs = sat_u64(time * 86400.0);
-    if (milli == 1000) {
-        secs += 1;
-        milli = 0;
-    }
-    if (secs == 86400) return iso_datetime(std::floor(v) + 1.0, is_1904);
+    const double time = v - std::trunc(v);
+    auto ms = std::uint64_t(std::llround(time * 86'400'000.0));
+    if (ms >= 86'400'000) return iso_datetime(std::floor(v) + 1.0, is_1904);
     using namespace std::chrono;
-    const std::uint64_t n = std::min<std::uint64_t>(sat_u64(std::floor(v)), is_1904 ? 2'957'003 : 2'958'465);
-    year_month_day d = 1900y / 2 / 29;
-    if (is_1904 || n != 60)
-        d = sys_days(is_1904 ? 1904y / 1 / 1 : n < 60 ? 1899y / 12 / 31 : 1899y / 12 / 30) + days(static_cast<int>(n));
-    return std::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}", static_cast<int>(d.year()), static_cast<unsigned>(d.month()),
-                       static_cast<unsigned>(d.day()), secs / 3600, secs / 60 % 60, secs % 60,
-                       milli == 0 ? std::string() : std::format(".{:03}", milli));
+    const auto n = std::min<std::int64_t>(std::max<std::int64_t>(std::int64_t(std::floor(v)), 0), is_1904 ? 2'957'003 : 2'958'465);
+    year_month_day d = 1900y / 2 / 29; // Excel's phantom leap day
+    if (is_1904 || n != 60) d = sys_days(is_1904 ? 1904y / 1 / 1 : n < 60 ? 1899y / 12 / 31 : 1899y / 12 / 30) + days(n);
+    return std::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}", int(d.year()), unsigned(d.month()), unsigned(d.day()), ms / 3'600'000, ms / 60'000 % 60,
+                       ms / 1000 % 60, ms % 1000 ? std::format(".{:03}", ms % 1000) : "");
 }
 
-struct Hms {
-    const char* sign;
-    std::uint64_t h, m, s, ms;
-};
-
-Hms hms(std::int64_t ms) {
-    const std::uint64_t abs = ms < 0 ? 0 - static_cast<std::uint64_t>(ms) : static_cast<std::uint64_t>(ms);
-    return {ms < 0 ? "-" : "", abs / 3'600'000, abs / 60'000 % 60, abs / 1000 % 60, abs % 1000};
+std::string iso_duration(double v) {
+    const auto ms = std::llround(v * 86'400'000.0);
+    const auto a = std::uint64_t(std::llabs(ms));
+    return std::format("{}PT{}H{}M{}{}S", ms < 0 ? "-" : "", a / 3'600'000, a / 60'000 % 60, a / 1000 % 60, a % 1000 ? std::format(".{:03}", a % 1000) : "");
 }
 
-Cell duration(double v) {
-    const auto t = hms(sat_i64(std::round(v * 86'400'000.0)));
-    const std::string frac = t.ms == 0 ? std::string() : std::format(".{:03}", t.ms);
-    return {Cell::Duration{v, std::format("{}PT{}H{}M{}{}S", t.sign, t.h, t.m, t.s, frac)}};
-}
-
-std::pair<std::string, float> display(const Cell& cell) {
-    return std::visit(
-        [](const auto& x) -> std::pair<std::string, float> {
-            using T = std::decay_t<decltype(x)>;
-            if constexpr (std::is_same_v<T, Cell::Empty>) {
-                return {"", LEFT};
-            } else if constexpr (std::is_same_v<T, Cell::String>) {
-                return {x.value, LEFT};
-            } else if constexpr (std::is_same_v<T, Cell::Float>) {
-                return {xlsx::general(x.value), RIGHT};
-            } else if constexpr (std::is_same_v<T, Cell::Int>) {
-                return {std::to_string(x.value), RIGHT};
-            } else if constexpr (std::is_same_v<T, Cell::Bool>) {
-                return {x.value ? "TRUE" : "FALSE", CENTER};
-            } else if constexpr (std::is_same_v<T, Cell::Error>) {
-                return {x.value, CENTER};
-            } else if constexpr (std::is_same_v<T, Cell::Duration>) {
-                std::int64_t ms = 0;
-                const std::int64_t secs = sat_i64(std::round(x.serial.value_or(0.0) * 86'400.0));
-                if (__builtin_mul_overflow(secs, std::int64_t{1000}, &ms))
-                    ms = secs < 0 ? std::numeric_limits<std::int64_t>::min() : std::numeric_limits<std::int64_t>::max();
-                const auto t = hms(ms);
-                return {std::format("{}{}:{:02}:{:02}", t.sign, t.h, t.m, t.s), RIGHT};
-            } else {
-                if (!x.serial) return {x.iso, RIGHT};
-                const std::string date = x.iso.substr(0, 10), time = x.iso.substr(11, 8);
-                if (*x.serial < 1.0) return {time, RIGHT};
-                return {fract(*x.serial) == 0.0 ? date : date + " " + time, RIGHT};
-            }
-        },
-        cell.v);
-}
-
-enum class CellFormat : std::uint8_t { Other, DateTime, TimeDelta };
-
-std::vector<char32_t> code_points(std::string_view s) {
-    std::vector<char32_t> out;
-    for (std::size_t i = 0; i < s.size();) {
-        const auto b = static_cast<unsigned char>(s[i]);
-        const std::size_t n = std::min<std::size_t>(b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4, s.size() - i);
-        char32_t c = n == 1 ? b : n == 2 ? (b & 0x1F) : n == 3 ? (b & 0x0F) : (b & 0x07);
-        for (std::size_t k = 1; k < n; ++k) c = (c << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
-        out.push_back(c);
-        i += n;
+// Excel's General format, roughly: integers plain, tiny and huge numbers in scientific notation.
+std::string general(double v) {
+    if (std::isnan(v)) return "NaN";
+    if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
+    if (v == std::trunc(v) && std::abs(v) < 1e15) return std::format("{:.0f}", v);
+    if (v != 0.0 && (std::abs(v) >= 1e15 || std::abs(v) < 1e-4)) {
+        std::string s = std::format("{:.4e}", v);
+        const auto e = s.find('e');
+        const bool neg = s[e + 1] == '-';
+        std::string exp = s.substr(e + 2);
+        exp.erase(0, std::min(exp.find_first_not_of('0'), exp.size() - 1));
+        return s.substr(0, e + 1) + (neg ? "-" : "") + exp;
     }
+    std::string s = std::format("{:.9f}", v);
+    s.erase(s.find_last_not_of('0') + 1);
+    if (s.ends_with('.')) s.pop_back();
+    return s;
+}
+
+// The shown text and its alignment (0 left, 0.5 center, 1 right).
+std::pair<std::string, float> display(const Cell& c) {
+    switch (c.kind) {
+    case Cell::Kind::Empty: return {"", 0.0F};
+    case Cell::Kind::String: return {c.text, 0.0F};
+    case Cell::Kind::Float: return {general(c.num), 1.0F};
+    case Cell::Kind::Bool: return {c.num != 0 ? "TRUE" : "FALSE", 0.5F};
+    case Cell::Kind::Error: return {c.text, 0.5F};
+    case Cell::Kind::Duration: {
+        const auto s = std::llround(c.num * 86'400.0);
+        const auto a = std::uint64_t(std::llabs(s));
+        return {std::format("{}{}:{:02}:{:02}", s < 0 ? "-" : "", a / 3600, a / 60 % 60, a % 60), 1.0F};
+    }
+    case Cell::Kind::DateTime:
+        if (!c.serial) return {c.text, 1.0F};
+        if (c.num < 1.0) return {c.text.substr(11, 8), 1.0F};
+        return {c.num == std::trunc(c.num) ? c.text.substr(0, 10) : c.text.substr(0, 10) + " " + c.text.substr(11, 8), 1.0F};
+    }
+    return {"", 0.0F};
+}
+
+json::Value cell_json(const Cell& c) {
+    static constexpr std::string_view TYPES[] = {"empty", "string", "float", "bool", "error", "date_time", "duration"};
+    json::Value out = json::Object{{"type", TYPES[std::size_t(c.kind)]}};
+    if (c.kind == Cell::Kind::String || c.kind == Cell::Kind::Error) out.set("value", c.text);
+    if (c.kind == Cell::Kind::Float) out.set("value", c.num);
+    if (c.kind == Cell::Kind::Bool) out.set("value", c.num != 0);
+    if (c.kind == Cell::Kind::DateTime || c.kind == Cell::Kind::Duration)
+        out.set("value", json::Object{{"serial", c.serial ? json::Value(c.num) : json::Value(nullptr)}, {"iso", c.text}});
     return out;
 }
 
-char32_t ascii_lower(char32_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+enum class NumFormat : std::uint8_t { Other, DateTime, Duration };
 
-CellFormat detect_custom_number_format(std::string_view format) {
-    bool escaped = false, is_quote = false, hms_ = false, ap = false;
-    std::uint8_t brackets = 0;
-    char32_t prev = ' ';
-    for (const char32_t s : code_points(format)) {
+// Date and time codes outside quotes, escapes and brackets; `[h]`-style elapsed time is a duration.
+NumFormat custom_format(std::string_view f) {
+    bool escaped = false, quoted = false, ampm = false, elapsed = false;
+    int brackets = 0;
+    char prev = ' ';
+    for (const char c : f) {
+        const char lower = char(std::tolower(static_cast<unsigned char>(c)));
         if (escaped) escaped = false;
-        else if (s == '_' || s == '\\' || s == '*') escaped = true;
-        else if (s == '"' && is_quote) is_quote = false;
-        else if (is_quote) {
-        } else if (s == '"') is_quote = true;
-        else if (s == ';') return CellFormat::Other;
-        else if (s == '[') brackets = static_cast<std::uint8_t>(brackets + 1);
-        else if (s == ']' && brackets == 1 && hms_) return CellFormat::TimeDelta;
-        else if (s == ']') brackets = brackets == 0 ? 0 : static_cast<std::uint8_t>(brackets - 1);
-        else if ((s == 'a' || s == 'A') && !ap && brackets == 0) ap = true;
-        else if ((s == 'p' || s == 'm' || s == '/' || s == 'P' || s == 'M') && ap && brackets == 0)
-            return CellFormat::DateTime;
-        else if (std::u32string_view(U"dmhysDMHYS").find(s) != std::u32string_view::npos && !ap && brackets == 0)
-            return CellFormat::DateTime;
-        else if (hms_ && ascii_lower(s) == ascii_lower(prev)) {
-        } else {
-            hms_ = prev == '[' && std::u32string_view(U"mhsMHS").find(s) != std::u32string_view::npos;
-        }
-        prev = s;
+        else if (quoted) quoted = c != '"';
+        else if (c == '_' || c == '\\' || c == '*') escaped = true;
+        else if (c == '"') quoted = true;
+        else if (c == ';') return NumFormat::Other;
+        else if (c == '[') ++brackets;
+        else if (c == ']' && brackets == 1 && elapsed) return NumFormat::Duration;
+        else if (c == ']') brackets = std::max(brackets - 1, 0);
+        else if (lower == 'a' && !ampm && brackets == 0) ampm = true;
+        else if (std::string_view("pm/").find(lower) != std::string_view::npos && ampm && brackets == 0) return NumFormat::DateTime;
+        else if (std::string_view("dmhys").find(lower) != std::string_view::npos && !ampm && brackets == 0) return NumFormat::DateTime;
+        else if (!(elapsed && lower == std::tolower(prev))) elapsed = prev == '[' && std::string_view("mhs").find(lower) != std::string_view::npos;
+        prev = c;
     }
-    return CellFormat::Other;
+    return NumFormat::Other;
 }
 
-CellFormat builtin_format_by_id(std::string_view id) {
-    static constexpr std::string_view dates[] = {"14", "15", "16", "17", "18", "19", "20", "21", "22", "45", "47",
-                                                 "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "50",
-                                                 "51", "52", "53", "54", "55", "56", "57", "58"};
-    if (std::ranges::find(dates, id) != std::end(dates)) return CellFormat::DateTime;
-    return id == "46" ? CellFormat::TimeDelta : CellFormat::Other;
+NumFormat builtin_format(std::size_t id) {
+    if ((id >= 14 && id <= 22) || (id >= 27 && id <= 36) || id == 45 || id == 47 || (id >= 50 && id <= 58)) return NumFormat::DateTime;
+    return id == 46 ? NumFormat::Duration : NumFormat::Other;
 }
 
-template <typename F>
-void each(const pugi::xml_node& n, F&& f) {
-    for (const auto& c : n.children())
-        if (c.type() == pugi::node_element && f(c)) each(c, f);
-}
-
-std::string_view lname(const pugi::xml_node& n) { return ooxml::local_name(n); }
-
-std::string text_of(const pugi::xml_node& node) {
+// `_xHHHH_` escapes (with surrogate pairs) as UTF-8.
+std::string unescape(std::string_view s) {
     std::string out;
-    for (const auto& c : node.children()) {
-        if (c.type() == pugi::node_pcdata || c.type() == pugi::node_cdata) out += c.value();
-        else out += text_of(c);
-    }
-    return out;
-}
-
-std::optional<std::string_view> raw_attr(const pugi::xml_node& n, const char* name) {
-    const auto a = n.attribute(name);
-    return a ? std::optional<std::string_view>(a.value()) : std::nullopt;
-}
-
-std::optional<std::size_t> parse_usize(std::string_view s) {
-    std::size_t v = 0;
-    const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (s.empty() || ec != std::errc() || p != s.data() + s.size()) return std::nullopt;
-    return v;
-}
-
-std::optional<std::uint16_t> parse_xml_escape(std::string_view s, std::size_t i) {
-    std::uint16_t v = 0;
-    if (i + 7 > s.size() || s[i] != '_' || s[i + 1] != 'x' || s[i + 6] != '_') return std::nullopt;
-    const auto [p, ec] = std::from_chars(s.data() + i + 2, s.data() + i + 6, v, 16);
-    if (ec != std::errc() || p != s.data() + i + 6) return std::nullopt;
-    return v;
-}
-
-void push_utf8(std::string& out, char32_t c) {
-    if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) c = 0xFFFD;
-    const int n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-    static constexpr unsigned char LEAD[] = {0, 0, 0xC0, 0xE0, 0xF0};
-    out += static_cast<char>(LEAD[n] | (c >> (6 * (n - 1))));
-    for (int k = n - 2; k >= 0; --k) out += static_cast<char>(0x80 | ((c >> (6 * k)) & 0x3F));
-}
-
-std::string unescape_xml(std::string_view s) {
-    std::string out;
+    const auto unit = [&](std::size_t i) -> std::optional<std::uint32_t> {
+        std::uint32_t v = 0;
+        if (i + 7 > s.size() || s[i] != '_' || s[i + 1] != 'x' || s[i + 6] != '_') return std::nullopt;
+        if (std::from_chars(s.data() + i + 2, s.data() + i + 6, v, 16).ptr != s.data() + i + 6) return std::nullopt;
+        return v;
+    };
     for (std::size_t i = 0; i < s.size();) {
-        const auto unit = parse_xml_escape(s, i);
-        if (!unit) {
+        auto u = unit(i);
+        if (!u) {
             out += s[i++];
             continue;
         }
         i += 7;
-        if (*unit < 0xD800 || *unit > 0xDBFF) {
-            push_utf8(out, *unit);
-        } else if (const auto low = parse_xml_escape(s, i); low && *low >= 0xDC00 && *low <= 0xDFFF) {
-            push_utf8(out, 0x10000 + ((char32_t{*unit} - 0xD800) << 10) + (char32_t{*low} - 0xDC00));
-            i += 7;
-        } else {
-            push_utf8(out, 0xFFFD);
+        if (*u >= 0xD800 && *u <= 0xDBFF) {
+            const auto low = unit(i);
+            if (low && *low >= 0xDC00 && *low <= 0xDFFF) *u = 0x10000 + ((*u - 0xD800) << 10) + (*low - 0xDC00), i += 7;
+            else *u = 0xFFFD;
         }
+        if (*u >= 0xDC00 && *u <= 0xDFFF) *u = 0xFFFD;
+        const int n = *u < 0x80 ? 1 : *u < 0x800 ? 2 : *u < 0x10000 ? 3 : 4;
+        out += char((n == 1 ? 0 : 0xF00 >> n) | (*u >> (6 * (n - 1))));
+        for (int k = n - 2; k >= 0; --k) out += char(0x80 | ((*u >> (6 * k)) & 0x3F));
     }
     return out;
 }
 
-void read_string(const pugi::xml_node& node, std::optional<std::string>& rich, bool phonetic) {
-    each(node, [&](const pugi::xml_node& e) {
-        const auto name = lname(e);
-        if (name == "rPh" && !phonetic) {
-            read_string(e, rich, true);
-            return false;
+// A shared string or inline string: its `t` runs, phonetic runs left out.
+std::string read_string(const pugi::xml_node& node) {
+    std::string out;
+    ooxml::each(node, [&](const pugi::xml_node& e) {
+        if (ooxml::local_name(e) == "rPh") return false;
+        if (ooxml::local_name(e) != "t") return true;
+        std::string_view v = e.text().get();
+        if (std::string_view(e.attribute("xml:space").value()) != "preserve") {
+            v.remove_prefix(std::min(v.find_first_not_of(" \t\r\n"), v.size()));
+            v = v.substr(0, v.find_last_not_of(" \t\r\n") + 1);
         }
-        if (name == "r" && !rich) rich = std::string();
-        if (name != "t" || phonetic) return true;
-        const std::string value = text_of(e);
-        std::string_view v = value;
-        if (raw_attr(e, "xml:space") != "preserve") {
-            constexpr std::string_view ws = " \t\r\n";
-            v.remove_prefix(std::min(v.find_first_not_of(ws), v.size()));
-            v = v.substr(0, v.find_last_not_of(ws) + 1);
-        }
-        rich = rich.value_or(std::string()) + unescape_xml(v);
+        out += unescape(v);
         return false;
     });
-}
-
-std::string read_string(const pugi::xml_node& node) {
-    std::optional<std::string> rich;
-    read_string(node, rich, false);
-    return rich.value_or(std::string());
-}
-
-std::pair<std::uint32_t, std::optional<std::uint32_t>> row_and_optional_column(std::string_view range) {
-    std::size_t i = 0;
-    std::uint32_t col = 0, row = 0;
-    const auto alnum = [](unsigned char c) { fail(std::format("Expecting alphanumeric character, got {:X}", c)); };
-    for (; i < range.size(); ++i) {
-        const auto c = static_cast<unsigned char>(range[i]);
-        if (c >= 'A' && c <= 'Z') col = col * 26 + (c - 'A') + 1;
-        else if (c >= 'a' && c <= 'z') col = col * 26 + (c - 'a') + 1;
-        else if (c >= '0' && c <= '9') break;
-        else alnum(c);
-    }
-    for (; i < range.size(); ++i) {
-        const auto c = static_cast<unsigned char>(range[i]);
-        if (c < '0' || c > '9') alnum(c);
-        row = row * 10 + (c - '0');
-    }
-    if (row == 0) fail("Range is missing the expected row component.");
-    return {row - 1, col == 0 ? std::nullopt : std::optional<std::uint32_t>(col - 1)};
-}
-
-Pos get_row_column(std::string_view range) {
-    const auto [row, col] = row_and_optional_column(range);
-    if (!col) fail("Range is missing the expected column component.");
-    return {row, *col};
-}
-
-Area get_dimension(std::string_view dimension) {
-    std::vector<Pos> parts;
-    for (std::size_t from = 0;;) {
-        const auto colon = dimension.find(':', from);
-        parts.push_back(get_row_column(dimension.substr(from, colon == std::string_view::npos ? colon : colon - from)));
-        if (colon == std::string_view::npos) break;
-        from = colon + 1;
-    }
-    if (parts.size() > 2) fail(std::format("Range dimension must be lower than 2. Got {}", parts.size()));
-    return {parts.front(), parts.back()};
-}
-
-struct Reference {
-    enum class Kind : std::uint8_t { Cell, Row, Column } kind;
-    std::uint32_t row = 0, col = 0;
-    bool absolute_row = false, absolute_col = false;
-
-    [[nodiscard]] bool valid() const {
-        return (kind == Kind::Row || col < MAX_COLUMNS) && (kind == Kind::Column || row < MAX_ROWS);
-    }
-
-    static std::optional<Reference> parse(std::string_view name) {
-        std::uint32_t col = 0, row = 0;
-        bool absolute_col = false, absolute_row = false;
-        const auto alpha = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
-        const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-        for (std::size_t i = 0; i < name.size(); ++i) {
-            const char c = name[i];
-            const bool has_next = i + 1 < name.size();
-            if (c == '$' && has_next && alpha(name[i + 1])) {
-                if (row > 0 || col > 0) return std::nullopt;
-                absolute_col = true;
-            } else if (c == '$' && has_next && digit(name[i + 1])) {
-                if (row > 0) return std::nullopt;
-                absolute_row = true;
-            } else if (alpha(c) && row == 0) {
-                col = col * 26 + static_cast<std::uint32_t>((c >= 'a' ? c - 32 : c) - 'A') + 1;
-            } else if (digit(c)) {
-                row = row * 10 + static_cast<std::uint32_t>(c - '0');
-            } else {
-                return std::nullopt;
-            }
-        }
-        if (col == 0 && row == 0) return std::nullopt;
-        const Kind kind = col > 0 && row > 0 ? Kind::Cell : col > 0 ? Kind::Column : Kind::Row;
-        Reference r{kind, row == 0 ? 0 : row - 1, col == 0 ? 0 : col - 1, absolute_row, absolute_col};
-        return r.valid() ? std::optional(r) : std::nullopt;
-    }
-
-    [[nodiscard]] std::optional<Reference> offset(std::int64_t rows, std::int64_t cols) const {
-        Reference r = *this;
-        if (kind != Kind::Row && !absolute_col) r.col = static_cast<std::uint32_t>(static_cast<std::int64_t>(col) + cols);
-        if (kind != Kind::Column && !absolute_row) r.row = static_cast<std::uint32_t>(static_cast<std::int64_t>(row) + rows);
-        return r.valid() ? std::optional(r) : std::nullopt;
-    }
-
-    void format(std::string& out) const {
-        if (kind != Kind::Row) out += (absolute_col ? "$" : "") + xlsx::column_name(col);
-        if (kind != Kind::Column) out += (absolute_row ? "$" : "") + std::to_string(std::uint64_t{row} + 1);
-    }
-};
-
-std::optional<std::string> offset_range(std::string_view range, std::int64_t rows, std::int64_t cols) {
-    const auto colon = range.find(':');
-    const auto a = Reference::parse(range.substr(0, colon));
-    const auto b = colon == std::string_view::npos ? a : Reference::parse(range.substr(colon + 1));
-    if (!a || !b || a->kind != b->kind || (colon == std::string_view::npos && a->kind != Reference::Kind::Cell)) return std::nullopt;
-    const auto oa = a->offset(rows, cols), ob = b->offset(rows, cols);
-    if (!oa || !ob) return std::nullopt;
-    std::string out;
-    oa->format(out);
-    if (colon == std::string_view::npos) return out;
-    out += ':';
-    ob->format(out);
     return out;
 }
 
-std::string expand_shared_formula(std::string_view formula, Pos start, Pos end) {
-    const std::int64_t rows = static_cast<std::int64_t>(end.first) - start.first;
-    const std::int64_t cols = static_cast<std::int64_t>(end.second) - start.second;
-    std::string res;
-    bool in_quote = false;
-    std::size_t token_start = 0, token_end = 0;
-    const auto token = [&](bool next_is_paren) {
-        const auto t = formula.substr(token_start, token_end - token_start);
-        const auto shifted = next_is_paren ? std::nullopt : offset_range(t, rows, cols);
-        res += shifted ? std::string_view(*shifted) : t;
+// ---- shared formulas ----------------------------------------------------------------------
+
+// A reference token moved by (rows, cols); `$` parts stay. None when it isn't a reference.
+std::optional<std::string> shift(std::string_view token, std::int64_t rows, std::int64_t cols) {
+    std::string out;
+    for (std::size_t from = 0, part = 0;; ++part) {
+        const auto colon = token.find(':', from);
+        std::string_view r = token.substr(from, colon == std::string_view::npos ? colon : colon - from);
+        std::size_t i = 0;
+        const bool abs_col = i < r.size() && r[i] == '$' && (i += 1);
+        std::uint64_t col = 0;
+        const std::size_t letters = i;
+        for (; i < r.size() && std::isalpha(static_cast<unsigned char>(r[i])); ++i) col = col * 26 + (std::toupper(r[i]) - 'A') + 1;
+        const bool has_col = i > letters;
+        const bool abs_row = (i < r.size() && r[i] == '$' && (i += 1)) || (abs_col && !has_col);
+        std::uint64_t row = 0;
+        const std::size_t digits = i;
+        for (; i < r.size() && std::isdigit(static_cast<unsigned char>(r[i])); ++i) row = row * 10 + (r[i] - '0');
+        const bool has_row = i > digits;
+        if (i != r.size() || (!has_col && !has_row) || (has_col && col > MAX_COLUMNS) || row > MAX_ROWS || (part > 0 && colon != std::string_view::npos))
+            return std::nullopt;
+        if (has_col && !abs_col) col += cols;
+        if (has_row && !abs_row) row += rows;
+        if ((has_col && (col < 1 || col > MAX_COLUMNS)) || (has_row && (row < 1 || row > MAX_ROWS))) return std::nullopt;
+        out += (part ? ":" : "") + std::string(abs_col && has_col ? "$" : "") + (has_col ? column_name(std::uint32_t(col - 1)) : "") + (abs_row ? "$" : "") +
+               (has_row ? std::to_string(row) : "");
+        if (colon == std::string_view::npos) return part == 0 && !(has_col && has_row) ? std::nullopt : std::optional(out);
+        from = colon + 1;
+    }
+}
+
+// The formula of a shared group's anchor, rewritten for the cell `rows` x `cols` away.
+std::string expand(std::string_view formula, std::int64_t rows, std::int64_t cols) {
+    std::string out;
+    bool quoted = false;
+    std::size_t start = 0;
+    const auto flush = [&](std::size_t end, bool call) {
+        const auto t = formula.substr(start, end - start);
+        const auto moved = call || t.empty() ? std::nullopt : shift(t, rows, cols);
+        out += moved ? *moved : std::string(t);
     };
     for (std::size_t i = 0; i < formula.size(); ++i) {
-        const auto c = static_cast<unsigned char>(formula[i]);
-        const bool alnum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        if (!in_quote && (alnum || c == '\\' || c == '.' || c == '_' || c == '$' || c == ':')) {
-            token_end = i + 1;
-            continue;
-        }
-        if (token_start < token_end) token(c == '(');
-        res += static_cast<char>(c);
-        token_start = token_end = i + 1;
-        if (c == '"') in_quote = !in_quote;
+        const char c = formula[i];
+        if (!quoted && (std::isalnum(static_cast<unsigned char>(c)) || std::string_view("\\._$:").find(c) != std::string_view::npos)) continue;
+        flush(i, c == '(');
+        out += c;
+        start = i + 1;
+        quoted ^= c == '"';
     }
-    if (token_start < token_end) token(false);
-    return res;
+    flush(formula.size(), false);
+    return out;
 }
+
+// ---- reading ------------------------------------------------------------------------------
 
 struct Sheet {
     std::string name;
     std::unordered_map<std::uint64_t, Cell> values;
     std::unordered_map<std::uint64_t, std::string> formulas;
-    std::optional<Area> used;
-
-    [[nodiscard]] const Cell& value(std::uint32_t row, std::uint32_t col) const {
+    std::optional<std::pair<Pos, Pos>> used;
+    const Cell& value(Pos p) const {
         static const Cell empty;
-        const auto it = values.find(key({row, col}));
+        const auto it = values.find(key(p));
         return it == values.end() ? empty : it->second;
     }
-
-    [[nodiscard]] std::optional<std::string> formula(std::uint32_t row, std::uint32_t col) const {
-        const auto it = formulas.find(key({row, col}));
-        return it == formulas.end() ? std::nullopt : std::optional(it->second);
-    }
-
-    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> render_extent() const {
-        if (!used) return {1, 1};
-        return {std::min(used->end.first + 1, xlsx::RENDER_ROWS), std::min(used->end.second + 1, xlsx::RENDER_COLUMNS)};
-    }
-};
-
-using Doc = std::unique_ptr<pugi::xml_document>;
-
-struct SharedFormula {
-    std::string formula;
-    Area range;
 };
 
 class Reader {
   public:
-    explicit Reader(ooxml::Package package) : package_(std::move(package)) {}
+    explicit Reader(ooxml::Package pkg) : pkg_(std::move(pkg)) {}
 
     std::vector<Sheet> read() {
-        read_package_relationships();
-        read_shared_strings();
-        read_styles();
-        read_workbook(read_relationships());
+        std::string workbook = "xl/workbook.xml";
+        for (const auto& rel : take(pkg_.rels("")))
+            if (rel.kind.ends_with("/officeDocument")) workbook = rel.target;
+        const auto rels = take(pkg_.rels(workbook));
+        const auto part = [&](std::string_view kind, std::string_view fallback) { // the usual name when unrelated
+            const auto it = std::ranges::find_if(rels, [&](const ooxml::Rel& r) { return r.kind.ends_with(kind); });
+            return take(pkg_.xml(it != rels.end() ? it->target : ooxml::resolve_target(workbook, fallback)));
+        };
+        if (auto doc = part("/sharedStrings", "sharedStrings.xml"))
+            ooxml::each(*doc, [&](const pugi::xml_node& e) {
+                if (ooxml::local_name(e) == "si") strings_.push_back(read_string(e));
+                return ooxml::local_name(e) != "si";
+            });
+        if (auto doc = part("/styles", "styles.xml")) read_styles(*doc);
+        auto book = take(pkg_.xml(workbook));
+        if (!book) invalid(workbook + " is missing");
         std::vector<Sheet> sheets;
-        for (const auto& [name, path] : worksheets_) sheets.push_back(read_sheet(name, path));
+        ooxml::each(*book, [&](const pugi::xml_node& e) {
+            if (ooxml::local_name(e) == "workbookPr") is_1904_ = ooxml::attr(e, "date1904") == "1" || ooxml::attr(e, "date1904") == "true";
+            if (ooxml::local_name(e) != "sheet") return true;
+            const auto id = ooxml::attr(e, "id"); // `r:id`
+            const auto rel = std::ranges::find_if(rels, [&](const ooxml::Rel& r) { return id && r.id == *id; });
+            if (rel == rels.end()) invalid("sheet relationship not found");
+            if (rel->kind.ends_with("/worksheet")) sheets.push_back(read_sheet(std::string(ooxml::attr(e, "name").value_or("")), rel->target));
+            return false;
+        });
         return sheets;
     }
 
   private:
-    using Rels = std::unordered_map<std::string, std::pair<std::string, std::string>>;
-
-    Doc load(const std::string& path) {
-        auto bytes = package_.read(path);
-        if (!bytes) throw Failure{std::move(bytes.error())};
-        if (!*bytes) return nullptr;
-        auto doc = ooxml::parse_xml(**bytes);
-        if (!doc) fail("Xml error: " + doc.error().msg);
-        return std::move(*doc);
+    template <typename T>
+    static T take(Result<T> r) {
+        if (!r) throw Failure{std::move(r.error())};
+        return std::move(*r);
     }
 
-    template <typename F>
-    void each_relationship(const std::string& path, F&& f) {
-        const Doc xml = load(path);
-        if (!xml) fail(std::format("File not found '{}'", path));
-        each(*xml, [&](const pugi::xml_node& e) {
-            if (lname(e) == "Relationship") f(e);
-            return true;
+    void read_styles(const pugi::xml_document& doc) {
+        std::unordered_map<std::size_t, NumFormat> custom;
+        ooxml::each(doc, [&](const pugi::xml_node& e) {
+            const auto id = ooxml::attr(e, "numFmtId").transform([](auto v) { return std::size_t(std::strtoul(std::string(v).c_str(), nullptr, 10)); });
+            if (ooxml::local_name(e) == "numFmt" && id) custom[*id] = custom_format(ooxml::attr(e, "formatCode").value_or(""));
+            if (ooxml::local_name(e) == "cellXfs")
+                for (const auto& xf : e.children())
+                    if (ooxml::local_name(xf) == "xf") {
+                        const auto xid = ooxml::attr(xf, "numFmtId").transform([](auto v) { return std::size_t(std::strtoul(std::string(v).c_str(), nullptr, 10)); });
+                        formats_.push_back(!xid ? NumFormat::Other : custom.contains(*xid) ? custom[*xid] : builtin_format(*xid));
+                    }
+            return ooxml::local_name(e) != "cellXfs";
         });
     }
 
-    void read_package_relationships() {
-        std::optional<std::string> target;
-        each_relationship("_rels/.rels", [&](const pugi::xml_node& e) {
-            const auto t = raw_attr(e, "Target");
-            if (raw_attr(e, "Type").value_or("").ends_with("/relationships/officeDocument") && t) target = std::string(*t);
-        });
-        if (!target) fail("Relationship not found");
-        const auto slash = target->rfind('/');
-        std::string_view dir = slash == std::string::npos ? std::string_view() : std::string_view(*target).substr(0, slash + 1);
-        const std::string_view name = std::string_view(*target).substr(slash == std::string::npos ? 0 : slash + 1);
-        if (dir.starts_with('/')) dir.remove_prefix(1);
-        xl_path_ = std::string(dir);
-        if (!name.empty()) workbook_name_ = std::string(name);
-    }
-
-    void read_shared_strings() {
-        const Doc xml = load(xl_path_ + "sharedStrings.xml");
-        if (!xml) return;
-        each(*xml, [&](const pugi::xml_node& e) {
-            if (lname(e) != "si") return true;
-            strings_.push_back(read_string(e));
-            return false;
-        });
-    }
-
-    void read_styles() {
-        const Doc xml = load(xl_path_ + "styles.xml");
-        if (!xml) return;
-        std::unordered_map<std::string, std::string> number_formats;
-        each(*xml, [&](const pugi::xml_node& e) {
-            if (lname(e) == "numFmts") {
-                each(e, [&](const pugi::xml_node& f) {
-                    const auto id = raw_attr(f, "numFmtId");
-                    const auto code = raw_attr(f, "formatCode");
-                    if (lname(f) == "numFmt" && id && code) number_formats.insert_or_assign(std::string(*id), std::string(*code));
-                    return true;
-                });
-                return false;
-            }
-            if (lname(e) != "cellXfs") return true;
-            each(e, [&](const pugi::xml_node& x) {
-                if (lname(x) != "xf") return true;
-                const auto id = raw_attr(x, "numFmtId");
-                const auto it = id ? number_formats.find(std::string(*id)) : number_formats.end();
-                formats_.push_back(!id                         ? CellFormat::Other
-                                   : it != number_formats.end() ? detect_custom_number_format(it->second)
-                                                                : builtin_format_by_id(*id));
-                return false;
-            });
-            return false;
-        });
-    }
-
-    Rels read_relationships() {
-        Rels rels;
-        each_relationship(xl_path_ + "_rels/" + workbook_name_ + ".rels", [&](const pugi::xml_node& e) {
-            if (const auto id = raw_attr(e, "Id"))
-                rels.insert_or_assign(std::string(*id), std::pair{std::string(raw_attr(e, "Target").value_or("")),
-                                                                  std::string(raw_attr(e, "Type").value_or(""))});
-        });
-        return rels;
-    }
-
-    void read_workbook(const Rels& rels) {
-        const Doc xml = load(xl_path_ + workbook_name_);
-        if (!xml) return;
-        each(*xml, [&](const pugi::xml_node& e) {
-            const auto local = lname(e);
-            if (local == "workbookPr") {
-                if (const auto v = raw_attr(e, "date1904")) is_1904_ = *v == "1" || *v == "true";
-            }
-            if (local != "sheet") return true;
-            std::string name;
-            std::string_view rel_id;
-            for (const auto& a : e.attributes()) {
-                const std::string_view k = a.name(), v = a.value();
-                if (k == "name") name = v;
-                else if (k == "state" && v != "visible" && v != "hidden" && v != "veryHidden") fail(std::format("Unrecognized sheet:state: {}", v));
-                else if (k == "id" || k.ends_with(":id")) rel_id = v;
-            }
-            const auto it = rels.find(std::string(rel_id));
-            if (it == rels.end()) fail("Relationship not found");
-            const auto& [target, rel_type] = it->second;
-            std::string path = target.starts_with('/') ? target.substr(1) : xl_path_ + target;
-            const std::string_view typ = std::string_view(rel_type).substr(rel_type.rfind('/') == std::string::npos ? 0 : rel_type.rfind('/') + 1);
-            if (typ != "worksheet" && typ != "chartsheet" && typ != "dialogsheet") fail(std::format("Unrecognized sheet:type: {}", path));
-            if (typ == "worksheet") worksheets_.emplace_back(std::move(name), std::move(path));
-            return true;
-        });
-    }
-
-    template <typename OnCell>
-    static void each_cell(const pugi::xml_node& n, Pos& at, OnCell& on_cell) {
-        for (const auto& e : n.children()) {
-            if (e.type() != pugi::node_element) continue;
-            if (lname(e) == "c") {
-                Pos pos = at;
-                if (const auto r = raw_attr(e, "r")) at.second = (pos = get_row_column(*r)).second;
-                on_cell(e, pos);
-                at.second += 1;
-                continue;
-            }
-            const bool row = lname(e) == "row";
-            if (row && raw_attr(e, "r")) at.first = row_and_optional_column(*raw_attr(e, "r")).first;
-            each_cell(e, at, on_cell);
-            if (row) at = {at.first + 1, 0};
-        }
-    }
-
-    [[nodiscard]] Cell read_v(std::string_view v, std::optional<std::string_view> style, std::optional<std::string_view> type) const {
+    Cell value(std::string_view v, std::string_view type, std::optional<std::string_view> style) const {
         if (type == "s") {
-            if (v.empty()) return {};
-            const std::size_t idx = parse_usize(v).value_or(0);
-            if (idx >= strings_.size()) fail("Cell string index not found in shared strings table");
-            return {Cell::String{strings_[idx]}};
+            const auto i = std::strtoul(std::string(v).c_str(), nullptr, 10);
+            if (i >= strings_.size()) invalid("cell string index not found in the shared strings");
+            return {Cell::Kind::String, 0, strings_[i]};
         }
-        if (type == "b") {
-            constexpr std::string_view ws = " \t\r\n\f\v";
-            std::string t(v.substr(std::min(v.find_first_not_of(ws), v.size())));
-            t.erase(t.find_last_not_of(ws) + 1);
-            for (char& c : t) c = static_cast<char>(ascii_lower(static_cast<unsigned char>(c)));
-            if (t.empty()) return {};
-            if (t == "0" || t == "false") return {Cell::Bool{false}};
-            if (t == "1" || t == "true") return {Cell::Bool{true}};
-            fail(std::format("Unrecognized boolean cell value: {}", v));
-        }
-        if (type == "d") return {Cell::DateTime{std::nullopt, std::string(v)}};
-        if (type == "e") {
-            static constexpr std::string_view errors[] = {"#DIV/0!", "#N/A", "#NAME?", "#NULL!", "#NUM!", "#REF!", "#VALUE!"};
-            if (std::ranges::find(errors, v) == std::end(errors)) fail(std::format("Unsupported cell error value '{}'", v));
-            return {Cell::Error{std::string(v)}};
-        }
-        if (type == "str") return {Cell::String{unescape_xml(v)}};
-        if (type && type != "n") fail(std::format("Unknown cell 't' attribute: \"{}\"", *type));
+        if (type == "b") return {Cell::Kind::Bool, double(v == "1" || v == "true")};
+        if (type == "e") return {Cell::Kind::Error, 0, std::string(v)};
+        if (type == "d") return {Cell::Kind::DateTime, 0, std::string(v), false};
+        if (type == "str" || type == "inlineStr") return {Cell::Kind::String, 0, unescape(v)};
         if (v.empty()) return {};
-        std::string_view digits = v;
-        if (digits.starts_with('+') && digits.size() > 1 && digits[1] != '-' && digits[1] != '+') digits.remove_prefix(1);
         double n = 0;
-        const auto [p, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n);
-        if (ec != std::errc() || p != digits.data() + digits.size()) {
-            if (!type) return {Cell::String{std::string(v)}};
-            fail("Parse float error: invalid float literal");
-        }
-        std::optional<CellFormat> format = CellFormat::Other;
-        if (style) {
-            const std::size_t id = parse_usize(*style).value_or(0);
-            format = id < formats_.size() ? std::optional(formats_[id]) : std::nullopt;
-        }
-        if (format == CellFormat::DateTime) return {Cell::DateTime{n, iso_datetime(n, is_1904_)}};
-        if (format == CellFormat::TimeDelta) return duration(n);
-        return {Cell::Float{n}};
+        if (std::from_chars(v.data() + (v.starts_with('+')), v.data() + v.size(), n).ptr != v.data() + v.size()) return {Cell::Kind::String, 0, std::string(v)};
+        const auto xf = style ? std::strtoul(std::string(*style).c_str(), nullptr, 10) : 0;
+        const auto format = xf < formats_.size() ? formats_[xf] : NumFormat::Other;
+        if (format == NumFormat::DateTime) return {Cell::Kind::DateTime, n, iso_datetime(n, is_1904_)};
+        if (format == NumFormat::Duration) return {Cell::Kind::Duration, n, iso_duration(n)};
+        return {Cell::Kind::Float, n};
     }
 
-    [[nodiscard]] Cell read_value(const pugi::xml_node& e, std::optional<std::string_view> style, std::optional<std::string_view> type) const {
-        const auto name = lname(e);
-        if (name == "is") return {Cell::String{read_string(e)}};
-        if (name == "f") return {};
-        if (name != "v") fail("Expecting 'v, f, or is' node");
-        if (type == "inlineStr" || type == "is") return {};
-        if (type && type != "n" && type != "s" && type != "b" && type != "e") return read_v(text_of(e), style, type);
-        const auto first = e.first_child();
-        if (!first || first.type() != pugi::node_pcdata) return {};
-        return read_v(first.value(), style, type);
-    }
-
-    static std::optional<std::string> read_formula(const pugi::xml_node& e, Pos pos, std::unordered_map<std::size_t, SharedFormula>& shared) {
-        const auto name = lname(e);
-        if (name != "f" && name != "is" && name != "v") fail("Expecting 'v, f, or is' node");
-        std::optional<std::string> formula = name == "f" ? std::optional(text_of(e)) : std::nullopt;
-        if (raw_attr(e, "t") != "shared") return formula;
-        const auto si = raw_attr(e, "si");
-        if (!si) fail("si attribute is mandatory if it is shared");
-        const auto index = parse_usize(*si);
-        if (!index) fail("si attribute must be a number");
-        if (const auto ref = raw_attr(e, "ref")) {
-            std::string text = formula.value_or(std::string());
-            shared.insert_or_assign(*index, SharedFormula{text, get_dimension(*ref)});
-            return text;
-        }
-        const auto it = shared.find(*index);
-        if (it == shared.end()) return std::nullopt;
-        return expand_shared_formula(it->second.formula, it->second.range.start, pos);
-    }
-
-    Sheet read_sheet(const std::string& name, const std::string& path) {
-        const Doc xml = load(path);
-        if (!xml) fail(std::format("Worksheet '{}' not found", name));
-        Sheet sheet{name, {}, {}, std::nullopt};
-
-        pugi::xml_node sheet_data;
-        std::optional<std::string> sh_type;
-        each(*xml, [&](const pugi::xml_node& e) {
-            if (sheet_data) return false;
-            const auto local = lname(e);
-            if (local == "dimension") {
-                const auto ref = raw_attr(e, "ref");
-                if (!ref) fail("Expecting 'dimension' node");
-                (void)get_dimension(*ref);
-            } else if (local == "sheetData") {
-                sheet_data = e;
-            } else if (!sh_type) {
-                sh_type = std::string(local);
-            }
-            return !sheet_data;
-        });
-        if (!sheet_data) {
-            if (sh_type) return sheet; // not a worksheet: calamine reads it as empty
-            fail("Unexpected end of xml, expecting '</worksheet>'");
-        }
-
+    Sheet read_sheet(std::string name, const std::string& path) {
+        auto doc = take(pkg_.xml(path));
+        if (!doc) invalid("worksheet " + name + " not found");
+        Sheet sheet{std::move(name), {}, {}, std::nullopt};
+        std::unordered_map<std::string, std::pair<std::string, Pos>> shared; // si -> anchor formula and cell
         Pos at{0, 0};
-        auto values = [&](const pugi::xml_node& c, Pos pos) {
-            const auto style = raw_attr(c, "s");
-            const auto type = raw_attr(c, "t");
-            Cell value;
-            for (const auto& child : c.children())
-                if (child.type() == pugi::node_element) value = read_value(child, style, type);
-            if (!std::holds_alternative<Cell::Empty>(value.v)) sheet.values.insert_or_assign(key(pos), std::move(value));
-        };
-        each_cell(sheet_data, at, values);
-
-        std::unordered_map<std::size_t, SharedFormula> shared;
-        at = {0, 0};
-        auto formulas = [&](const pugi::xml_node& c, Pos pos) {
-            std::optional<std::string> value;
-            for (const auto& child : c.children())
-                if (child.type() == pugi::node_element)
-                    if (auto f = read_formula(child, pos, shared)) value = std::move(*f);
-            if (value && !value->empty()) sheet.formulas.insert_or_assign(key(pos), std::move(*value));
-        };
-        each_cell(sheet_data, at, formulas);
-
-        const auto include = [&](std::uint64_t k) {
-            const Pos p{static_cast<std::uint32_t>(k >> 32), static_cast<std::uint32_t>(k)};
-            sheet.used = sheet.used ? sheet.used->include(p) : Area{p, p};
-        };
-        for (const auto& [k, _] : sheet.values) include(k);
-        for (const auto& [k, _] : sheet.formulas) include(k);
+        ooxml::each(*doc, [&](const pugi::xml_node& e) {
+            const auto n = ooxml::local_name(e);
+            if (n == "row") {
+                if (const auto r = ooxml::attr(e, "r")) at.first = std::uint32_t(std::strtoul(std::string(*r).c_str(), nullptr, 10)) - 1;
+                at.second = 0;
+                return true;
+            }
+            if (n != "c") return n != "sheetData" ? n == "worksheet" : true;
+            Pos pos = at;
+            if (const auto r = ooxml::attr(e, "r")) pos = parse_cell(*r).value_or(at);
+            at = {pos.first, pos.second + 1};
+            const auto type = ooxml::attr(e, "t").value_or("n");
+            Cell cell;
+            for (const auto& c : e.children()) {
+                const auto cn = ooxml::local_name(c);
+                if (cn == "v") cell = value(c.text().get(), type, ooxml::attr(e, "s"));
+                if (cn == "is") cell = {Cell::Kind::String, 0, read_string(c)};
+                if (cn != "f") continue;
+                std::string formula = c.text().get();
+                if (ooxml::attr(c, "t") == "shared") {
+                    const std::string si(ooxml::attr(c, "si").value_or(""));
+                    if (ooxml::attr(c, "ref")) shared[si] = {formula, pos};
+                    else if (const auto it = shared.find(si); it != shared.end())
+                        formula = expand(it->second.first, std::int64_t(pos.first) - it->second.second.first, std::int64_t(pos.second) - it->second.second.second);
+                }
+                if (!formula.empty()) sheet.formulas[key(pos)] = std::move(formula);
+            }
+            if (cell.kind != Cell::Kind::Empty) sheet.values[key(pos)] = std::move(cell);
+            if (cell.kind != Cell::Kind::Empty || sheet.formulas.contains(key(pos))) {
+                auto& u = sheet.used;
+                u = u ? std::pair{Pos{std::min(u->first.first, pos.first), std::min(u->first.second, pos.second)},
+                                  Pos{std::max(u->second.first, pos.first), std::max(u->second.second, pos.second)}}
+                      : std::pair{pos, pos};
+            }
+            return false;
+        });
         return sheet;
     }
 
-    ooxml::Package package_;
-    std::string xl_path_ = "xl/";
-    std::string workbook_name_ = "workbook.xml";
+    ooxml::Package pkg_;
     std::vector<std::string> strings_;
-    std::vector<CellFormat> formats_;
+    std::vector<NumFormat> formats_;
     bool is_1904_ = false;
-    std::vector<std::pair<std::string, std::string>> worksheets_;
 };
 
-bool password_protected(std::span<const std::uint8_t> bytes) {
-    static constexpr std::string_view MAGIC = "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
-    static constexpr std::string_view NAME{"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0", 32};
-    const std::string_view hay(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    return hay.starts_with(MAGIC) && hay.find(NAME) != std::string_view::npos;
-}
-
-std::string area_name(Area area) {
-    std::string start = xlsx::address(area.start.first, area.start.second);
-    if (area.start == area.end) return start;
-    return start + ":" + xlsx::address(area.end.first, area.end.second);
-}
-
-Pos parse_cell(std::string_view text) {
-    constexpr std::string_view ws = " \t\n\r\f\v";
-    std::string_view s = text.substr(std::min(text.find_first_not_of(ws), text.size()));
-    s = s.substr(0, s.find_last_not_of(ws) + 1);
-    if (s.starts_with('$')) s.remove_prefix(1);
-    const auto n = std::min(s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"), s.size());
-    std::string_view digits = s.substr(n);
-    if (digits.starts_with('$')) digits.remove_prefix(1);
-    std::uint64_t col = 0;
-    for (const char c : s.substr(0, n)) col = std::min<std::uint64_t>(col * 26 + static_cast<std::uint64_t>((c >= 'a' ? c - 32 : c) - 'A') + 1, 0xFFFF'FFFF);
-    std::uint32_t row = 0;
-    const auto [p, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), row);
-    const bool ok = !digits.empty() && ec == std::errc() && p == digits.data() + digits.size();
-    if (ok && row >= 1 && row <= MAX_ROWS && col >= 1 && col <= MAX_COLUMNS) return Pos{row - 1, static_cast<std::uint32_t>(col - 1)};
-    reject(std::format("`{}` is not a cell in A1 notation such as B3", text));
-}
-
-template <typename WidthOf>
-std::string_view fit(std::string_view text, float max, const WidthOf& width_of) {
-    if (width_of(text) <= max) return text;
-    float width = 0;
-    for (std::size_t i = 0; i < text.size();) {
-        const auto b = static_cast<unsigned char>(text[i]);
-        const std::size_t n = std::min<std::size_t>(b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4, text.size() - i);
-        width += width_of(text.substr(i, n));
-        if (width > max) return text.substr(0, i);
-        i += n;
-    }
-    return text;
-}
-
-json::Value opt_string(const std::optional<std::string>& s) { return s ? json::Value(*s) : json::Value(nullptr); }
-
-json::Value cell_json(const Cell& cell) {
-    static constexpr std::string_view TYPES[] = {"empty", "string", "float", "int", "bool", "error", "date_time", "duration"};
-    json::Object out{{"type", TYPES[cell.v.index()]}};
-    std::visit(
-        [&](const auto& x) {
-            using T = std::decay_t<decltype(x)>;
-            if constexpr (std::is_same_v<T, Cell::DateTime> || std::is_same_v<T, Cell::Duration>)
-                out.emplace_back("value", json::Object{{"serial", x.serial ? json::Value(*x.serial) : json::Value(nullptr)}, {"iso", x.iso}});
-            else if constexpr (!std::is_same_v<T, Cell::Empty>)
-                out.emplace_back("value", x.value);
-        },
-        cell.v);
-    return out;
-}
-
-} // namespace
-
-namespace xlsx {
-
-std::string column_name(std::uint32_t col) {
-    const char letter = static_cast<char>('A' + col % 26);
-    return col < 26 ? std::string(1, letter) : column_name(col / 26 - 1) + letter;
-}
-
-std::string address(std::uint32_t row, std::uint32_t col) { return column_name(col) + std::to_string(std::uint64_t{row} + 1); }
-
-std::string general(double v) {
-    if (std::isfinite(v) && fract(v) == 0.0 && std::abs(v) < 1e15) return std::format("{:.0f}", v);
-    if (std::isfinite(v) && v != 0.0 && (std::abs(v) >= 1e15 || std::abs(v) < 1e-4)) {
-        const std::string c = std::format("{:.4e}", v);
-        const auto e = c.find('e');
-        std::string_view exp = std::string_view(c).substr(e + 1);
-        const bool negative = exp.starts_with('-');
-        if (negative || exp.starts_with('+')) exp.remove_prefix(1);
-        while (exp.size() > 1 && exp.front() == '0') exp.remove_prefix(1);
-        return c.substr(0, e + 1) + (negative ? "-" : "") + std::string(exp);
-    }
-    if (std::isnan(v)) return "NaN";
-    if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
-    std::string text = std::format("{:.9f}", v);
-    while (text.ends_with('0')) text.pop_back();
-    if (text.ends_with('.')) text.pop_back();
-    return text;
-}
-
-} // namespace xlsx
-
-namespace {
+// ---- the document -------------------------------------------------------------------------
 
 class XlsxDoc final : public Paged {
   public:
-    std::vector<Sheet> sheets_;
+    std::vector<Sheet> sheets;
 
-    std::size_t page_count() const override { return sheets_.size(); }
+    std::size_t page_count() const override { return sheets.size(); }
     Result<PageSize> page_size(std::size_t index) const override {
-        if (index >= sheets_.size()) return page_range(index, sheets_.size());
-        const auto [rows, cols] = sheets_[index].render_extent();
-        return PageSize{xlsx::ROW_HEADER_WIDTH + float(cols) * xlsx::COLUMN_WIDTH, float(rows + 1) * xlsx::ROW_HEIGHT};
+        if (index >= sheets.size()) return page_range(index, sheets.size());
+        const auto [rows, cols] = extent(sheets[index]);
+        return PageSize{ROW_HEADER_WIDTH + float(cols) * COLUMN_WIDTH, float(rows + 1) * ROW_HEIGHT};
     }
-    std::optional<Result<json::Value>> query(const DataQuery& q) const override;
-    Result<Rgba> render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const override;
-    std::vector<SheetInfo> sheets() const;
-    Result<CellBlock> cells(std::optional<std::string_view> sheet, std::string_view range) const;
-
-
-    [[nodiscard]] const Sheet& sheet(std::optional<std::string_view> name) const {
-        if (!name) {
-            if (sheets_.empty()) reject("the workbook has no sheets");
-            return sheets_.front();
+    std::optional<Result<json::Value>> query(const DataQuery& q) const override {
+        try {
+            if (q.kind == "sheets") {
+                json::Array out;
+                for (const auto& s : sheets) {
+                    const auto [first, last] = s.used.value_or(std::pair{Pos{}, Pos{}});
+                    out.emplace_back(json::Object{{"name", s.name}, {"rows", std::uint64_t(s.used ? last.first - first.first + 1 : 0)},
+                                                  {"columns", std::uint64_t(s.used ? last.second - first.second + 1 : 0)},
+                                                  {"start", s.used ? json::Value(address(first)) : json::Value(nullptr)}});
+                }
+                return json::Value(std::move(out));
+            }
+            if (q.kind == "cells") return cells(q.sheet, q.range);
+        } catch (Failure& f) {
+            return std::unexpected(std::move(f.error));
         }
-        const auto lower = [](std::string_view s) {
-            std::string out(s);
-            for (char& c : out) c = static_cast<char>(ascii_lower(static_cast<unsigned char>(c)));
-            return out;
+        return std::nullopt;
+    }
+    Result<Rgba> render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const override;
+
+  private:
+    static std::pair<std::uint32_t, std::uint32_t> extent(const Sheet& s) {
+        if (!s.used) return {1, 1};
+        return {std::min(s.used->second.first + 1, RENDER_ROWS), std::min(s.used->second.second + 1, RENDER_COLUMNS)};
+    }
+
+    const Sheet& sheet(const std::optional<std::string>& name) const {
+        if (sheets.empty()) reject("the workbook has no sheets");
+        if (!name) return sheets.front();
+        const auto lower = [](std::string s) {
+            std::ranges::transform(s, s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            return s;
         };
-        if (const auto it = std::ranges::find(sheets_, *name, &Sheet::name); it != sheets_.end()) return *it;
-        for (const auto& s : sheets_)
-            if (lower(s.name) == lower(*name)) return s;
+        for (const auto& s : sheets)
+            if (s.name == *name || lower(s.name) == lower(*name)) return s;
         std::string names;
-        for (const auto& s : sheets_) names += (names.empty() ? "" : ", ") + s.name;
+        for (const auto& s : sheets) names += (names.empty() ? "" : ", ") + s.name;
         reject(std::format("no sheet named `{}`, the sheets are: {}", *name, names));
+    }
+
+    json::Value cells(const std::optional<std::string>& sheet_name, std::string_view range) const {
+        const Sheet& s = sheet(sheet_name);
+        const auto colon = range.find(':');
+        const auto parse = [&](std::string_view t) {
+            const auto p = parse_cell(t.substr(std::min(t.find_first_not_of(' '), t.size()), t.find_last_not_of(' ') + 1));
+            if (!p) reject(std::format("`{}` is not a cell in A1 notation such as B3", t));
+            return *p;
+        };
+        const Pos a = parse(range.substr(0, colon)), b = colon == std::string_view::npos ? a : parse(range.substr(colon + 1));
+        Pos first{std::min(a.first, b.first), std::min(a.second, b.second)}, last{std::max(a.first, b.first), std::max(a.second, b.second)};
+        const Pos used_end = s.used ? s.used->second : first; // clipped to the used area
+        last = {std::max(std::min(last.first, used_end.first), first.first), std::max(std::min(last.second, used_end.second), first.second)};
+        const std::string name = address(first) + (first == last ? "" : ":" + address(last));
+        const auto count = (std::uint64_t{last.first} - first.first + 1) * (std::uint64_t{last.second} - first.second + 1);
+        if (count > MAX_BLOCK_CELLS) reject(std::format("range {} has {} cells, request at most {} at a time", name, count, MAX_BLOCK_CELLS));
+        json::Array rows;
+        for (auto r = first.first; r <= last.first; ++r) {
+            json::Array row;
+            for (auto c = first.second; c <= last.second; ++c) {
+                const auto f = s.formulas.find(key({r, c}));
+                row.emplace_back(json::Object{{"address", address({r, c})}, {"value", cell_json(s.value({r, c}))},
+                                              {"formula", f == s.formulas.end() ? json::Value(nullptr) : json::Value(f->second)}});
+            }
+            rows.emplace_back(std::move(row));
+        }
+        return json::Object{{"sheet", s.name}, {"range", name}, {"rows", std::move(rows)}};
     }
 };
 
-std::vector<SheetInfo> XlsxDoc::sheets() const {
-    std::vector<SheetInfo> out;
-    for (const auto& s : sheets_) {
-        SheetInfo& info = out.emplace_back(SheetInfo{s.name, 0, 0, std::nullopt});
-        if (!s.used) continue;
-        info.rows = s.used->end.first - s.used->start.first + 1;
-        info.columns = s.used->end.second - s.used->start.second + 1;
-        info.start = xlsx::address(s.used->start.first, s.used->start.second);
-    }
-    return out;
-}
-
-Result<CellBlock> XlsxDoc::cells(std::optional<std::string_view> sheet_name, std::string_view range) const {
-    try {
-        const Sheet& s = sheet(sheet_name);
-        const auto colon = range.find(':');
-        const Pos a = parse_cell(range.substr(0, colon));
-        Area area = Area{a, a}.include(colon == std::string_view::npos ? a : parse_cell(range.substr(colon + 1)));
-        const Pos last = s.used ? s.used->end : area.start;
-        area.end = {std::max(std::min(area.end.first, last.first), area.start.first),
-                    std::max(std::min(area.end.second, last.second), area.start.second)};
-        if (area.len() > MAX_BLOCK_CELLS)
-            reject(std::format("range {} has {} cells, request at most {} at a time", area_name(area), area.len(), MAX_BLOCK_CELLS));
-        CellBlock block{s.name, area_name(area), {}};
-        for (std::uint32_t row = area.start.first; row <= area.end.first; ++row) {
-            auto& cells = block.rows.emplace_back();
-            for (std::uint32_t col = area.start.second; col <= area.end.second; ++col)
-                cells.push_back(CellOut{xlsx::address(row, col), s.value(row, col), s.formula(row, col)});
-        }
-        return block;
-    } catch (Failure& f) {
-        return std::unexpected(std::move(f.error));
-    }
-}
-
-std::optional<Result<json::Value>> XlsxDoc::query(const DataQuery& q) const {
-    if (q.kind == "sheets") {
-        json::Array out;
-        for (const auto& s : sheets())
-            out.emplace_back(json::Object{{"name", s.name}, {"rows", std::uint64_t{s.rows}}, {"columns", std::uint64_t{s.columns}}, {"start", opt_string(s.start)}});
-        return json::Value(std::move(out));
-    }
-    if (q.kind != "cells") return std::nullopt;
-    auto block = cells(q.sheet ? std::optional<std::string_view>(*q.sheet) : std::nullopt, q.range);
-    if (!block) return std::unexpected(std::move(block.error()));
-    json::Array rows;
-    for (const auto& row : block->rows) {
-        json::Array cells;
-        for (const auto& cell : row)
-            cells.emplace_back(json::Object{{"address", cell.address}, {"value", cell_json(cell.value)}, {"formula", opt_string(cell.formula)}});
-        rows.emplace_back(std::move(cells));
-    }
-    return json::Value(json::Object{{"sheet", block->sheet}, {"range", block->range}, {"rows", std::move(rows)}});
-}
-
 Result<Rgba> XlsxDoc::render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const {
     auto size = page_size(index);
-    if (!size) return std::unexpected(std::move(size.error()));
-    const Sheet& sheet = sheets_[index];
-    const auto [rows, cols] = sheet.render_extent();
+    if (!size) return std::unexpected(size.error());
+    const Sheet& sheet = sheets[index];
+    const auto [rows, cols] = extent(sheet);
     const auto [width, height] = size->pixels(scale);
-    const float w = static_cast<float>(width), h = static_cast<float>(height);
-    const float col_w = xlsx::COLUMN_WIDTH * scale, row_h = xlsx::ROW_HEIGHT * scale, head_w = xlsx::ROW_HEADER_WIDTH * scale,
-                pad = xlsx::CELL_PADDING * scale;
-    const auto& palette = opts.palette;
-    const float px = opts.typography.cell * scale;
-    const float text_top = (row_h - fonts.line_height(px)) / 2.0F;
-    const auto width_of = [&](std::string_view text) { return fonts.text_width(text, px, false); };
-    Canvas canvas(width, height, palette.page);
-
-    canvas.fill_rect(0.0F, 0.0F, w, row_h, palette.header);
-    canvas.fill_rect(0.0F, 0.0F, head_w, h, palette.header);
-    for (std::uint32_t c = 1; c <= cols; ++c)
-        canvas.fill_rect(std::min(head_w + static_cast<float>(c) * col_w, w - 1.0F), 0.0F, 1.0F, h, palette.grid);
-    for (std::uint32_t r = 1; r <= rows; ++r)
-        canvas.fill_rect(0.0F, std::min(static_cast<float>(r + 1) * row_h, h - 1.0F), w, 1.0F, palette.grid);
-    canvas.fill_rect(head_w, 0.0F, 1.0F, h, palette.rule);
-    canvas.fill_rect(0.0F, row_h, w, 1.0F, palette.rule);
-
+    const float w = float(width), h = float(height), col_w = COLUMN_WIDTH * scale, row_h = ROW_HEIGHT * scale, head_w = ROW_HEADER_WIDTH * scale;
+    const float px = opts.typography.cell * scale, pad = CELL_PADDING * scale, avail = col_w - 2.0F * pad;
+    const float top = (row_h - fonts.line_height(px)) / 2.0F;
+    const auto& pal = opts.palette;
+    const auto width_of = [&](std::string_view t) { return fonts.text_width(t, px, false); };
+    Canvas canvas(width, height, pal.page);
+    canvas.fill_rect(0, 0, w, row_h, pal.header);
+    canvas.fill_rect(0, 0, head_w, h, pal.header);
+    for (std::uint32_t c = 1; c <= cols; ++c) canvas.fill_rect(std::min(head_w + float(c) * col_w, w - 1), 0, 1, h, pal.grid);
+    for (std::uint32_t r = 1; r <= rows; ++r) canvas.fill_rect(0, std::min(float(r + 1) * row_h, h - 1), w, 1, pal.grid);
+    canvas.fill_rect(head_w, 0, 1, h, pal.rule);
+    canvas.fill_rect(0, row_h, w, 1, pal.rule);
     for (std::uint32_t c = 0; c < cols; ++c) {
-        const std::string name = xlsx::column_name(c);
-        canvas.draw_text(fonts, px, false, palette.header_text, head_w + static_cast<float>(c) * col_w + (col_w - width_of(name)) / 2.0F, text_top, name);
+        const auto name = column_name(c);
+        canvas.draw_text(fonts, px, false, pal.header_text, head_w + float(c) * col_w + (col_w - width_of(name)) / 2, top, name);
     }
-    const float avail = col_w - 2.0F * pad;
     for (std::uint32_t r = 0; r < rows; ++r) {
-        const float y = static_cast<float>(r + 1) * row_h + text_top;
-        const std::string number = std::to_string(std::uint64_t{r} + 1);
-        canvas.draw_text(fonts, px, false, palette.header_text, (head_w - width_of(number)) / 2.0F, y, number);
+        const float y = float(r + 1) * row_h + top;
+        const auto number = std::to_string(r + 1);
+        canvas.draw_text(fonts, px, false, pal.header_text, (head_w - width_of(number)) / 2, y, number);
         for (std::uint32_t c = 0; c < cols; ++c) {
-            const auto [full, align] = display(sheet.value(r, c));
-            std::string text;
-            if (align == RIGHT && width_of(full) > avail) {
-                const float hashes = avail / std::max(width_of("#"), 1.0F);
-                text.assign(std::min(hashes > 0 ? static_cast<std::size_t>(std::min(hashes, 1.8e19F)) : 0, MAX_HASHES), '#');
+            auto [text, align] = display(sheet.value({r, c}));
+            text = text.substr(0, text.find('\n'));
+            if (align == 1.0F && width_of(text) > avail) { // numbers that don't fit show as ###
+                text.assign(std::min<std::size_t>(std::size_t(std::max(avail / std::max(width_of("#"), 1.0F), 0.0F)), 64), '#');
             } else {
-                text = std::string(fit(std::string_view(full).substr(0, full.find('\n')), avail, width_of));
+                while (!text.empty() && width_of(text) > avail) { // clip whole UTF-8 characters
+                    text.pop_back();
+                    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
+                }
             }
-            canvas.draw_text(fonts, px, false, palette.text, head_w + static_cast<float>(c) * col_w + pad + (avail - width_of(text)) * align, y, text);
+            canvas.draw_text(fonts, px, false, pal.text, head_w + float(c) * col_w + pad + (avail - width_of(text)) * align, y, text);
         }
     }
     return std::move(canvas).into_rgba();
@@ -1029,16 +521,15 @@ Result<Rgba> XlsxDoc::render(std::size_t index, float scale, const Fonts& fonts,
 
 Result<std::unique_ptr<Paged>> open_xlsx(std::span<const std::uint8_t> bytes) {
     try {
-        if (password_protected(bytes)) fail("Workbook is password protected");
-        auto package = ooxml::Package::open(bytes);
-        if (!package) fail("Zip error: " + package.error().msg);
+        auto pkg = ooxml::Package::open(bytes);
+        if (!pkg) return std::unexpected(pkg.error());
         auto doc = std::make_unique<XlsxDoc>();
-        doc->sheets_ = Reader(std::move(*package)).read();
+        doc->sheets = Reader(std::move(*pkg)).read();
         return std::unique_ptr<Paged>(std::move(doc));
     } catch (Failure& f) {
         return std::unexpected(std::move(f.error));
-    } catch (...) {
-        return loa::fail(Errc::parse, "malformed document part");
+    } catch (const std::exception&) {
+        return fail(Errc::parse, "malformed workbook part");
     }
 }
 

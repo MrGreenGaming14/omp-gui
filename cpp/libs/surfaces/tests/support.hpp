@@ -23,12 +23,19 @@ namespace cs = loa::contracts::surface;
 
 namespace test {
 
-// Runs `body` on a fresh 2-thread pool; fails if it takes over 20 s.
+// Runs `body` on a fresh io_context; fails if it takes over 20 s.
 inline void run(std::function<asio::awaitable<void>()> body) {
-    asio::thread_pool pool(2);
-    auto done = asio::co_spawn(pool, std::move(body), asio::use_future);
-    REQUIRE(done.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
-    done.get();
+    asio::io_context io;
+    std::exception_ptr error;
+    bool finished = false;
+    asio::co_spawn(io, std::move(body), [&](std::exception_ptr e) {
+        error = e;
+        finished = true;
+        io.stop();
+    });
+    io.run_for(std::chrono::seconds(20));
+    REQUIRE(finished);
+    if (error) std::rethrow_exception(error);
 }
 
 inline cs::SurfaceUri uri(const std::string& server, const std::string& name) { return *cs::SurfaceUri::make(server, name); }
