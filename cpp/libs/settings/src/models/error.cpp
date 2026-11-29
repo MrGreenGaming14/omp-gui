@@ -5,22 +5,6 @@
 
 namespace loa::settings::models {
 
-RpcError RpcError::command_failed(std::string command, std::string message, std::optional<std::string> code) {
-    RpcError e;
-    e.kind = Kind::Command;
-    e.command = std::move(command);
-    e.message = std::move(message);
-    e.code = std::move(code);
-    return e;
-}
-
-RpcError RpcError::transport(std::string message) {
-    RpcError e;
-    e.kind = Kind::Transport;
-    e.message = std::move(message);
-    return e;
-}
-
 std::string RpcError::to_string() const {
     switch (kind) {
     case Kind::Command:
@@ -29,80 +13,6 @@ std::string RpcError::to_string() const {
         return "omp RPC connection failed: " + message;
     }
     return message;
-}
-
-namespace {
-Error make(Error::Kind kind) {
-    Error e;
-    e.kind = kind;
-    return e;
-}
-} // namespace
-
-Error Error::io(std::filesystem::path path, loa::Error source) {
-    Error e = make(Kind::Io);
-    e.path = std::move(path);
-    e.source = std::move(source);
-    return e;
-}
-
-Error Error::invalid(std::string field, std::string reason) {
-    Error e = make(Kind::Invalid);
-    e.field = std::move(field);
-    e.reason = std::move(reason);
-    return e;
-}
-
-Error Error::parse(std::string what, std::string message) {
-    Error e = make(Kind::Parse);
-    e.what = std::move(what);
-    e.message = std::move(message);
-    return e;
-}
-
-Error Error::unsupported(std::string what, std::string reason) {
-    Error e = make(Kind::Unsupported);
-    e.what = std::move(what);
-    e.reason = std::move(reason);
-    return e;
-}
-
-Error Error::edit_check(std::string path) {
-    Error e = make(Kind::EditCheck);
-    e.path = std::move(path);
-    return e;
-}
-
-Error Error::changed_on_disk(std::filesystem::path path) {
-    Error e = make(Kind::ChangedOnDisk);
-    e.path = std::move(path);
-    return e;
-}
-
-Error Error::rejected(std::string what, std::string message) {
-    Error e = make(Kind::Rejected);
-    e.what = std::move(what);
-    e.message = std::move(message);
-    return e;
-}
-
-Error Error::already_exists(std::filesystem::path path) {
-    Error e = make(Kind::AlreadyExists);
-    e.path = std::move(path);
-    return e;
-}
-
-Error Error::process(std::string program, std::string message) {
-    Error e = make(Kind::Process);
-    e.program = std::move(program);
-    e.message = std::move(message);
-    return e;
-}
-
-Error Error::from_rpc(RpcError rpc) {
-    Error e = make(Kind::Rpc);
-    e.rpc = std::move(rpc);
-    return e;
 }
 
 std::string Error::to_string() const {

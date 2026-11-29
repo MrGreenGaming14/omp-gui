@@ -19,10 +19,6 @@ namespace loa::settings::models::yaml {
 
 namespace json = runtime::json;
 
-// ---------------------------------------------------------------------------
-// Scalar resolution (yaml-rust2 `Yaml::from_str`, `parse_f64`)
-// ---------------------------------------------------------------------------
-
 namespace {
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
@@ -192,10 +188,6 @@ const Yaml* Yaml::get(std::string_view key) const noexcept {
     return nullptr;
 }
 
-// ---------------------------------------------------------------------------
-// Loader: yaml-cpp events assembled the way yaml-rust2's `YamlLoader` does
-// ---------------------------------------------------------------------------
-
 namespace {
 
 constexpr std::string_view CORE_TAG = "tag:yaml.org,2002:";
@@ -352,10 +344,6 @@ std::expected<std::vector<Yaml>, std::string> load_all(std::string_view text) {
     return std::move(loader.docs);
 }
 
-// ---------------------------------------------------------------------------
-// Document model
-// ---------------------------------------------------------------------------
-
 namespace {
 
 std::string join(std::span<const std::string_view> path, std::size_t n) {
@@ -508,46 +496,22 @@ std::size_t model_remove(Yaml& root, std::span<const std::string_view> path) {
     return model_remove_go(root, path, 0).value_or(path.size() - 1);
 }
 
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
 // serde_json's string literal form, which is a valid YAML double quoted scalar.
 std::string json_quote(std::string_view s) {
     std::string out = "\"";
     for (char ch : s) {
         const auto c = static_cast<unsigned char>(ch);
-        switch (c) {
-        case '"':
-            out += "\\\"";
-            break;
-        case '\\':
-            out += "\\\\";
-            break;
-        case '\b':
-            out += "\\b";
-            break;
-        case '\f':
-            out += "\\f";
-            break;
-        case '\n':
-            out += "\\n";
-            break;
-        case '\r':
-            out += "\\r";
-            break;
-        case '\t':
-            out += "\\t";
-            break;
-        default:
-            if (c < 0x20) {
-                static constexpr char HEX[] = "0123456789abcdef";
-                out += "\\u00";
-                out += HEX[c >> 4];
-                out += HEX[c & 0xF];
-            } else {
-                out += ch;
-            }
+        static constexpr std::string_view SHORT = "\"\"\\\\\bb\ff\nn\rr\tt";
+        if (const auto at = SHORT.find(ch); at != std::string_view::npos && at % 2 == 0) {
+            out += '\\';
+            out += SHORT[at + 1];
+        } else if (c < 0x20) {
+            static constexpr char HEX[] = "0123456789abcdef";
+            out += "\\u00";
+            out += HEX[c >> 4];
+            out += HEX[c & 0xF];
+        } else {
+            out += ch;
         }
     }
     out += '"';
@@ -662,10 +626,6 @@ void render_block(const Yaml& value, std::size_t indent, std::size_t unit, std::
         out.push_back(pad + *s);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Line editor
-// ---------------------------------------------------------------------------
 
 // One physical line: byte range of its text (without the line break) and the offset
 // where the next line starts.
@@ -982,16 +942,9 @@ class Editor {
                 }
                 break;
             }
-            Entry entry;
-            entry.line = i;
-            entry.indent = key_ind;
-            entry.head_len = parsed->second;
-            entry.inline_value = std::string(inline_value);
-            if (comment) {
-                entry.comment = std::string(*comment);
-            }
-            entry.body_end = body_end;
-            out.emplace_back(std::move(parsed->first), std::move(entry));
+            out.emplace_back(std::move(parsed->first),
+                             Entry{i, key_ind, parsed->second, std::string(inline_value),
+                                   comment ? std::optional<std::string>(*comment) : std::nullopt, body_end});
             i = body_end;
         }
         return out;
@@ -1187,18 +1140,10 @@ Result<> YamlDocument::commit(std::string text, Yaml expected) {
 
 Yaml ystr(std::string s) { return Yaml(std::move(s)); }
 
-Yaml ystrs(std::span<const std::string> items) {
-    Array out;
-    out.reserve(items.size());
-    for (const auto& s : items) {
-        out.emplace_back(s);
-    }
-    return Yaml(std::move(out));
-}
+Yaml ystrs(std::span<const std::string> items) { return Yaml(Array(items.begin(), items.end())); }
 
 Yaml ystrs(std::initializer_list<std::string_view> items) {
     Array out;
-    out.reserve(items.size());
     for (const auto s : items) {
         out.emplace_back(std::string(s));
     }

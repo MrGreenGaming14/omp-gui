@@ -45,7 +45,7 @@ std::optional<std::string> root_attr(const App& app, std::string_view name) {
 // Puts the picker up over a catalog with only role `DEEP`, on `provider/deep`.
 void deep_role_picker(TestApp& test) {
     m::Catalog catalog{{}, {m::RoleAssignment{"DEEP", m::ModelRef{"provider", "deep"}}}};
-    auto [state, focus] = picker::State::open(view::settings::catalog_to_view(catalog), vm::picker::target::Session{}, std::nullopt);
+    auto [state, focus] = picker::State::open(catalog, vm::picker::target::Session{}, std::nullopt);
     (void)focus;
     test.area<m::State>().set_picker("omp", m::OpenPicker{std::move(state), {}});
 }

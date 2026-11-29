@@ -98,39 +98,6 @@ TEST_CASE("settings::agents: agent fields round trip") {
     CHECK(app_settings::fields_to_view(*blank_back) == shown::AgentFields{});
 }
 
-TEST_CASE("settings::models: model settings round trip") {
-    namespace m = loa::settings::models::settings;
-    m::ModelSettings settings{
-        .roles = {m::RoleChain{"default", {"anthropic/claude-sonnet-4-5:high", "openai/gpt-5"}}},
-        .models = {m::ModelToggle{"openai/gpt-5", true}, m::ModelToggle{"google/gemini", false}},
-        .providers = {m::ProviderToggle{"anthropic", "Anthropic", true}},
-        .overrides = {m::ModelOverride{
-            "openai/gpt-5",
-            {
-                m::OverrideField{"name", m::FieldValue::text("GPT")},
-                m::OverrideField{"contextWindow", m::FieldValue::integer(400'000)},
-                m::OverrideField{"temperature", m::FieldValue::real(0.5)},
-                m::OverrideField{"reasoning", m::FieldValue::boolean(true)},
-            },
-        }},
-        .custom_providers = {},
-        .harnesses = {m::HarnessModel{"codex", "Codex", "~/.codex/config.toml", "o3", "high", {"low", "high"}}},
-    };
-    int i = 0;
-    for (const m::AuthMode auth : {m::AuthMode::ApiKey, m::AuthMode::None, m::AuthMode::OAuth}) {
-        settings.custom_providers.push_back(
-            m::CustomProvider{"local-" + std::to_string(i++), "http://localhost/v1", "openai-completions", auth, "LOCAL_KEY", {"qwen3"}});
-    }
-    CHECK(app_settings::settings_from_view(app_settings::settings_to_view(settings)) == settings);
-}
-
-TEST_CASE("settings::models: model refs and provider keys round trip") {
-    const loa::settings::models::selector::ModelRef model{"openrouter", "vendor/model"};
-    CHECK(app_settings::model_ref_from_view(app_settings::model_ref_to_view(model)) == model);
-    const loa::settings::models::login::ProviderKey key{"omp", "anthropic"};
-    CHECK(app_settings::provider_key_from_view(app_settings::provider_key_to_view(key)) == key);
-}
-
 TEST_CASE("settings::projects: project settings round trip") {
     using loa::settings::PinnedFile;
     using loa::settings::ProjectSettings;
@@ -143,14 +110,6 @@ TEST_CASE("settings::projects: project settings round trip") {
     };
     CHECK(app_settings::settings_from_view(app_settings::settings_to_view(settings)) == settings);
     CHECK(app_settings::settings_from_view(app_settings::settings_to_view(ProjectSettings{})) == ProjectSettings{});
-}
-
-TEST_CASE("settings::updates: hold choices map one to one") {
-    namespace shown = loa::view::settings::updates;
-    using loa::settings::HoldChoice;
-    CHECK(app_settings::hold_choice_from_view(shown::HoldChoice::UpdateAnyway) == HoldChoice::UpdateAnyway);
-    CHECK(app_settings::hold_choice_from_view(shown::HoldChoice::PinCurrent) == HoldChoice::PinCurrent);
-    CHECK(app_settings::hold_choice_from_view(shown::HoldChoice::Wait) == HoldChoice::Wait);
 }
 
 TEST_CASE("settings::updates: products keep what the screen shows") {

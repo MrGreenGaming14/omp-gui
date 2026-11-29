@@ -2,14 +2,6 @@
 
 namespace loa::settings::app {
 
-ConfigError ConfigError::invalid(std::string key, std::string reason) {
-    ConfigError e;
-    e.kind = Kind::Invalid;
-    e.key = std::move(key);
-    e.reason = std::move(reason);
-    return e;
-}
-
 std::string ConfigError::to_string() const {
     switch (kind) {
     case Kind::Read: return "can't read " + path.string() + ": " + message;

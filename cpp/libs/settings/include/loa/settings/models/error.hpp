@@ -30,8 +30,10 @@ struct RpcError {
     std::string message;
     std::optional<std::string> code;
 
-    [[nodiscard]] static RpcError command_failed(std::string command, std::string message, std::optional<std::string> code = {});
-    [[nodiscard]] static RpcError transport(std::string message);
+    [[nodiscard]] static RpcError command_failed(std::string command, std::string message, std::optional<std::string> code = {}) {
+        return {.kind = Kind::Command, .command = std::move(command), .message = std::move(message), .code = std::move(code)};
+    }
+    [[nodiscard]] static RpcError transport(std::string message) { return {.kind = Kind::Transport, .message = std::move(message)}; }
 
     // The Rust `Display` text.
     [[nodiscard]] std::string to_string() const;
@@ -63,16 +65,28 @@ struct Error {
     loa::Error source;
     RpcError rpc;
 
-    [[nodiscard]] static Error io(std::filesystem::path path, loa::Error source);
-    [[nodiscard]] static Error invalid(std::string field, std::string reason);
-    [[nodiscard]] static Error parse(std::string what, std::string message);
-    [[nodiscard]] static Error unsupported(std::string what, std::string reason);
-    [[nodiscard]] static Error edit_check(std::string path);
-    [[nodiscard]] static Error changed_on_disk(std::filesystem::path path);
-    [[nodiscard]] static Error rejected(std::string what, std::string message);
-    [[nodiscard]] static Error already_exists(std::filesystem::path path);
-    [[nodiscard]] static Error process(std::string program, std::string message);
-    [[nodiscard]] static Error from_rpc(RpcError rpc);
+    [[nodiscard]] static Error io(std::filesystem::path path, loa::Error source) {
+        return {.kind = Kind::Io, .path = std::move(path), .source = std::move(source)};
+    }
+    [[nodiscard]] static Error invalid(std::string field, std::string reason) {
+        return {.kind = Kind::Invalid, .reason = std::move(reason), .field = std::move(field)};
+    }
+    [[nodiscard]] static Error parse(std::string what, std::string message) {
+        return {.kind = Kind::Parse, .what = std::move(what), .message = std::move(message)};
+    }
+    [[nodiscard]] static Error unsupported(std::string what, std::string reason) {
+        return {.kind = Kind::Unsupported, .what = std::move(what), .reason = std::move(reason)};
+    }
+    [[nodiscard]] static Error edit_check(std::string path) { return {.kind = Kind::EditCheck, .path = std::move(path)}; }
+    [[nodiscard]] static Error changed_on_disk(std::filesystem::path path) { return {.kind = Kind::ChangedOnDisk, .path = std::move(path)}; }
+    [[nodiscard]] static Error rejected(std::string what, std::string message) {
+        return {.kind = Kind::Rejected, .what = std::move(what), .message = std::move(message)};
+    }
+    [[nodiscard]] static Error already_exists(std::filesystem::path path) { return {.kind = Kind::AlreadyExists, .path = std::move(path)}; }
+    [[nodiscard]] static Error process(std::string program, std::string message) {
+        return {.kind = Kind::Process, .message = std::move(message), .program = std::move(program)};
+    }
+    [[nodiscard]] static Error from_rpc(RpcError rpc) { return {.kind = Kind::Rpc, .rpc = std::move(rpc)}; }
 
     // The Rust `Display` text.
     [[nodiscard]] std::string to_string() const;

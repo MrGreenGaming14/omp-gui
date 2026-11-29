@@ -119,15 +119,15 @@ std::vector<OverrideField> override_fields(const models_yml::ModelOverride& o) {
     auto integer = [](const std::optional<std::uint64_t>& v) -> std::optional<FieldValue> {
         if (!v) return std::nullopt;
         const auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
-        return FieldValue::integer(static_cast<std::int64_t>(std::min(*v, max)));
+        return FieldValue(static_cast<std::int64_t>(std::min(*v, max)));
     };
     auto text = [](const std::optional<std::string>& v) -> std::optional<FieldValue> {
         if (!v) return std::nullopt;
-        return FieldValue::text(*v);
+        return FieldValue(*v);
     };
     auto flag = [](const std::optional<bool>& v) -> std::optional<FieldValue> {
         if (!v) return std::nullopt;
-        return FieldValue::boolean(*v);
+        return FieldValue(*v);
     };
     const std::array<std::optional<FieldValue>, OVERRIDE_FIELDS.size()> values = {
         text(o.name),
@@ -343,15 +343,15 @@ std::expected<models_yml::OverrideField, std::string> override_field(const std::
         return std::unexpected("`" + key + "` is not an override field this screen edits (" + names + ")");
     }
     auto text = [&]() -> std::expected<std::string, std::string> {
-        if (const auto* s = value.as_text()) return *s;
+        if (const auto* s = std::get_if<std::string>(&value)) return *s;
         return std::unexpected("`" + key + "` is text");
     };
     auto count = [&]() -> std::expected<std::uint64_t, std::string> {
-        if (const auto* n = value.as_int(); n && *n > 0) return static_cast<std::uint64_t>(*n);
+        if (const auto* n = std::get_if<std::int64_t>(&value); n && *n > 0) return static_cast<std::uint64_t>(*n);
         return std::unexpected("`" + key + "` is a whole number above zero");
     };
     auto flag = [&]() -> std::expected<bool, std::string> {
-        if (const auto* b = value.as_bool()) return *b;
+        if (const auto* b = std::get_if<bool>(&value)) return *b;
         return std::unexpected("`" + key + "` is yes or no");
     };
     switch (it->second) {

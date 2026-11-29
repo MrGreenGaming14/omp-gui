@@ -17,6 +17,7 @@ namespace {
 
 namespace stdfs = std::filesystem;
 using config::OmpConfig;
+using detail::replace_all;
 using detail::trim;
 using detail::trim_end;
 using detail::trim_start;
@@ -57,22 +58,6 @@ struct Line {
 Error malformed(std::string reason) { return Error::invalid("RULES.md", std::move(reason)); }
 
 std::string_view slice(std::string_view s, Span span) { return s.substr(span.start, span.end - span.start); }
-
-std::string replace_all(std::string_view s, std::string_view from, std::string_view to) {
-    std::string out;
-    out.reserve(s.size());
-    std::size_t pos = 0;
-    while (true) {
-        const auto hit = s.find(from, pos);
-        if (hit == std::string_view::npos) {
-            out.append(s.substr(pos));
-            return out;
-        }
-        out.append(s.substr(pos, hit - pos));
-        out.append(to);
-        pos = hit + from.size();
-    }
-}
 
 std::string crlf_to_lf(std::string_view s) { return replace_all(s, "\r\n", "\n"); }
 

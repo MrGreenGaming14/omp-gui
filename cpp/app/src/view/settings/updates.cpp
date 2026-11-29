@@ -14,29 +14,8 @@ std::optional<std::string> version(const std::optional<domain::Version>& v) {
     return v->to_string();
 }
 
-shown::GateCheck check_to_view(domain::GateCheck check) {
-    switch (check) {
-    case domain::GateCheck::ToolSchemas: return shown::GateCheck::ToolSchemas;
-    case domain::GateCheck::SessionFormat: return shown::GateCheck::SessionFormat;
-    case domain::GateCheck::ConfigSchema: return shown::GateCheck::ConfigSchema;
-    case domain::GateCheck::RpcProtocol: return shown::GateCheck::RpcProtocol;
-    case domain::GateCheck::ContractTests: return shown::GateCheck::ContractTests;
-    case domain::GateCheck::Changelog: return shown::GateCheck::Changelog;
-    }
-    return shown::GateCheck::ToolSchemas;
-}
-
 shown::GateReport report_to_view(const domain::GateReport& r) {
-    shown::GateReport out{.from = r.from.to_string(), .to = r.to.to_string(), .checks = {}};
-    out.checks.reserve(r.checks.size());
-    for (const auto& c : r.checks) {
-        out.checks.push_back(shown::CheckResult{
-            .check = check_to_view(c.check),
-            .verdict = c.verdict == domain::Verdict::Harmful ? shown::Verdict::Harmful : shown::Verdict::Pass,
-            .details = c.details,
-        });
-    }
-    return out;
+    return shown::GateReport{.from = r.from.to_string(), .to = r.to.to_string(), .checks = r.checks};
 }
 
 shown::ProductKind kind_to_view(const domain::ProductKind& kind) {
@@ -128,15 +107,6 @@ shown::PeerStanding peer_to_view(const domain::PeerStanding& p) {
     out.protocols.reserve(p.protocols.size());
     for (const auto& s : p.protocols) out.protocols.push_back(shown::ProtocolStatus{s.family, s.shared});
     return out;
-}
-
-domain::HoldChoice hold_choice_from_view(shown::HoldChoice choice) noexcept {
-    switch (choice) {
-    case shown::HoldChoice::UpdateAnyway: return domain::HoldChoice::UpdateAnyway;
-    case shown::HoldChoice::PinCurrent: return domain::HoldChoice::PinCurrent;
-    case shown::HoldChoice::Wait: return domain::HoldChoice::Wait;
-    }
-    return domain::HoldChoice::Wait;
 }
 
 } // namespace loa::app::view::settings

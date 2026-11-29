@@ -13,10 +13,12 @@
 #include <variant>
 #include <vector>
 
+#include "loa/settings/models/agents.hpp"
+
 namespace loa::view::settings::agents {
 
 // Where an agent file was found: the user agents folder or the project's `.omp/agents`.
-enum class AgentSource : std::uint8_t { User, Project };
+using ::loa::settings::models::agents::AgentSource;
 
 // The `model` key: one model or role alias (`std::string`), or a fallback chain.
 struct ModelSpec {

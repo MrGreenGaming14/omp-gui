@@ -8,31 +8,13 @@
 #include <variant>
 #include <vector>
 
+#include "loa/settings/models/workflows.hpp"
+
 namespace loa::view::settings::workflows {
 
-struct RoutingNote {
-    std::string agent;
-    std::string note;
-
-    friend bool operator==(const RoutingNote&, const RoutingNote&) = default;
-};
-
-struct RuleBlock {
-    std::string heading;
-    std::string text;
-
-    friend bool operator==(const RuleBlock&, const RuleBlock&) = default;
-};
-
-struct ManagedFields {
-    std::string description;
-    std::vector<RoutingNote> routing;
-    std::vector<std::string> steps;
-    std::vector<RuleBlock> blocks;
-
-    friend bool operator==(const ManagedFields&, const ManagedFields&) = default;
-};
-
+using ::loa::settings::models::workflows::RoutingNote;
+using ::loa::settings::models::workflows::RuleBlock;
+using ::loa::settings::models::workflows::ManagedFields;
 namespace rules {
 struct Managed {
     std::string name;

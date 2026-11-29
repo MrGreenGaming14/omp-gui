@@ -78,8 +78,7 @@ shown::AgentFields fields_to_view(const domain::AgentDefinition& def) {
 }
 
 shown::AgentEntry entry_to_view(const domain::AgentFile& file) {
-    const shown::AgentSource source = file.source == domain::AgentSource::Project ? shown::AgentSource::Project : shown::AgentSource::User;
-    return shown::AgentEntry{.path = file.path, .source = source, .enabled = file.enabled, .fields = fields_to_view(file.definition)};
+    return shown::AgentEntry{.path = file.path, .source = file.source, .enabled = file.enabled, .fields = fields_to_view(file.definition)};
 }
 
 shown::FieldError field_error_to_view(domain::FieldError error) {

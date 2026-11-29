@@ -14,51 +14,16 @@
 #include <vector>
 
 #include "loa/core/value.hpp"
+#include "loa/settings/models/login.hpp"
+#include "loa/settings/models/selector.hpp"
+#include "loa/settings/models/settings.hpp"
 
 namespace loa::view::settings::models {
 
-// One model, named the way omp's `set_model` takes it: a provider id and the model id within
-// that provider.
-struct ModelRef {
-    std::string provider;
-    std::string id;
-
-    // The `provider/id` selector.
-    [[nodiscard]] std::string selector() const;
-
-    friend bool operator==(const ModelRef&, const ModelRef&) = default;
-    friend auto operator<=>(const ModelRef&, const ModelRef&) = default;
-};
-
-// A model the user can pick.
-struct ModelInfo {
-    ModelRef model;
-    // Display name, e.g. "Claude Sonnet 4.5". Empty falls back to the id.
-    std::string name;
-    // Display name of the provider, e.g. "Anthropic". Empty falls back to the provider id.
-    std::string provider_name;
-
-    [[nodiscard]] const std::string& display_name() const noexcept;
-    [[nodiscard]] const std::string& provider_display_name() const noexcept;
-
-    friend bool operator==(const ModelInfo&, const ModelInfo&) = default;
-};
-
-// A model role (`default`, `smol`, `plan`, …) and the model it resolves to.
-struct RoleAssignment {
-    std::string role;
-    ModelRef model;
-
-    friend bool operator==(const RoleAssignment&, const RoleAssignment&) = default;
-};
-
-// The models and role assignments the picker offers.
-struct Catalog {
-    std::vector<ModelInfo> models;
-    std::vector<RoleAssignment> roles;
-
-    friend bool operator==(const Catalog&, const Catalog&) = default;
-};
+using ModelRef = ::loa::settings::models::selector::ModelRef;
+using ModelInfo = ::loa::settings::models::selector::ModelInfo;
+using RoleAssignment = ::loa::settings::models::selector::RoleAssignment;
+using Catalog = ::loa::settings::models::selector::Catalog;
 
 // The session's model as its `<session>` element records it (`model`, `model_role`).
 struct SessionModel {
@@ -78,62 +43,11 @@ struct SessionModelChange {
     friend bool operator==(const SessionModelChange&, const SessionModelChange&) = default;
 };
 
-// Identifies one sign in row: the harness that owns the login and its provider id.
-struct ProviderKey {
-    std::string harness;
-    std::string provider;
-
-    friend bool operator==(const ProviderKey&, const ProviderKey&) = default;
-};
-
-// How a provider authenticates.
-namespace auth {
-// Subscription login (OAuth) run by the harness.
-struct Login {
-    bool signed_in = false;
-    std::optional<std::string> account;
-    friend bool operator==(const Login&, const Login&) = default;
-};
-// Provider authenticated by an API key the harness reads itself.
-struct ApiKey {
-    // Where the key was found; `std::nullopt` when no key is configured.
-    std::optional<std::string> configured_via;
-    // Tells the user where to put the key.
-    std::string instructions;
-    friend bool operator==(const ApiKey&, const ApiKey&) = default;
-};
-// No sign in can be offered now.
-struct Unavailable {
-    std::string reason;
-    friend bool operator==(const Unavailable&, const Unavailable&) = default;
-};
-} // namespace auth
-
-using Auth = std::variant<auth::Login, auth::ApiKey, auth::Unavailable>;
-
-// One provider row.
-struct ProviderEntry {
-    ProviderKey key;
-    // Display name of the provider, e.g. "Anthropic".
-    std::string name;
-    // Display name of the owning harness; rows are grouped under it.
-    std::string harness_name;
-    Auth auth;
-
-    friend bool operator==(const ProviderEntry&, const ProviderEntry&) = default;
-};
-
-// A stored sign in that signing out of a row removes; only its description.
-struct Credential {
-    // Names the credential to its harness; `std::nullopt` for a harness that keeps one sign in.
-    std::optional<std::int64_t> id;
-    std::string label;
-    std::string detail;
-    // Whether the harness signs in with it now.
-    bool active = false;
-
-    friend bool operator==(const Credential&, const Credential&) = default;
-};
+using ProviderKey = ::loa::settings::models::login::ProviderKey;
+namespace auth = ::loa::settings::models::login::auth;
+using Auth = ::loa::settings::models::login::Auth;
+using ProviderEntry = ::loa::settings::models::login::ProviderEntry;
+using Credential = ::loa::settings::models::login::Credential;
 
 // A pending prompt of a running login and what the user typed so far.
 struct LoginPrompt {
@@ -222,134 +136,21 @@ struct Cancelled {
 using LoginUpdate = std::variant<login_update::Url, login_update::Progress, login_update::Prompt,
                                  login_update::Succeeded, login_update::Failed, login_update::Cancelled>;
 
-// The default model and effort another harness keeps in its own config file. Empty values
-// leave the choice to the harness.
-struct HarnessModel {
-    // Harness key, e.g. `claude`.
-    std::string harness;
-    // Display name, e.g. "Claude Code".
-    std::string name;
-    // The config file the values live in, for display.
-    std::string config_path;
-    std::string model;
-    std::string effort;
-    // Effort values the harness accepts in its config.
-    std::vector<std::string> efforts;
-
-    friend bool operator==(const HarnessModel&, const HarnessModel&) = default;
-};
-
-// A model role and its ordered chain: `chain[0]` is the primary model, the rest its fallbacks.
-struct RoleChain {
-    std::string role;
-    std::vector<std::string> chain;
-
-    friend bool operator==(const RoleChain&, const RoleChain&) = default;
-};
-
-// Whether a model selector is enabled.
-struct ModelToggle {
-    std::string selector;
-    bool enabled = false;
-
-    friend bool operator==(const ModelToggle&, const ModelToggle&) = default;
-};
-
-// A provider and whether it is enabled, in provider order.
-struct ProviderToggle {
-    std::string id;
-    std::string name;
-    bool enabled = false;
-
-    friend bool operator==(const ProviderToggle&, const ProviderToggle&) = default;
-};
-
-// A typed override value: text, int, float or bool.
-using FieldValue = std::variant<std::string, std::int64_t, double, bool>;
-
-// One overridden model field, e.g. `contextWindow: 200000`.
-struct OverrideField {
-    std::string key;
-    FieldValue value;
-
-    friend bool operator==(const OverrideField&, const OverrideField&) = default;
-};
-
-// The override fields set for one model selector.
-struct ModelOverride {
-    std::string selector;
-    std::vector<OverrideField> fields;
-
-    friend bool operator==(const ModelOverride&, const ModelOverride&) = default;
-};
-
-// How a custom provider authenticates.
-enum class AuthMode : std::uint8_t { ApiKey, None, OAuth };
-
-// A custom provider. The API key is only ever the name of the environment variable holding it.
-struct CustomProvider {
-    std::string id;
-    std::string base_url;
-    std::string api;
-    AuthMode auth = AuthMode::ApiKey;
-    std::string api_key_env;
-    std::vector<std::string> models;
-
-    friend bool operator==(const CustomProvider&, const CustomProvider&) = default;
-};
-
-// Everything the model settings page edits.
-struct ModelSettings {
-    std::vector<RoleChain> roles;
-    std::vector<ModelToggle> models;
-    std::vector<ProviderToggle> providers;
-    std::vector<ModelOverride> overrides;
-    std::vector<CustomProvider> custom_providers;
-    // The other harnesses' own default model settings.
-    std::vector<HarnessModel> harnesses;
-
-    friend bool operator==(const ModelSettings&, const ModelSettings&) = default;
-};
-
-// A problem the app (or omp) reported for a saved settings value.
-struct ValidationError {
-    std::string location;
-    std::string message;
-
-    friend bool operator==(const ValidationError&, const ValidationError&) = default;
-};
-
-// Names an override field.
-enum class OverrideKey : std::uint8_t {
-    Name,
-    ContextWindow,
-    MaxContextWindow,
-    MaxTokens,
-    Reasoning,
-    Input,
-    ContextPromotionTarget,
-    CompactionModel,
-    PreferWebsockets,
-    Cost,
-};
-
-// The override fields the settings page edits, with the type each is edited as.
-inline constexpr std::array<std::pair<std::string_view, OverrideKey>, 8> OVERRIDE_FIELDS{{
-    {"name", OverrideKey::Name},
-    {"contextWindow", OverrideKey::ContextWindow},
-    {"maxContextWindow", OverrideKey::MaxContextWindow},
-    {"maxTokens", OverrideKey::MaxTokens},
-    {"reasoning", OverrideKey::Reasoning},
-    {"contextPromotionTarget", OverrideKey::ContextPromotionTarget},
-    {"compactionModel", OverrideKey::CompactionModel},
-    {"preferWebsockets", OverrideKey::PreferWebsockets},
-}};
-
-// Whether `name` looks like an environment variable name by convention.
-[[nodiscard]] bool is_env_var_name(std::string_view name) noexcept;
-
-// Whether `id` is a provider id omp accepts: letters, digits, `-`, `_` or `.`.
-[[nodiscard]] bool is_provider_id(std::string_view id) noexcept;
+using ::loa::settings::models::settings::CustomProvider;
+using ::loa::settings::models::settings::FieldValue;
+using ::loa::settings::models::settings::HarnessModel;
+using ::loa::settings::models::settings::ModelOverride;
+using ::loa::settings::models::settings::ModelSettings;
+using ::loa::settings::models::settings::ModelToggle;
+using ::loa::settings::models::settings::OverrideField;
+using ::loa::settings::models::settings::OVERRIDE_FIELDS;
+using ::loa::settings::models::settings::ProviderToggle;
+using ::loa::settings::models::settings::RoleChain;
+using ::loa::settings::models::settings::ValidationError;
+using ::loa::settings::models::models_yml::AuthMode;
+using ::loa::settings::models::models_yml::is_env_var_name;
+using ::loa::settings::models::models_yml::is_provider_id;
+using ::loa::settings::models::models_yml::OverrideKey;
 
 } // namespace loa::view::settings::models
 

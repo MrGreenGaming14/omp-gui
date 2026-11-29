@@ -16,24 +16,9 @@ using yaml::Yaml;
 
 constexpr std::size_t MAX_NAME_LEN = 64;
 
+using detail::replace_all;
 using detail::trim;
 using detail::trim_end;
-
-std::string replace_all(std::string_view s, std::string_view from, std::string_view to) {
-    std::string out;
-    out.reserve(s.size());
-    std::size_t pos = 0;
-    while (true) {
-        const auto hit = s.find(from, pos);
-        if (hit == std::string_view::npos) {
-            out.append(s.substr(pos));
-            return out;
-        }
-        out.append(s.substr(pos, hit - pos));
-        out.append(to);
-        pos = hit + from.size();
-    }
-}
 
 std::vector<std::string> strings_of(const yaml::Array& items) {
     std::vector<std::string> out;

@@ -148,31 +148,8 @@ std::span<const std::string> ModelSpec::entries() const noexcept {
 
 namespace settings::models {
 
-std::string ModelRef::selector() const { return provider + "/" + id; }
-
-const std::string& ModelInfo::display_name() const noexcept { return name.empty() ? model.id : name; }
-const std::string& ModelInfo::provider_display_name() const noexcept {
-    return provider_name.empty() ? model.provider : provider_name;
-}
-
 bool LoginState::is_running() const noexcept {
     return holds_alternative<login_state::Starting>(value) || holds_alternative<login_state::Browser>(value);
-}
-
-namespace {
-bool is_upper(char c) noexcept { return c >= 'A' && c <= 'Z'; }
-bool is_digit(char c) noexcept { return c >= '0' && c <= '9'; }
-} // namespace
-
-bool is_env_var_name(std::string_view name) noexcept {
-    if (name.empty() || !(is_upper(name[0]) || name[0] == '_')) return false;
-    return std::ranges::all_of(name.substr(1), [](char c) { return is_upper(c) || is_digit(c) || c == '_'; });
-}
-
-bool is_provider_id(std::string_view id) noexcept {
-    return !id.empty() && std::ranges::all_of(id, [](char c) {
-        return is_upper(c) || is_digit(c) || (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.';
-    });
 }
 
 } // namespace settings::models
@@ -260,18 +237,6 @@ std::string Grant::expiry_text(std::uint64_t now) const {
 } // namespace settings::peers
 
 namespace settings::updates {
-
-std::string_view label(GateCheck check) noexcept {
-    switch (check) {
-    case GateCheck::ToolSchemas: return "Tool schemas";
-    case GateCheck::SessionFormat: return "Session format version";
-    case GateCheck::ConfigSchema: return "Config schema";
-    case GateCheck::RpcProtocol: return "RPC protocol version";
-    case GateCheck::ContractTests: return "Adapter contract tests";
-    case GateCheck::Changelog: return "Changelog";
-    }
-    return {};
-}
 
 std::vector<const CheckResult*> GateReport::harmful() const {
     std::vector<const CheckResult*> out;

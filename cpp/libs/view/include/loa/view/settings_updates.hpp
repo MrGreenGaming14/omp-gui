@@ -11,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#include "loa/settings/updates.hpp"
+
 namespace loa::view::settings::updates {
 
 // What a product is to the app.
@@ -85,22 +87,11 @@ struct Active {
     friend bool operator==(const Active&, const Active&) = default;
 };
 
-// Which gate check a result belongs to.
-enum class GateCheck : std::uint8_t { ToolSchemas, SessionFormat, ConfigSchema, RpcProtocol, ContractTests, Changelog };
-
-// "Tool schemas", "Session format version", ...
-[[nodiscard]] std::string_view label(GateCheck check) noexcept;
-
-enum class Verdict : std::uint8_t { Pass, Harmful };
-
-// Outcome of one gate check with readable lines explaining it.
-struct CheckResult {
-    GateCheck check = GateCheck::ToolSchemas;
-    Verdict verdict = Verdict::Pass;
-    std::vector<std::string> details;
-
-    friend bool operator==(const CheckResult&, const CheckResult&) = default;
-};
+using ::loa::settings::CheckResult;
+using ::loa::settings::GateCheck;
+using ::loa::settings::HoldChoice;
+using ::loa::settings::label;
+using ::loa::settings::Verdict;
 
 // All gate results for one staged update.
 struct GateReport {
@@ -149,15 +140,6 @@ struct Product {
     std::optional<std::string> error;
 
     friend bool operator==(const Product&, const Product&) = default;
-};
-
-// The user's answer to a held update.
-enum class HoldChoice : std::uint8_t {
-    UpdateAnyway,
-    // Stay on the current version until unpinned.
-    PinCurrent,
-    // Skip the held version and offer the next newer one.
-    Wait,
 };
 
 // A peer's app version relative to this node's; `Behind` counts only the most significant differing part.

@@ -33,7 +33,6 @@ struct overloaded : F... {
 
 namespace vu = loa::view::settings::updates;
 namespace theme = loa::ui::kit::theme;
-using loa::app::view::settings::hold_choice_from_view;
 using loa::app::view::settings::peer_to_view;
 using loa::app::view::settings::product_to_view;
 
@@ -201,7 +200,7 @@ Task State::run(screen::Intent intent, Ctx& ctx) {
             },
             [&](vu::intent::Choose& c) {
                 std::optional<std::string> note;
-                if (auto chosen = updater.choose(id, hold_choice_from_view(c.choice)); chosen && *chosen)
+                if (auto chosen = updater.choose(id, c.choice); chosen && *chosen)
                     note = swap_note(updater, id, updater.swap(id, *turns));
                 save_pins(updater, ctx);
                 return Task::done(done(id, std::move(note)));

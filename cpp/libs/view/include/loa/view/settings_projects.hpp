@@ -11,15 +11,12 @@
 #include <variant>
 #include <vector>
 
+#include "loa/settings/projects.hpp"
+
 namespace loa::view::settings::projects {
 
-// A file every chat of the project should know about, with why it is pinned.
-struct PinnedFile {
-    std::string path;
-    std::optional<std::string> note;
-
-    friend bool operator==(const PinnedFile&, const PinnedFile&) = default;
-};
+using ::loa::settings::DigestState;
+using ::loa::settings::PinnedFile;
 
 // Settings shared by every session of a project; `digest_model` `std::nullopt` uses the summarizer's default.
 // `folder`, where the project's new chats start, isn't edited with the rest and is kept as stored.
@@ -33,9 +30,6 @@ struct ProjectSettings {
 
     friend bool operator==(const ProjectSettings&, const ProjectSettings&) = default;
 };
-
-// Whether a session's digest is written and current.
-enum class DigestState : std::uint8_t { Missing, Fresh, Stale };
 
 // What the screen shows of a session's digest.
 struct Digest {
