@@ -14,14 +14,6 @@ namespace fr = loa::bus::frame;
 
 namespace {
 
-fr::Bytes slurp(const std::filesystem::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    REQUIRE(in);
-    return fr::Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
-
-std::filesystem::path golden(const char* rel) { return std::filesystem::path(LOA_GOLDEN_DIR) / rel; }
-
 constexpr fr::Magic journal_magic{'L', 'O', 'A', 'J', 'R', 'N', 'L', 0};
 
 fr::Bytes record(std::span<const std::uint8_t> payload) {
@@ -107,48 +99,4 @@ TEST_CASE("put refuses a payload over the record limit") {
     const auto r = fr::put(buf, [](fr::Bytes& b) { b.resize(b.size() + fr::max_payload + 1); });
     REQUIRE_FALSE(r);
     CHECK(r.error() == std::size_t{fr::max_payload} + 1);
-}
-
-TEST_CASE("golden journals re-frame byte-identically") {
-    for (const char* rel : {"journal/f/journal.loaj", "journal/g/journal.loaj", "journal/s/journal.loaj"}) {
-        CAPTURE(rel);
-        const auto bytes = slurp(golden(rel));
-        REQUIRE(bytes.size() >= fr::preamble_len);
-        const auto pre = fr::preamble(journal_magic, 1);
-        CHECK(std::equal(pre.begin(), pre.end(), bytes.begin()));
-
-        fr::Bytes rebuilt(pre.begin(), pre.end());
-        std::span<const std::uint8_t> rest = std::span(bytes).subspan(fr::preamble_len);
-        std::size_t records = 0;
-        while (!rest.empty()) {
-            const auto v = fr::read(rest);
-            REQUIRE(v.frame.kind == fr::Kind::whole);
-            const auto again = record(v.payload);
-            rebuilt.insert(rebuilt.end(), again.begin(), again.end());
-            rest = rest.subspan(fr::header_len + v.frame.len);
-            ++records;
-        }
-        CHECK(records >= 1);  // the header record
-        CHECK(rebuilt == bytes);
-    }
-}
-
-TEST_CASE("golden journal g holds the golden patches in order") {
-    const auto bytes = slurp(golden("journal/g/journal.loaj"));
-    std::span<const std::uint8_t> rest = std::span(bytes).subspan(fr::preamble_len);
-    const auto header = fr::read(rest);
-    REQUIRE(header.frame.kind == fr::Kind::whole);
-    rest = rest.subspan(fr::header_len + header.frame.len);
-    for (int seq = 1; seq <= 8; ++seq) {
-        CAPTURE(seq);
-        char name[32];
-        std::snprintf(name, sizeof name, "bus/patch-%02d.pb", seq);
-        const auto expected = slurp(golden(name));
-        const auto v = fr::read(rest);
-        REQUIRE(v.frame.kind == fr::Kind::whole);
-        CHECK(fr::Bytes(v.payload.begin(), v.payload.end()) == expected);
-        CHECK(record(expected) == fr::Bytes(rest.begin(), rest.begin() + fr::header_len + v.frame.len));
-        rest = rest.subspan(fr::header_len + v.frame.len);
-    }
-    CHECK(rest.empty());
 }

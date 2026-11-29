@@ -12,6 +12,8 @@
 #include <QColor>
 #include <QImage>
 
+#include <xlsxwriter.h>
+
 #include <doctest/doctest.h>
 
 #include "loa/app/adapters/peer_sessions.hpp"
@@ -78,6 +80,22 @@ std::vector<std::uint8_t> read_file(const fs::path& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+// A one-sheet workbook with text and numbers.
+std::vector<std::uint8_t> sample_workbook() {
+    auto dir = loa::runtime::TempDir::create();
+    REQUIRE(dir);
+    const auto path = dir->path() / "book.xlsx";
+    lxw_workbook* book = workbook_new(path.c_str());
+    REQUIRE(book != nullptr);
+    lxw_worksheet* sheet = workbook_add_worksheet(book, "Data");
+    worksheet_write_string(sheet, 0, 0, "Name", nullptr);
+    worksheet_write_string(sheet, 0, 1, "Count", nullptr);
+    worksheet_write_string(sheet, 1, 0, "apple", nullptr);
+    worksheet_write_number(sheet, 1, 1, 3.0, nullptr);
+    REQUIRE(workbook_close(book) == LXW_NO_ERROR);
+    return read_file(path);
+}
+
 struct Nobody final : loa::bus::Authorize {
     std::expected<void, loa::bus::Denied> authorize(const loa::bus::SessionId&, const loa::bus::NodeKey&,
                                                     const loa::core::Draft&, const loa::core::Dom&) const override {
@@ -118,7 +136,7 @@ TEST_CASE("still frames land on the retained picture") {
 }
 
 TEST_CASE("documents open as images or rendered pages") {
-    const auto sheet_bytes = read_file(fs::path(LOA_GOLDEN_DIR) / "docs" / "sample.xlsx");
+    const auto sheet_bytes = sample_workbook();
     const Document xlsx{"a.xlsx", std::string(docs::mime(docs::Format::Xlsx)), sheet_bytes};
     const Document image{"a.png", "image/png", png(30, 20, {1, 2, 3, 255})};
     const Document unknown{"a.bin", "application/x-unknown", {}};

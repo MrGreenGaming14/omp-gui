@@ -42,5 +42,4 @@ loa_add_test(sandbox
   LINK loa::sandbox LibArchive::LibArchive)
 add_dependencies(loa_sandbox_tests loa-sandbox-stub)
 target_compile_definitions(loa_sandbox_tests PRIVATE
-  LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
   LOA_SANDBOX_STUB_PATH="$<TARGET_FILE:loa-sandbox-stub>")

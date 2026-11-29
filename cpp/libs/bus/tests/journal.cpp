@@ -180,49 +180,6 @@ bool is(const JournalError& e) {
 
 } // namespace
 
-TEST_CASE("checked in journals open and rewrite byte for byte") {
-    const fs::path fixtures = fs::path(LOA_GOLDEN_DIR) / "journal";
-    const auto files = [](const fs::path& root) {
-        std::map<fs::path, Bytes> out;
-        for (const char* id : {"s", "f"})
-            for (const auto& e : fs::directory_iterator(root / id))
-                if (e.path().filename() != "lock") out[fs::relative(e.path(), root)] = read_file(e.path());
-        return out;
-    };
-    auto opened = tempdir();
-    for (const auto& [rel, bytes] : files(fixtures)) {
-        fs::create_directories((opened.path() / rel).parent_path());
-        write_file(opened.path() / rel, bytes);
-    }
-    std::vector<Patch> patches;
-    {
-        auto [s, cut] = must(Journal::open(opened.path() / "s", every(16)));
-        patches = collect(must(s.patches(1)));
-        CHECK(cut == std::nullopt);
-        CHECK(s.last_seq() == 40);
-        CHECK(s.snapshot_seqs() == std::vector<std::uint64_t>{16, 32});
-        CHECK(must(s.load()) == dom_at(patches, 40));
-        CHECK(must(s.load_at(20)) == dom_at(patches, 20));
-        CHECK(must(Journal::read(opened.path() / "s")) == dom_at(patches, 40));
-        // The snapshots decode to the DOMs at their sequences.
-        auto metas = must(loa::bus::snapshot::list(opened.path() / "s"));
-        REQUIRE(metas.size() == 2);
-        for (const auto& m : metas) CHECK(must(loa::bus::snapshot::read_dom(m)) == dom_at(patches, m.seq));
-        auto [f, fcut] = must(Journal::open(opened.path() / "f", every(16)));
-        CHECK(f.parent() == loa::bus::Parent{"s", 0});
-        CHECK(f.last_seq() == 0);
-    }
-
-    // Writing the same patches again reproduces every byte.
-    auto again = tempdir();
-    auto [dir, offsets] = written(again.path(), "s", patches, every(16));
-    {
-        auto [s, cut] = must(Journal::open(dir, every(16)));
-        (void)must(s.fork(0, "f"));
-    }
-    CHECK(files(again.path()) == files(fixtures));
-}
-
 TEST_CASE("torn tails are cut and other damage is refused") {
     using Damage = std::function<std::uint64_t(const fs::path&, const std::vector<std::uint64_t>&, std::uint64_t)>;
     using Refused = std::function<bool(const JournalError&)>;

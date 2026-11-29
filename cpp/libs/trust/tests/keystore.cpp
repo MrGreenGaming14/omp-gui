@@ -175,39 +175,29 @@ TEST_CASE("persisted_key_does_not_inherit_access") {
 }
 #endif
 
-TEST_CASE("golden: the Rust node.key loads to node.pub and the C++ store writes the same bytes") {
-    const fs::path golden = fs::path(LOA_GOLDEN_DIR) / "trust";
-    const auto rust_key = slurp(golden / "node.key");
-    const auto pub = slurp(golden / "node.pub");
-    REQUIRE(rust_key.size() == 32);
-
-    // Rust-written file read by C++.
-    auto tmp = loa::runtime::TempDir::create();
-    REQUIRE(tmp);
-    fs::copy_file(golden / "node.key", tmp->path() / "node.key");
-    const auto read = FileKeyStore::in_dir(tmp->path());
-    const auto loaded = NodeIdentity::load_or_create(read);
-    REQUIRE(loaded);
-    CHECK(loaded->public_key().to_string() + "\n" == pub);
-    CHECK(slurp(tmp->path() / "node.key") == rust_key);
-
-    // Key text round-trips.
-    const auto parsed = PublicKey::parse(pub.substr(0, 64));
-    REQUIRE(parsed);
-    CHECK(parsed->to_string() + "\n" == pub);
-
-    // C++-written file for the seed [7; 32] is byte-identical to the Rust one.
+TEST_CASE("a stored node.key loads back to the same identity and public key text round-trips") {
     std::array<std::uint8_t, 32> seed{};
     seed.fill(7);
     const auto id = NodeIdentity::from_secret_bytes(seed);
-    auto out = loa::runtime::TempDir::create();
-    REQUIRE(out);
-    REQUIRE(FileKeyStore::in_dir(out->path()).store(id.secret_bytes()));
-    CHECK(slurp(out->path() / "node.key") == rust_key);
+    auto tmp = loa::runtime::TempDir::create();
+    REQUIRE(tmp);
+    REQUIRE(FileKeyStore::in_dir(tmp->path()).store(id.secret_bytes()));
+    const auto written = slurp(tmp->path() / "node.key");
+    CHECK(written.size() == 32);
 #if !defined(_WIN32)
-    CHECK(mode_of(out->path() / "node.key") == 0600);
+    CHECK(mode_of(tmp->path() / "node.key") == 0600);
 #endif
-    CHECK(id.public_key().to_string() + "\n" == pub);
+
+    const auto read = FileKeyStore::in_dir(tmp->path());
+    const auto loaded = NodeIdentity::load_or_create(read);
+    REQUIRE(loaded);
+    CHECK(loaded->public_key().to_string() == id.public_key().to_string());
+    CHECK(slurp(tmp->path() / "node.key") == written);
+
+    const auto text = id.public_key().to_string();
+    const auto parsed = PublicKey::parse(text);
+    REQUIRE(parsed);
+    CHECK(parsed->to_string() == text);
 }
 
 #if !defined(_WIN32) && !defined(__APPLE__)

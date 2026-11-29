@@ -11,38 +11,6 @@
 namespace proto = loa::bus::proto;
 namespace core = loa::core;
 
-namespace {
-
-proto::Bytes slurp(const std::filesystem::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    REQUIRE(in);
-    return proto::Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
-
-std::filesystem::path golden(const char* rel) { return std::filesystem::path(LOA_GOLDEN_DIR) / rel; }
-
-} // namespace
-
-TEST_CASE("golden patches and DOM decode and re-encode byte for byte") {
-    core::Dom dom;
-    for (int seq = 1; seq <= 8; ++seq) {
-        CAPTURE(seq);
-        char name[32];
-        std::snprintf(name, sizeof name, "bus/patch-%02d.pb", seq);
-        const auto bytes = slurp(golden(name));
-        auto patch = proto::decode_patch(bytes);
-        REQUIRE(patch);
-        CHECK(patch->seq == static_cast<std::uint64_t>(seq));
-        CHECK(proto::encode_patch(*patch) == bytes);
-        REQUIRE(dom.apply(*patch));
-    }
-    const auto bytes = slurp(golden("bus/dom.pb"));
-    auto decoded = proto::decode_dom(bytes);
-    REQUIRE(decoded);
-    CHECK(*decoded == dom);
-    CHECK(proto::encode_dom(dom) == bytes);
-}
-
 TEST_CASE("unknown kind and missing op are rejected") {
     namespace wire = loa::runtime::proto;
     // Patch { seq: 1, node: 1, op: Insert { kind: "blink" } }

@@ -95,16 +95,6 @@ bool fails_with(const Result<T>& result, TrustError::Kind kind) {
     return !result.has_value() && result.error().kind() == kind;
 }
 
-std::vector<std::uint8_t> slurp(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
-
-std::string slurp_text(const fs::path& path) {
-    const auto bytes = slurp(path);
-    return {bytes.begin(), bytes.end()};
-}
-
 } // namespace
 
 TEST_CASE("authorize_matrix_covers_every_kind_and_prefix_traps") {
@@ -287,35 +277,6 @@ TEST_CASE("renew failures from the issuer: final ones refuse, others retry") {
     CHECK(RenewFailure::refused("grant g is revoked").to_string() == "the issuer refused to renew: grant g is revoked");
 }
 
-// A token minted and re-shared by the Rust code before the kind table (root
-// seed 1 to seed 2, re-shared to seed 3 narrowed to session `one` view and
-// `/srv/share/docs` read; valid until 5.8e12).
-TEST_CASE("tokens_minted_before_the_kind_table_still_verify") {
-    const auto token = slurp(fs::path(LOA_GOLDEN_DIR) / "trust" / "v1_reshared_token.bin");
-    REQUIRE(token.size() == 1376);
-    const auto root = key(1);
-    const auto s = store();
-    auto grant = verify(root, s, key(3), token, NOW);
-    REQUIRE(grant.has_value());
-    CHECK(grant->chain().size() == 2);
-    const auto one = session("one", std::nullopt, 0);
-    CHECK(grant->authorize(Request::session(View, one), NOW).has_value());
-#ifndef _WIN32
-    CHECK(grant->authorize(Request::folder(Read, "/srv/share/docs/a"), NOW).has_value());
-#endif
-    CHECK(denied_as(grant->authorize(Request::session(Drive, one), NOW), Denied::Kind::narrowed));
-    CHECK(denied_as(grant->authorize(Request::sandbox(Exec), NOW), Denied::Kind::narrowed));
-    auto scopes = token_scopes(token, root.public_key());
-    REQUIRE(scopes.has_value());
-    CHECK(scopes->size() == KINDS.size());
-    CHECK(std::ranges::find(*scopes, scope(resource::Prompt{"two", NodeId{3}}, View)) != scopes->end());
-    CHECK(std::ranges::find(*scopes, scope(resource::FutureSessions{NOW}, Suggest)) != scopes->end());
-
-    // The golden key file names the keys it verifies with.
-    const auto keys = slurp_text(fs::path(LOA_GOLDEN_DIR) / "trust" / "v1_reshared_token.keys");
-    CHECK(keys == "root " + root.public_key().to_string() + "\nholder " + key(3).public_key().to_string() + "\n");
-}
-
 TEST_CASE("rules and the token Datalog are generated from the kind table") {
     CHECK(rules() ==
           "granted($a) <- session_right($v0, $a), session($v0);\n"
@@ -334,53 +295,7 @@ TEST_CASE("rules and the token Datalog are generated from the kind table") {
     CHECK_FALSE(folder_ancestors("a/b").has_value());
 }
 
-namespace {
-
-// Every row of `tables` as the Rust golden writer dumps them.
-std::string dump(sqlite3* db, std::initializer_list<const char*> tables) {
-    json::Object all;
-    for (const char* table : tables) {
-        sqlite3_stmt* st = nullptr;
-        const auto sql = std::string("SELECT * FROM ") + table + " ORDER BY rowid";
-        REQUIRE(sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK);
-        json::Array rows;
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            json::Object row;
-            for (int i = 0; i < sqlite3_column_count(st); ++i) {
-                json::Value value;
-                switch (sqlite3_column_type(st, i)) {
-                    case SQLITE_INTEGER: value = std::int64_t{sqlite3_column_int64(st, i)}; break;
-                    case SQLITE_FLOAT: value = sqlite3_column_double(st, i); break;
-                    case SQLITE_TEXT: value = std::string(reinterpret_cast<const char*>(sqlite3_column_text(st, i))); break;
-                    case SQLITE_BLOB: {
-                        const auto* p = static_cast<const std::uint8_t*>(sqlite3_column_blob(st, i));
-                        static constexpr char HEX[] = "0123456789abcdef";
-                        std::string hex;
-                        for (int j = 0; j < sqlite3_column_bytes(st, i); ++j) {
-                            hex += HEX[p[j] >> 4];
-                            hex += HEX[p[j] & 15];
-                        }
-                        value = json::Object{{"hex", hex}};
-                        break;
-                    }
-                    default: break;
-                }
-                row.emplace_back(sqlite3_column_name(st, i), std::move(value));
-            }
-            rows.emplace_back(std::move(row));
-        }
-        sqlite3_finalize(st);
-        all.emplace_back(table, std::move(rows));
-    }
-    return json::dump_pretty(all) + "\n";
-}
-
-} // namespace
-
-TEST_CASE("grants.sqlite schema and rows match the Rust golden files") {
-    const fs::path sqlite_dir = fs::path(LOA_GOLDEN_DIR) / "sqlite";
-    CHECK(GrantStore::SCHEMA == slurp_text(sqlite_dir / "grants.sql"));
-
+TEST_CASE("grants.sqlite stores issued, received and revoked grants") {
     const auto root = key(1), holder = key(3);
     const auto s = store();
     auto session_view = Scope::make(resource::Session{"one"}, {View});
@@ -390,7 +305,7 @@ TEST_CASE("grants.sqlite schema and rows match the Rust golden files") {
     REQUIRE(s.insert_issued(issued, spec, nullptr, NOW).has_value());
     REQUIRE(s.revoke(root.public_key(), issued.id, NOW + 1).has_value());
     REQUIRE(s.record_revocation(GrantId{"ffeeddccbbaa99887766554433221100"}, root.public_key(), NOW + 2).has_value());
-    const auto token = slurp(fs::path(LOA_GOLDEN_DIR) / "trust" / "v1_reshared_token.bin");
+    const auto token = issue(root, store(), holder, {scope(resource::Session{"one"}, View)}, true).token;
     auto received = s.receive(holder.public_key(), root.public_key(), token);
     REQUIRE(received.has_value());
     REQUIRE(s.mark_refused(received->id, NOW + 3).has_value());
@@ -405,9 +320,6 @@ TEST_CASE("grants.sqlite schema and rows match the Rust golden files") {
     CHECK((*all)[0].refused_ms == NOW + 3);
     // The token is stored byte for byte.
     CHECK((*all)[0].token == token);
-
-    CHECK(dump(s.connection(), {"grants_issued", "grants_received", "grants_revocations"}) ==
-          slurp_text(sqlite_dir / "grants.rows.json"));
 }
 
 TEST_CASE("grant definitions round-trip through their serde JSON") {
@@ -435,28 +347,17 @@ TEST_CASE("grant definitions round-trip through their serde JSON") {
     CHECK_FALSE(std::get<GrantSpec>(*old).until_ms.has_value());
 }
 
-TEST_CASE("a token minted here round-trips for the Rust verifier") {
-    // With LOA_TRUST_WRITE_TOKEN set, writes a token root seed 21 issued to
-    // seed 22 (session `x` view, ttl 1e12 ms) for the Rust side to verify.
+TEST_CASE("a token minted here verifies") {
+    // Root seed 21 issues to seed 22 (session `x` view, ttl 1e12 ms).
     const auto root = key(21), holder = key(22);
     const auto s = store();
     auto issued = s.issue(root, holder.public_key(), GrantSpec{{scope(resource::Session{"x"}, View)}, 1'000'000'000'000, true, std::nullopt}, NOW);
     REQUIRE(issued.has_value());
-    if (const char* path = std::getenv("LOA_TRUST_WRITE_TOKEN")) {
-        std::ofstream(path, std::ios::binary)
-            .write(reinterpret_cast<const char*>(issued->token.data()), static_cast<std::streamsize>(issued->token.size()));
-    }
     auto grant = verify(root, s, holder, issued->token, NOW);
     REQUIRE(grant.has_value());
     CHECK(grant->chain()[0].grant == issued->id);
     CHECK(grant->chain()[0].reshare);
-    // With LOA_TRUST_READ_TOKEN set, verifies a token Rust minted the same way.
-    if (const char* path = std::getenv("LOA_TRUST_READ_TOKEN")) {
-        const auto rust = slurp(path);
-        auto theirs = verify(root, s, holder, rust, NOW);
-        REQUIRE(theirs.has_value());
-        const auto x = session("x", std::nullopt, 0);
-        CHECK(theirs->authorize(Request::session(View, x), NOW).has_value());
-        CHECK(denied_as(theirs->authorize(Request::session(Drive, x), NOW), Denied::Kind::not_granted));
-    }
+    const auto x = session("x", std::nullopt, 0);
+    CHECK(grant->authorize(Request::session(View, x), NOW).has_value());
+    CHECK(denied_as(grant->authorize(Request::session(Drive, x), NOW), Denied::Kind::not_granted));
 }

@@ -32,12 +32,6 @@ std::string hex(const PublicKey& key) {
   return out;
 }
 
-std::vector<std::uint8_t> read_fixture() {
-  std::ifstream in(std::string(LOA_BISCUIT_FIXTURE_DIR) + "/v1_reshared_token.bin", std::ios::binary);
-  REQUIRE(in.good());
-  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
 std::string context_json(const std::string& grant, const PublicKey& holder, std::int64_t expires, bool reshare) {
   return R"({"g":")" + grant + R"(","h":")" + hex(holder) + R"(","e":)" + std::to_string(expires) +
          R"(,"r":)" + (reshare ? "true" : "false") + "}";
@@ -62,6 +56,12 @@ Biscuit attenuate(const Biscuit& parent, const KeyPair& holder, const PublicKey&
   return parent.append_third_party(holder.public_key(), signed_block);
 }
 
+// A token minted by key(1) for key(2), then attenuated by key(2) for key(3) through a third-party block.
+std::vector<std::uint8_t> reshared_token() {
+  constexpr std::int64_t expires = 5'800'000'000'000;
+  return attenuate(mint(key(1), key(2).public_key(), expires), key(2), key(3).public_key(), expires).to_vec();
+}
+
 // The error an authorizer run fails with (limit errors may surface at build or at run); none when it allows.
 std::optional<Error> run_with(const Biscuit& token, std::string_view code, const Limits& limits,
                               std::optional<std::int64_t> now = std::nullopt) {
@@ -81,8 +81,8 @@ std::optional<Error> authorize_at(const Biscuit& token, std::int64_t now) { retu
 
 }  // namespace
 
-TEST_CASE("v1 fixture parses with its context and signers") {
-  auto bytes = read_fixture();
+TEST_CASE("reshared token parses with its context and signers") {
+  auto bytes = reshared_token();
   auto token = Biscuit::from(bytes, key(1).public_key());
   CHECK(token.block_count() == 2);
 
@@ -115,13 +115,13 @@ TEST_CASE("v1 fixture parses with its context and signers") {
   CHECK(*signers[1] == key(2).public_key());
 }
 
-TEST_CASE("fixture rejects the wrong root") {
-  auto bytes = read_fixture();
+TEST_CASE("reshared token rejects the wrong root") {
+  auto bytes = reshared_token();
   CHECK_THROWS_AS(Biscuit::from(bytes, key(9).public_key()), Error);
 }
 
-TEST_CASE("fixture round-trips byte for byte") {
-  auto bytes = read_fixture();
+TEST_CASE("reshared token round-trips byte for byte") {
+  auto bytes = reshared_token();
   CHECK(Biscuit::from(bytes, key(1).public_key()).to_vec() == bytes);
 }
 
@@ -129,10 +129,6 @@ TEST_CASE("mint and third-party attenuate round-trip") {
   constexpr std::int64_t expires = 5'800'000'000'000;
   auto root = key(1);
   auto bytes = attenuate(mint(root, key(2).public_key(), expires), key(2), key(3).public_key(), expires).to_vec();
-  if (const char* path = std::getenv("LOA_BISCUIT_WRITE_TOKEN")) {
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
-                                                static_cast<std::streamsize>(bytes.size()));
-  }
 
   auto parsed = Biscuit::from(bytes, root.public_key());
   CHECK(parsed.block_count() == 2);

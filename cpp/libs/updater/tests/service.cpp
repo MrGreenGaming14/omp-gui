@@ -366,20 +366,38 @@ TEST_CASE("symlink parents cannot escape to a staged artifact") {
     CHECK_FALSE(updater->executable("tool"));
 }
 
-TEST_CASE("app updates need a trusted Rust signature") {
+TEST_CASE("app updates need a trusted signature") {
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
-    const Path golden = Path(LOA_GOLDEN_DIR) / "updater/sig";
-    const auto trusted = signature::parse_public_key(get(golden / "trusted.hex"));
-    const auto stranger = signature::parse_public_key(get(golden / "stranger.hex"));
+    // Ed25519 over the artifact's SHA-256, written as hex, computed by OpenSSL in the test.
+    using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+    const auto keypair = [](char seed) {
+        const std::string secret(32, seed);
+        return Key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, reinterpret_cast<const unsigned char*>(secret.data()), 32),
+                   &EVP_PKEY_free);
+    };
+    const auto sign = [](EVP_PKEY* pkey, const std::string& content) {
+        std::array<std::uint8_t, 64> sig{};
+        std::size_t len = sig.size();
+        auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+        EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, pkey);
+        std::array<std::uint8_t, 32> hash{};
+        SHA256(reinterpret_cast<const unsigned char*>(content.data()), content.size(), hash.data());
+        EVP_DigestSign(ctx.get(), sig.data(), &len, hash.data(), hash.size());
+        return to_hex(sig) + "\n";
+    };
+    const auto signer = keypair('\x05');
+    std::array<std::uint8_t, 32> public_raw{};
+    std::size_t public_len = public_raw.size();
+    REQUIRE(EVP_PKEY_get_raw_public_key(signer.get(), public_raw.data(), &public_len) == 1);
+    const auto trusted = signature::parse_public_key(to_hex(public_raw));
     REQUIRE(trusted);
-    REQUIRE(stranger);
     FakeFeed feed;
     auto config = setup(dir->path(), feed);
     config.products = {spec("app", ProductKind{ProductKind::Kind::App}, github("app"), "app-{version}", Installed::running(v("0.1.0")), Gates::none())};
     config.trusted_keys = {*trusted};
-    const auto bytes = get(golden / "app-0.2.0");
-    feed.release("app", "0.2.0", "- faster", bytes, {{"app-0.2.0.sig", get(golden / "app-0.2.0.sig")}});
+    const std::string bytes = "app 0.2.0 build";
+    feed.release("app", "0.2.0", "- faster", bytes, {{"app-0.2.0.sig", sign(signer.get(), bytes)}});
     auto updater = Updater::open(config);
     REQUIRE(updater);
     REQUIRE(updater->check("app"));
@@ -404,17 +422,8 @@ TEST_CASE("app updates need a trusted Rust signature") {
         put(dir / "staged.json", loa::runtime::json::dump(to_json(manifest)));
     };
     stage_fixture("0.3.0", "unsigned", {});
-    // A correct signature under another key, computed by OpenSSL in the test.
-    auto pkey = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
-                                            reinterpret_cast<const unsigned char*>(std::string(32, '\x09').data()), 32), &EVP_PKEY_free);
-    std::array<std::uint8_t, 64> sig{};
-    std::size_t len = sig.size();
-    auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-    EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, pkey.get());
-    std::array<std::uint8_t, 32> hash{};
-    SHA256(reinterpret_cast<const unsigned char*>("stranger"), 8, hash.data());
-    EVP_DigestSign(ctx.get(), sig.data(), &len, hash.data(), hash.size());
-    stage_fixture("0.4.0", "stranger", to_hex(sig) + "\n");
+    // A correct signature under another key.
+    stage_fixture("0.4.0", "stranger", sign(keypair('\x09').get(), "stranger"));
     const auto swapper = Swapper(config.root);
     const auto unsigned_outcome = swapper.try_swap("app", v("0.3.0"), std::span<const VerifyingKey>(config.trusted_keys), TurnGate{});
     REQUIRE_FALSE(unsigned_outcome);
