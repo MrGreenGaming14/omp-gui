@@ -7,7 +7,12 @@
 #include <utility>
 #include <variant>
 
+#include "loa/runtime/enum_names.hpp"
+#include "loa/runtime/sqlite.hpp"
+
 namespace loa::remote {
+
+namespace sqlite = loa::runtime::sqlite;
 
 namespace {
 
@@ -18,12 +23,7 @@ constexpr std::array<std::string_view, 6> OUTCOME_NAMES{"ok", "error", "refused"
 
 std::string_view to_string(Action action) noexcept { return ACTION_NAMES[static_cast<std::size_t>(action)]; }
 
-std::optional<Action> parse_action(std::string_view text) noexcept {
-    for (std::size_t i = 0; i < ACTION_NAMES.size(); ++i) {
-        if (ACTION_NAMES[i] == text) return static_cast<Action>(i);
-    }
-    return std::nullopt;
-}
+std::optional<Action> parse_action(std::string_view text) noexcept { return loa::runtime::parse_name<Action>(ACTION_NAMES, text); }
 
 bool mutates(Action action) noexcept {
     return action == Action::write || action == Action::edit || action == Action::command || action == Action::terminal;
@@ -31,12 +31,7 @@ bool mutates(Action action) noexcept {
 
 std::string_view to_string(Outcome outcome) noexcept { return OUTCOME_NAMES[static_cast<std::size_t>(outcome)]; }
 
-std::optional<Outcome> parse_outcome(std::string_view text) noexcept {
-    for (std::size_t i = 0; i < OUTCOME_NAMES.size(); ++i) {
-        if (OUTCOME_NAMES[i] == text) return static_cast<Outcome>(i);
-    }
-    return std::nullopt;
-}
+std::optional<Outcome> parse_outcome(std::string_view text) noexcept { return loa::runtime::parse_name<Outcome>(OUTCOME_NAMES, text); }
 
 std::int64_t to_ms(Time t) noexcept {
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
@@ -87,16 +82,6 @@ namespace {
 
 Error db_error(sqlite3* db) { return Error::audit(sqlite3_errmsg(db)); }
 
-struct Stmt {
-    sqlite3_stmt* s = nullptr;
-    ~Stmt() { sqlite3_finalize(s); }
-};
-
-std::string text_column(sqlite3_stmt* s, int i) {
-    const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(s, i));
-    return p ? std::string(p, static_cast<std::size_t>(sqlite3_column_bytes(s, i))) : std::string();
-}
-
 } // namespace
 
 Result<std::unique_ptr<SqliteAudit>> SqliteAudit::open(const std::filesystem::path& path) {
@@ -121,17 +106,8 @@ Result<std::int64_t> SqliteAudit::record(NewRecord r) {
     std::lock_guard lock(mu_);
     static constexpr const char* SQL =
         "INSERT INTO remote_audit (at_ms, host, session_id, action, target, outcome, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-    Stmt st;
-    if (sqlite3_prepare_v2(db_, SQL, -1, &st.s, nullptr) != SQLITE_OK) return std::unexpected(db_error(db_));
-    const auto bind = [&](int i, std::string_view v) { sqlite3_bind_text(st.s, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT); };
-    sqlite3_bind_int64(st.s, 1, to_ms(r.at));
-    bind(2, r.host);
-    bind(3, r.session_id);
-    bind(4, to_string(r.action));
-    bind(5, r.target);
-    bind(6, to_string(r.outcome));
-    bind(7, r.detail);
-    if (sqlite3_step(st.s) != SQLITE_DONE) return std::unexpected(db_error(db_));
+    const sqlite::Bind binds[] = {to_ms(r.at), r.host, r.session_id, to_string(r.action), r.target, to_string(r.outcome), r.detail};
+    if (auto ok = sqlite::execute(db_, SQL, binds, db_error); !ok) return std::unexpected(ok.error());
     return sqlite3_last_insert_rowid(db_);
 }
 
@@ -156,23 +132,12 @@ Result<std::vector<AuditRecord>> SqliteAudit::query(const AuditQuery& q) const {
                           : static_cast<std::int64_t>(limit));
 
     std::lock_guard lock(mu_);
-    Stmt st;
-    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &st.s, nullptr) != SQLITE_OK) return std::unexpected(db_error(db_));
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const int index = static_cast<int>(i) + 1;
-        if (const auto* s = std::get_if<std::string>(&args[i])) {
-            sqlite3_bind_text(st.s, index, s->data(), static_cast<int>(s->size()), SQLITE_TRANSIENT);
-        } else {
-            sqlite3_bind_int64(st.s, index, std::get<std::int64_t>(args[i]));
-        }
-    }
+    std::vector<sqlite::Bind> binds;
+    for (const auto& arg : args) std::visit([&](const auto& v) { binds.emplace_back(v); }, arg);
     std::vector<AuditRecord> out;
-    for (;;) {
-        const int rc = sqlite3_step(st.s);
-        if (rc == SQLITE_DONE) break;
-        if (rc != SQLITE_ROW) return std::unexpected(db_error(db_));
-        const auto action_text = text_column(st.s, 4);
-        const auto outcome_text = text_column(st.s, 6);
+    auto ok = sqlite::query(db_, sql, binds, db_error, [&](const sqlite::Row& row) -> Result<void> {
+        const auto action_text = row.text(4);
+        const auto outcome_text = row.text(6);
         const auto action = parse_action(action_text);
         if (!action) {
             return std::unexpected(Error::audit("Conversion error from type Text at index: 4, unknown Action `" + action_text + "`"));
@@ -181,9 +146,11 @@ Result<std::vector<AuditRecord>> SqliteAudit::query(const AuditQuery& q) const {
         if (!outcome) {
             return std::unexpected(Error::audit("Conversion error from type Text at index: 6, unknown Outcome `" + outcome_text + "`"));
         }
-        out.push_back(AuditRecord{sqlite3_column_int64(st.s, 0), from_ms(sqlite3_column_int64(st.s, 1)), text_column(st.s, 2),
-                                  text_column(st.s, 3), *action, text_column(st.s, 5), *outcome, text_column(st.s, 7)});
-    }
+        out.push_back(AuditRecord{row.integer(0), from_ms(row.integer(1)), row.text(2), row.text(3), *action, row.text(5), *outcome,
+                                  row.text(7)});
+        return {};
+    });
+    if (!ok) return std::unexpected(ok.error());
     return out;
 }
 

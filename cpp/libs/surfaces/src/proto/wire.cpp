@@ -15,41 +15,12 @@ namespace {
 
 // ---- encoding (prost proto3 rules: scalars at their default are omitted) ----
 
-void put_u64(Bytes& out, std::uint32_t field, std::uint64_t v) {
-    if (v == 0) return;
-    pb::put_tag(out, field, WireType::varint);
-    pb::put_varint(out, v);
-}
-
-void put_i32(Bytes& out, std::uint32_t field, std::int32_t v) {
-    if (v == 0) return;
-    pb::put_tag(out, field, WireType::varint);
-    pb::put_varint(out, static_cast<std::uint64_t>(static_cast<std::int64_t>(v)));
-}
-
-void put_bool(Bytes& out, std::uint32_t field, bool v) {
-    if (!v) return;
-    pb::put_tag(out, field, WireType::varint);
-    pb::put_varint(out, 1);
-}
-
-void put_float(Bytes& out, std::uint32_t field, float v) {
-    if (v == 0.0F) return;
-    pb::put_tag(out, field, WireType::fixed32);
-    pb::put_fixed32(out, std::bit_cast<std::uint32_t>(v));
-}
-
-void put_str(Bytes& out, std::uint32_t field, std::string_view v, bool always = false) {
-    if (v.empty() && !always) return;
-    pb::put_tag(out, field, WireType::len);
-    pb::put_len(out, v);
-}
-
-void put_bytes(Bytes& out, std::uint32_t field, const Bytes& v) {
-    if (v.empty()) return;
-    pb::put_tag(out, field, WireType::len);
-    pb::put_len(out, std::span<const std::uint8_t>(v));
-}
+using pb::put_bool;
+using pb::put_bytes;
+using pb::put_float;
+using pb::put_i32;
+using pb::put_str;
+using pb::put_u64;
 
 // A nested message: always written when present, even if empty.
 template <typename M>
@@ -191,10 +162,7 @@ void enc(Bytes& out, const Datagram& m) {
 
 template <typename M>
 void put_msg(Bytes& out, std::uint32_t field, const M& msg) {
-    Bytes inner;
-    enc(inner, msg);
-    pb::put_tag(out, field, WireType::len);
-    pb::put_len(out, std::span<const std::uint8_t>(inner));
+    pb::put_msg(out, field, [&](Bytes& inner) { enc(inner, msg); });
 }
 
 // ---- decoding ----

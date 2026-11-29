@@ -98,6 +98,5 @@ struct Captured {
 [[nodiscard]] std::string lossy_trim(std::string_view s);
 // Rust `String::from_utf8_lossy`.
 [[nodiscard]] std::string lossy(std::string_view s);
-[[nodiscard]] bool valid_utf8(std::string_view s);
 
 } // namespace loa::sandbox::detail

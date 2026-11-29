@@ -18,6 +18,7 @@ add_library(loa_runtime STATIC
   src/error.cpp
   src/exec.cpp
   src/executor.cpp
+  src/fd.cpp
   src/fs.cpp
   src/gitignore.cpp
   src/json.cpp
@@ -27,6 +28,7 @@ add_library(loa_runtime STATIC
   src/ssh.cpp
   src/tempfile.cpp
   src/text.cpp
+  src/text_utf8.cpp
   src/time.cpp)
 add_library(loa::runtime ALIAS loa_runtime)
 target_include_directories(loa_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -51,3 +53,9 @@ loa_add_test(runtime
 target_compile_definitions(loa_runtime_tests PRIVATE
   LOA_RUNTIME_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include/loa/runtime"
   LOA_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/tests/golden")
+
+# SQLite statement helpers, separate so only SQLite-backed libraries link sqlite3.
+find_package(SQLite3 REQUIRED)
+add_library(loa_runtime_sqlite STATIC src/sqlite.cpp)
+add_library(loa::runtime_sqlite ALIAS loa_runtime_sqlite)
+target_link_libraries(loa_runtime_sqlite PUBLIC loa::runtime PRIVATE SQLite::SQLite3)

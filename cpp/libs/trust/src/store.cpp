@@ -9,10 +9,12 @@
 
 #include "chain.hpp"
 #include "loa/runtime/json.hpp"
+#include "loa/runtime/sqlite.hpp"
 
 namespace loa::trust {
 
 namespace json = loa::runtime::json;
+namespace sqlite = loa::runtime::sqlite;
 
 const std::string_view GrantStore::SCHEMA = R"(
 CREATE TABLE IF NOT EXISTS grants_issued (id TEXT PRIMARY KEY, holder TEXT NOT NULL, spec TEXT NOT NULL, parent TEXT,
@@ -121,91 +123,30 @@ Result<std::vector<Scope>> scopes_from_json(const json::Value& v) {
 
 TrustError sql_error(sqlite3* db) { return TrustError::sql(sqlite3_errmsg(db)); }
 
-using Bind = std::variant<std::nullptr_t, std::int64_t, std::string_view, std::span<const std::uint8_t>>;
+using sqlite::Bind;
+using sqlite::Row;
 
-struct Statement {
-    sqlite3_stmt* stmt = nullptr;
-    Statement() = default;
-    Statement(const Statement&) = delete;
-    Statement& operator=(const Statement&) = delete;
-    ~Statement() { sqlite3_finalize(stmt); }
-};
-
-class Row {
-  public:
-    explicit Row(sqlite3_stmt* s) : s_(s) {}
-    [[nodiscard]] bool is_null(int i) const { return sqlite3_column_type(s_, i) == SQLITE_NULL; }
-    [[nodiscard]] std::string text(int i) const {
-        const auto* p = sqlite3_column_text(s_, i);
-        return p ? std::string(reinterpret_cast<const char*>(p), static_cast<std::size_t>(sqlite3_column_bytes(s_, i))) : std::string();
-    }
-    [[nodiscard]] std::optional<std::string> opt_text(int i) const { return is_null(i) ? std::nullopt : std::optional(text(i)); }
-    [[nodiscard]] std::int64_t integer(int i) const { return sqlite3_column_int64(s_, i); }
-    [[nodiscard]] std::optional<std::int64_t> opt_integer(int i) const {
-        return is_null(i) ? std::nullopt : std::optional(integer(i));
-    }
-    [[nodiscard]] std::vector<std::uint8_t> blob(int i) const {
-        const auto* p = static_cast<const std::uint8_t*>(sqlite3_column_blob(s_, i));
-        return p ? std::vector<std::uint8_t>(p, p + sqlite3_column_bytes(s_, i)) : std::vector<std::uint8_t>{};
-    }
-    [[nodiscard]] Result<PublicKey> key(int i) const {
-        auto key = PublicKey::from_hex(text(i));
-        if (!key) return std::unexpected(TrustError::sql(std::format("conversion error from type Text at index: {}, {}", i, key.error().to_string())));
-        return *key;
-    }
-
-  private:
-    sqlite3_stmt* s_;
-};
-
-Result<void> prepare(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds, Statement& out) {
-    if (sqlite3_prepare_v2(db, sql.data(), static_cast<int>(sql.size()), &out.stmt, nullptr) != SQLITE_OK)
-        return std::unexpected(sql_error(db));
-    int index = 1;
-    for (const auto& bind : binds) {
-        int rc = SQLITE_OK;
-        if (std::holds_alternative<std::nullptr_t>(bind)) rc = sqlite3_bind_null(out.stmt, index);
-        else if (const auto* n = std::get_if<std::int64_t>(&bind)) rc = sqlite3_bind_int64(out.stmt, index, *n);
-        else if (const auto* s = std::get_if<std::string_view>(&bind))
-            rc = sqlite3_bind_text(out.stmt, index, s->data(), static_cast<int>(s->size()), SQLITE_TRANSIENT);
-        else {
-            const auto& b = std::get<std::span<const std::uint8_t>>(bind);
-            rc = sqlite3_bind_blob(out.stmt, index, b.data(), static_cast<int>(b.size()), SQLITE_TRANSIENT);
-        }
-        if (rc != SQLITE_OK) return std::unexpected(sql_error(db));
-        ++index;
-    }
-    return {};
+Result<PublicKey> row_key(const Row& r, int i) {
+    auto key = PublicKey::from_hex(r.text(i));
+    if (!key) return std::unexpected(TrustError::sql(std::format("conversion error from type Text at index: {}, {}", i, key.error().to_string())));
+    return *key;
 }
 
 // Runs `sql` to completion; the number of rows changed.
 Result<int> execute(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds) {
-    Statement st;
-    if (auto ok = prepare(db, sql, binds, st); !ok) return std::unexpected(ok.error());
-    int rc;
-    while ((rc = sqlite3_step(st.stmt)) == SQLITE_ROW) {
-    }
-    if (rc != SQLITE_DONE) return std::unexpected(sql_error(db));
-    return sqlite3_changes(db);
+    return sqlite::execute(db, sql, {binds.begin(), binds.size()}, sql_error);
 }
 
 // Calls `each` per row; stops at its first error.
 Result<void> query(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds,
                    const std::function<Result<void>(const Row&)>& each) {
-    Statement st;
-    if (auto ok = prepare(db, sql, binds, st); !ok) return std::unexpected(ok.error());
-    int rc;
-    while ((rc = sqlite3_step(st.stmt)) == SQLITE_ROW) {
-        if (auto ok = each(Row(st.stmt)); !ok) return ok;
-    }
-    if (rc != SQLITE_DONE) return std::unexpected(sql_error(db));
-    return {};
+    return sqlite::query(db, sql, {binds.begin(), binds.size()}, sql_error, each);
 }
 
 Result<ReceivedGrant> received_from_row(const Row& r) {
-    auto issuer = r.key(1);
+    auto issuer = row_key(r, 1);
     if (!issuer) return std::unexpected(issuer.error());
-    auto root = r.key(2);
+    auto root = row_key(r, 2);
     if (!root) return std::unexpected(root.error());
     return ReceivedGrant{GrantId{r.text(0)}, *issuer, *root, r.blob(3), r.integer(4), r.integer(5) != 0, r.opt_integer(6)};
 }
@@ -221,7 +162,7 @@ struct IssuedRow {
 };
 
 Result<IssuedRow> issued_from_row(const Row& r) {
-    auto holder = r.key(1);
+    auto holder = row_key(r, 1);
     if (!holder) return std::unexpected(holder.error());
     auto definition = definition_from_json(r.text(2));
     if (!definition)

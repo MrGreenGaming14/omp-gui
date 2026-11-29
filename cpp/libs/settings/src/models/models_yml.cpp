@@ -8,6 +8,7 @@
 
 #include <asio.hpp>
 
+#include "loa/runtime/enum_names.hpp"
 #include "text_util.hpp"
 
 namespace loa::settings::models::models_yml {
@@ -25,14 +26,6 @@ constexpr std::array<std::string_view, 10> OVERRIDE_KEYS = {
     "name",  "contextWindow",          "maxContextWindow", "maxTokens",        "reasoning",
     "input", "contextPromotionTarget", "compactionModel",  "preferWebsockets", "cost",
 };
-
-template <typename E, std::size_t N>
-std::optional<E> parse_in(const std::array<std::string_view, N>& names, std::string_view s) noexcept {
-    for (std::size_t i = 0; i < N; ++i) {
-        if (names[i] == s) return static_cast<E>(i);
-    }
-    return std::nullopt;
-}
 
 template <std::size_t N>
 bool contains(const std::array<std::string_view, N>& names, std::string_view s) noexcept {
@@ -271,12 +264,12 @@ ProviderEntry read_provider(std::string_view id, const Yaml& v) {
 } // namespace
 
 std::string_view as_str(AuthMode m) noexcept { return AUTH_MODES[static_cast<std::size_t>(m)]; }
-std::optional<AuthMode> parse_auth_mode(std::string_view s) noexcept { return parse_in<AuthMode>(AUTH_MODES, s); }
+std::optional<AuthMode> parse_auth_mode(std::string_view s) noexcept { return loa::runtime::parse_name<AuthMode>(AUTH_MODES, s); }
 std::string_view as_str(Modality m) noexcept { return MODALITIES[static_cast<std::size_t>(m)]; }
-std::optional<Modality> parse_modality(std::string_view s) noexcept { return parse_in<Modality>(MODALITIES, s); }
+std::optional<Modality> parse_modality(std::string_view s) noexcept { return loa::runtime::parse_name<Modality>(MODALITIES, s); }
 std::string_view as_str(OverrideKey k) noexcept { return OVERRIDE_KEYS[static_cast<std::size_t>(k)]; }
 std::optional<OverrideKey> parse_override_key(std::string_view s) noexcept {
-    return parse_in<OverrideKey>(OVERRIDE_KEYS, s);
+    return loa::runtime::parse_name<OverrideKey>(OVERRIDE_KEYS, s);
 }
 
 Result<KeyReference> KeyReference::env_var(std::string_view name) {

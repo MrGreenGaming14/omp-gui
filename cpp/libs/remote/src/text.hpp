@@ -7,7 +7,11 @@
 #include <string>
 #include <string_view>
 
+#include "loa/runtime/text_utf8.hpp"
+
 namespace loa::remote::text {
+
+using loa::runtime::text::valid_utf8;
 
 // Length of the valid sequence at `i`, or 0 when it is invalid; `bad` gets the length of the
 // maximal invalid prefix (at least 1) to replace.
@@ -37,16 +41,6 @@ inline std::size_t sequence(std::string_view s, std::size_t i, std::size_t& bad)
         bad = k + 1;
     }
     return len;
-}
-
-[[nodiscard]] inline bool valid_utf8(std::string_view s) {
-    for (std::size_t i = 0; i < s.size();) {
-        std::size_t bad = 0;
-        const auto n = sequence(s, i, bad);
-        if (n == 0) return false;
-        i += n;
-    }
-    return true;
 }
 
 // Invalid sequences become U+FFFD.

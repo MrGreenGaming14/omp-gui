@@ -15,6 +15,7 @@
 #include <map>
 #include <thread>
 
+#include "loa/runtime/fd.hpp"
 #include "loa/runtime/log.hpp"
 
 extern char** environ;
@@ -23,10 +24,7 @@ namespace loa::surfaces::browser::detail {
 
 namespace {
 
-void close_fd(int& fd) noexcept {
-    if (fd >= 0) ::close(fd);
-    fd = -1;
-}
+using loa::runtime::close_fd;
 
 asio::awaitable<void> sleep_for(std::chrono::milliseconds d) {
     asio::steady_timer timer(co_await asio::this_coro::executor, d);
