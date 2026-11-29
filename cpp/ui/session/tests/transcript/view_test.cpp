@@ -280,3 +280,35 @@ TEST_CASE("transcript view: tool row headers keep their tones") {
     const auto failed = colour("1 failed");
     CHECK(std::abs(failed.red() - danger.red()) + std::abs(failed.green() - danger.green()) + std::abs(failed.blue() - danger.blue()) < 60);
 }
+
+// iced's `LineHeight::Relative(1.6)` multiplies the font size, not the font's natural height:
+// two paragraph lines take 2 × 1.6 × size.
+TEST_CASE("transcript view: paragraph lines are 1.6 times the text size apart") {
+    S s;
+    const auto t = s.turn();
+    s.msg(t, "assistant", "one\ntwo");
+    V v(s);
+    QWidget* text = nullptr;
+    for (auto* w : v.view.findChildren<QWidget*>(QStringLiteral("transcript-text")))
+        if (w->isVisibleTo(&v.view)) text = w;
+    REQUIRE(text);
+    const float size = loa::ui::kit::theme::text_size(loa::ui::kit::theme::TextRole::Body);
+    CHECK(std::abs(text->height() - 2.0F * 1.6F * size) <= 1.0F);
+}
+
+// iced's markdown table sizes columns to their content rather than splitting the width.
+TEST_CASE("transcript view: a table's columns are as wide as their content") {
+    S s;
+    const auto t = s.turn();
+    s.msg(t, "assistant", "| A | B |\n|---|---|\n| 1 | 2 |\n");
+    V v(s);
+    QWidget* table = nullptr;
+    for (auto* w : v.view.findChildren<QWidget*>())
+        if (w->isVisibleTo(&v.view) && w->accessibleName() == QStringLiteral("table")) table = w;
+    REQUIRE(table);
+    QWidget* last = nullptr;
+    for (auto* w : table->findChildren<QWidget*>(QStringLiteral("transcript-text")))
+        if (w->isVisibleTo(&v.view)) last = w;
+    REQUIRE(last);
+    CHECK(last->mapTo(table, QPoint()).x() < 6 * loa::ui::kit::theme::sp(loa::ui::kit::theme::SpaceRole::M));
+}

@@ -70,6 +70,7 @@ class SelectableText final : public QWidget {
   public:
     SelectableText(SelectionArea& area, std::size_t index, const md::Text& spans, float size, float line_height, bool mono, QWidget* parent)
         : QWidget(parent), area_(area), index_(index), line_height_(line_height) {
+        setObjectName(QStringLiteral("transcript-text"));
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         QFont font = kit::qt::font(mono ? TextRole::Mono : TextRole::Body);
@@ -109,7 +110,8 @@ class SelectableText final : public QWidget {
             }
         }
         bytes_.push_back(at);
-        layout_.setText(text);
+        // QTextLayout breaks lines only at U+2028; same UTF-16 length, so the byte map holds.
+        layout_.setText(QString(text).replace(QLatin1Char('\n'), QChar::LineSeparator));
         layout_.setFont(font);
         layout_.setFormats(formats);
         QTextOption opt;
