@@ -106,7 +106,9 @@ loa_add_test(app SOURCES tests/app_test.cpp tests/app_core_test.cpp tests/view_t
   tests/harness_area_test.cpp tests/decisions_area_test.cpp tests/models_area_test.cpp tests/host_test.cpp
   LINK loa::app loa::models_testing loa::harness_testing loa::ui_kit_testkit)
 target_include_directories(loa_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-target_compile_definitions(loa_app_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
+# adapters_test writes a small workbook to open.
+pkg_check_modules(LOA_APP_XLSXWRITER REQUIRED IMPORTED_TARGET xlsxwriter)
+target_link_libraries(loa_app_tests PRIVATE PkgConfig::LOA_APP_XLSXWRITER)
 # The area tests reach the areas' private headers under `src/`.
 target_include_directories(loa_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_tests_properties(loa_app_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

@@ -40,5 +40,3 @@ target_link_libraries(loa_biscuit_ffi PUBLIC loa_biscuit_capi)
 target_compile_features(loa_biscuit_ffi PUBLIC cxx_std_23)
 
 loa_add_test(biscuit_ffi SOURCES tests/biscuit_ffi_tests.cpp LINK loa::biscuit_ffi)
-target_compile_definitions(loa_biscuit_ffi_tests PRIVATE
-  LOA_BISCUIT_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/golden/trust")

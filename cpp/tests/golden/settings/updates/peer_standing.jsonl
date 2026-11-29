@@ -1,2 +1,0 @@
-{"node":"ab","name":"desk","app_version":"0.3.0","standing":{"kind":"behind","majors":0,"minors":2,"patches":0},"protocols":[{"family":"omp/control","shared":1,"local":1,"peer":2},{"family":"omp/folder","shared":null,"local":null,"peer":1}],"can_talk":true}
-{"node":"cd","name":null,"app_version":null,"standing":{"kind":"unknown"},"protocols":[],"can_talk":false}

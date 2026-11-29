@@ -1,5 +1,5 @@
 // Port of the tests in crates/loa-settings/src/models/settings.rs (the `#[ignore]`d
-// golden writer is not ported; goldens are checked elsewhere).
+// golden writer is not ported).
 
 #include <doctest/doctest.h>
 
@@ -361,31 +361,26 @@ std::string slurp_file(const std::filesystem::path& path) {
     REQUIRE(in);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
-const std::filesystem::path GOLDEN_SETTINGS = std::filesystem::path(LOA_GOLDEN_DIR) / "settings";
 } // namespace
 
-// The edit the Rust `write_golden_yml` writer saves into `cpp/tests/golden/settings`.
-TEST_CASE("role edit saves the golden config.yml and models.yml byte for byte") {
-    Files f = files(CONFIG, MODELS);
-    const ModelSettings before = read(f);
-    ModelSettings after = before;
-    after.roles[0].chain.push_back("anthropic/claude-z");
-    after.roles.push_back(RoleChain{"plan", {"openai/gpt-y:low"}});
-    REQUIRE(save(f, before, after));
-    REQUIRE(f.config.save());
-    REQUIRE(f.models.save());
-    CHECK(slurp_file(f.config.path()) == slurp_file(GOLDEN_SETTINGS / "config.yml"));
-    CHECK(slurp_file(f.dir->path() / "models.yml") == slurp_file(GOLDEN_SETTINGS / "models.yml"));
-}
-
-TEST_CASE("golden config.yml and models.yml round trip through load, read and save") {
-    auto dir = loa::runtime::TempDir::create();
-    REQUIRE(dir);
-    const std::string config = slurp_file(GOLDEN_SETTINGS / "config.yml");
-    const std::string models = slurp_file(GOLDEN_SETTINGS / "models.yml");
+TEST_CASE("a role edit saves files that round trip through load, read and save") {
+    std::string config, models;
+    {
+        Files f = files(CONFIG, MODELS);
+        const ModelSettings before = read(f);
+        ModelSettings after = before;
+        after.roles[0].chain.push_back("anthropic/claude-z");
+        after.roles.push_back(RoleChain{"plan", {"openai/gpt-y:low"}});
+        REQUIRE(save(f, before, after));
+        REQUIRE(f.config.save());
+        REQUIRE(f.models.save());
+        config = slurp_file(f.config.path());
+        models = slurp_file(f.dir->path() / "models.yml");
+    }
     Files f = files(config, models);
     const ModelSettings s = read(f);
-    CHECK(s.roles.size() == 3);
+    REQUIRE_FALSE(s.roles.empty());
+    CHECK(s.roles[0].chain.back() == "anthropic/claude-z");
     CHECK(s.roles[0].chain == std::vector<std::string>{"anthropic/claude-x:high", "openai/gpt-y", "anthropic/claude-z"});
     // Saving the unchanged screen edits nothing; rewriting every role with its own value
     // keeps the bytes.

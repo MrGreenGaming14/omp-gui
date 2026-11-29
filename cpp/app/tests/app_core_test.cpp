@@ -25,12 +25,76 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::string read(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::stringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
+// A central config touching every section.
+constexpr std::string_view CONFIG_TOML = R"(version = 1
+theme = "dark"
+project_tabs = true
+pinned = ["s1"]
+pinned_projects = ["loa"]
+active_project = { name = "loa", cwd = "/src/loa" }
+
+[harness]
+default = "claude"
+executables = { omp = "/opt/omp/bin/omp" }
+approval_mode = "write"
+
+[network]
+port = 4242
+relay = "https://relay.example.test"
+discovery = { mdns = false, tailscale = true }
+
+[updater]
+check_interval_secs = 3600
+pins = { omp = "19.0.0" }
+github_token = "ghp_test"
+trusted_keys = ["abcd"]
+
+[unattended.approval]
+timeout_secs = 120
+answer = "deny"
+reason = "nobody was around"
+
+[unattended.form]
+timeout_secs = 30
+answer = '{"name": "x"}'
+
+[surfaces]
+video = false
+browser_capture = "virtual-display"
+
+[mcp_servers.files]
+enabled = true
+command = "mcp-files"
+args = ["--root", "/srv"]
+env = { LOG = "debug" }
+
+[mcp_servers.search]
+enabled = true
+url = "https://mcp.example.test/sse"
+headers = { "X-Team" = "a" }
+
+[mcp_servers.old]
+enabled = false
+command = "old-server"
+
+[remote_hosts.build]
+host = "build.example.test"
+user = "ci"
+port = 2222
+proxy_jump = "bastion"
+allowed_paths = ["/srv/app", "/tmp/"]
+read_only = false
+commands = true
+auto_approve = false
+
+[projects.loa]
+instructions = "Use iced."
+pinned_files = ["docs/design/README.md"]
+digest_role = "fast"
+token_budget = 12000
+disabled_tools = ["bash"]
+disabled_mcp_tools = { files = ["delete"] }
+)";
 
 // The log as one line, so a failed check prints it.
 std::string joined(const std::vector<std::string>& log) {
@@ -157,8 +221,6 @@ TEST_CASE("startup creates the data directory with the Rust layout") {
     CHECK(services.storage.dirs.omp == data / "omp");
     CHECK(services.workspace == fs::temp_directory_path());
     CHECK(services.node.key == services.node.identity.public_key().to_string());
-    // The grant store runs the Rust schema (golden from F5).
-    CHECK(read(fs::path(LOA_GOLDEN_DIR) / "sqlite/grants.sql") == loa::trust::GrantStore::SCHEMA);
     auto library = open_library(services.storage.dirs, services.node);
     REQUIRE(library.has_value());
     CHECK(fs::is_directory(data / "sessions"));
@@ -176,8 +238,8 @@ TEST_CASE("a broken key store falls back to a memory key with a warning") {
     CHECK(holds_alternative<loa::trust::key_source::Memory>(loaded->first.node.key_source));
 }
 
-TEST_CASE("the app starts from the central config (golden from F5)") {
-    Fixture f({}, read(fs::path(LOA_GOLDEN_DIR) / "settings/config.toml"));
+TEST_CASE("the app starts from the central config") {
+    Fixture f({}, std::string(CONFIG_TOML));
     auto& ctx = f.app->ctx;
     CHECK(ctx.services.storage.config.path() == f.data / "config.toml");
     CHECK(ctx.shell.project_tabs());

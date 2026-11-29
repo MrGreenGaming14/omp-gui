@@ -51,8 +51,7 @@ loa_add_test(runtime
     tests/offload_test.cpp
   LINK loa::runtime)
 target_compile_definitions(loa_runtime_tests PRIVATE
-  LOA_RUNTIME_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include/loa/runtime"
-  LOA_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/tests/golden")
+  LOA_RUNTIME_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include/loa/runtime")
 
 # SQLite statement helpers, separate so only SQLite-backed libraries link sqlite3.
 find_package(SQLite3 REQUIRED)

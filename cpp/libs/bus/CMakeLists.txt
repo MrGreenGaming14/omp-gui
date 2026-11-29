@@ -17,5 +17,4 @@ target_link_libraries(loa_bus PUBLIC loa::core PRIVATE OpenSSL::Crypto ZLIB::ZLI
 if(NOT DEFINED LOA_CORE_TESTKIT OR LOA_CORE_TESTKIT)
   loa_add_test(bus SOURCES tests/bus.cpp tests/frame.cpp tests/journal.cpp tests/proto.cpp
     LINK loa::bus loa::core_testkit)
-  target_compile_definitions(loa_bus_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
 endif()

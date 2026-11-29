@@ -1,4 +1,4 @@
-// Port of crates/loa-settings/tests/config.rs plus golden round trips.
+// Port of crates/loa-settings/tests/config.rs plus codec round trips.
 
 #include <doctest/doctest.h>
 
@@ -32,7 +32,6 @@ void spit(const fs::path& path, std::string_view text) {
 }
 
 const fs::path FIXTURES = LOA_SETTINGS_FIXTURES;
-const fs::path GOLDEN = fs::path(LOA_GOLDEN_DIR) / "settings";
 
 std::string full() { return slurp(FIXTURES / "full.toml"); }
 
@@ -135,39 +134,43 @@ TEST_CASE("full config loads into typed settings and round trips") {
     CHECK_MESSAGE(raw(store.path()) == raw(FIXTURES / "full.toml"), "every key survives a round trip unchanged");
 }
 
-TEST_CASE("golden: full.toml decodes and re-encodes byte-identically to the Rust app") {
-    CHECK(slurp(GOLDEN / "config.toml") == full());
+TEST_CASE("full.toml decodes, encodes and decodes again to the same config") {
     auto doc = parse(full());
     REQUIRE(doc);
     auto config = decode(*doc);
     REQUIRE(config);
     auto text = encode(*config);
     REQUIRE(text);
-    CHECK(*text == slurp(GOLDEN / "config.saved.toml"));
-
-    // The Rust output decodes to the same config and re-encodes to itself.
     auto again = decode(*parse(*text));
     REQUIRE(again);
     CHECK(*again == *config);
     CHECK(*encode(*again) == *text);
 }
 
-TEST_CASE("golden: default, theme overrides and unknown keys encode like the Rust app") {
-    CHECK(*encode(Config{}) == slurp(GOLDEN / "default.saved.toml"));
+TEST_CASE("default, theme overrides and unknown keys round-trip through the codec") {
+    const auto stable = [](const Config& config) {
+        auto text = encode(config);
+        REQUIRE(text);
+        auto again = decode(*parse(*text));
+        REQUIRE(again);
+        CHECK(*again == config);
+        CHECK(*encode(*again) == *text);
+    };
+    stable(Config{});
 
     auto theme = decode(*parse("version = 1\n[theme]\nname = \"nord\"\naccent = \"#88c0d0\"\n"
                                "x = { a = [1, 2.5, \"q\\\"\\n\"], b = 1979-05-27T07:32:00.5-07:00 }\n"
                                "[network]\nrelay = \"off\"\n"));
     REQUIRE(theme);
     CHECK(theme->appearance.theme.as_str() == "nord");
-    CHECK(*encode(*theme) == slurp(GOLDEN / "theme.saved.toml"));
+    stable(*theme);
 
-    auto unknown = decode(*parse(slurp(GOLDEN / "unknown.toml")));
+    auto unknown = decode(*parse(slurp(FIXTURES / "unknown.toml")));
     REQUIRE(unknown);
-    CHECK(*encode(*unknown) == slurp(GOLDEN / "unknown.saved.toml"));
+    stable(*unknown);
     unknown->appearance.theme = ThemeRef{"light"};
     unknown->mcp_servers.erase("drop");
-    CHECK(*encode(*unknown) == slurp(GOLDEN / "unknown.edited.toml"));
+    stable(*unknown);
 }
 
 TEST_CASE("unknown keys are reported by dotted path") {

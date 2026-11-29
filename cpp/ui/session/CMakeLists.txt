@@ -42,7 +42,6 @@ loa_add_test(ui_session
     tests/composer/view_test.cpp
     tests/composer/working_test.cpp
     tests/decisions/decisions_test.cpp
-    tests/decisions/form_golden_test.cpp
     tests/decisions/view_test.cpp
     tests/transcript/prose_test.cpp
     tests/transcript/selection_test.cpp
@@ -50,4 +49,3 @@ loa_add_test(ui_session
     tests/transcript/view_test.cpp
   LINK loa::ui_session loa::core_testkit loa::ui_kit_testkit)
 set_tests_properties(loa_ui_session_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-target_compile_definitions(loa_ui_session_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

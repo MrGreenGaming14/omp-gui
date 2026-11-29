@@ -19,7 +19,7 @@ Porting spec for the C++ rewrite on branch `cpp-refactor`. Issues are labeled `c
   - Contracts (`loa::contracts`) depend only on `loa::runtime` and `loa::core`.
   - A library that needs another library's functionality declares a port (abstract class), and `loa-qt` (`cpp/app`) wires in the implementation.
   - UI modules never spawn a harness, open a socket or read the journal.
-- **Formats stay byte-identical with the Rust app:** journal and patch protobuf, snapshots, SQLite schemas, files on disk, config TOML and YAML, key files, keychain entries, `omp/control/1`, `omp/session/1`, `omp/folder/1`, `omp/surface/1`, port 31415, ALPNs, mDNS records and grant tokens. Each format has a golden fixture in `cpp/tests/golden/` (from F5) that the C++ code must decode and re-encode identically.
+- **Formats are owned by the C++ code:** journal and patch protobuf, snapshots, SQLite schemas, files on disk, config, key files, wire protocols, ALPNs, mDNS records and grant tokens. There is no Rust compatibility requirement; cover each codec with encode→decode round-trip tests.
 - **Compile speed.**
   - Heavy headers (Asio, toml++, cpp-httplib, Qt) go only in `.cpp` files or behind `target_precompile_headers`. Public headers forward-declare.
   - One translation unit (TU) per header-only third-party library implementation.
@@ -105,40 +105,13 @@ These are stable and heavy, so they are the candidates for `target_precompile_he
 - **Fast iteration:** build and run only your own target. No full-tree builds while iterating.
 - **Standard acceptance for library issues:**
   - [ ] `cmake --build build --target loa_<name>_tests && ./build/libs/<name>/loa_<name>_tests` passes.
-  - [ ] Golden fixtures for this library's formats round-trip byte-identically.
 - **Standard acceptance for UI issues:**
   - [ ] `cmake --build build --target loa_ui_<name>_tests loa-qt` succeeds.
   - [ ] The state tests pass.
   - [ ] `QT_QPA_PLATFORM=offscreen timeout 5 ./build/app/loa-qt --smoke <screen>` exits 0.
 - **P3 additionally:**
-  - [ ] A C++ node and a Rust node built from `origin/main` connect over QUIC on loopback and exchange one `omp/control/1` message.
+  - [ ] Two C++ nodes connect over QUIC on loopback and exchange one `omp/control/1` message.
   - [ ] The same works over the TCP fallback.
-
-### Running the Rust-node interop tests
-
-Three `loa_p2p_tests` cases talk to a Rust node: `interop: ... both ways` (iroh QUIC), `interop: ... over the TCP fallback`,
-and the `yamux-decode` half of `golden: the C++ client's bytes are byte-identical to cpp-client.bin`. They need the Rust
-helper `cpp/libs/p2p/tests/interop` from `ecc0cf0`, the last commit with the Rust workspace. Without
-`LOA_P2P_RUST_NODE` they pass without running and print `SKIPPED: ... set LOA_P2P_RUST_NODE`. To run them:
-
-```sh
-git worktree add ../omp-gui-rust ecc0cf0
-cd ../omp-gui-rust/cpp/libs/p2p/tests/interop
-cp ../../../../../Cargo.lock . && CARGO_TARGET_DIR=~/.cache/loa/p2p-interop-target cargo build
-export LOA_P2P_RUST_NODE=~/.cache/loa/p2p-interop-target/debug/loa-interop
-cd - && ./build/libs/p2p/loa_p2p_tests -tc='interop*,golden: the C++ client*'
-```
-
-The helper serves an echoing `omp/control/1` on seed `[1; 32]` (`serve`, `tcp-serve`, printing `ADDR <addr>`), dials one
-on seed `[2; 32]` (`dial`, `tcp-dial <key> <addr>`, printing `RUST DIAL OK`), and decodes yamux captures (`yamux-decode`).
-
-The C++/Rust suite in `cpp/tests/interop` (`run.sh`) covers the same ground against the Rust crates directly, plus the
-QUIC transport both ways and the relay: `run.sh` also builds `iroh-relay` 1.5 (`cargo install iroh-relay@1.5.0 --features
-server` into `~/.cache/loa/iroh-relay`) and runs it locally for the `relay:` cases.
-
-Grant tokens cross the other way through `cpp/tests/format_golden_gen`: `LOA_TRUST_WRITE_TOKEN=/tmp/t.bin
-./build/libs/trust/loa_trust_tests -tc='a token minted here*'`, then `cargo run -- verify-token /tmp/t.bin` there prints
-`RUST VERIFY OK <grant id>`.
 
 ### Running the tests under ThreadSanitizer
 

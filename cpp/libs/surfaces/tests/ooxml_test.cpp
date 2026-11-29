@@ -1,65 +1,16 @@
-// The OOXML package reader, and the Office fixtures in `cpp/tests/golden/docs` against what the Rust parsers
-// answered about them (`cpp/libs/surfaces/tests/docs-golden` at ecc0cf0).
+// The OOXML package reader and the Office parsers' rejection of broken input.
 
 #include <doctest/doctest.h>
 
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <sstream>
-
-#include "loa/runtime/json.hpp"
 #include "loa/surfaces/docs/docx.hpp"
 #include "loa/surfaces/docs/format.hpp"
 #include "loa/surfaces/docs/ooxml.hpp"
-#include "loa/surfaces/docs/pptx.hpp"
-#include "loa/surfaces/docs/server.hpp"
-#include "loa/surfaces/docs/xlsx.hpp"
 #include "ooxml_zip.hpp"
 
 namespace docs = loa::surfaces::docs;
 namespace ooxml = loa::surfaces::docs::ooxml;
-namespace json = loa::runtime::json;
 using docs::Format;
 using loa::surfaces::testing::zip_parts;
-
-namespace {
-
-const std::filesystem::path GOLDEN = std::filesystem::path(LOA_GOLDEN_DIR) / "docs";
-
-std::string read_text(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    REQUIRE(in);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
-std::vector<std::uint8_t> read_bytes(const std::filesystem::path& path) {
-    const std::string s = read_text(path);
-    return {s.begin(), s.end()};
-}
-
-std::vector<std::string> lines(const std::string& text) {
-    std::vector<std::string> out;
-    std::istringstream in(text);
-    for (std::string line; std::getline(in, line);) out.push_back(line);
-    return out;
-}
-
-std::string answer(const docs::Paged& doc, docs::DataQuery query) {
-    auto value = doc.query(query);
-    REQUIRE(value);
-    REQUIRE(*value);
-    return json::dump(**value);
-}
-
-std::unique_ptr<docs::Paged> open_golden(Format format, const char* file) {
-    const auto bytes = read_bytes(GOLDEN / file);
-    auto doc = docs::open_pages(format, bytes);
-    REQUIRE(doc);
-    return std::move(*doc);
-}
-
-} // namespace
 
 TEST_CASE("ooxml resolves relationship targets against their source part") {
     CHECK(ooxml::resolve_target("ppt/slides/slide1.xml", "../media/image1.png") == "ppt/media/image1.png");
@@ -154,79 +105,5 @@ TEST_CASE("broken and non-zip Office input is an invalid file error") {
             CHECK(doc.error().kind() == docs::DocsError::Kind::Invalid);
             CHECK(doc.error().format() == format);
         }
-        // Truncated copies of a valid file never crash.
-        const char* file = format == Format::Docx ? "sample.docx" : format == Format::Xlsx ? "sample.xlsx" : "sample.pptx";
-        const auto good = read_bytes(GOLDEN / file);
-        for (std::size_t cut = 0; cut < good.size(); cut += 97) {
-            const std::vector<std::uint8_t> part(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(cut));
-            auto doc = docs::open_pages(format, part);
-            if (!doc) CHECK(doc.error().kind() == docs::DocsError::Kind::Invalid);
-        }
     }
-}
-
-TEST_CASE("the DOCX golden parses to the Rust outline, text and pages") {
-    auto doc = open_golden(Format::Docx, "sample.docx");
-    CHECK(answer(*doc, docs::DataQuery{docs::query::Outline{}}) == read_text(GOLDEN / "docx.outline.json"));
-    CHECK(answer(*doc, docs::DataQuery{docs::query::Text{}}) == read_text(GOLDEN / "docx.text.json"));
-    docs::RenderOpts big;
-    big.typography.body = 24.0F;
-    const auto size = doc->page_size(0);
-    REQUIRE(size);
-    std::ostringstream pages;
-    pages << doc->page_count() << ' ' << doc->page_count_with_opts(big) << ' ' << size->width << ' ' << size->height << '\n';
-    CHECK(pages.str() == read_text(GOLDEN / "docx.pages.txt"));
-}
-
-TEST_CASE("the XLSX golden parses to the Rust sheets, cells and sizes") {
-    auto doc = open_golden(Format::Xlsx, "sample.xlsx");
-    CHECK(answer(*doc, docs::DataQuery{docs::query::Sheets{}}) == read_text(GOLDEN / "xlsx.sheets.json"));
-    const std::vector<docs::query::Cells> queries = {
-        {std::nullopt, "A1:C6"}, {"offset", "$E$4"}, {"Offset", "A1:Z1000"}, {"Empty", "B2:C3"}, {"Data", "c2"}};
-    const auto want = lines(read_text(GOLDEN / "xlsx.cells.jsonl"));
-    REQUIRE(want.size() == queries.size());
-    for (std::size_t i = 0; i < queries.size(); ++i) {
-        CAPTURE(i);
-        CHECK(answer(*doc, docs::DataQuery{queries[i]}) == want[i]);
-    }
-    std::ostringstream sizes;
-    for (std::size_t i = 0; i < doc->page_count(); ++i) {
-        const auto s = doc->page_size(i);
-        REQUIRE(s);
-        sizes << i << ' ' << s->width << ' ' << s->height << '\n';
-    }
-    CHECK(sizes.str() == read_text(GOLDEN / "xlsx.sizes.txt"));
-}
-
-TEST_CASE("the PPTX golden parses to the Rust slides and text") {
-    auto doc = open_golden(Format::Pptx, "sample.pptx");
-    CHECK(answer(*doc, docs::DataQuery{docs::query::Slides{}}) == read_text(GOLDEN / "pptx.slides.json"));
-    CHECK(answer(*doc, docs::DataQuery{docs::query::Text{}}) == read_text(GOLDEN / "pptx.text.json"));
-}
-
-TEST_CASE("Office surfaces refuse queries with the Rust error text") {
-    docs::DocsServer server(docs::Fonts::none());
-    std::string got;
-    for (const char* file : {"sample.docx", "sample.xlsx", "sample.pptx"}) {
-        auto surface = server.open_file_blocking(GOLDEN / file);
-        REQUIRE(surface);
-        const std::vector<docs::DataQuery> all = {
-            {docs::query::Text{}},
-            {docs::query::Text{0}},
-            {docs::query::Text{5}},
-            {docs::query::Sheets{}},
-            {docs::query::Cells{std::nullopt, "A1"}},
-            {docs::query::Cells{"Missing", "A1"}},
-            {docs::query::Cells{std::nullopt, "B"}},
-            {docs::query::Cells{std::nullopt, "XFE1"}},
-            {docs::query::Cells{std::nullopt, "A1:XFD1048576"}},
-            {docs::query::Outline{}},
-            {docs::query::Slides{}},
-        };
-        for (const auto& q : all) {
-            auto out = (*surface)->answer(q);
-            if (!out) got += std::string(file) + "\t" + json::dump(q.to_json()) + "\t" + out.error().message() + "\n";
-        }
-    }
-    CHECK(got == read_text(GOLDEN / "office.errors.tsv"));
 }

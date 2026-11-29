@@ -172,14 +172,11 @@ TEST_CASE("peers may use the tools their live grants allow") {
     CHECK(tools::listing::peer_tools(std::vector{record}, servers, hosts, 0).empty());
 }
 
-TEST_CASE("the remote audit log keeps the Rust schema byte for byte") {
+TEST_CASE("the remote audit log is created on first record") {
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
     auto [made, warning] = tools::Remote::make(dir->path(), remote::RemoteServiceConfig::from_home(dir->path()));
     CHECK_FALSE(warning);
-    const auto golden = read_file(std::filesystem::path(LOA_GOLDEN_DIR) / "remote" / "remote_audit.sql");
-    REQUIRE_FALSE(golden.empty());
-    CHECK(std::string(remote::AUDIT_SCHEMA) == golden);
     REQUIRE(made.service->audit()->record({std::chrono::system_clock::time_point{std::chrono::seconds{1'763'548'245}}, "box", "s1",
                                            remote::Action::command, "uptime", remote::Outcome::ok, ""}));
     sqlite3* db = nullptr;

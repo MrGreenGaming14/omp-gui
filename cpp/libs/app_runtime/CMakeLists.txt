@@ -8,4 +8,3 @@ target_link_libraries(loa_app_runtime PUBLIC loa::bus loa::contracts loa::core l
 
 loa_add_test(app_runtime SOURCES tests/lifecycle.cpp tests/feed.cpp
   LINK loa::app_runtime loa::harness_testing)
-target_compile_definitions(loa_app_runtime_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

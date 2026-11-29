@@ -1,36 +1,23 @@
-// The node facade and its peer directory (Rust `loa_p2p::node`, `peers_db`,
-// their golden writer and `stopping_clears_peer_transports` of `two_nodes.rs`).
+// The node facade and its peer directory (Rust `loa_p2p::node`, `peers_db` and
+// `stopping_clears_peer_transports` of `two_nodes.rs`).
 
 #include <doctest/doctest.h>
-
-#include <sqlite3.h>
 
 #include <array>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <thread>
 
 #include "loa/bus/bus.hpp"
 #include "loa/p2p/node.hpp"
-#include "loa/runtime/json.hpp"
 #include "loa/runtime/tempfile.hpp"
 
 using namespace loa;
 using namespace loa::p2p;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
-namespace json = loa::runtime::json;
 
 namespace {
-
-std::string slurp(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    return buffer.str();
-}
 
 runtime::TempDir tempdir() {
     auto dir = runtime::TempDir::create();
@@ -60,28 +47,6 @@ std::string base32(const NodeId& key) {
     }
     if (bits > 0) out += ALPHABET[(buffer << (5 - bits)) & 31];
     return out;
-}
-
-// Every row of `net_peers` as the Rust golden writer dumps it.
-std::string dump(sqlite3* db) {
-    sqlite3_stmt* st = nullptr;
-    REQUIRE(sqlite3_prepare_v2(db, "SELECT * FROM net_peers ORDER BY rowid", -1, &st, nullptr) == SQLITE_OK);
-    json::Array rows;
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        json::Object row;
-        for (int i = 0; i < sqlite3_column_count(st); ++i) {
-            json::Value value;
-            switch (sqlite3_column_type(st, i)) {
-            case SQLITE_INTEGER: value = std::int64_t{sqlite3_column_int64(st, i)}; break;
-            case SQLITE_TEXT: value = std::string(reinterpret_cast<const char*>(sqlite3_column_text(st, i))); break;
-            default: break;
-            }
-            row.emplace_back(sqlite3_column_name(st, i), std::move(value));
-        }
-        rows.emplace_back(std::move(row));
-    }
-    sqlite3_finalize(st);
-    return json::dump_pretty(json::Object{{"net_peers", std::move(rows)}}) + "\n";
 }
 
 wire::Hello hello_named(std::string name) {
@@ -120,50 +85,21 @@ const endpoint::Listening& listening(const NodeStatus& status) {
 
 } // namespace
 
-TEST_CASE("net_peers schema and rows match the Rust golden files") {
-    const fs::path sqlite_dir = fs::path(LOA_GOLDEN_DIR) / "sqlite";
-    CHECK(PeerDirectory::SCHEMA == slurp(sqlite_dir / "net_peers.sql"));
-
-    auto dir = tempdir();
-    auto peers = PeerDirectory::open(dir.path() / "peers.sqlite");
-    REQUIRE(peers.has_value());
-    const auto key = key_of(7);
-    const std::vector<SocketAddr> addresses{"192.168.1.2:4433", "[fe80::1]:4433"};
-    REQUIRE((*peers)->save(key, "desk", addresses, DiscoverySource::mdns).has_value());
-    const SqlValue values[] = {std::int64_t{1'800'000'000'000}, std::string_view("0.1.0")};
-    CHECK((*peers)->update(key, "online = 1, last_seen_ms = ?2, app_version = ?3", values));
-    auto listed = (*peers)->list();
-    REQUIRE(listed.size() == 1);
-    CHECK(listed[0].addresses == addresses);
-    CHECK(listed[0].last_seen_ms == 1'800'000'000'000);
-    CHECK(dump((*peers)->connection()) == slurp(sqlite_dir / "net_peers.rows.json"));
-}
-
-TEST_CASE("a peers.sqlite with the Rust rows reads back") {
+TEST_CASE("net_peers rows save, update and read back after reopening") {
     auto dir = tempdir();
     const auto path = dir.path() / "peers.sqlite";
     {
-        // Write the golden rows the way the Rust app stored them, without the C++ directory.
-        sqlite3* db = nullptr;
-        REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
-        auto schema = slurp(fs::path(LOA_GOLDEN_DIR) / "sqlite" / "net_peers.sql");
-        REQUIRE(sqlite3_exec(db, schema.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
-        auto rows = json::parse(slurp(fs::path(LOA_GOLDEN_DIR) / "sqlite" / "net_peers.rows.json"));
-        REQUIRE(rows.has_value());
-        for (const auto& row : *rows->find("net_peers")->as_array()) {
-            sqlite3_stmt* st = nullptr;
-            REQUIRE(sqlite3_prepare_v2(db, "INSERT INTO net_peers VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", -1, &st,
-                                       nullptr) == SQLITE_OK);
-            int i = 1;
-            for (const auto& [_, value] : *row.as_object()) {
-                if (const auto* s = value.as_string()) sqlite3_bind_text(st, i, s->c_str(), -1, SQLITE_TRANSIENT);
-                else if (auto n = value.as_i64()) sqlite3_bind_int64(st, i, *n);
-                ++i;
-            }
-            REQUIRE(sqlite3_step(st) == SQLITE_DONE);
-            sqlite3_finalize(st);
-        }
-        sqlite3_close(db);
+        auto peers = PeerDirectory::open(path);
+        REQUIRE(peers.has_value());
+        const auto key = key_of(7);
+        const std::vector<SocketAddr> addresses{"192.168.1.2:4433", "[fe80::1]:4433"};
+        REQUIRE((*peers)->save(key, "desk", addresses, DiscoverySource::mdns).has_value());
+        const SqlValue values[] = {std::int64_t{1'800'000'000'000}, std::string_view("0.1.0")};
+        CHECK((*peers)->update(key, "online = 1, last_seen_ms = ?2, app_version = ?3", values));
+        auto listed = (*peers)->list();
+        REQUIRE(listed.size() == 1);
+        CHECK(listed[0].addresses == addresses);
+        CHECK(listed[0].last_seen_ms == 1'800'000'000'000);
     }
     auto peers = PeerDirectory::open(path);
     REQUIRE(peers.has_value());
@@ -182,13 +118,12 @@ TEST_CASE("a peers.sqlite with the Rust rows reads back") {
     CHECK_FALSE(peer.shared_protocol.has_value());
 }
 
-TEST_CASE("parse_key takes hex, base32 and the Biscuit form of the golden node key") {
-    auto text = slurp(fs::path(LOA_GOLDEN_DIR) / "trust" / "node.pub");
+TEST_CASE("parse_key takes hex, base32 and the Biscuit form of a node key") {
     const auto key = key_of(7);
+    const auto text = key.to_string() + "\n";
     auto hex = Node::parse_key(text);
     REQUIRE(hex.has_value());
     CHECK(*hex == key);
-    // Displays back to the golden text byte for byte.
     CHECK(hex->to_string() + "\n" == text);
     auto b32 = base32(key);
     CHECK(b32.size() == 52);

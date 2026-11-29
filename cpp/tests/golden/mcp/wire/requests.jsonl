@@ -1,6 +1,0 @@
-{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"shot","arguments":{}}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fail"}}
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"titled","arguments":{}}}
-{"jsonrpc":"2.0","id":"six","method":"tools/call","params":{"name":"nope","arguments":{}}}

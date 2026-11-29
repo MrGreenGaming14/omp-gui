@@ -1,9 +1,8 @@
-// The import readers against the Rust readers' output, and the `import_fixture_table` test.
+// The `import_fixture_table` test and the default config locations.
 
 #include <doctest/doctest.h>
 
 #include <fstream>
-#include <sstream>
 
 #include "loa/mcp/import.hpp"
 #include "loa/runtime/tempfile.hpp"
@@ -14,65 +13,11 @@ namespace json = loa::runtime::json;
 
 namespace {
 
-const std::filesystem::path GOLDEN = std::filesystem::path(LOA_GOLDEN_DIR) / "mcp";
-
-std::string slurp(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream out;
-    out << in.rdbuf();
-    return out.str();
-}
-
 void spit(const std::filesystem::path& path, std::string_view text) {
     std::ofstream out(path, std::ios::binary);
     out << text;
 }
-
-const char* app_name(App app) {
-    switch (app) {
-    case App::Claude: return "Claude";
-    case App::Cursor: return "Cursor";
-    case App::Codex: return "Codex";
-    }
-    return "?";
-}
-
 } // namespace
-
-TEST_CASE("the five import sources read what the Rust readers read") {
-    std::vector<std::pair<std::string, ImportSource>> files;
-    files.emplace_back("home/.claude.json", JsonServers(App::Claude, GOLDEN / "home/.claude.json", Path("/work/app")));
-    files.emplace_back("project/.mcp.json", JsonServers(App::Claude, GOLDEN / "project/.mcp.json"));
-    files.emplace_back("home/.cursor/mcp.json", JsonServers(App::Cursor, GOLDEN / "home/.cursor/mcp.json"));
-    files.emplace_back("project/.cursor/mcp.json", JsonServers(App::Cursor, GOLDEN / "project/.cursor/mcp.json"));
-    files.emplace_back("home/.codex/config.toml", CodexToml(GOLDEN / "home/.codex/config.toml"));
-
-    json::Array sources;
-    std::vector<Found> all;
-    for (const auto& [rel, file] : files) {
-        auto found = file.read();
-        REQUIRE_MESSAGE(found, found.error());
-        json::Array entries;
-        for (const auto& f : *found) {
-            if (f.spec) entries.push_back(json::Object{{"name", f.name}, {"spec", f.spec->to_json()}});
-            else entries.push_back(json::Object{{"name", f.name}, {"error", f.spec.error()}});
-            all.push_back(f);
-        }
-        sources.push_back(json::Object{{"file", rel}, {"app", app_name(file.app)}, {"entries", std::move(entries)}});
-    }
-    json::Array plan;
-    for (const auto& entry : plan_found({}, all).entries) {
-        if (std::holds_alternative<outcome::Imported>(entry.outcome)) {
-            plan.push_back(json::Object{{"name", entry.name}, {"outcome", "imported"}});
-        } else if (const auto* duplicate = std::get_if<outcome::Duplicate>(&entry.outcome)) {
-            plan.push_back(json::Object{{"name", entry.name}, {"outcome", "duplicate"}, {"existing", duplicate->existing}});
-        } else {
-            plan.push_back(json::Object{{"name", entry.name}, {"outcome", "unsupported"}});
-        }
-    }
-    const json::Value doc = json::Object{{"sources", std::move(sources)}, {"plan", std::move(plan)}};
-    CHECK(json::dump_pretty(doc) + "\n" == slurp(GOLDEN / "import.expected.json"));
-}
 
 TEST_CASE("defaults lists the usual config locations") {
     auto without = defaults("/h");

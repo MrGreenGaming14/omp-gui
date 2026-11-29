@@ -4,8 +4,6 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
-#include <cstdio>
-#include <cstdlib>
 #include <thread>
 
 #include "loa/p2p/quic.hpp"
@@ -232,67 +230,6 @@ TEST_CASE("quic carries one omp/control/1 hello exchange") {
 TEST_CASE("quic bind refuses a malformed relay URL") {
     CHECK(Quic::bind(seed(5), "127.0.0.1:0", RelayConfig::self_hosted_at("not a url"), Router{}).error().kind() ==
           NodeError::Kind::invalid_address);
-}
-
-// Interop with a Rust node (`cpp/libs/p2p/tests/interop` at ecc0cf0, the last commit with the
-// Rust workspace: copy the root Cargo.lock in, `cargo build`), then set LOA_P2P_RUST_NODE to the binary. It
-// serves an echoing omp/control/1 on seed [1; 32] and prints
-// `ADDR <addr>`, and with `dial <key> <addr>` dials one and prints `RUST DIAL OK`.
-TEST_CASE("interop: a C++ node and a Rust node exchange omp/control/1 both ways") {
-    const char* rust = std::getenv("LOA_P2P_RUST_NODE");
-    if (!rust) {
-        MESSAGE("SKIPPED: Rust interop over iroh QUIC; set LOA_P2P_RUST_NODE (docs/cpp-port/RECIPE.md)");
-        return;
-    }
-    const wire::ControlFrame hello{wire::Control(wire::Hello{"0.1.0", {{"omp/control", 1}}, "cpp"})};
-
-    // C++ dials Rust.
-    FILE* server = popen((std::string(rust) + " serve").c_str(), "r");
-    REQUIRE(server);
-    char line[256] = {};
-    REQUIRE(std::fgets(line, sizeof line, server));
-    std::string addr(line);
-    REQUIRE(addr.starts_with("ADDR "));
-    addr = addr.substr(5, addr.find_last_not_of("\r\n") - 4);
-    auto client = Quic::bind(seed(2), "127.0.0.1:0", RelayConfig::off(), Router{});
-    REQUIRE(client.has_value());
-    auto conn = (*client)->dial(key(1), std::vector<SocketAddr>{addr}, wire::CONTROL);
-    REQUIRE(conn.has_value());
-    auto stream = (*conn)->open_stream();
-    REQUIRE(stream.has_value());
-    auto answer = wire::call<wire::ControlFrame>(*stream, hello);
-    REQUIRE(answer.has_value());
-    CHECK(std::get<wire::Hello>(*answer->body).name == "rust");
-    (*conn)->close(0, "done");
-    (*client)->close();
-    std::system("pkill -f 'loa-interop serve'");
-    pclose(server);
-
-    // Rust dials C++.
-    struct Echo final : ProtocolHandler {
-        void handle(Connection c) override {
-            auto s = c->accept_stream();
-            if (!s) return;
-            auto got = wire::recv<wire::ControlFrame>(*s->recv);
-            if (!got || !*got) return;
-            (void)wire::send(*s->send, **got);
-            (void)s->send->shutdown();
-            c->closed();
-        }
-    };
-    Router router;
-    router.handler(wire::CONTROL, std::make_shared<Echo>());
-    auto node = Quic::bind(seed(3), "127.0.0.1:0", RelayConfig::off(), router);
-    REQUIRE(node.has_value());
-    const auto hints = loopback_hints(**node);
-    REQUIRE_FALSE(hints.empty());
-    FILE* dialer = popen((std::string(rust) + " dial " + key(3).to_string() + " " + hints[0]).c_str(), "r");
-    REQUIRE(dialer);
-    std::string out;
-    while (std::fgets(line, sizeof line, dialer)) out += line;
-    CHECK(pclose(dialer) == 0);
-    CHECK(out.starts_with("RUST DIAL OK"));
-    (*node)->close();
 }
 
 TEST_CASE("one key for iroh and the node identity (loa-trust one_key_for_iroh_biscuit_and_the_bus)") {

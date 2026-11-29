@@ -1,8 +1,6 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <fstream>
-#include <sstream>
 
 #include "loa/sandbox/channel.hpp"
 #include "loa/sandbox/proto.hpp"
@@ -11,14 +9,6 @@ namespace proto = loa::sandbox::proto;
 using loa::sandbox::Result;
 
 namespace {
-
-std::string golden(const std::string& name) {
-    std::ifstream in(std::string(LOA_GOLDEN_DIR) + "/sandbox/" + name + ".bin", std::ios::binary);
-    REQUIRE(in);
-    std::ostringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
 
 class MemoryReader final : public loa::sandbox::ByteReader {
   public:
@@ -53,7 +43,7 @@ std::string body(const std::string& frame) {
 
 } // namespace
 
-TEST_CASE("golden requests from Rust proto::frame decode and re-encode byte-identically") {
+TEST_CASE("requests frame, decode and re-frame byte-identically") {
     proto::ExecRequest full;
     full.argv = {"tar", "-cf", "-"};
     full.cwd = "sub/dir";
@@ -70,8 +60,7 @@ TEST_CASE("golden requests from Rust proto::frame decode and re-encode byte-iden
     };
     for (const auto& [name, request] : cases) {
         CAPTURE(name);
-        const auto bytes = golden(name);
-        CHECK(proto::frame(request) == bytes);
+        const auto bytes = proto::frame(request);
         auto decoded = proto::decode_request(body(bytes));
         REQUIRE(decoded);
         CHECK(*decoded == request);
@@ -79,7 +68,7 @@ TEST_CASE("golden requests from Rust proto::frame decode and re-encode byte-iden
     }
 }
 
-TEST_CASE("golden responses from Rust proto::frame decode and re-encode byte-identically") {
+TEST_CASE("responses frame, decode and re-frame byte-identically") {
     const std::pair<std::string, proto::Response> cases[] = {
         {"response_ready", proto::response::Ready{proto::VERSION}},
         {"response_stdout", proto::response::Stdout{7, "out\n"}},
@@ -90,8 +79,7 @@ TEST_CASE("golden responses from Rust proto::frame decode and re-encode byte-ide
     };
     for (const auto& [name, response] : cases) {
         CAPTURE(name);
-        const auto bytes = golden(name);
-        CHECK(proto::frame(response) == bytes);
+        const auto bytes = proto::frame(response);
         auto decoded = proto::decode_response(body(bytes));
         REQUIRE(decoded);
         CHECK(*decoded == response);
@@ -99,10 +87,10 @@ TEST_CASE("golden responses from Rust proto::frame decode and re-encode byte-ide
     }
 }
 
-TEST_CASE("write_hello writes the magic and the Ready frame the Rust stub writes") {
+TEST_CASE("write_hello writes the magic and then the Ready frame") {
     MemoryWriter out;
     REQUIRE(proto::write_hello(out));
-    CHECK(out.data == golden("hello"));
+    CHECK(out.data == std::string(proto::MAGIC) + proto::frame(proto::Response{proto::response::Ready{proto::VERSION}}));
     CHECK(out.data.starts_with(proto::MAGIC));
     CHECK(proto::MAGIC.size() == 12);
 }
@@ -111,7 +99,7 @@ TEST_CASE("the host finds the magic after boot messages and reads frames until a
     using namespace std::string_literals;
     std::string stream = "Booting...\n\0LOA-STUB\0\0\0LOA-STUB/1\n"s;
     stream.append("\0LOA-STUB/1\n", 12);
-    stream += golden("hello");
+    stream += std::string(proto::MAGIC) + proto::frame(proto::Response{proto::response::Ready{proto::VERSION}});
     stream += proto::frame(proto::Response{proto::response::Stdout{1, "x"}});
     MemoryReader reader(stream);
     auto found = proto::skip_to_magic(reader);

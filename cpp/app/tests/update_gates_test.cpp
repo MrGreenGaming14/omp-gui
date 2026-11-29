@@ -121,11 +121,10 @@ TEST_CASE("update_gates: goldens parse, branch and take the cwd") {
     CHECK(*header.find("cwd") == Json("/tmp/x"));
 }
 
-TEST_CASE("update_gates: embedded goldens match the files and round trip byte-identically") {
+TEST_CASE("update_gates: embedded sessions round trip byte-identically") {
     for (const auto& golden : detail::goldens()) {
         INFO(golden.name);
-        const auto file = read_file(std::filesystem::path(LOA_GOLDEN_DIR) / "updater" / "omp_sessions" / (std::string(golden.name) + ".jsonl"));
-        CHECK(file == golden.jsonl);
+        const std::string file(golden.jsonl);
         std::istringstream in(file);
         std::size_t count = 0;
         for (std::string line; std::getline(in, line); ++count) {

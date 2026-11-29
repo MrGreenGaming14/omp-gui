@@ -38,7 +38,6 @@ loa_add_test(remote
   SOURCES
     tests/audit_test.cpp
     tests/config_test.cpp
-    tests/format_golden_test.cpp
     tests/known_hosts_test.cpp
     tests/ports_test.cpp
     tests/remote_test.cpp
@@ -46,5 +45,4 @@ loa_add_test(remote
     tests/tools_test.cpp
   LINK loa::remote loa::runtime SQLite::SQLite3 OpenSSL::Crypto PkgConfig::LOA_REMOTE_HTTPLIB)
 target_compile_definitions(loa_remote_tests PRIVATE
-  LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
   LOA_REMOTE_SRC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")

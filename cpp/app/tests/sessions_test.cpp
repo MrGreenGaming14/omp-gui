@@ -431,14 +431,38 @@ TEST_CASE("app plan mode gates a harness that asks first until its plan is appro
 TEST_CASE("model roles read from omp's config file, which round-trips byte-identically") {
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir.has_value());
-    const auto golden = std::filesystem::path(LOA_GOLDEN_DIR) / "settings" / "config.yml";
+    const std::string original = R"(# my omp settings
+modelRoles:
+  default: anthropic/claude-x:high
+  smol: "@default"
+  plan: openai/gpt-y:low
+retry:
+  fallbackChains:
+    default:
+      - openai/gpt-y
+      - anthropic/claude-z
+modelProviderOrder:
+  - openai
+enabledModels:
+  - anthropic/*
+  - path: ~/work
+    models:
+      - openai/gpt-y
+disabledProviders:
+  - ollama
+  - paths:
+      - ~/secret
+    providers:
+      - openai
+theme:
+  dark: titanium
+)";
     const auto path = dir->path() / "config.yml";
-    std::filesystem::copy_file(golden, path);
+    std::ofstream(path, std::ios::binary) << original;
     auto read = [](const std::filesystem::path& p) {
         std::ifstream in(p, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
-    const auto original = read(golden);
 
     auto roles = s::model_roles(path);
     REQUIRE_MESSAGE(roles.has_value(), roles.error());

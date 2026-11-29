@@ -20,12 +20,25 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::string read_file(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::stringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
+// `omp usage --json` output: two Anthropic accounts and one Codex account.
+constexpr std::string_view USAGE_JSON = R"({
+      "generatedAt": 1000,
+      "reports": [
+        {"provider": "anthropic", "metadata": {"orgName": "Personal", "credentialId": "c1"},
+         "limits": [
+           {"label": "Claude 5 Hour", "window": {"id": "5h", "resetsAt": 5000}, "amount": {"usedFraction": 0.03}},
+           {"label": "Claude 7 Day", "window": {"id": "7d", "resetsAt": 9000}, "amount": {"usedFraction": 0.51}}
+         ],
+         "resetCredits": {"availableCount": 3, "redeemableCount": 1}},
+        {"provider": "anthropic", "metadata": {"email": "work@example.com"},
+         "limits": [{"label": "Claude 7 Day (Fable)", "window": {"id": "7d"}, "amount": {}}],
+         "resetCredits": {"availableCount": 0, "redeemableCount": 0}},
+        {"provider": "openai-codex", "metadata": {"email": "me@example.com"},
+         "limits": [{"label": "7 days", "window": {"id": "7d"}, "amount": {"usedFraction": 0.05}}]}
+      ],
+      "capacity": {"anthropic": [{"window": "7d", "accounts": 2, "usedAccounts": 0.7}]}
+    }
+)";
 
 std::vector<std::string> titles(const App& app) {
     std::vector<std::string> out;
@@ -43,8 +56,8 @@ const palette::Command* find_row(const App& app, std::string_view id) {
 
 // ---- usage -------------------------------------------------------------------------------------
 
-TEST_CASE("usage: groups accounts by provider and reads limits (golden)") {
-    auto parsed = usage::parse(read_file(fs::path(LOA_GOLDEN_DIR) / "app/usage.json"));
+TEST_CASE("usage: groups accounts by provider and reads limits") {
+    auto parsed = usage::parse(std::string(USAGE_JSON));
     REQUIRE(parsed.has_value());
     const auto& u = *parsed;
     CHECK(u.generated_at == 1000);
@@ -88,7 +101,7 @@ TEST_CASE("usage: names, defaults and invalid JSON") {
 
 TEST_CASE("usage: the window's state") {
     usage::State state(nullptr);
-    auto [task, event] = state.update(usage::msg::Loaded{read_file(fs::path(LOA_GOLDEN_DIR) / "app/usage.json")});
+    auto [task, event] = state.update(usage::msg::Loaded{std::string(USAGE_JSON)});
     CHECK(task.empty());
     REQUIRE(event.has_value());
     const auto* meter = get_if<usage::event::Meter>(&*event);
@@ -127,7 +140,7 @@ TEST_CASE("usage: a read sets the sidebar meter and Close leaves the window") {
     TestApp test;
     auto& app = *test.app;
     app.windows.overlay = overlay::Usage{};
-    test.send(msg::Usage{usage::msg::Loaded{read_file(fs::path(LOA_GOLDEN_DIR) / "app/usage.json")}});
+    test.send(msg::Usage{usage::msg::Loaded{std::string(USAGE_JSON)}});
     CHECK(app.ctx.shell.sidebar().usage() == std::optional<loa::view::shell::UsageMeter>(loa::view::shell::UsageMeter{0.51F, "7d"}));
     test.send(msg::Usage{usage::msg::Close{}});
     CHECK_FALSE(app.windows.overlay.has_value());

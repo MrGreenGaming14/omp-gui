@@ -1,4 +1,4 @@
-// Generated from cpp/tests/golden/updater/omp_sessions/*.jsonl (byte-identical; update_gates_test checks it).
+// Sample omp sessions (JSONL) the update gates resume and round-trip through a candidate omp.
 
 inline constexpr std::string_view GOLDEN_BASIC = R"golden({"type":"session","version":3,"id":"0190a000-0000-7000-8000-000000000001","timestamp":"2026-01-02T10:00:00.000Z","cwd":"/tmp/loa-golden"}
 {"type":"model_change","id":"b0000001","parentId":null,"timestamp":"2026-01-02T10:00:00.010Z","model":"anthropic/claude-haiku-4-5"}
