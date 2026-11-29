@@ -53,7 +53,6 @@ class ChunkError {
         requires std::is_constructible_v<Kind, K&&>
     ChunkError(K&& kind) : kind_(std::forward<K>(kind)) {}
 
-    [[nodiscard]] const Kind& kind() const noexcept { return kind_; }
     template <typename K>
     [[nodiscard]] const K* get() const noexcept { return std::get_if<K>(&kind_); }
     [[nodiscard]] std::string message() const;

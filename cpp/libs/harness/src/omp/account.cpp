@@ -107,15 +107,6 @@ bool OmpClient::has_exited() const { return client_.has_exited(); }
 contracts::Awaitable<void> OmpClient::shutdown(std::chrono::milliseconds grace) const {
     (void)co_await client_.shutdown(grace);
 }
-contracts::Awaitable<sr::RpcResult<std::optional<sr::ModelInfo>>> OmpClient::current_model() const {
-    auto result = co_await client_.request(wire::command::GetState{});
-    if (!result) co_return std::unexpected(error(result.error()));
-    const auto* model = result->find("model");
-    if (!model || model->is_null()) co_return std::nullopt;
-    auto decoded = sr::model_info_from_json(*model);
-    if (!decoded) co_return std::unexpected(sr::RpcError::transport(decoded.error().message()));
-    co_return std::move(*decoded);
-}
 contracts::Awaitable<sr::RpcResult<std::vector<sr::LoginProvider>>> OmpClient::get_login_providers() const {
     auto result = co_await client_.request(wire::command::GetLoginProviders{});
     if (!result) co_return std::unexpected(error(result.error()));
