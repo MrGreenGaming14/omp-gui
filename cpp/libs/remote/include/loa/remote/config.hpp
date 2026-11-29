@@ -23,9 +23,6 @@ namespace loa::remote {
 
 using RemoteHost = loa::settings::app::RemoteHost;
 
-// The longest ProxyJump chain followed.
-inline constexpr std::size_t MAX_JUMPS = 16;
-
 // The limits a config entry sets; `auto_approve` covers writes and commands.
 [[nodiscard]] HostLimits limits(const RemoteHost& entry);
 // Resolves one entry like `ssh -l USER -p PORT -J JUMP HOST`: the entry's own values win.
