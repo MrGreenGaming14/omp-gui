@@ -76,11 +76,7 @@ std::string css(theme::Color c) {
     return std::format("rgba({}, {}, {}, {})", b(c.r), b(c.g), b(c.b), b(c.a));
 }
 
-QFont font(theme::TextRole r, const TokenSet& t) {
-    QFont f = t.font(r) == theme::Font::Monospace ? QFontDatabase::systemFont(QFontDatabase::FixedFont) : QFont();
-    f.setPixelSize(std::max(1, px(t.text_size(r))));
-    return f;
-}
+QFont font(theme::TextRole r, const TokenSet& t) { return family_font(t.font(r), t.text_size(r)); }
 
 QFont font(theme::TextRole r) { return font(r, *theme::tokens()); }
 

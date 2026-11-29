@@ -9,7 +9,7 @@
 
 #include <QChar>
 #include <QFont>
-#include <QFontDatabase>
+#include "loa/ui/kit/qt.hpp"
 #include <QFontMetricsF>
 #include <QString>
 
@@ -284,8 +284,7 @@ std::string ellipsize_with(std::string_view text, float max_width, EllipsisMode 
 
 float measure_text_width(std::string_view content, float size, theme::Font font) {
     if (content.empty() || size <= 0.0F || !std::isfinite(size)) return 0.0F;
-    QFont f = font == theme::Font::Monospace ? QFontDatabase::systemFont(QFontDatabase::FixedFont) : QFont();
-    f.setPixelSize(std::max(1, static_cast<int>(std::lround(size))));
+    const QFont f = qt::family_font(font, size);
     const QFontMetricsF metrics(f);
     return static_cast<float>(metrics.horizontalAdvance(QString::fromUtf8(content.data(), static_cast<qsizetype>(content.size()))));
 }

@@ -179,7 +179,7 @@ class SelectableText final : public QWidget {
     // iced's relative line height is a multiple of the font size, not of the font's natural
     // height; 0 is iced's default `LineHeight::Relative(1.3)`.
     [[nodiscard]] float line_px() const {
-        return static_cast<float>(layout_.font().pixelSize()) * (line_height_ > 0 ? line_height_ : DEFAULT_LINE_HEIGHT);
+        return static_cast<float>(layout_.font().pixelSize()) * (line_height_ > 0 ? line_height_ : kit::qt::LINE_HEIGHT);
     }
     [[nodiscard]] std::size_t byte(int u16) const { return bytes_[static_cast<std::size_t>(std::clamp<int>(u16, 0, static_cast<int>(bytes_.size()) - 1))]; }
     [[nodiscard]] int utf16(std::size_t b) const {
@@ -212,7 +212,6 @@ class SelectableText final : public QWidget {
     SelectionArea& area_;
     std::size_t index_;
     float line_height_;
-    static constexpr float DEFAULT_LINE_HEIGHT = 1.3F;
     QTextLayout layout_;
     std::string utf8_;
     std::vector<std::size_t> bytes_;

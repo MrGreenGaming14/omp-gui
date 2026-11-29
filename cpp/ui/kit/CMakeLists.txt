@@ -9,6 +9,7 @@ option(LOA_UI_KIT_TESTKIT "Build loa::ui_kit_testkit and loa_ui_kit_tests" ON)
 
 add_library(loa_ui_kit STATIC
   src/desktop_theme.cpp
+  src/fonts.cpp
   src/icons.cpp
   src/layout_button.cpp
   src/layout_lint.cpp
@@ -44,7 +45,7 @@ if(LOA_UI_KIT_TESTKIT)
   target_link_libraries(loa_ui_kit_testkit PUBLIC loa::ui_kit)
 
   loa_add_test(ui_kit
-    SOURCES tests/theme_test.cpp tests/text_test.cpp tests/widgets_test.cpp tests/icons_test.cpp
+    SOURCES tests/theme_test.cpp tests/text_test.cpp tests/widgets_test.cpp tests/icons_test.cpp tests/fonts_test.cpp
     LINK loa::ui_kit_testkit tomlplusplus::tomlplusplus Qt6::Svg)
   set_tests_properties(loa_ui_kit_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
