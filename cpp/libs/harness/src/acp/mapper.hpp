@@ -4,12 +4,6 @@
 // `<todo>`s, permission requests approval `<decision>`s; anything else `<ext harness="acp">`.
 
 #include <expected>
-#include <memory>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <variant>
-#include <vector>
 
 #include "../kit.hpp"
 #include "loa/runtime/json.hpp"

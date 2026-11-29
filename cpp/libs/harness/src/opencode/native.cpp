@@ -1,14 +1,9 @@
 #include "native.hpp"
 
-#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <iterator>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <utility>
 
 #include "loa/core/schema.hpp"
 #include "ids.hpp"
@@ -267,6 +262,5 @@ Result<> export_(const Dom& dom, const std::filesystem::path& out) {
     if (!file) return std::unexpected(io_error(errno ? errno : EIO));
     return {};
 }
-
 
 } // namespace loa::harness::opencode

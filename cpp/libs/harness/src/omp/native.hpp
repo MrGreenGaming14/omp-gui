@@ -7,14 +7,7 @@
 // become `<ext type="branch">`. Old files are migrated to version 3 like omp does; malformed
 // lines are skipped. DOM content added after an import is appended as new entries.
 
-#include <cstdint>
 #include <expected>
-#include <filesystem>
-#include <functional>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <vector>
 
 #include "../kit.hpp"
 

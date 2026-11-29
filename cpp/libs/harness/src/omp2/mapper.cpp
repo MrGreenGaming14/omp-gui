@@ -1,12 +1,7 @@
 #include "mapper.hpp"
 
-#include <algorithm>
 #include <limits>
-#include <map>
-#include <string_view>
-#include <unordered_map>
 #include <unordered_set>
-
 
 namespace loa::harness::omp2 {
 namespace {

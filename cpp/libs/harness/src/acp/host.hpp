@@ -4,14 +4,7 @@
 // Terminals run under a pseudo-terminal (forkpty on POSIX, ConPTY in a job object on Windows).
 
 #include <atomic>
-#include <cstdint>
 #include <expected>
-#include <filesystem>
-#include <map>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <string_view>
 
 #include "loa/runtime/error.hpp"
 

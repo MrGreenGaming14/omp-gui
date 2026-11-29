@@ -1,7 +1,6 @@
 // Claude Code: the `claude --print` stream-json driver with its control protocol, the in-process
 // MCP server that serves host tools, the CLI account and the transcript files.
 
-#include <algorithm>
 #include <format>
 
 #include "../engine/account.hpp"

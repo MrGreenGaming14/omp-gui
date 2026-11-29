@@ -1,11 +1,6 @@
 #include "mapper.hpp"
 
-#include <algorithm>
 #include <limits>
-#include <map>
-#include <unordered_map>
-#include <utility>
-#include <variant>
 
 #include "loa/core/schema.hpp"
 

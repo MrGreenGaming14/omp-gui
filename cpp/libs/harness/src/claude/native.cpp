@@ -1,14 +1,11 @@
 #include "claude.hpp"
 #include "mapper.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cctype>
 #include <fstream>
 #include <iterator>
-#include <map>
 #include <set>
-#include <unordered_map>
 #include <unordered_set>
 
 #include "loa/runtime/json.hpp"
@@ -646,7 +643,5 @@ Result<> export_(const Dom& dom, const fs::path& out) {
         return std::unexpected(::loa::Error(::loa::Errc::io, error.what()));
     }
 }
-
-
 
 } // namespace loa::harness::claude::native

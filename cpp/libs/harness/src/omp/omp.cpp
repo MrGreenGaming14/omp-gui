@@ -1,7 +1,6 @@
 // omp: `omp --mode rpc-ui` with its typed-frame envelope (chunked frames, protocol negotiation,
 // host tool callbacks), oneshot summaries, the provider account and config validation.
 
-#include <condition_variable>
 #include <fstream>
 
 #include "../engine/account.hpp"

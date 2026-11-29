@@ -4,10 +4,6 @@
 // `stream@1` and `snapshot@1` DOM records (`kind`); `set_dom_subscription` is assumed: omp2's
 // public RPC stream carries no DOM yet.
 
-#include <memory>
-#include <optional>
-#include <string_view>
-
 #include "../kit.hpp"
 
 namespace loa::harness::omp2 {

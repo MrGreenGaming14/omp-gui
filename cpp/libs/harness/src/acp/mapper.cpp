@@ -1,10 +1,7 @@
 #include "mapper.hpp"
 
-#include <algorithm>
 #include <format>
-#include <map>
 #include <tuple>
-#include <utility>
 
 #include "loa/core/schema.hpp"
 

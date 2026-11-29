@@ -5,11 +5,6 @@
 // other parts and assistant info as `<ext>`, permissions/questions as `<decision>`, todos and
 // summaries as `<todo>`/`<compaction>`. Unmodelled native fields stay as JSON in `x-oc`.
 
-#include <memory>
-#include <optional>
-#include <string>
-#include <string_view>
-
 #include "../kit.hpp"
 #include "loa/runtime/json.hpp"
 

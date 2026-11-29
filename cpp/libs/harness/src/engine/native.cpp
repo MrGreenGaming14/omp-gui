@@ -1,7 +1,6 @@
 // Native session files shared by the harness rows: walking a harness's store and lossless
 // residuals for round trips.
 
-#include <chrono>
 #include <cstdlib>
 
 #include "../kit.hpp"

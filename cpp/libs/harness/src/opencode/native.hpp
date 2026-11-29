@@ -3,9 +3,6 @@
 // OpenCode's `opencode export` JSON document: import feeds the same mapper as live events;
 // export restores native fields kept on the DOM as x-oc attributes and ext elements.
 
-#include <filesystem>
-#include <vector>
-
 #include "../kit.hpp"
 #include "loa/runtime/json.hpp"
 

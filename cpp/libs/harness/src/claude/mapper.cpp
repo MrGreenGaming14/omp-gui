@@ -1,10 +1,8 @@
 #include "mapper.hpp"
 #include "claude.hpp"
 
-#include <algorithm>
 #include <array>
 #include <sstream>
-
 
 namespace loa::harness::claude {
 namespace {
@@ -64,7 +62,6 @@ Json control_response(std::string_view request_id, std::expected<Json,std::strin
     sort_json(line);
     return line;
 }
-
 
 Result<Mapper> Mapper::create(PatchSink* sink, const loa::contracts::SessionConfig& config) {
     LOA_BIND(root, kit::insert_root(DomWriter(*sink),HARNESS,config));

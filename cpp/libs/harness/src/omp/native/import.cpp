@@ -1,11 +1,7 @@
 // omp JSONL session file to DOM.
 
-#include <algorithm>
 #include <format>
-#include <optional>
-#include <unordered_map>
 #include <unordered_set>
-#include <vector>
 
 #include "internal.hpp"
 #include "loa/core/schema.hpp"
