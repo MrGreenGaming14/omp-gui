@@ -395,6 +395,9 @@ void Projects::build_page() {
                             {sessions_box_})})
         page->layout()->addWidget(w);
     static_cast<QVBoxLayout*>(page->layout())->addStretch(1);
+    // The page takes the pane's width: no child's minimum may widen it past the viewport.
+    page->layout()->setSizeConstraint(QLayout::SetNoConstraint);
+    page->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     set_content(page);
     seed_editors(false);
     refresh();
@@ -472,28 +475,30 @@ void Projects::refresh_header() {
     auto* icon = new QLabel;
     icon->setPixmap(qicon(Icon::Folder, Size::title).pixmap(theme().size(Size::title)));
     t->addWidget(icon);
-    t->addWidget(label(qs(project_), "title"));
-    t->addStretch(1);
-    lay(left)->addWidget(title);
-    if (overview_) {
-        auto details = QStringLiteral("%1  ·  %2").arg(cwd ? qs(*cwd) : QStringLiteral("No folder"),
-                                                      count(overview_->sessions.size(), "session", "sessions"));
-        // Break paths after each '/' so the header reflows in a narrow pane.
-        auto* path = label(details.replace(QLatin1Char('/'), QStringLiteral("/\u200B")), "caption", "muted");
-        path->setWordWrap(true);
-        path->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        lay(left)->addWidget(bar({path,
-                                  button(cwd ? QStringLiteral("Change folder…") : QStringLiteral("Set folder…"), "ghost",
-                                         [this] { change_folder(); })},
-                                 {}));
-    }
+    auto* name = label(qs(project_), "title");
+    name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    t->addWidget(name, 1);
     auto* chat = button(QStringLiteral("New chat"), "secondary", [this] {
         std::optional<std::filesystem::path> dir;
         if (overview_ && overview_->cwd) dir = *overview_->cwd;
         new_chat(project_, dir);
     });
     chat->setIcon(qicon(Icon::Plus, Size::body));
-    lay(header_)->addWidget(bar({left}, {chat}));
+    t->addWidget(chat);
+    lay(left)->addWidget(title);
+    if (overview_) {
+        auto details = QStringLiteral("%1  ·  %2").arg(cwd ? qs(*cwd) : QStringLiteral("No folder"),
+                                                      count(overview_->sessions.size(), "session", "sessions"));
+        // Break paths after each '/' so the header reflows in a narrow pane; the path sits above its button.
+        auto* path = label(details.replace(QLatin1Char('/'), QStringLiteral("/\u200B")), "caption", "muted");
+        path->setWordWrap(true);
+        path->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        lay(left)->addWidget(path);
+        lay(left)->addWidget(bar({button(cwd ? QStringLiteral("Change folder…") : QStringLiteral("Set folder…"), "ghost",
+                                         [this] { change_folder(); })},
+                                 {}));
+    }
+    lay(header_)->addWidget(left);
 }
 
 void Projects::refresh_pins() {
@@ -503,7 +508,10 @@ void Projects::refresh_pins() {
     for (std::size_t i = 0; i < pinned_.size(); ++i) {
         const auto& p = pinned_[i];
         auto text = p.note ? QStringLiteral("%1  ·  %2").arg(qs(p.path), qs(*p.note)) : qs(p.path);
-        lay(pins_box_)->addWidget(bar({label(text, "label")}, {icon_button(Icon::X, QStringLiteral("Unpin"), [this, i] {
+        auto* pin = label(text, "label");
+        pin->setWordWrap(true);
+        pin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        lay(pins_box_)->addWidget(bar({pin}, {icon_button(Icon::X, QStringLiteral("Unpin"), [this, i] {
                                           if (i < pinned_.size()) pinned_.erase(pinned_.begin() + std::ptrdiff_t(i));
                                           refresh_pins();
                                           refresh_actions();
@@ -856,6 +864,9 @@ void Projects::build_form() {
                     bar({form_error_}, {cancel, form_create_})})
         page->layout()->addWidget(w);
     static_cast<QVBoxLayout*>(page->layout())->addStretch(1);
+    // The page takes the pane's width: no child's minimum may widen it past the viewport.
+    page->layout()->setSizeConstraint(QLayout::SetNoConstraint);
+    page->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     set_content(page);
 }
 

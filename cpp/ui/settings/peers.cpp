@@ -636,9 +636,16 @@ QWidget* Peers::node_card() {
                         })}));
     auto* form = new QFormLayout;
     const bool listening = std::holds_alternative<p2p::endpoint::Listening>(status.endpoint);
-    form->addRow(QStringLiteral("Key"), label(key_source_text(status.key_source), "caption", "muted"));
-    auto* endpoint = label(endpoint_text(status.endpoint), "caption", listening ? "ok" : "warn");
-    endpoint->setWordWrap(true);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    // Wrapped captions must never set the column's minimum width (file-key errors are long).
+    const auto wrapped = [](QLabel* l) {
+        l->setWordWrap(true);
+        l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        return l;
+    };
+    form->addRow(QStringLiteral("Key"), wrapped(label(key_source_text(status.key_source), "caption", "muted")));
+    auto* endpoint = wrapped(label(endpoint_text(status.endpoint), "caption", listening ? "ok" : "warn"));
     form->addRow(QStringLiteral("Endpoint"), endpoint);
     form->addRow(QStringLiteral("LAN"), label(availability(status.mdns), "caption", "muted"));
     form->addRow(QStringLiteral("Tailnet"), label(availability(status.tailscale), "caption", "muted"));
