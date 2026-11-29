@@ -112,11 +112,11 @@ class Projection {
         for (const auto& node : source.iter()) {
             Draft draft;
             if (node.kind == ElementKind::Session) {
-                draft = Draft{core::NodeId::DOCUMENT, core::op::Insert{core::NodeId::DOCUMENT, std::nullopt, node.kind, root_attrs(node.attrs, whole), {}}};
+                draft = Draft::insert(core::NodeId::DOCUMENT, node.kind, root_attrs(node.attrs, whole));
             } else {
                 const auto parent = ids_.find(node.parent);
                 if (parent == ids_.end() || !sees(node.id)) continue;
-                draft = Draft{parent->second, core::op::Insert{parent->second, std::nullopt, node.kind, node.attrs, node.text}};
+                draft = Draft::insert(parent->second, node.kind, node.attrs, node.text);
             }
             auto patch = applied(visible_.commit(std::move(draft), ts));
             ids_.insert_or_assign(node.id, patch.node);
@@ -171,8 +171,7 @@ class Projection {
         const auto commit = [&](Draft draft) { out = applied(visible_.commit(std::move(draft), patch.ts)); };
         if (const auto* insert = std::get_if<core::op::Insert>(&patch.op)) {
             if (insert->kind == ElementKind::Session) {
-                commit(Draft{core::NodeId::DOCUMENT, core::op::Insert{core::NodeId::DOCUMENT, std::nullopt, insert->kind,
-                                                                      root_attrs(insert->attrs, sees(std::nullopt)), {}}});
+                commit(Draft::insert(core::NodeId::DOCUMENT, insert->kind, root_attrs(insert->attrs, sees(std::nullopt))));
             } else {
                 const auto parent = ids_.find(insert->parent);
                 if (!allowed || parent == ids_.end()) return out;
@@ -181,7 +180,7 @@ class Projection {
                     if (child->id == patch.node) break;
                     preceding += ids_.contains(child->id) ? 1 : 0;
                 }
-                commit(Draft{parent->second, core::op::Insert{parent->second, preceding, insert->kind, insert->attrs, insert->text}});
+                commit(Draft::insert_at(parent->second, preceding, insert->kind, insert->attrs, insert->text));
             }
             ids_.insert_or_assign(patch.node, out->node);
         } else if (const auto* set = std::get_if<core::op::Set>(&patch.op)) {
@@ -280,6 +279,16 @@ struct Inbox {
     std::deque<pb::Frame> requests;
     bool ended = false;
 
+    // The next request; none when the subscriber is gone, `nullopt` inside when none waits yet.
+    std::optional<std::optional<pb::Frame>> take() {
+        std::unique_lock lock(mutex);
+        if (requests.empty() && !ended) changed.wait_for(lock, std::chrono::milliseconds(5));
+        if (requests.empty()) return ended ? std::nullopt : std::optional(std::optional<pb::Frame>());
+        auto request = std::move(requests.front());
+        requests.pop_front();
+        return std::optional(std::optional(std::move(request)));
+    }
+
     void read(std::shared_ptr<RecvHalf> rx) {
         for (;;) {
             auto frame = wire::recv<pb::Frame>(*rx);
@@ -293,19 +302,6 @@ struct Inbox {
         changed.notify_all();
     }
 };
-
-// The next request a subscriber sent; none when it is gone, `nullopt` inside when none waits yet.
-std::optional<std::optional<pb::Frame>> next_request(Inbox& inbox) {
-    std::unique_lock lock(inbox.mutex);
-    if (inbox.requests.empty() && !inbox.ended) {
-        inbox.changed.wait_for(lock, std::chrono::milliseconds(5));
-        return std::optional<pb::Frame>();
-    }
-    if (inbox.requests.empty()) return std::nullopt;
-    auto request = std::move(inbox.requests.front());
-    inbox.requests.pop_front();
-    return std::optional(std::move(request));
-}
 
 pb::Frame handle(Parts& parts, const NodeId& peer, const std::string& session, const Projection& projection,
                  bus::SessionWriter& writer, const pb::Frame& request) {
@@ -360,7 +356,7 @@ void subscription(Parts& parts, const NodeId& peer, const std::string& session, 
         } else if (events.ended()) {
             ended = "the session closed";
         } else {
-            auto request = next_request(*inbox);
+            auto request = inbox->take();
             if (!request) break;
             if (*request) answer = handle(parts, peer, session, projection, *writer, **request);
         }

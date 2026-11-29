@@ -306,6 +306,17 @@ void Node::refresh_presence() {
     for (auto& t : probes) t.join();
 }
 
+// Sends `token` to its holder now, or remembers it for the holder's next answer.
+void deliver(Parts& parts, const NodeId& holder, const trust::GrantId& id, Bytes token) {
+    auto delivered = control_call(parts, holder, ControlKind::deliver, std::move(token));
+    if (!delivered)
+        runtime::log::debug("p2p", "grant delivery to " + holder.to_string() + " deferred: " + delivered.error().msg);
+    std::scoped_lock lock(parts.mutex);
+    if (delivered) parts.undelivered.erase(id);
+    else parts.undelivered.insert(id);
+}
+
+
 void Node::probe(const NodeId& peer) {
     auto& p = *parts_;
     if (auto answered = control_call(p, peer, ControlKind::presence); !answered) {
@@ -322,11 +333,12 @@ void Node::probe(const NodeId& peer) {
     for (const auto& record : waiting) {
         auto fresh = record.revoked_ms ? Result<trust::IssuedGrant>(fail(Errc::closed, "revoked"))
                                        : p.grants->renew(record.id, peer, now_ms());
-        auto sent = fresh ? control_call(p, peer, ControlKind::deliver, std::move(fresh->token)) : Result<Bytes>(std::unexpected(fresh.error()));
-        if (sent || !fresh) {
-            std::scoped_lock lock(p.mutex);
-            p.undelivered.erase(record.id);
+        if (fresh) {
+            deliver(p, peer, record.id, std::move(fresh->token));
+            continue;
         }
+        std::scoped_lock lock(p.mutex); // revoked or ended: nothing to deliver
+        p.undelivered.erase(record.id);
     }
     const auto held = p.grants->received_all().value_or(std::vector<trust::ReceivedGrant>{});
     if (std::ranges::any_of(held, [&](const auto& g) { return g.root == peer && !g.refused_ms; })) {
@@ -368,19 +380,6 @@ Result<std::size_t> Node::scan_tailscale() {
     return count;
 }
 
-namespace {
-
-// Sends `token` to its holder now, or remembers it for the holder's next answer.
-void deliver(Parts& parts, const NodeId& holder, const trust::GrantId& id, Bytes token) {
-    auto delivered = control_call(parts, holder, ControlKind::deliver, std::move(token));
-    if (!delivered)
-        runtime::log::debug("p2p", "grant delivery to " + holder.to_string() + " deferred: " + delivered.error().msg);
-    std::scoped_lock lock(parts.mutex);
-    if (delivered) parts.undelivered.erase(id);
-    else parts.undelivered.insert(id);
-}
-
-} // namespace
 
 Result<trust::GrantId> Node::issue_grant(std::string_view holder_text, std::vector<trust::Scope> scopes,
                                          std::optional<std::int64_t> until_ms, bool reshare) {

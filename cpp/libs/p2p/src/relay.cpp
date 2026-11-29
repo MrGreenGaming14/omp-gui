@@ -76,7 +76,7 @@ class RelayClient final : public Relay {
     void stop() override {
         {
             std::scoped_lock lock(mutex_);
-            if (std::exchange(stopping_, true)) return;
+            if (stopping_.exchange(true)) return;
             if (context_) lws_cancel_service(context_);
         }
         stopped_.notify_all();
@@ -202,7 +202,7 @@ class RelayClient final : public Relay {
         }
         ended_.clear();
         if (open_ && !lws_client_connect_via_info(&ci)) end("connection failed");
-        while (open_ && !stopping()) lws_service(context, 0);
+        while (open_ && !stopping_) lws_service(context, 0);
         {
             std::scoped_lock lock(mutex_);
             context_ = nullptr;
@@ -213,19 +213,14 @@ class RelayClient final : public Relay {
     }
 
     void run() {
-        for (auto delay = 500ms; !stopping();) {
+        for (auto delay = 500ms; !stopping_;) {
             if (connect_once()) delay = 500ms;
             std::unique_lock lock(mutex_);
             if (stopping_) return;
             runtime::log::debug("p2p", std::format("relay {}:{}: {}", url_.host, url_.port, ended_));
-            if (stopped_.wait_for(lock, delay, [&] { return stopping_; })) return;
+            if (stopped_.wait_for(lock, delay, [&] { return stopping_.load(); })) return;
             delay = std::min(delay * 2, std::chrono::milliseconds(10s));
         }
-    }
-
-    bool stopping() {
-        std::scoped_lock lock(mutex_);
-        return stopping_;
     }
 
     RelayUrl url_;
@@ -233,7 +228,8 @@ class RelayClient final : public Relay {
     OnDatagram on_datagram_;
     std::mutex mutex_;
     std::condition_variable stopped_;
-    bool stopping_ = false, authed_ = false;
+    std::atomic<bool> stopping_ = false;
+    bool authed_ = false;
     lws_context* context_ = nullptr;
     lws* wsi_ = nullptr;
     std::deque<Frame> control_, queue_; // handshake and pongs; datagrams, sent once authenticated
