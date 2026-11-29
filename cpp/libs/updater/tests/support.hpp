@@ -33,6 +33,13 @@ inline std::string sha256(std::string_view bytes) {
     EVP_Digest(bytes.data(), bytes.size(), h, nullptr, EVP_sha256(), nullptr);
     return hex(h, 32);
 }
+// The sha512 as hex, and as an npm `integrity` string (after an unrelated sha1 entry).
+inline std::pair<std::string, std::string> sha512(std::string_view bytes) {
+    unsigned char h[64], b64[89];
+    EVP_Digest(bytes.data(), bytes.size(), h, nullptr, EVP_sha512(), nullptr);
+    EVP_EncodeBlock(b64, h, 64);
+    return {hex(h, 64), "sha1-AAAA sha512-" + std::string(reinterpret_cast<char*>(b64))};
+}
 
 // Entries are `{path, contents}`; contents starting with `->` make a symlink.
 inline std::string tgz(const std::vector<std::pair<std::string, std::string>>& entries) {
@@ -122,7 +129,7 @@ class FakeFeed {
     void npm(const std::string& package, const std::string& latest, const std::vector<std::pair<std::string, bool>>& versions) {
         json::Object entries;
         for (const auto& [v, deprecated] : versions) {
-            json::Object item{{"dist", json::Object{{"tarball", file(package + "-" + v + ".tgz", "x")}}}};
+            json::Object item{{"dist", json::Object{{"tarball", file(package + "-" + v + ".tgz", "x")}, {"integrity", sha512("x").second}}}};
             if (deprecated) item.emplace_back("deprecated", "broken");
             entries.emplace_back(v, std::move(item));
         }
