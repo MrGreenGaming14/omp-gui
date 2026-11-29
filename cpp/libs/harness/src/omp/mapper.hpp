@@ -41,16 +41,10 @@ class Mapper {
     using NodeId = loa::core::NodeId;
     using Writer = loa::core::DomWriter;
     using Result = loa::Result<>;
-    struct Open {
-        std::optional<std::string> prompt;
-        bool echo = false;
-        std::unordered_map<std::string, NodeId> calls, messages, jobs, subagents, decisions, inputs;
-        std::unordered_map<NodeId, Json> requests;
-        std::unordered_map<std::uint32_t, std::string> blocks;
-        std::unordered_map<std::string, std::string> text, input_text;
-        std::unordered_set<NodeId> closed;
-        std::optional<std::string> typed;
-    };
+    struct Open { std::optional<std::string> prompt; bool echo = false;
+        std::unordered_map<std::string, NodeId> calls, messages, jobs, subagents, decisions, inputs; std::unordered_map<NodeId, Json> requests;
+        std::unordered_map<std::uint32_t, std::string> blocks; std::unordered_map<std::string, std::string> text, input_text;
+        std::unordered_set<NodeId> closed; std::optional<std::string> typed; };
     enum class Rename { Idle, Due, Sent, Done };
     [[nodiscard]] std::optional<NodeId> turn() const;
     loa::Result<NodeId> open_turn(const Writer& w);

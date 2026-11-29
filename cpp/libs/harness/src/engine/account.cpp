@@ -188,8 +188,7 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
     proc->close_in();
     auto exit = proc->wait(std::chrono::seconds(10));
     if (exit && exit->ok()) { channel.update(login::Succeeded{std::nullopt}); return {}; }
-    std::string why = !exit ? exit.error().msg
-                     : last ? std::format("login exited with {}: {}", exit->to_string(), *last)
+    std::string why = !exit ? exit.error().msg : last ? std::format("login exited with {}: {}", exit->to_string(), *last)
                             : std::format("login exited with {}", exit->to_string());
     channel.update(login::Failed{why});
     return fail(Errc::auth, why);

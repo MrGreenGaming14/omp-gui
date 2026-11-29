@@ -27,8 +27,7 @@ namespace loa::harness::acp {
 namespace {
 
 namespace fs = std::filesystem;
-template <typename T = Json>
-using RpcResult = HostResult<T>;
+template <typename T = Json> using RpcResult = HostResult<T>;
 using RpcError = HostError;
 using loa::runtime::json::Object;
 

@@ -30,8 +30,7 @@ struct Closed { bool shutdown = false; };
 struct Update { Json params; };
 struct Permission { Json id; Json params; };
 } // namespace input
-using Input = std::variant<input::Prompt, input::Response, input::Load, input::Interrupt, input::Closed, input::Update,
-                           input::Permission>;
+using Input = std::variant<input::Prompt, input::Response, input::Load, input::Interrupt, input::Closed, input::Update, input::Permission>;
 
 
 namespace reply {
@@ -51,8 +50,7 @@ class AcpMapper {
     ~AcpMapper();
 
     loa::Result<std::vector<Reply>> apply(Input input, const core::DomWriter& w);
-    loa::Result<std::optional<Reply>> answer(core::NodeId decision, const contracts::Answer& answer,
-                                                   const core::DomWriter& w);
+    loa::Result<std::optional<Reply>> answer(core::NodeId decision, const contracts::Answer& answer, const core::DomWriter& w);
     [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const;
     kit::TurnLedger<std::string>& ledger_mut();
 

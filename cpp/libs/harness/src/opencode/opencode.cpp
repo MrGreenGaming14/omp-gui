@@ -101,8 +101,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     const auto w = e.writer();
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -131,8 +130,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported("opencode", "this command");
             }
-        },
-        cmd);
+        }, cmd);
 }
 
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
@@ -173,8 +171,7 @@ Dialect dialect() {
     };
     d.state = [s] { return s->mapper ? s->mapper->state() : contracts::SessionState::Idle; };
     d.models = [](Engine& e) { return models(e); };
-    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true,
-              .mcp_servers = true};
+    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true, .mcp_servers = true};
     return d;
 }
 

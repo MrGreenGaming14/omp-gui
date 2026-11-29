@@ -78,15 +78,13 @@ class Context {
             }
             std::size_t message = 0;
             Value part;
-            if (node->kind == ElementKind::Ext && node->str_attr(attr::TYPE) == "part" &&
-                node->str_attr(attr::HARNESS) == "opencode") {
+            if (node->kind == ElementKind::Ext && node->str_attr(attr::TYPE) == "part" && node->str_attr(attr::HARNESS) == "opencode") {
                 message = owner(out, synthetic, owner_id, user_id, started, node->id);
                 LOA_BIND(parsed, object(node->text, *node, "ext"));
                 part = std::move(*parsed);
                 put(part, "/id", str(*node, "x-part"));
             } else if (node->kind == ElementKind::Message) {
-                message = node->str_attr(attr::ROLE) == "user" && !owner_id ? 0
-                    : owner(out, synthetic, owner_id, user_id, started, node->id);
+                message = node->str_attr(attr::ROLE) == "user" && !owner_id ? 0 : owner(out, synthetic, owner_id, user_id, started, node->id);
                 const bool thinking = node->str_attr(attr::KIND) == "thinking";
                 LOA_BIND(parsed, oc(*node));
                 part = std::move(*parsed);
@@ -112,8 +110,7 @@ class Context {
     }
 
   private:
-    std::size_t owner(std::vector<Out>& out, std::optional<std::size_t>& synthetic,
-                      std::optional<std::string_view> id, std::string_view user_id,
+    std::size_t owner(std::vector<Out>& out, std::optional<std::size_t>& synthetic, std::optional<std::string_view> id, std::string_view user_id,
                       std::int64_t started, NodeId node) const {
         if (id) {
             const auto it = std::find_if(out.begin(), out.end(), [id](const Out& m) { return m.id == *id; });
@@ -123,13 +120,10 @@ class Context {
         const auto [provider, model_name] = split_model(model);
         const std::string generated = ids::ascending("msg", started + static_cast<std::int64_t>(node.value));
         Value info = json::Object{
-            {"id", generated}, {"sessionID", session_id}, {"role", "assistant"},
-            {"time", json::Object{{"created", started}}}, {"parentID", user_id},
+            {"id", generated}, {"sessionID", session_id}, {"role", "assistant"}, {"time", json::Object{{"created", started}}}, {"parentID", user_id},
             {"modelID", model_name}, {"providerID", provider}, {"mode", "build"}, {"agent", "build"},
-            {"path", json::Object{{"cwd", cwd}, {"root", cwd}}}, {"cost", 0},
-            {"tokens", json::Object{{"input", 0}, {"output", 0}, {"reasoning", 0},
-                                    {"cache", json::Object{{"read", 0}, {"write", 0}}}}},
-        };
+            {"path", json::Object{{"cwd", cwd}, {"root", cwd}}}, {"cost", 0}, {"tokens", json::Object{{"input", 0}, {"output", 0}, {"reasoning", 0},
+                                    {"cache", json::Object{{"read", 0}, {"write", 0}}}}}, };
         out.push_back(Out{generated, std::move(info), {}});
         synthetic = out.size() - 1;
         return *synthetic;
@@ -241,8 +235,7 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
         if (auto result = mapper->message_updated(writer.at(at), *message_info); !result)
             return std::unexpected(std::move(result.error()));
         if (parts) for (const auto& part : *parts->as_array()) {
-            const auto part_at = kit::jx::int_at(part, "/time/start")
-                                     .value_or(kit::jx::int_at(part, "/state/time/start").value_or(at));
+            const auto part_at = kit::jx::int_at(part, "/time/start") .value_or(kit::jx::int_at(part, "/state/time/start").value_or(at));
             if (auto result = mapper->part_updated(writer.at(part_at), part); !result)
                 return std::unexpected(std::move(result.error()));
         }

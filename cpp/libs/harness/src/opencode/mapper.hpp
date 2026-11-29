@@ -49,8 +49,7 @@ class Mapper {
     [[nodiscard]] loa::contracts::SessionState state() const;
 
     // The `<turn>` and user `<message>` of a prompt sent as native message `message_id`.
-    [[nodiscard]] loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
-                                                 std::string_view by);
+    [[nodiscard]] loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by);
     [[nodiscard]] Result fail_turn(const DomWriter& w, NodeId turn, std::string_view message);
     [[nodiscard]] Result cancel_turn(const DomWriter& w);
     // An import reached the end of the file.

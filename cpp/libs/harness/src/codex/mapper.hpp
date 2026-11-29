@@ -46,13 +46,7 @@ class Mapper {
 
   private:
     enum class Kind { Message, Thinking, Call, User };
-    struct Item {
-        NodeId node;
-        Kind kind;
-        std::size_t streamed = 0;
-        std::optional<NodeId> result;
-        std::size_t result_streamed = 0;
-        std::string diff;
+    struct Item { NodeId node; Kind kind; std::size_t streamed = 0; std::optional<NodeId> result; std::size_t result_streamed = 0; std::string diff;
     };
     enum class PendingKind { Command, FileChange, Question, Form, Url, Permissions };
     struct Pending { Json rpc_id; PendingKind kind; bool session_option = false; std::string group; std::string question; Json permissions; };

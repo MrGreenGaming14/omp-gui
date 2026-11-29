@@ -14,8 +14,7 @@ namespace loa::harness::acp {
 
 // A JSON-RPC error answer: code and message.
 struct HostError { std::int64_t code; std::string message; };
-template <typename T = Json>
-using HostResult = std::expected<T, HostError>;
+template <typename T = Json> using HostResult = std::expected<T, HostError>;
 
 // The last `limit` bytes of a command's output, cut at a UTF-8 boundary.
 class TailBuffer {

@@ -176,11 +176,9 @@ void Mapper::track(std::string_view id, NodeId node, Kind kind) {
     if (kind != Kind::User) ledger_.open(std::string(id), node);
     items_.insert_or_assign(std::string(id), Item{node, kind});
 }
-Result<NodeId> Mapper::message_item(std::optional<std::string_view> turn, std::string_view id, Kind kind,
-                                    std::string_view type, const DomWriter& w) {
+Result<NodeId> Mapper::message_item(std::optional<std::string_view> turn, std::string_view id, Kind kind, std::string_view type, const DomWriter& w) {
     if (auto found = items_.find(std::string(id)); found != items_.end()) return found->second.node;
-    Attrs attrs{{std::string(attr::ROLE), Role::Assistant}, {std::string(attr::STATUS), MessageStatus::Streaming},
-                {std::string(attr::ID), id}};
+    Attrs attrs{{std::string(attr::ROLE), Role::Assistant}, {std::string(attr::STATUS), MessageStatus::Streaming}, {std::string(attr::ID), id}};
     if (kind == Kind::Thinking) attrs.emplace(attr::KIND, MessageKind::Thinking);
     if (model_) attrs.emplace(attr::MODEL, *model_);
     if (type == "plan") attrs.emplace("x-codex-item", "plan");
@@ -252,8 +250,7 @@ Result<bool> Mapper::start_call(std::optional<std::string_view> turn, const Json
     } else return false;
     auto id = str(item, "id");
     if (!id || items_.contains(std::string(*id))) return true;
-    Attrs attrs{{std::string(attr::TOOL), tool}, {std::string(attr::CALL_ID), *id},
-                {std::string(attr::STATUS), CallStatus::Running},
+    Attrs attrs{{std::string(attr::TOOL), tool}, {std::string(attr::CALL_ID), *id}, {std::string(attr::STATUS), CallStatus::Running},
                 {std::string(attr::STARTED), integer(item, "startedAtMs").value_or(w.now())}};
     if (!title.empty() || type == "commandExecution" || type == "webSearch" || type == "imageView")
         attrs.emplace(attr::TITLE, title);
@@ -294,8 +291,7 @@ Result<> Mapper::item(const Json& params, bool started, const DomWriter& w) {
                 body += *line;
             }
         }
-        auto node = w.insert(*parent, ElementKind::Message,
-                             {{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done},
+        auto node = w.insert(*parent, ElementKind::Message, {{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done},
                               {std::string(attr::ID), *id}}, body);
         LOA_CHECK_COMMIT(node);
         track(*id, *node, Kind::User);
@@ -376,8 +372,7 @@ Result<> Mapper::finish_call(std::string_view id, const Json& item, const DomWri
         if (output && output->size() != entry.result_streamed) LOA_CHECK_COMMIT(w.set_text(result_node, *output));
         LOA_CHECK_COMMIT(w.set(result_node, attr::IS_ERROR, status == CallStatus::Error));
     } else {
-        auto node = w.insert(entry.node, ElementKind::Result,
-                             {{std::string(attr::IS_ERROR), status == CallStatus::Error}}, output.value_or(""));
+        auto node = w.insert(entry.node, ElementKind::Result, {{std::string(attr::IS_ERROR), status == CallStatus::Error}}, output.value_or(""));
         LOA_CHECK_COMMIT(node);
         result_node = *node;
     }
@@ -429,8 +424,7 @@ Result<> Mapper::plan_updated(const Json& params, const DomWriter& w) {
             LOA_CHECK_COMMIT(w.set(todos_[i], attr::STATE, state));
             LOA_CHECK_COMMIT(w.set_text(todos_[i], std::string(text(steps[i], "step"))));
         } else {
-            auto node = w.insert(ledger_.session, ElementKind::Todo,
-                                 {{std::string(attr::STATE), state}}, std::string(text(steps[i], "step")));
+            auto node = w.insert(ledger_.session, ElementKind::Todo, {{std::string(attr::STATE), state}}, std::string(text(steps[i], "step")));
             LOA_CHECK_COMMIT(node);
             todos_.push_back(*node);
         }
@@ -460,10 +454,8 @@ Result<> Mapper::end_turn(TurnStatus status, const DomWriter& w) {
     if (!ledger_.turn()) return {};
     if (usage_) {
         auto tokens = *usage_;
-        LOA_CHECK_COMMIT(w.insert(ledger_.turn()->node, ElementKind::Usage,
-                        {{std::string(attr::INPUT_TOKENS), tokens[0]},
-                         {std::string(attr::OUTPUT_TOKENS), tokens[1]},
-                         {std::string(attr::CACHE_READ_TOKENS), tokens[2]},
+        LOA_CHECK_COMMIT(w.insert(ledger_.turn()->node, ElementKind::Usage, {{std::string(attr::INPUT_TOKENS), tokens[0]},
+                         {std::string(attr::OUTPUT_TOKENS), tokens[1]}, {std::string(attr::CACHE_READ_TOKENS), tokens[2]},
                          {std::string(attr::CACHE_WRITE_TOKENS), tokens[3]}}));
         usage_.reset();
     }
@@ -521,8 +513,7 @@ Result<std::pair<NodeId, std::optional<NodeId>>> Mapper::decision_target(const J
     if (auto id = str(params, "turnId")) { LOA_BIND(turn, ensure_turn(id, w)); return std::pair{*turn, std::optional<NodeId>{}}; }
     return std::pair{ledger_.session, std::optional<NodeId>{}};
 }
-Result<> Mapper::decide(const Json& id, const Json& params, DecisionKind kind,
-                        Attrs attrs, std::string body, Pending pending, const DomWriter& w) {
+Result<> Mapper::decide(const Json& id, const Json& params, DecisionKind kind, Attrs attrs, std::string body, Pending pending, const DomWriter& w) {
     LOA_BIND(target, decision_target(params, w));
     attrs.insert_or_assign(std::string(attr::KIND), kind);
     attrs.insert_or_assign(std::string(attr::STATUS), DecisionStatus::Waiting);
@@ -538,21 +529,18 @@ Result<> Mapper::decide(const Json& id, const Json& params, DecisionKind kind,
     }
     return {};
 }
-Result<std::optional<Reply>> Mapper::approval(Json id, const Json& params, std::string title,
-                                               std::string body, Pending pending, const DomWriter& w) {
+Result<std::optional<Reply>> Mapper::approval(Json id, const Json& params, std::string title, std::string body, Pending pending, const DomWriter& w) {
     bool session = pending.kind != PendingKind::Command || pending.session_option;
     if (auto reason = str(params, "reason")) {
         if (!body.empty()) body += "\n\n";
         body += *reason;
     }
-    LOA_CHECK(decide(id, params, DecisionKind::Approval,
-                   {{std::string(attr::TITLE), std::move(title)},
+    LOA_CHECK(decide(id, params, DecisionKind::Approval, {{std::string(attr::TITLE), std::move(title)},
                     {std::string(attr::OPTIONS), options(session)}}, std::move(body), std::move(pending), w));
     return std::nullopt;
 }
 
-Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_view method,
-                                            const Json& params, const DomWriter& w) {
+Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_view method, const Json& params, const DomWriter& w) {
     if (id) {
         if (method == "item/tool/call") {
             Reply reply{Reply::Kind::HostTool, std::move(*id)};
@@ -599,8 +587,7 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
                 Pending ask{*id, PendingKind::Question};
                 ask.group = group;
                 ask.question = text(question, "id");
-                LOA_CHECK(decide(*id, params, DecisionKind::Question, std::move(attrs),
-                               std::string(text(question, "question")), std::move(ask), w));
+                LOA_CHECK(decide(*id, params, DecisionKind::Question, std::move(attrs), std::string(text(question, "question")), std::move(ask), w));
             }
             return std::nullopt;
         }
@@ -609,10 +596,8 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
             auto mode = text(params, "mode");
             if (mode == "form" || mode == "openai/form") {
                 pending.kind = PendingKind::Form;
-                LOA_CHECK(decide(*id, params, DecisionKind::Form,
-                               {{std::string(attr::TITLE), server},
-                                {std::string(attr::FIELDS), dump(at(params, "requestedSchema"))}},
-                               std::move(message), std::move(pending), w));
+                LOA_CHECK(decide(*id, params, DecisionKind::Form, {{std::string(attr::TITLE), server},
+                                {std::string(attr::FIELDS), dump(at(params, "requestedSchema"))}}, std::move(message), std::move(pending), w));
             } else {
                 pending.kind = PendingKind::Url;
                 LOA_CHECK(decide(*id, params, DecisionKind::Approval,
@@ -697,8 +682,7 @@ Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contract
     case PendingKind::Permissions: {
         LOA_BIND(approved, approval(true));
         value = *approved == "decline" ? Json(json::Object{{"permissions", json::Object{}}}) :
-                Json(json::Object{{"permissions", pending.permissions},
-                                  {"scope", *approved == "accept" ? "turn" : "session"}});
+                Json(json::Object{{"permissions", pending.permissions}, {"scope", *approved == "accept" ? "turn" : "session"}});
         break;
     }
     case PendingKind::Form: {
@@ -735,8 +719,7 @@ Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contract
     if (pending.kind == PendingKind::Question) {
         auto group = groups_.find(pending.group);
         if (group->second.waiting == 0) {
-            reply = result(std::move(group->second.rpc_id),
-                           json::Object{{"answers", std::move(group->second.answers)}});
+            reply = result(std::move(group->second.rpc_id), json::Object{{"answers", std::move(group->second.answers)}});
             groups_.erase(group);
         }
     } else reply = result(pending.rpc_id, std::move(value));

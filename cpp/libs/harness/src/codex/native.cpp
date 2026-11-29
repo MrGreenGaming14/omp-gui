@@ -60,8 +60,7 @@ template <typename F> void each_text_part(Obj& obj, std::initializer_list<std::s
             if (auto* p = part.as_object(); p && is_text_part(*p)) f(*p);
     }
 }
-std::pair<std::string, std::vector<core::Value>> take_parts(Obj& obj, std::initializer_list<std::string_view> keys,
-                                                            std::string_view separator) {
+std::pair<std::string, std::vector<core::Value>> take_parts(Obj& obj, std::initializer_list<std::string_view> keys, std::string_view separator) {
     // Owned copies: views into erased values would dangle.
     std::vector<std::string> owned;
     each_text_part(obj, keys, [&](Obj& p) { if (auto text = take_str(p, "text")) owned.push_back(std::move(*text)); });
@@ -112,17 +111,14 @@ class Importer {
         const std::string kind(str_of(member(rest, "type")).value_or(""));
         std::optional<std::string> sub;
         if (auto type = str_at(member(rest, "payload"), "type")) sub = std::string(*type);
-        const auto at = static_cast<std::int64_t>(
-            std::min<std::size_t>(index, static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
+        const auto at = static_cast<std::int64_t>(std::min<std::size_t>(index, static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
         if (!session_) return session_meta(where, at, kind, std::move(rest));
         if (kind == "turn_context") turn_context(member(rest, "payload"));
         else if (auto data = take(rest, "payload"); data && data->as_object() &&
                  kept(kind, sub, Line{at, std::move(*data->as_object()), std::move(rest)}))
             return;
-        ok(w().insert(turn_ ? turn_->node : *session_, ElementKind::Ext,
-                      {{std::string(attr::HARNESS), std::string(harness)},
-                       {std::string(attr::TYPE), sub ? kind + ":" + *sub : kind}, {std::string(x_line), at}},
-                      std::string(raw)));
+        ok(w().insert(turn_ ? turn_->node : *session_, ElementKind::Ext, {{std::string(attr::HARNESS), std::string(harness)},
+                       {std::string(attr::TYPE), sub ? kind + ":" + *sub : kind}, {std::string(x_line), at}}, std::string(raw)));
     }
 
   private:
@@ -179,8 +175,7 @@ class Importer {
     NodeId turn_for(bool prompt, bool replied) {
         if (!turn_ || (prompt && turn_->implicit && turn_->replied)) {
             close_turn(core::TurnStatus::Done);
-            auto id = ok(w().insert(*session_, ElementKind::Turn,
-                                    {{std::string(attr::STATUS), core::TurnStatus::Running},
+            auto id = ok(w().insert(*session_, ElementKind::Turn, {{std::string(attr::STATUS), core::TurnStatus::Running},
                                      {std::string(attr::STARTED), ts_}, {std::string(x_implicit), true}}));
             turns_.push_back(id);
             turn_ = Turn{id, {}, true, false, {}};
@@ -200,8 +195,7 @@ class Importer {
             }
             injected = any && all;
         }
-        auto [text, lengths] = thinking ? take_parts(l.payload, {"summary", "content"}, reasoning_separator)
-                                        : take_parts(l.payload, {"content"}, "");
+        auto [text, lengths] = thinking ? take_parts(l.payload, {"summary", "content"}, reasoning_separator) : take_parts(l.payload, {"content"}, "");
         const auto role_name = str_of(member(l.payload, "role"));
         auto role = core::Role::System;
         if (thinking || role_name == "assistant") role = core::Role::Assistant;
@@ -284,8 +278,7 @@ class Importer {
         core::Value::List covers;
         for (auto i = covered_; i < turns_.size(); ++i) covers.emplace_back(turns_[i]);
         covered_ = turns_.size();
-        put(*session_, ElementKind::Compaction,
-            {{std::string(attr::COVERS), core::Value(std::move(covers))}, {std::string(attr::CREATED), ts_}},
+        put(*session_, ElementKind::Compaction, {{std::string(attr::COVERS), core::Value(std::move(covers))}, {std::string(attr::CREATED), ts_}},
             std::move(summary), std::move(l));
         return true;
     }
@@ -461,8 +454,7 @@ class Exporter {
         } else {
             const auto role = n.str_attr(attr::ROLE);
             const auto user = role == "user", assistant = role == "assistant";
-            line = new_line("response_item", Obj{{"type", "message"},
-                {"role", assistant ? "assistant" : user ? "user" : "developer"},
+            line = new_line("response_item", Obj{{"type", "message"}, {"role", assistant ? "assistant" : user ? "user" : "developer"},
                 {"content", json::Array{Obj{{"type", assistant ? "output_text" : "input_text"}, {"text", n.text}}}}});
         }
         if (auto id = n.str_attr(attr::ID)) set_key(payload(line), "id", *id);

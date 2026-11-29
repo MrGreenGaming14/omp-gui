@@ -17,10 +17,8 @@ namespace loa::harness::omp::native {
 inline constexpr std::string_view X_SESSION_FILE = "x-omp-session-file";
 
 // Reads an omp session file into the empty `sink`; `node` owns the session.
-[[nodiscard]] loa::Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink,
-                                              std::string_view node);
-[[nodiscard]] loa::Result<> import_str(std::string_view text, loa::core::PatchSink& sink,
-                                                  std::string_view node);
+[[nodiscard]] loa::Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink, std::string_view node);
+[[nodiscard]] loa::Result<> import_str(std::string_view text, loa::core::PatchSink& sink, std::string_view node);
 [[nodiscard]] loa::Result<std::string> export_string(const loa::core::Dom& dom);
 
 // Text of a message `content`: the string, or the text blocks joined by newlines.

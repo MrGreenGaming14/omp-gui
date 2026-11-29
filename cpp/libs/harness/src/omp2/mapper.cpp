@@ -26,8 +26,7 @@ struct Tag {
 };
 constexpr std::string_view KNOWN_TAGS[] = {
     "session", "meta", "body", "queues", "todo", "item", "jobs", "job", "directors", "director", "con", "var", "compaction",
-    "turn", "user", "assistant", "developer", "notice", "steering", "prompts", "prompt", "subagent", "input", "result", "diag", "usage",
-};
+    "turn", "user", "assistant", "developer", "notice", "steering", "prompts", "prompt", "subagent", "input", "result", "diag", "usage", };
 Tag tag_from_wire(std::string_view wire) {
     if (wire.starts_with("tool:")) return Tag{std::string(wire.substr(5)), true};
     return Tag{std::string(wire), std::ranges::find(KNOWN_TAGS, wire) == std::end(KNOWN_TAGS)};
@@ -114,8 +113,7 @@ constexpr Dest DESTS[] = {
     {ON_USAGE, "cost-nano-usd", attr::COST}, {ON_USAGE, "duration-ms", attr::DURATION_MS}, {ON_USAGE, "model", attr::MODEL},
     {ON_TODO, "label", TEXT}, {ON_TODO, "status", attr::STATE}, {ON_TODO, "phase", attr::PHASE},
     {ON_COMPACTION, "summary", TEXT}, {ON_COMPACTION, "tokens-before", attr::TOKENS_BEFORE},
-    {ON_JOBS, "label", attr::TITLE}, {ON_JOBS, "agent", attr::AGENT}, {ON_JOBS, "exit", attr::EXIT_CODE},
-};
+    {ON_JOBS, "label", attr::TITLE}, {ON_JOBS, "agent", attr::AGENT}, {ON_JOBS, "exit", attr::EXIT_CODE}, };
 std::optional<std::string_view> dest(Element e, std::string_view prop) {
     for (const auto& d : DESTS) if ((d.elements & bit(e)) && d.prop == prop) return d.attr;
     return std::nullopt;
@@ -129,14 +127,11 @@ constexpr EnumValue ENUM_VALUES[] = {
     {ON_CALL, attr::STATUS, "cancelled", "cancelled"}, {ON_CALL, attr::STATUS, "aborted", "cancelled"},
     {ON_TODO, attr::STATE, "pending", "pending"}, {ON_TODO, attr::STATE, "blocked", "pending"},
     {ON_TODO, attr::STATE, "in_progress", "in_progress"}, {ON_TODO, attr::STATE, "completed", "done"},
-    {ON_TODO, attr::STATE, "abandoned", "cancelled"},
-    {ON_JOBS, attr::STATUS, "running", "running"}, {ON_JOBS, attr::STATUS, "completed", "done"},
+    {ON_TODO, attr::STATE, "abandoned", "cancelled"}, {ON_JOBS, attr::STATUS, "running", "running"}, {ON_JOBS, attr::STATUS, "completed", "done"},
     {ON_JOBS, attr::STATUS, "done", "done"}, {ON_JOBS, attr::STATUS, "ok", "done"},
     {ON_JOBS, attr::STATUS, "failed", "error"}, {ON_JOBS, attr::STATUS, "error", "error"},
     {ON_JOBS, attr::STATUS, "cancelled", "cancelled"}, {ON_JOBS, attr::STATUS, "killed", "cancelled"},
-    {ON_JOBS, attr::STATUS, "aborted", "cancelled"},
-    {ON_BLOCK, attr::KIND, "text", "text"}, {ON_BLOCK, attr::KIND, "thinking", "thinking"},
-};
+    {ON_JOBS, attr::STATUS, "aborted", "cancelled"}, {ON_BLOCK, attr::KIND, "text", "text"}, {ON_BLOCK, attr::KIND, "thinking", "thinking"}, };
 std::optional<std::string_view> enum_value(Element e, std::string_view name, std::string_view raw) {
     for (const auto& v : ENUM_VALUES) if ((v.elements & bit(e)) && v.attr == name && v.raw == raw) return v.value;
     return std::nullopt;
@@ -167,8 +162,7 @@ std::pair<std::string, std::optional<Value>> element_write(Element e, std::strin
     } else if (const auto* s = spec(kind(e)).attr(*mapped)) {
         if (!s->values.empty()) {
             if (auto raw = v.as_string()) if (auto value = enum_value(e, *mapped, *raw)) return {std::string(*mapped), Value(*value)};
-        } else if ((s->ty == ValueType::Bool && v.is_bool()) ||
-                   (s->ty == ValueType::Str && (v.is_string() || v.is_array() || v.is_object()))) {
+        } else if ((s->ty == ValueType::Bool && v.is_bool()) || (s->ty == ValueType::Str && (v.is_string() || v.is_array() || v.is_object()))) {
             return {std::string(*mapped), to_value(v)};
         } else if (s->ty == ValueType::Int) {
             if (auto n = v.as_i64()) return {std::string(*mapped), Value(*n)};
@@ -295,8 +289,7 @@ struct Omp2Mapper::Impl {
             Value::List options{Value(answer::ALLOW_ONCE)};
             if (allow_session) options.emplace_back(answer::ALLOW_SESSION);
             options.emplace_back(answer::DENY);
-            Attrs attrs{{std::string(attr::KIND), DecisionKind::Approval},
-                        {std::string(attr::OPTIONS), Value(std::move(options))},
+            Attrs attrs{{std::string(attr::KIND), DecisionKind::Approval}, {std::string(attr::OPTIONS), Value(std::move(options))},
                         {std::string(attr::REQUEST_ID), *prompt_id}};
             if (call) attrs.emplace(attr::CALL, *call);
             if (auto title = kit::jx::opt(msg, "/title")) attrs.emplace(attr::TITLE, *title);
@@ -306,10 +299,8 @@ struct Omp2Mapper::Impl {
         if (type == "extension_ui_request" && kit::jx::sv(msg, "/method") == "select") {
             const Json id = kit::jx::get(msg, "/id");
             auto options = kit::jx::strings(msg, "/options");
-            Attrs attrs{{std::string(attr::KIND), DecisionKind::Question},
-                        {std::string(attr::REQUEST_ID), kit::id_key(id)},
-                        {std::string(attr::OPTIONS), Value(options)},
-                        {std::string(attr::MULTI), kit::jx::flag(msg, "/multi")}};
+            Attrs attrs{{std::string(attr::KIND), DecisionKind::Question}, {std::string(attr::REQUEST_ID), kit::id_key(id)},
+                        {std::string(attr::OPTIONS), Value(options)}, {std::string(attr::MULTI), kit::jx::flag(msg, "/multi")}};
             return decide(w, {}, std::move(attrs), kit::jx::str_or(msg, "/title"), Select{id, std::move(options)});
         }
         return {};

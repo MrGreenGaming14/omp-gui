@@ -77,8 +77,7 @@ using Obj = runtime::json::Object;
 // Sorts object keys recursively.
 void sort_json(J& value);
 inline std::string canonical(J value) { sort_json(value); return runtime::json::dump(value); }
-template <typename O>
-auto* member(O& obj, std::string_view key) {
+template <typename O> auto* member(O& obj, std::string_view key) {
     auto it = std::ranges::find_if(obj, [&](const auto& p) { return p.first == key; });
     return it == obj.end() ? nullptr : &it->second;
 }
@@ -130,26 +129,21 @@ inline Result<contracts::ToolOutput> host_tool(const Engine& e, std::string_view
 }
 
 // Inserts the `<session>` root of a new session from its config (with its parent link).
-[[nodiscard]] Result<NodeId> insert_root(const core::DomWriter& w, std::string_view harness,
-                                         const contracts::SessionConfig& config);
+[[nodiscard]] Result<NodeId> insert_root(const core::DomWriter& w, std::string_view harness, const contracts::SessionConfig& config);
 
 // What `TurnLedger::end_turn` reports, in order: each child it cancels, then the turn.
 namespace end_event {
-template <typename K>
-struct Child { const K* key; NodeId node; };
+template <typename K> struct Child { const K* key; NodeId node; };
 struct Decision { NodeId node; };
 struct Turn { NodeId node; core::TurnStatus status; };
 } // namespace end_event
-template <typename K>
-using EndEvent = std::variant<end_event::Child<K>, end_event::Decision, end_event::Turn>;
+template <typename K> using EndEvent = std::variant<end_event::Child<K>, end_event::Decision, end_event::Turn>;
 
-template <typename K>
-struct OpenTurn { NodeId node; std::unordered_map<K, NodeId> open; std::vector<NodeId> waiting; };
+template <typename K> struct OpenTurn { NodeId node; std::unordered_map<K, NodeId> open; std::vector<NodeId> waiting; };
 
 // A session's open turn and what is open inside it (messages and calls by harness key,
 // waiting decisions), so every dialect derives its state and closes turns alike.
-template <typename K>
-class TurnLedger {
+template <typename K> class TurnLedger {
   public:
     explicit TurnLedger(NodeId session) : session(session) {}
 
@@ -185,9 +179,7 @@ class TurnLedger {
         auto node = w.insert(session, ElementKind::Turn, Attrs{{std::string(attr::STATUS), TurnStatus::Running}});
         if (!node) return node;
         if (prompt) {
-            Attrs by{{std::string(attr::ROLE), Role::User},
-                     {std::string(attr::STATUS), MessageStatus::Done},
-                     {std::string(attr::BY), prompt->by}};
+            Attrs by{{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done}, {std::string(attr::BY), prompt->by}};
             if (auto m = w.insert(*node, ElementKind::Message, std::move(by), prompt->text); !m)
                 return std::unexpected(std::move(m).error());
         }
@@ -217,8 +209,7 @@ class TurnLedger {
 
     // Cancels what is still open (as `error` when the turn failed), closes the turn and reports
     // each step to `hook`.
-    template <typename Hook>
-    Result<> end_turn(const core::DomWriter& w, core::TurnStatus status, Hook&& hook) {
+    template <typename Hook> Result<> end_turn(const core::DomWriter& w, core::TurnStatus status, Hook&& hook) {
         using namespace core;
         if (!turn_) return {};
         OpenTurn<K> turn = std::move(*std::exchange(turn_, std::nullopt));
@@ -248,8 +239,7 @@ class TurnLedger {
 // ---- native session files
 
 [[nodiscard]] std::optional<contracts::NativeSession> native_at(std::string_view harness, std::filesystem::path path,
-                                                                std::optional<std::string> project,
-                                                                std::optional<std::string> title);
+                                                                std::optional<std::string> project, std::optional<std::string> title);
 // Files exactly `depth` folders below `dir` whose name passes `keep`.
 [[nodiscard]] std::vector<std::filesystem::path> walk(const std::filesystem::path& dir, std::size_t depth,
                                                       const std::function<bool(std::string_view)>& keep);
@@ -263,8 +253,7 @@ namespace residual {
 [[nodiscard]] std::string attr_name(std::string_view harness);
 [[nodiscard]] Obj take(Obj& obj, std::span<const std::string_view> keep);
 [[nodiscard]] Obj restore(const core::Node& node, std::string_view harness);
-[[nodiscard]] std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std::string_view> parts,
-                                                                         std::string_view separator);
+[[nodiscard]] std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std::string_view> parts, std::string_view separator);
 [[nodiscard]] std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator,
                                                                       std::span<const core::Value> lengths);
 } // namespace residual

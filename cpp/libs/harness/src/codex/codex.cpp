@@ -165,8 +165,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (s.model) params.set("model", *s.model);
     if (s.effort) params.set("effort", *s.effort);
     if (s.mode && s.model)
-        params.set("collaborationMode",
-                   Object{{"mode", *s.mode == core::SessionMode::Plan ? "plan" : "default"},
+        params.set("collaborationMode", Object{{"mode", *s.mode == core::SessionMode::Plan ? "plan" : "default"},
                           {"settings", Object{{"model", *s.model}, {"reasoning_effort", s.effort ? Json(*s.effort) : Json()},
                                               {"developer_instructions", Json()}}}});
     auto out = e.request("turn/start", std::move(params));
@@ -177,8 +176,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
 
 Result<> send(Engine& e, State& s, const contracts::Command& command) {
     const auto w = e.writer();
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -205,8 +203,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
             } else {
                 return kit::unsupported(HARNESS, "messaging subagents");
             }
-        },
-        command);
+        }, command);
 }
 
 void decode(Engine& e, State& s, Json frame) {
@@ -250,8 +247,7 @@ Dialect dialect() {
         auto args = mcp_overrides(config);
         for (const char* a : {"app-server", "--listen", "stdio://"}) args.emplace_back(a);
         return contracts::Launch{{.program = config.executable.value_or("codex"), .args = std::move(args),
-                                  .env = {config.env.begin(), config.env.end()}, .cwd = config.cwd},
-                                 contracts::Wire::json_rpc};
+                                  .env = {config.env.begin(), config.env.end()}, .cwd = config.cwd}, contracts::Wire::json_rpc};
     };
     d.open = [s](Engine& e, contracts::Mode mode, const core::Dom& dom) { return open(e, *s, mode, dom); };
     d.send = [s](Engine& e, const contracts::Command& c) { return send(e, *s, c); };

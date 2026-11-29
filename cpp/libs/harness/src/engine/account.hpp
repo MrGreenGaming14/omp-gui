@@ -89,8 +89,7 @@ class TomlDoc {
     [[nodiscard]] std::string render() const { return text_; }
 
   private:
-    TomlDoc(std::string text, std::string what, ::toml::table table)
-        : text_(std::move(text)), what_(std::move(what)), table_(std::move(table)) {}
+    TomlDoc(std::string text, std::string what, ::toml::table table) : text_(std::move(text)), what_(std::move(what)), table_(std::move(table)) {}
     std::string text_;
     std::string what_;
     ::toml::table table_;
@@ -101,8 +100,7 @@ class TomlDoc {
 [[nodiscard]] Result<> write_text(const std::filesystem::path& path, std::string_view text);
 
 // Loads `path` as `D`, applies `edit` and saves it atomically when the rendering changed.
-template <typename D, typename F>
-[[nodiscard]] Result<> edit_path(const std::filesystem::path& path, F&& edit) {
+template <typename D, typename F> [[nodiscard]] Result<> edit_path(const std::filesystem::path& path, F&& edit) {
     auto text = read_text(path);
     if (!text) return std::unexpected(text.error());
     auto doc = D::parse(*text, path.string());

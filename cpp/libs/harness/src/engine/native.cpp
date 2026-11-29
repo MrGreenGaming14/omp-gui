@@ -87,8 +87,7 @@ std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std:
     return out;
 }
 
-std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator,
-                                                         std::span<const core::Value> lengths) {
+std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator, std::span<const core::Value> lengths) {
     std::vector<std::string_view> pieces;
     std::string_view rest = text;
     for (std::size_t index = 0; index < lengths.size(); ++index) {

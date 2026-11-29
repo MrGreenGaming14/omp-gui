@@ -225,8 +225,7 @@ Result<> Mapper::finish_message(NodeId node) {
     if(ledger_.take(msgkey(node))) LOA_CHECK_COMMIT(w().set(node,attr::STATUS,MessageStatus::Done));
     return {};
 }
-Result<Mapper::StreamBlock> Mapper::open_call(NodeId turn, std::string_view id,
-                                                std::string_view tool, std::string_view input_text) {
+Result<Mapper::StreamBlock> Mapper::open_call(NodeId turn, std::string_view id, std::string_view tool, std::string_view input_text) {
     Attrs attrs{{std::string(attr::TOOL),std::string(tool)},{std::string(attr::CALL_ID),std::string(id)},
                 {std::string(attr::STATUS),CallStatus::Running},{std::string(attr::STARTED),now_ms()}};
     LOA_COMMIT(call, w().insert(turn,ElementKind::Call,std::move(attrs)));
@@ -521,8 +520,7 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
     --at;
     auto kind=pending_[at].kind;
     if(kind==DecisionKind::Approval || kind==DecisionKind::Plan) {
-        auto allowed=kind==DecisionKind::Approval ?
-            std::array<std::string_view,3>{answer::ALLOW_ONCE,answer::ALLOW_SESSION,answer::DENY} :
+        auto allowed=kind==DecisionKind::Approval ? std::array<std::string_view,3>{answer::ALLOW_ONCE,answer::ALLOW_SESSION,answer::DENY} :
             std::array<std::string_view,3>{answer::APPROVE,answer::EDIT,answer::REJECT};
         if(response.values.empty() || std::find(allowed.begin(),allowed.end(),response.values.front())==allowed.end()) {
             // Rust `{:?}` of a string slice: `["a", "b"]`.

@@ -109,8 +109,7 @@ Json mcp_handle(const Engine& e, const Json& message) {
     if (method == "tools/call") {
         const Json* args = params ? params->find("arguments") : nullptr;
         auto out = kit::host_tool(e, str_at(params, "name").value_or(""), args ? json::dump(*args) : "{}");
-        return result(Object{{"content", Array{Object{{"type", "text"}, {"text", out ? out->joined_text() : out.error().msg}}}},
-                             {"isError", !out}});
+        return result(Object{{"content", Array{Object{{"type", "text"}, {"text", out ? out->joined_text() : out.error().msg}}}}, {"isError", !out}});
     }
     return Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", Object{{"code", -32601}, {"message", "method `" + method + "` not found"}}}};
 }
@@ -192,8 +191,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
 }
 
 Result<> send(Engine& e, State& s, const contracts::Command& command) {
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -215,8 +213,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
             } else {
                 return kit::unsupported(HARNESS, "this command");
             }
-        },
-        command);
+        }, command);
 }
 
 void decode(Engine& e, State& s, Json frame) {
@@ -226,8 +223,7 @@ void decode(Engine& e, State& s, Json frame) {
         (void)e.write(write->value);
     } else if (auto* call = std::get_if<Mcp>(&**out)) {
         e.spawn([&e, request = std::move(*call)] {
-            Json reply = request.server == HOST_SERVER
-                             ? mcp_handle(e, request.message)
+            Json reply = request.server == HOST_SERVER ? mcp_handle(e, request.message)
                              : Json(Object{{"jsonrpc", "2.0"}, {"id", request.message.find("id") ? *request.message.find("id") : Json()},
                                            {"error", Object{{"code", -32601}, {"message", "server `" + request.server + "` not found"}}}});
             (void)e.write(control_response(request.request_id, Json(Object{{"mcp_response", std::move(reply)}})));

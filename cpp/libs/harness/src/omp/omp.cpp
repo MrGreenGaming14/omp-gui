@@ -67,8 +67,7 @@ std::string tools_arg(const std::vector<std::string_view>& tools) {
 }
 
 Result<runtime::ProcSpec> spawn_spec(const contracts::SessionConfig& c, std::optional<std::string> resume) {
-    runtime::ProcSpec spec{.program = c.executable.value_or("omp"), .args = {"--mode", "rpc-ui"},
-                           .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd};
+    runtime::ProcSpec spec{.program = c.executable.value_or("omp"), .args = {"--mode", "rpc-ui"}, .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd};
     auto arg = [&](std::string a, std::string b) {
         spec.args.push_back(std::move(a));
         spec.args.push_back(std::move(b));
@@ -168,8 +167,7 @@ Framing framing(const std::shared_ptr<Wire>& wire) {
             const Json* data = msg.find("data");
             return std::pair{std::string(id->substr(1)), Result<Json>(data && !data->is_null() ? *data : Json(Object{}))};
         }
-        return std::pair{std::string(id->substr(1)),
-                         fail(Errc::rejected, std::string(str_at(&msg, "command").value_or("command")) + ": " +
+        return std::pair{std::string(id->substr(1)), fail(Errc::rejected, std::string(str_at(&msg, "command").value_or("command")) + ": " +
                                                   std::string(str_at(&msg, "error").value_or("failed")))};
     };
     f.unwrap = [wire](Json msg) -> std::optional<Json> {
@@ -343,8 +341,7 @@ Result<> message_subagent(Engine& e, const contracts::SubagentSend& c) {
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     const auto w = e.writer();
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -377,8 +374,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported(HARNESS, "set_mode");
             }
-        },
-        cmd);
+        }, cmd);
 }
 
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
@@ -652,8 +648,7 @@ Result<std::string> validate(const fs::path& program, std::string_view file, std
     LOA_CHECK(runtime::fs::write_atomic(dir->path() / file, text));
     LOA_BIND(out, runtime::run({.program = program, .args = std::move(args),
                                 .env = {{"PI_CODING_AGENT_DIR", dir->path().string()}, {"OMP_PROFILE", "default"}, {"PI_CONFIG_FILES", ""}},
-                                .cwd = dir->path()},
-                               {}, std::chrono::seconds(30)));
+                                .cwd = dir->path()}, {}, std::chrono::seconds(30)));
     if (!out->status.ok() || (file == "models.yml" && out->err.find("models.yml") != std::string::npos))
         return fail(Errc::rejected, std::string(file) + ": " + std::string(kit::trim(out->err)));
     return std::move(out->out);
@@ -688,11 +683,9 @@ Result<std::string> summarize(std::string_view instructions, std::string_view in
     LOA_CHECK(overlay->write_all(MEMORY_OFF));
     const std::string picked = model && !kit::trim(*model).empty() ? std::string(kit::trim(*model)) : "@smol";
     const auto cwd = fs::temp_directory_path();
-    LOA_BIND(out, runtime::run({.program = "omp",
-                                .args = {"-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files",
+    LOA_BIND(out, runtime::run({.program = "omp", .args = {"-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files",
                                          "--no-rules", "--no-skills", "--no-extensions", "--no-lsp", "--model", picked,
-                                         "--config", overlay->path().string(), "--cwd", cwd.string()},
-                                .cwd = cwd},
+                                         "--config", overlay->path().string(), "--cwd", cwd.string()}, .cwd = cwd},
                                std::string(instructions) + std::string(input), std::chrono::seconds(180)));
     if (!out->status.ok())
         return fail(Errc::io, "omp exited with " + out->status.to_string() + ": " + std::string(runtime::text::clip(kit::trim(out->err), 2000)));
@@ -702,8 +695,7 @@ Result<std::string> summarize(std::string_view instructions, std::string_view in
 
 Harness omp_row() {
     static constexpr contracts::HarnessMeta meta{HARNESS, "omp", "harness.omp", "omp (from PATH)", {APPROVAL_MODES, true, false}};
-    contracts::NativeOps native{native::discover,
-                                [](const fs::path& file, core::PatchSink& sink) { return native::import(file, sink, ""); },
+    contracts::NativeOps native{native::discover, [](const fs::path& file, core::PatchSink& sink) { return native::import(file, sink, ""); },
                                 native::export_file};
     return {meta, dialect, account_ops, native};
 }

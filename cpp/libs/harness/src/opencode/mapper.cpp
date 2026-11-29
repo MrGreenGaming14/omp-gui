@@ -82,8 +82,7 @@ bool known(std::string_view t, const Value& p) {
         }
         return true;
     }
-    return t == "session.idle" || t == "session.error" || t == "message.removed" || t == "message.part.removed" ||
-           t == "question.rejected";
+    return t == "session.idle" || t == "session.error" || t == "message.removed" || t == "message.part.removed" || t == "question.rejected";
 }
 
 // `provider/model` of the provider and model ids at `provider` and `model` in `v`.
@@ -109,15 +108,13 @@ loa::Result<> sync_text(const DomWriter& w, NodeId node, std::string& current, s
 }
 
 // Sets `key` to `value` when it differs from `current` (an absent optional `value` is left alone).
-template <typename T>
-loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
+template <typename T> loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
     if (current == value) return {};
     LOA_CHECK(w.set(node, key, CValue(value)));
     current = value;
     return {};
 }
-template <typename T>
-loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
+template <typename T> loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
                         const std::optional<T>& value) {
     if (!value || current == value) return {};
     LOA_CHECK(w.set(node, key, CValue(*value)));
@@ -148,9 +145,7 @@ struct ToolState {
     static ToolState of(const Value& part) {
         const std::string native = kit::jx::opt(part, "/state/status").value_or("pending");
         ToolState t;
-        t.status = native == "pending" ? CallStatus::Pending
-                   : native == "running" ? CallStatus::Running
-                   : native == "error"   ? CallStatus::Error
+        t.status = native == "pending" ? CallStatus::Pending : native == "running" ? CallStatus::Running : native == "error"   ? CallStatus::Error
                                          : CallStatus::Done;
         // Pending tools stream raw arguments; afterwards `input` holds them, so `x-oc` drops it.
         Value rest = kit::jx::without(part, TOOL_FIELDS);
@@ -178,29 +173,12 @@ struct ToolState {
 
 struct Mapper::Impl {
     struct Usage { std::int64_t input = 0, output = 0, reasoning = 0, cache_read = 0, cache_write = 0; double cost = 0; };
-    struct TurnState {
-        std::map<std::string, Usage> steps;
-        bool error = false, aborted = false;
-        std::int64_t last_ts = 0;
-        std::optional<std::string> model;
-    };
-    struct Msg {
-        NodeId turn;
-        bool user = false;
-        std::optional<NodeId> ext;
-        std::string oc;
-        std::optional<std::string> model;
-        bool summary = false, compacted = false;
-    };
-    struct Call {
-        NodeId node, input;
-        std::string input_text;
-        std::optional<std::pair<NodeId, std::string>> result;
-        CallStatus status;
-        std::optional<std::string> title;
-        std::optional<std::int64_t> started, ended;
-        std::optional<NodeId> job;
-    };
+    struct TurnState { std::map<std::string, Usage> steps; bool error = false, aborted = false; std::int64_t last_ts = 0;
+        std::optional<std::string> model; };
+    struct Msg { NodeId turn; bool user = false; std::optional<NodeId> ext; std::string oc; std::optional<std::string> model;
+        bool summary = false, compacted = false; };
+    struct Call { NodeId node, input; std::string input_text; std::optional<std::pair<NodeId, std::string>> result; CallStatus status;
+        std::optional<std::string> title; std::optional<std::int64_t> started, ended; std::optional<NodeId> job; };
     struct TextPart { NodeId node; std::string text; MessageStatus status; };
     struct ExtPart { NodeId node; std::string text; };
     struct Part {
@@ -210,14 +188,8 @@ struct Mapper::Impl {
         [[nodiscard]] NodeId node() const { return std::visit([](const auto& k) { return k.node; }, kind); }
     };
     struct Owner { NodeId turn; bool user; std::optional<std::string> model; };
-    struct Pending {
-        std::string request_id;
-        bool question = false;
-        std::size_t index = 0, count = 0;
-        std::optional<NodeId> turn;
-        bool waiting = true;
-        std::optional<std::vector<std::string>> answer;
-    };
+    struct Pending { std::string request_id; bool question = false; std::size_t index = 0, count = 0; std::optional<NodeId> turn; bool waiting = true;
+        std::optional<std::vector<std::string>> answer; };
     struct Child {
         std::optional<NodeId> job, call;
         // Set while the job runs; routes the child's decisions.
@@ -254,12 +226,9 @@ struct Mapper::Impl {
     loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by) {
         if (active()) return kit::busy();
         const auto ts = w.now();
-        LOA_BIND(turn, w.insert(root_, K::Turn,
-                                attrs_of({{attr::ID, CValue(message_id)}, {attr::STATUS, CValue(TurnStatus::Running)},
-                                          {attr::STARTED, CValue(ts)}}),
-                                ""));
-        Attrs attrs = attrs_of({{attr::ROLE, CValue(Role::User)}, {attr::STATUS, CValue(MessageStatus::Done)},
-                                {xattr::MESSAGE, CValue(message_id)}});
+        LOA_BIND(turn, w.insert(root_, K::Turn, attrs_of({{attr::ID, CValue(message_id)}, {attr::STATUS, CValue(TurnStatus::Running)},
+                                          {attr::STARTED, CValue(ts)}}), ""));
+        Attrs attrs = attrs_of({{attr::ROLE, CValue(Role::User)}, {attr::STATUS, CValue(MessageStatus::Done)}, {xattr::MESSAGE, CValue(message_id)}});
         if (!by.empty()) attrs.insert_or_assign(std::string(attr::BY), CValue(by));
         LOA_BIND(message, w.insert(*turn, K::Message, std::move(attrs), std::string(text)));
         open_turn(message_id, *turn, ts);
@@ -302,8 +271,7 @@ struct Mapper::Impl {
         }
         if (!ok) {
             // `session.next.*` repeat the classic events; the others derive from messages the DOM holds.
-            if (type->starts_with("session.next.") || *type == "session.diff" || *type == "command.executed" ||
-                *type == "session.compacted")
+            if (type->starts_with("session.next.") || *type == "session.diff" || *type == "command.executed" || *type == "session.compacted")
                 return {};
             return w.ext(root_, HARNESS, *type, json::dump(p)).transform([](auto&&) {});
         }
@@ -340,8 +308,7 @@ struct Mapper::Impl {
         const std::string request = str_or(p, "/requestID");
         if (type == "permission.replied") {
             const std::string reply = str_or(p, "/reply");
-            const std::string_view value = reply == "once"     ? loa::core::answer::ALLOW_ONCE
-                                           : reply == "always" ? loa::core::answer::ALLOW_SESSION
+            const std::string_view value = reply == "once"     ? loa::core::answer::ALLOW_ONCE : reply == "always" ? loa::core::answer::ALLOW_SESSION
                                                                : loa::core::answer::DENY;
             for (NodeId node : waiting_on(request)) LOA_CHECK(record_answer(w, node, Answer{.values = {std::string(value)}}));
         } else if (type == "question.replied") {
@@ -403,10 +370,8 @@ struct Mapper::Impl {
             // A prompt the app didn't send: the TUI, a command, compaction.
             LOA_CHECK(close_active(w.at(current_.last_ts), std::nullopt));
             const auto started = created.value_or(w.now());
-            LOA_BIND(inserted, w.at(started).insert(root_, K::Turn,
-                                                    attrs_of({{attr::ID, CValue(id)}, {attr::STATUS, CValue(TurnStatus::Running)},
-                                                              {attr::STARTED, CValue(started)}}),
-                                                    ""));
+            LOA_BIND(inserted, w.at(started).insert(root_, K::Turn, attrs_of({{attr::ID, CValue(id)}, {attr::STATUS, CValue(TurnStatus::Running)},
+                                                              {attr::STARTED, CValue(started)}}), ""));
             turn = *inserted;
             open_turn(id, turn, started);
         }
@@ -443,11 +408,9 @@ struct Mapper::Impl {
                 turn = *inserted;
                 adopt(turn, w.now(), std::nullopt);
             }
-            LOA_BIND(ext_node, w.at(int_at(info, "/time/created").value_or(w.now()))
-                                   .insert(turn, K::Ext,
+            LOA_BIND(ext_node, w.at(int_at(info, "/time/created").value_or(w.now())) .insert(turn, K::Ext,
                                            attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::MESSAGE)},
-                                                     {xattr::MESSAGE, CValue(id)}}),
-                                           text));
+                                                     {xattr::MESSAGE, CValue(id)}}), text));
             messages_.insert_or_assign(id, Msg{turn, false, *ext_node, text, model, summary, false});
         }
         const auto completed = int_at(info, "/time/completed");
@@ -534,8 +497,7 @@ struct Mapper::Impl {
         return ext_part(w, key, owner_id, part, owner.turn);
     }
 
-    Result text_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, const Owner& owner,
-                     bool thinking) {
+    Result text_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, const Owner& owner, bool thinking) {
         const std::string full = str_or(part, "/text");
         auto oc = kit::jx::rest(part, TEXT_FIELDS);
         const auto status = owner.user || int_at(part, "/time/end") ? MessageStatus::Done : MessageStatus::Streaming;
@@ -638,8 +600,7 @@ struct Mapper::Impl {
             if (!child) return {};
             const auto started = call->started.value_or(w.now());
             Attrs attrs = attrs_of({{attr::KIND, CValue(JobKind::Subagent)}, {attr::STATUS, CValue(JobStatus::Running)},
-                                    {attr::CALL, CValue(call->node)}, {attr::STARTED, CValue(started)},
-                                    {xattr::NATIVE_SESSION, CValue(*child)}});
+                                    {attr::CALL, CValue(call->node)}, {attr::STARTED, CValue(started)}, {xattr::NATIVE_SESSION, CValue(*child)}});
             auto title = sv(state, "/title");
             if (!title) title = sv(state, "/input/description");
             if (title) attrs.insert_or_assign(std::string(attr::TITLE), CValue(*title));
@@ -661,8 +622,7 @@ struct Mapper::Impl {
         auto text = json::dump(kit::jx::without(part, EXT_FIELDS));
         if (sv(part, "/type") == std::optional<std::string_view>("step-finish") && active() == turn) {
             const auto n = [&](std::string_view ptr) { return int_at(part, ptr).value_or(0); };
-            Usage usage{n("/tokens/input"), n("/tokens/output"), n("/tokens/reasoning"), n("/tokens/cache/read"),
-                        n("/tokens/cache/write"), 0};
+            Usage usage{n("/tokens/input"), n("/tokens/output"), n("/tokens/reasoning"), n("/tokens/cache/read"), n("/tokens/cache/write"), 0};
             if (const Value* cost = part.find("cost"))
                 if (auto f = cost->as_f64()) usage.cost = *f;
             current_.steps.insert_or_assign(id, usage);
@@ -674,10 +634,8 @@ struct Mapper::Impl {
             }
             return {};
         }
-        LOA_BIND(node, w.insert(turn, K::Ext,
-                                attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::PART)},
-                                          {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}),
-                                text));
+        LOA_BIND(node, w.insert(turn, K::Ext, attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::PART)},
+                                          {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}), text));
         parts_.insert_or_assign(id, Part{turn, message, std::string(), ExtPart{*node, std::move(text)}});
         return {};
     }
@@ -686,8 +644,7 @@ struct Mapper::Impl {
         const auto turn = active();
         if (!turn) return {};
         TurnState st = std::exchange(current_, TurnState{});
-        const TurnStatus status =
-            forced.value_or(st.error ? TurnStatus::Error : st.aborted ? TurnStatus::Cancelled : TurnStatus::Done);
+        const TurnStatus status = forced.value_or(st.error ? TurnStatus::Error : st.aborted ? TurnStatus::Cancelled : TurnStatus::Done);
         std::vector<Part*> parts;
         for (auto& [_, p] : parts_)
             if (p.turn == *turn) parts.push_back(&p);
@@ -801,10 +758,8 @@ struct Mapper::Impl {
         for (std::string_view p : {"/command", "/diff", "/filepath"})
             if (auto s = sv(metadata, p)) { body = std::string(*s); break; }
         const auto always = kit::jx::strings(request, "/always");
-        const Value oc(json::Object{{"permission", permission},
-                                    {"patterns", json::Array(patterns.begin(), patterns.end())},
-                                    {"always", json::Array(always.begin(), always.end())},
-                                    {"metadata", metadata}});
+        const Value oc(json::Object{{"permission", permission}, {"patterns", json::Array(patterns.begin(), patterns.end())},
+                                    {"always", json::Array(always.begin(), always.end())}, {"metadata", metadata}});
         Attrs attrs = attrs_of({{attr::KIND, CValue(DecisionKind::Approval)}, {attr::STATUS, CValue(DecisionStatus::Waiting)},
                                 {attr::REQUEST_ID, CValue(id)}, {attr::TITLE, CValue(title)},
                                 {attr::OPTIONS, CValue(CValue::List{CValue(answer::ALLOW_ONCE), CValue(answer::ALLOW_SESSION),
@@ -960,15 +915,11 @@ struct Mapper::Impl {
                 auto results = dom.children_of_kind(node->id, K::Result);
                 auto st = node->str_attr(attr::STATUS);
                 auto status = st ? loa::core::parse<CallStatus>(*st) : std::nullopt;
-                kind = Call{node->id,
-                            inputs.front()->id,
-                            inputs.front()->text,
+                kind = Call{node->id, inputs.front()->id, inputs.front()->text,
                             results.empty() ? std::nullopt : std::optional(std::pair{results.front()->id, results.front()->text}),
                             status.value_or(CallStatus::Done),
-                            node->str_attr(attr::TITLE).transform([](std::string_view v) { return std::string(v); }),
-                            node->int_attr(attr::STARTED),
-                            node->int_attr(attr::ENDED),
-                            job ? std::optional(job->id) : std::nullopt};
+                            node->str_attr(attr::TITLE).transform([](std::string_view v) { return std::string(v); }), node->int_attr(attr::STARTED),
+                            node->int_attr(attr::ENDED), job ? std::optional(job->id) : std::nullopt};
                 id = node->str_attr(xattr::PART);
             } else {
                 if (node->kind == K::Decision) index_decision(*node, turn.id);
@@ -1044,23 +995,12 @@ loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     std::optional<std::string> revert;
     if (const Value* r = native.find("revert"); r && !r->is_null()) revert = json::dump(*r);
     Attrs attrs{
-        {std::string(attr::ID), CValue(info.session_id)},
-        {std::string(attr::HARNESS), CValue(HARNESS)},
-        {std::string(attr::NODE), CValue(info.node)},
-        {std::string(attr::CREATED), CValue(created)},
-        {std::string(attr::SCHEMA), CValue(static_cast<std::int64_t>(loa::core::SCHEMA_VERSION))},
-    };
+        {std::string(attr::ID), CValue(info.session_id)}, {std::string(attr::HARNESS), CValue(HARNESS)}, {std::string(attr::NODE), CValue(info.node)},
+        {std::string(attr::CREATED), CValue(created)}, {std::string(attr::SCHEMA), CValue(static_cast<std::int64_t>(loa::core::SCHEMA_VERSION))}, };
     const std::pair<std::string_view, std::optional<std::string>> optional[] = {
-        {attr::CWD, cwd},
-        {attr::PROJECT, info.project},
-        {attr::MODEL, info.model},
-        {attr::MODEL_ROLE, info.model_role},
-        {attr::EFFORT, info.effort},
-        {attr::TITLE, title},
-        {attr::NATIVE_ID, native_id.empty() ? std::nullopt : std::optional(native_id)},
-        {xattr::OC, session_oc.empty() ? std::nullopt : std::optional(session_oc)},
-        {xattr::REVERT, revert},
-    };
+        {attr::CWD, cwd}, {attr::PROJECT, info.project}, {attr::MODEL, info.model}, {attr::MODEL_ROLE, info.model_role}, {attr::EFFORT, info.effort},
+        {attr::TITLE, title}, {attr::NATIVE_ID, native_id.empty() ? std::nullopt : std::optional(native_id)},
+        {xattr::OC, session_oc.empty() ? std::nullopt : std::optional(session_oc)}, {xattr::REVERT, revert}, };
     for (const auto& [k, v] : optional)
         if (v) attrs.insert_or_assign(std::string(k), CValue(*v));
     if (info.mode) attrs.insert_or_assign(std::string(attr::MODE), CValue(*info.mode));

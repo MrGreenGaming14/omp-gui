@@ -36,8 +36,7 @@ class Writer {
 
     void compaction(const Node& node) {
         const std::int64_t ts = node.int_attr(attr::CREATED).value_or(0);
-        emit(node.id, ts, "compaction",
-             {{"summary", node.text}, {"tokensBefore", node.int_attr(attr::TOKENS_BEFORE).value_or(0)}});
+        emit(node.id, ts, "compaction", {{"summary", node.text}, {"tokensBefore", node.int_attr(attr::TOKENS_BEFORE).value_or(0)}});
         first_kept_.push_back(entries.size() - 1);
     }
 

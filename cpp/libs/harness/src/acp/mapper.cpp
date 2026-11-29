@@ -248,8 +248,7 @@ struct AcpMapper::Impl {
             if (tool) LOA_CHECK(w.set(node, attr::TOOL, Value(*tool)));
         } else {
             LOA_CHECK(close_message(w));
-            Attrs attrs = attrs_of({{attr::TOOL, Value(tool.value_or("other"))}, {attr::CALL_ID, Value(id)},
-                                    {attr::TITLE, Value(title.value_or(id))},
+            Attrs attrs = attrs_of({{attr::TOOL, Value(tool.value_or("other"))}, {attr::CALL_ID, Value(id)}, {attr::TITLE, Value(title.value_or(id))},
                                     {attr::STATUS, Value(CallStatus::Pending)}, {attr::STARTED, Value(w.now())}});
             LOA_BIND(inserted, w.insert(*t, ElementKind::Call, std::move(attrs), ""));
             node = *inserted;

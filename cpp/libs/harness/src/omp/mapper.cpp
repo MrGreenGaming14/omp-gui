@@ -46,13 +46,8 @@ std::vector<std::string> strings(const J& j, std::string_view key) {
     return out;
 }
 // An `ask` question.
-struct Question {
-    std::string id, question;
-    std::optional<std::string> header;
-    std::vector<std::string> labels;
-    bool multi = false;
-    std::optional<std::uint64_t> recommended;
-};
+struct Question { std::string id, question; std::optional<std::string> header; std::vector<std::string> labels; bool multi = false;
+    std::optional<std::uint64_t> recommended; };
 std::vector<Question> questions(const J& request) {
     std::vector<Question> out;
     for (const auto& q : items(request, "questions")) {

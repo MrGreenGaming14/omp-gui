@@ -514,8 +514,7 @@ class Writer {
         } else return;
         auto session = root.str_attr(attr::NATIVE_ID).value_or(root.str_attr(attr::ID).value_or(""));
         O line{{"parentUuid", last_uuid ? J(*last_uuid) : J{}}, {"isSidechain", J(false)},
-               {"userType", J("external")}, {"sessionId", J(session)}, {"type", J(type)},
-               {"message", std::move(message)}, {"uuid", J(id)},
+               {"userType", J("external")}, {"sessionId", J(session)}, {"type", J(type)}, {"message", std::move(message)}, {"uuid", J(id)},
                {"timestamp", J(loa::runtime::time::format_iso_ms(fresh_ts(node)))}};
         if (auto cwd = root.str_attr(attr::CWD)) object_set(line, "cwd", J(*cwd));
         for (auto& [key, value] : extra) object_set(line, key, std::move(value));
@@ -559,8 +558,7 @@ class Writer {
     }
   public:
     Writer(const Dom& dom, const Node& root) : dom(dom), root(root) {}
-    std::string run(std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>>& groups,
-                    const std::vector<const Node*>& fresh_nodes) {
+    std::string run(std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>>& groups, const std::vector<const Node*>& fresh_nodes) {
         for (auto& [_, entries] : groups) {
             std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             std::vector<const Node*> nodes; nodes.reserve(entries.size());

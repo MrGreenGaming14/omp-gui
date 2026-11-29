@@ -78,15 +78,8 @@ Result<Array> mcp_servers(const contracts::SessionConfig& config, bool http) {
     return out;
 }
 
-struct State {
-    std::optional<AcpMapper> mapper;
-    std::shared_ptr<Host> host;
-    std::string session_id;
-    std::vector<std::string> modes;
-    std::optional<std::string> initial_mode;
-    std::optional<std::vector<contracts::HarnessModel>> models;
-    std::uint64_t next = 1;
-};
+struct State { std::optional<AcpMapper> mapper; std::shared_ptr<Host> host; std::string session_id; std::vector<std::string> modes;
+    std::optional<std::string> initial_mode; std::optional<std::vector<contracts::HarnessModel>> models; std::uint64_t next = 1; };
 
 Result<> reply(Engine& e, State& s, Reply r) {
     if (auto* respond = std::get_if<reply::Respond>(&r)) return e.respond(respond->id, std::move(respond->result));
@@ -209,8 +202,7 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
 }
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) {
                 const std::string id = "p" + std::to_string(s.next++);
@@ -237,8 +229,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported(HARNESS, "this command");
             }
-        },
-        cmd);
+        }, cmd);
 }
 
 void decode(Engine& e, State& s, Json frame) {

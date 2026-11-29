@@ -22,12 +22,10 @@ namespace {
 // Maximum prefix bytes inspected per file so large transcripts stay bounded.
 constexpr std::size_t MAX_PREFIX_BYTES = 64 * 1024;
 
-template <typename T>
-using IoResult = std::expected<T, Error>;
+template <typename T> using IoResult = std::expected<T, Error>;
 
 Error io_error(const std::error_code& ec, std::string_view what = {}) {
-    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found
-                    : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
+    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
                     : ec == std::errc::permission_denied ? ErrorCode::permission_denied : ErrorCode::io;
     std::string message = ec.message() + " (os error " + std::to_string(ec.value()) + ")";
     if (!what.empty()) message = std::string(what) + ": " + message;
@@ -175,8 +173,7 @@ std::expected<void, Error> delete_project_session(const fs::path& agent_dir, con
     LOA_BIND(sessions, matching_sessions(agent_dir, folder));
     std::erase_if(*sessions, [&](const ProjectSession& session) { return session.id != id; });
     if (sessions->empty())
-        return std::unexpected(Error(Errc::not_found,
-                                     "no saved OMP session " + std::string(id) + " for " + folder.string()));
+        return std::unexpected(Error(Errc::not_found, "no saved OMP session " + std::string(id) + " for " + folder.string()));
     return remove_sessions(*sessions, [](const fs::path& path) -> std::expected<void, Error> {
         std::error_code ec;
         fs::remove_all(path, ec);

@@ -79,8 +79,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     auto done = [](const Result<Json>& r) -> Result<> { return r ? Result<>{} : std::unexpected(r.error()); };
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -107,8 +106,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported(HARNESS, "this command");
             }
-        },
-        cmd);
+        }, cmd);
 }
 
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
