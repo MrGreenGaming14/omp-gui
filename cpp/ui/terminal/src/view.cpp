@@ -353,6 +353,8 @@ void TerminalView::render(const State& state) {
     }
     const auto active = state.active();
     const Emulator* emulator = active ? state.emulator(*active) : nullptr;
+    // The canvas learns its tab before it shows: showing it delivers its first resize, which must name the tab.
+    if (emulator) canvas_->render(*active, emulator, state.metrics());
     canvas_->setVisible(emulator != nullptr);
     if (!emulator) {
         auto* empty = new QWidget(body_);
@@ -368,7 +370,6 @@ void TerminalView::render(const State& state) {
         body->addWidget(empty, 1);
         return;
     }
-    canvas_->render(*active, emulator, state.metrics());
     const auto* status = state.status(*active);
     std::optional<std::pair<std::string, Tone>> line;
     if (status->kind == Status::Kind::Connecting) line = {std::format("Connecting to {}\u2026", *state.title(*active)), Tone::Muted};

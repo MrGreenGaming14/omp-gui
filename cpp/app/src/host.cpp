@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <mutex>
+#include <vector>
 
 #include <asio.hpp>
 
@@ -411,6 +413,10 @@ void AppView::render_panel(const App& app) {
     }
 }
 
+void AppView::render_terminal(const App& app) {
+    if (panel_->currentWidget() == terminal_) terminal_->render(app.terminal);
+}
+
 void AppView::render_overlay(const App& app) {
     const auto& overlay = app.windows.overlay;
     scrim_->setVisible(overlay.has_value());
@@ -577,9 +583,29 @@ void AppView::apply(const UiOp& op) {
 AppHost::AppHost(std::unique_ptr<App> app, ui::app::AsioBridge& bridge) : app_(std::move(app)), bridge_(bridge) {
     app_->read_clipboard_image = read_clipboard_image;
     app_->image_size = image_size;
-    auto post = [this, alive = std::weak_ptr<bool>(alive_)](ui::terminal::Message m) {
-        bridge_.post([this, alive, m = std::move(m)]() mutable {
-            if (alive.lock()) dispatch(msg::Terminal{std::move(m)});
+    // PTY output arrives a few bytes per read. Every read since the last GUI turn is applied in one batch with one
+    // render, as iced does per frame; a render per read fell behind fast output, and the posted renders starved the
+    // deferred deletes of the widgets they replaced until typing stopped arriving.
+    struct Inbox {
+        std::mutex lock;
+        std::vector<ui::terminal::Message> messages;
+    };
+    auto inbox = std::make_shared<Inbox>();
+    auto post = [this, alive = std::weak_ptr<bool>(alive_), inbox](ui::terminal::Message m) {
+        {
+            std::scoped_lock g(inbox->lock);
+            inbox->messages.push_back(std::move(m));
+            if (inbox->messages.size() > 1) return; // a flush is already posted
+        }
+        bridge_.post([this, alive, inbox] {
+            std::vector<ui::terminal::Message> batch;
+            {
+                std::scoped_lock g(inbox->lock);
+                batch.swap(inbox->messages);
+            }
+            if (!alive.lock()) return;
+            for (auto& m : batch) run(app_->update(msg::Terminal{std::move(m)}));
+            if (view_) view_->render_terminal(*app_);
         });
     };
     runner_ = std::make_unique<ui::terminal::Runner>(bridge_.executor().context().get_executor(), std::move(post));
@@ -612,7 +638,14 @@ void AppHost::start(Task task) {
 }
 
 void AppHost::dispatch(Message message) {
+    // Terminal messages (every key and PTY read) touch only the terminal pane; a full render per key rebuilt the
+    // start page and fell behind typing.
+    const bool terminal = std::holds_alternative<msg::Terminal>(message);
     run(app_->update(std::move(message)));
+    if (terminal) {
+        if (view_) view_->render_terminal(*app_);
+        return;
+    }
     render();
     resubscribe();
 }

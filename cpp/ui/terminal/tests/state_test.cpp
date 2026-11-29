@@ -3,9 +3,12 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include <asio.hpp>
 
@@ -208,6 +211,62 @@ TEST_CASE("remote channel streams both ways until the program ends") {
     REQUIRE(s.status(down));
     CHECK(s.status(down)->kind == Status::Kind::Failed);
     CHECK(s.status(down)->error.find("refused") != std::string::npos);
+}
+
+namespace {
+
+// Counts written bytes; each write suspends once so the waker races the write loop.
+struct Counting final : port::ChannelWriter {
+    std::shared_ptr<std::atomic<int>> count;
+    loa::contracts::Awaitable<port::Result<>> write(std::vector<std::uint8_t> bytes) override {
+        co_await asio::post(co_await asio::this_coro::executor, asio::use_awaitable);
+        *count += static_cast<int>(bytes.size());
+        co_return port::Result<>{};
+    }
+    loa::contracts::Awaitable<port::Result<>> resize(GridSize) override { co_return port::Result<>{}; }
+    loa::contracts::Awaitable<port::Result<>> close() override { co_return port::Result<>{}; }
+};
+
+// Never returns data, so only the write loop runs.
+struct Silent final : port::ChannelReader {
+    loa::contracts::Awaitable<port::Result<ChannelRead>> read() override {
+        asio::steady_timer t(co_await asio::this_coro::executor, std::chrono::hours(1));
+        asio::error_code ec;
+        co_await t.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        co_return ChannelRead{port::channel_read::Closed{}};
+    }
+};
+
+} // namespace
+
+// Regression: on a multi-threaded executor the waker's cancel could land between the write loop's check and its
+// wait, losing the wakeup; typing then stopped reaching the shell.
+TEST_CASE("keys typed one at a time all reach a multi-threaded write loop") {
+    auto s = state();
+    const auto id = s.open(remote("a")).first;
+    auto count = std::make_shared<std::atomic<int>>(0);
+    auto writer = std::make_unique<Counting>();
+    writer->count = count;
+    auto channel = std::make_shared<PtyChannel>(PtyChannel{std::make_unique<Silent>(), std::move(writer)});
+    asio::io_context io;
+    auto guard = asio::make_work_guard(io);
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i) threads.emplace_back([&] { io.run(); });
+    const Runner runner(io.get_executor(), [](Message) {});
+    runner.run(s.update(msg::Opened{id, channel}), s.backend());
+    // Each key waits for its write, as typing does, so every push is a chance to lose the wakeup.
+    constexpr int KEYS = 2000;
+    int written = 0;
+    for (; written < KEYS; ++written) {
+        s.input(id)->push(bytes("x"));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (count->load() <= written && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        if (count->load() <= written) break;
+    }
+    CHECK(written == KEYS);
+    (void)s.update(msg::Close{id});
+    io.stop();
+    for (auto& t : threads) t.join();
 }
 
 TEST_CASE("grid and pointer geometry") {

@@ -97,3 +97,25 @@ TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-tr
     REQUIRE(paste);
     CHECK(paste->text == std::optional<std::string>("copied"));
 }
+
+// Regression: the first tab's PTY stayed 80x24 because the canvas's first resize, sent as it showed, named no tab.
+TEST_CASE("the first tab's canvas reports its grid for that tab") {
+    app();
+    State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
+    TerminalView view;
+    std::vector<Message> got;
+    QObject::connect(&view, &TerminalView::message, [&](const Message& m) { got.push_back(m); });
+    view.resize(400, 300);
+    view.render(s);
+    view.show();
+    QApplication::processEvents();
+    const auto id = s.open(Remote{"a"}).first;
+    got.clear();
+    view.render(s);
+    // Showing the canvas resizes it at once; that resize already names the tab.
+    bool resized = false;
+    for (const auto& m : got)
+        if (const auto* c = std::get_if<msg::Canvas>(&m); c && std::holds_alternative<canvas_event::Resized>(c->event))
+            resized = c->tab == id;
+    CHECK(resized);
+}

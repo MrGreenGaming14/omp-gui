@@ -57,6 +57,8 @@ class AppView : public QWidget {
     void render(const App& app);
     // Runs the widget operations of a task on the views they name.
     void apply(const UiOp& op);
+    // Redraws the terminal pane alone, for terminal messages.
+    void render_terminal(const App& app);
 
     [[nodiscard]] ui::shell::ShellView* shell() const { return shell_; }
     [[nodiscard]] ui::shell::PaletteView* palette() const { return palette_; }

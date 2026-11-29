@@ -30,7 +30,8 @@ awaitable<void> read_loop(TabId id, std::shared_ptr<PtyChannel> channel, std::sh
     }
 }
 
-// Forwards input until the tab closes its queue, then hangs up.
+// Forwards input until the tab closes its queue, then hangs up. Runs on a strand: the waker's cancel must not run
+// between the `signaled` check and `async_wait` on another executor thread, or that wakeup is lost and input stalls.
 awaitable<void> write_loop(TabId id, std::shared_ptr<PtyChannel> channel, std::shared_ptr<InputQueue> queue, Runner::Post post) {
     auto writer = std::move(channel->writer);
     channel.reset();
@@ -84,7 +85,7 @@ void Runner::run(const Task& task, std::shared_ptr<const PtyBackend> backend) co
                 asio::detached);
         } else if (const auto* drive = std::get_if<op::Drive>(&o)) {
             asio::co_spawn(impl_->executor, read_loop(drive->tab, drive->channel, drive->input, impl_->post), asio::detached);
-            asio::co_spawn(impl_->executor, write_loop(drive->tab, drive->channel, drive->input, impl_->post), asio::detached);
+            asio::co_spawn(asio::make_strand(impl_->executor), write_loop(drive->tab, drive->channel, drive->input, impl_->post), asio::detached);
         }
     }
 }
