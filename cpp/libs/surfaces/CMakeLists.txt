@@ -22,6 +22,10 @@ add_library(loa_surfaces STATIC
   src/pixels.cpp
   src/proto.cpp
   src/video.cpp
+  src/docs.cpp
+  src/docs_docx.cpp
+  src/docs_pptx.cpp
+  src/docs_xlsx.cpp
   src/browser.cpp
   src/vnc.cpp
   src/hub/dom.cpp
@@ -30,16 +34,7 @@ add_library(loa_surfaces STATIC
   src/hub/mcp.cpp
   src/hub/mcp_surface.cpp
   src/hub/service.cpp
-  src/hub/tools.cpp
-  src/docs/docx.cpp
-  src/docs/format.cpp
-  src/docs/images.cpp
-  src/docs/ooxml.cpp
-  src/docs/pdf.cpp
-  src/docs/pptx.cpp
-  src/docs/raster.cpp
-  src/docs/server.cpp
-  src/docs/xlsx.cpp)
+  src/hub/tools.cpp)
 add_library(loa::surfaces ALIAS loa_surfaces)
 loa_proto(loa_surfaces proto/surface.proto)
 target_include_directories(loa_surfaces PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -54,7 +49,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(loa_surfaces PRIVATE PkgConfig::XCB)
 endif()
-# Only src/docs/pdf.cpp includes Qt; keep moc and friends off the rest.
+# Only src/docs.cpp includes Qt; keep moc and friends off the rest.
 set_target_properties(loa_surfaces PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 
 loa_add_test(surfaces

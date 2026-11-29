@@ -1,4 +1,4 @@
-#include "loa/surfaces/docs/docx.hpp"
+// DOCX: paragraphs (styles, headings, numbered lists), tables, sections and a flowing page layout.
 
 #include <algorithm>
 #include <charconv>
@@ -9,16 +9,95 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <variant>
 
-#include <pugixml.hpp>
+#include "loa/surfaces/docs.hpp"
+#include "ooxml.hpp"
 
-#include "loa/surfaces/docs/ooxml.hpp"
-
-namespace loa::surfaces::docs {
-
-namespace docx {
+namespace loa::surfaces::docs::detail {
 
 namespace {
+
+
+inline constexpr std::array<float, 4> HEADING_SIZES{26.0F, 20.0F, 16.0F, 14.0F};
+
+struct Run {
+    std::string text;
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    friend bool operator==(const Run&, const Run&) = default;
+};
+
+struct ListItem {
+    std::size_t num_id = 0;
+    std::uint8_t level = 0;
+    std::string marker;
+    friend bool operator==(const ListItem&, const ListItem&) = default;
+};
+
+struct Paragraph {
+    std::optional<std::string> style;
+    std::optional<std::uint8_t> heading_level;
+    std::optional<ListItem> list;
+    std::vector<Run> runs;
+    std::string text;
+    bool page_break_before = false;
+    bool page_break_after = false;
+    friend bool operator==(const Paragraph&, const Paragraph&) = default;
+};
+
+struct Table {
+    std::vector<std::vector<std::string>> rows;
+    friend bool operator==(const Table&, const Table&) = default;
+};
+
+struct Block {
+    std::variant<Paragraph, Table> v;
+
+    [[nodiscard]] const Paragraph* paragraph() const noexcept { return std::get_if<Paragraph>(&v); }
+    [[nodiscard]] const Table* table() const noexcept { return std::get_if<Table>(&v); }
+    friend bool operator==(const Block&, const Block&) = default;
+};
+
+struct Outline {
+    std::vector<Block> blocks;
+
+    [[nodiscard]] json::Value to_json() const;
+    friend bool operator==(const Outline&, const Outline&) = default;
+};
+
+struct Margins {
+    float top = 0, right = 0, bottom = 0, left = 0;
+    friend bool operator==(const Margins&, const Margins&) = default;
+};
+
+namespace op {
+struct Text {
+    float x = 0, y = 0, size = 0;
+    std::size_t block = 0;
+    std::optional<std::pair<std::size_t, std::size_t>> cell;
+    std::size_t start = 0, end = 0;
+    friend bool operator==(const Text&, const Text&) = default;
+};
+struct Marker {
+    float x = 0, y = 0, size = 0;
+    std::size_t block = 0;
+    friend bool operator==(const Marker&, const Marker&) = default;
+};
+struct Border {
+    float x = 0, y = 0, w = 0, h = 0;
+    friend bool operator==(const Border&, const Border&) = default;
+};
+} // namespace op
+
+using Op = std::variant<op::Text, op::Marker, op::Border>;
+using Pages = std::vector<std::vector<Op>>;
+
+
+
+
+
 
 constexpr PageSize LETTER{612.0F, 792.0F};
 constexpr float DEFAULT_MARGIN = 72.0F;
@@ -535,13 +614,13 @@ std::string zip_name(std::string_view name) {
 }
 
 std::string read_part(ooxml::Package& pkg, std::string_view name) {
-    auto bytes = pkg.read(zip_name(name));
-    if (!bytes || !*bytes) fail("Failed to read from zip.");
-    return {(*bytes)->begin(), (*bytes)->end()};
+    auto text = pkg.read(zip_name(name));
+    if (!text || !*text) fail("Failed to read from zip.");
+    return std::move(**text);
 }
 
 std::unique_ptr<pugi::xml_document> parse_xml(std::string_view xml) {
-    auto doc = ooxml::xml_reader(xml);
+    auto doc = ooxml::parse_xml(xml);
     if (!doc) fail("Failed to read xml.");
     return std::move(*doc);
 }
@@ -718,7 +797,7 @@ struct Parsed {
 };
 
 Parsed read_docx(std::span<const std::uint8_t> bytes) {
-    auto opened = ooxml::Package::open(bytes, Format::Docx);
+    auto opened = ooxml::Package::open(bytes);
     if (!opened) fail("Failed to read from zip.");
     ooxml::Package& pkg = *opened;
 
@@ -737,7 +816,7 @@ Parsed read_docx(std::span<const std::uint8_t> bytes) {
     for (const auto& path : {first_target(rels, "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"),
                              rel_part("comments")}) {
         if (!path) continue;
-        if (auto data = pkg.read(zip_name(*path)); data && *data) (void)parse_xml(std::string((*data)->begin(), (*data)->end()));
+        if (auto data = pkg.read(zip_name(*path)); data && *data) (void)parse_xml(**data);
     }
     const auto document = parse_xml(read_part(pkg, document_path));
     Reader reader;
@@ -838,12 +917,18 @@ class Layout {
     float y_;
 };
 
+struct TextStyle {
+    float size;
+    bool bold;
+    Color color;
+};
+
 float draw_segment(Canvas& canvas, const Fonts& fonts, TextStyle style, float x, float y, std::string_view text, bool underline) {
     float advance = 0.0F;
     for (std::size_t i = 0;; ++i) {
         const auto tab = text.find('\t');
         if (i > 0) advance += style.size * TAB_EM;
-        if (tab != 0 && !text.empty()) advance += canvas.draw_text(fonts, style, x + advance, y, text.substr(0, tab));
+        if (tab != 0 && !text.empty()) advance += canvas.draw_text(fonts, style.size, style.bold, style.color, x + advance, y, text.substr(0, tab));
         if (tab == std::string_view::npos) break;
         text.remove_prefix(tab + 1);
     }
@@ -858,8 +943,6 @@ std::optional<std::string_view> substr_get(std::string_view s, std::size_t a, st
 }
 
 json::Value opt(const std::optional<std::string>& s) { return s ? json::Value(*s) : json::Value(nullptr); }
-
-} // namespace
 
 json::Value Outline::to_json() const {
     json::Array out;
@@ -901,95 +984,91 @@ Pages layout(const Outline& outline, PageSize page, Margins margins, const Fonts
     return std::move(layout).finish();
 }
 
-} // namespace docx
 
-using namespace docx;
 
-Result<std::unique_ptr<DocxDoc>> DocxDoc::parse(std::span<const std::uint8_t> bytes) {
+class DocxDoc final : public Paged {
+  public:
+    DocxDoc(Outline outline, PageSize page, Margins margins) : outline_(std::move(outline)), page_(page), margins_(margins), pages_(layout_for(DocTypography{}.body)) {}
+
+    std::size_t page_count() const override { return pages_.size(); }
+    Result<PageSize> page_size(std::size_t index) const override {
+        if (index >= pages_.size()) return page_range(index, pages_.size());
+        return page_;
+    }
+    std::optional<Result<json::Value>> query(const DataQuery& q) const override {
+        if (q.kind == "text" && !q.page) return json::Value(text());
+        if (q.kind == "outline") return outline_.to_json();
+        return std::nullopt;
+    }
+    // Another body size than the default lays the pages out again.
+    Result<Rgba> render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const override {
+        const bool custom = opts.typography.body != DocTypography{}.body;
+        const Pages other = custom ? layout_for(opts.typography.body) : Pages{};
+        const Pages& pages = custom ? other : pages_;
+        if (index >= pages.size()) return page_range(index, pages.size());
+        const auto [width, height] = page_.pixels(scale);
+        Canvas canvas(width, height, opts.palette.page);
+        for (const auto& op : pages[index]) draw_op(canvas, fonts, scale, opts, op);
+        return std::move(canvas).into_rgba();
+    }
+
+  private:
+    Pages layout_for(float body) const { return layout(outline_, page_, margins_, Fonts::none(), body); }
+
+    std::string text() const {
+        std::string out;
+        for (std::size_t i = 0; i < outline_.blocks.size(); ++i) {
+            if (i > 0) out.push_back('\n');
+            if (const auto* p = outline_.blocks[i].paragraph()) out += p->text;
+            if (const auto* t = outline_.blocks[i].table()) out += table_text(*t);
+        }
+        return out;
+    }
+
+    void draw_op(Canvas& canvas, const Fonts& fonts, float scale, const RenderOpts& opts, const Op& op) const {
+        if (const auto* b = std::get_if<op::Border>(&op)) return canvas.stroke_rect(b->x * scale, b->y * scale, b->w * scale, b->h * scale, scale, opts.palette.rule);
+        const auto* m = std::get_if<op::Marker>(&op);
+        const auto* t = std::get_if<op::Text>(&op);
+        const std::size_t block = m ? m->block : t->block;
+        if (block >= outline_.blocks.size()) return;
+        const auto* p = outline_.blocks[block].paragraph();
+        const TextStyle style{(m ? m->size : t->size) * scale, false, opts.palette.text};
+        if (m) {
+            if (p && p->list) draw_segment(canvas, fonts, style, m->x * scale, m->y * scale, p->list->marker, false);
+        } else if (p && !t->cell) {
+            float caret = t->x * scale;
+            std::size_t run_start = 0;
+            for (const auto& run : p->runs) {
+                const std::size_t a = std::max(t->start, run_start);
+                run_start += run.text.size();
+                if (auto segment = substr_get(p->text, a, std::min(t->end, run_start)))
+                    caret += draw_segment(canvas, fonts, {style.size, p->heading_level.has_value() || run.bold, style.color}, caret, t->y * scale, *segment, run.underline);
+            }
+        } else if (const auto* table = outline_.blocks[block].table(); table && t->cell) {
+            const auto [row, col] = *t->cell;
+            if (row < table->rows.size() && col < table->rows[row].size())
+                if (auto line = substr_get(table->rows[row][col], t->start, t->end)) draw_segment(canvas, fonts, style, t->x * scale, t->y * scale, *line, false);
+        }
+    }
+
+    Outline outline_;
+    PageSize page_;
+    Margins margins_;
+    Pages pages_;
+};
+
+} // namespace
+
+Result<std::unique_ptr<Paged>> open_docx(std::span<const std::uint8_t> bytes) {
     try {
         auto parsed = read_docx(bytes);
         const auto [page, margins] = parsed.geometry;
-        auto pages = layout(parsed.outline, page, margins, Fonts::none(), DocTypography{}.body);
-        return std::unique_ptr<DocxDoc>(new DocxDoc(std::move(parsed.outline), page, margins, std::move(pages)));
+        return std::unique_ptr<Paged>(std::make_unique<DocxDoc>(std::move(parsed.outline), page, margins));
     } catch (const Fatal& e) {
-        return std::unexpected(DocsError::invalid(Format::Docx, e.message));
+        return loa::fail(Errc::parse, e.message);
     } catch (...) {
-        return std::unexpected(DocsError::invalid(Format::Docx, "malformed document part"));
+        return loa::fail(Errc::parse, "malformed document part");
     }
 }
 
-std::string DocxDoc::text() const {
-    std::string out;
-    for (std::size_t i = 0; i < outline_.blocks.size(); ++i) {
-        if (i > 0) out.push_back('\n');
-        if (const auto* p = outline_.blocks[i].paragraph()) out += p->text;
-        if (const auto* t = outline_.blocks[i].table()) out += table_text(*t);
-    }
-    return out;
-}
-
-Result<PageSize> DocxDoc::page_size(std::size_t index) const { return page_size_with_opts(index, RenderOpts{}); }
-
-Pages DocxDoc::layout_for(const RenderOpts& opts) const {
-    return layout(outline_, page_, margins_, Fonts::none(), opts.typography.body);
-}
-
-std::size_t DocxDoc::page_count_with_opts(const RenderOpts& opts) const {
-    return opts.typography.body == DocTypography{}.body ? pages_.size() : layout_for(opts).size();
-}
-
-Result<PageSize> DocxDoc::page_size_with_opts(std::size_t index, const RenderOpts& opts) const {
-    const std::size_t count = page_count_with_opts(opts);
-    if (index < count) return page_;
-    return std::unexpected(DocsError::page_range(index, count));
-}
-
-std::optional<Result<json::Value>> DocxDoc::query(const DataQuery& query) const {
-    if (const auto* t = std::get_if<query::Text>(&query.v); t != nullptr && !t->page) return Result<json::Value>(json::Value(text()));
-    if (std::holds_alternative<query::Outline>(query.v)) return Result<json::Value>(outline_.to_json());
-    return std::nullopt;
-}
-
-void DocxDoc::draw_op(Canvas& canvas, const Fonts& fonts, float scale, const RenderOpts& opts, const Op& op) const {
-    if (const auto* b = std::get_if<op::Border>(&op)) {
-        canvas.stroke_rect(b->x * scale, b->y * scale, b->w * scale, b->h * scale, scale, opts.palette.rule);
-        return;
-    }
-    const auto* m = std::get_if<op::Marker>(&op);
-    const auto* t = std::get_if<op::Text>(&op);
-    const std::size_t block = m != nullptr ? m->block : t->block;
-    if (block >= outline_.blocks.size()) return;
-    const auto* p = outline_.blocks[block].paragraph();
-    const TextStyle style = opts.text((m != nullptr ? m->size : t->size) * scale);
-    if (m != nullptr) {
-        if (p != nullptr && p->list) draw_segment(canvas, fonts, style, m->x * scale, m->y * scale, p->list->marker, false);
-    } else if (p != nullptr && !t->cell) {
-        float caret = t->x * scale;
-        std::size_t run_start = 0;
-        for (const auto& run : p->runs) {
-            const std::size_t a = std::max(t->start, run_start);
-            run_start += run.text.size();
-            if (auto segment = substr_get(p->text, a, std::min(t->end, run_start)))
-                caret += draw_segment(canvas, fonts, style.with_bold(p->heading_level.has_value() || run.bold), caret, t->y * scale,
-                                      *segment, run.underline);
-        }
-    } else if (const auto* table = outline_.blocks[block].table(); table != nullptr && t->cell) {
-        const auto [row, col] = *t->cell;
-        if (row < table->rows.size() && col < table->rows[row].size())
-            if (auto line = substr_get(table->rows[row][col], t->start, t->end))
-                draw_segment(canvas, fonts, style, t->x * scale, t->y * scale, *line, false);
-    }
-}
-
-Result<Rgba> DocxDoc::render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const {
-    const bool custom = opts.typography.body != DocTypography{}.body;
-    const Pages other = custom ? layout_for(opts) : Pages{};
-    const Pages& pages = custom ? other : pages_;
-    if (index >= pages.size()) return std::unexpected(DocsError::page_range(index, pages.size()));
-    const auto [width, height] = page_.pixels(scale);
-    Canvas canvas(width, height, opts.palette.page);
-    for (const auto& op : pages[index]) draw_op(canvas, fonts, scale, opts, op);
-    return std::move(canvas).into_rgba();
-}
-
-} // namespace loa::surfaces::docs
+} // namespace loa::surfaces::docs::detail

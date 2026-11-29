@@ -1,4 +1,5 @@
-#include "loa/surfaces/docs/xlsx.hpp"
+// XLSX: shared strings, number formats (dates, durations), shared formulas, cell blocks for the
+// agent and a grid rendering of each sheet's top-left corner.
 
 #include <algorithm>
 #include <charconv>
@@ -8,12 +9,85 @@
 #include <limits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
-#include <pugixml.hpp>
+#include "loa/surfaces/docs.hpp"
+#include "ooxml.hpp"
 
-#include "loa/surfaces/docs/ooxml.hpp"
+namespace loa::surfaces::docs::detail {
 
-namespace loa::surfaces::docs {
+struct Failure {
+    Error error;
+};
+
+
+namespace xlsx {
+inline constexpr std::uint32_t MAX_ROWS = 1'048'576;
+inline constexpr std::uint32_t MAX_COLUMNS = 16'384;
+inline constexpr std::uint32_t RENDER_ROWS = 50;
+inline constexpr std::uint32_t RENDER_COLUMNS = 20;
+inline constexpr float COLUMN_WIDTH = 64.0F;
+inline constexpr float ROW_HEIGHT = 20.0F;
+inline constexpr float ROW_HEADER_WIDTH = 40.0F;
+inline constexpr float CELL_PADDING = 3.0F;
+
+std::string column_name(std::uint32_t col);
+[[nodiscard]] std::string address(std::uint32_t row, std::uint32_t col);
+[[nodiscard]] std::string general(double v);
+} // namespace xlsx
+
+inline constexpr std::uint64_t MAX_BLOCK_CELLS = 10'000;
+
+struct SheetInfo {
+    std::string name;
+    std::uint32_t rows = 0;
+    std::uint32_t columns = 0;
+    std::optional<std::string> start;
+    friend bool operator==(const SheetInfo&, const SheetInfo&) = default;
+};
+
+struct Cell {
+    template <typename T, int Kind>
+    struct Of {
+        T value{};
+        friend bool operator==(const Of&, const Of&) = default;
+    };
+    template <int Kind>
+    struct Time {
+        std::optional<double> serial;
+        std::string iso;
+        friend bool operator==(const Time&, const Time&) = default;
+    };
+    struct Empty {
+        friend bool operator==(const Empty&, const Empty&) = default;
+    };
+    using String = Of<std::string, 0>;
+    using Float = Of<double, 1>;
+    using Int = Of<std::int64_t, 2>;
+    using Bool = Of<bool, 3>;
+    using Error = Of<std::string, 4>;
+    using DateTime = Time<0>;
+    using Duration = Time<1>;
+
+    std::variant<Empty, String, Float, Int, Bool, Error, DateTime, Duration> v;
+    friend bool operator==(const Cell&, const Cell&) = default;
+};
+
+struct CellOut {
+    std::string address;
+    Cell value;
+    std::optional<std::string> formula;
+    friend bool operator==(const CellOut&, const CellOut&) = default;
+};
+
+struct CellBlock {
+    std::string sheet;
+    std::string range;
+    std::vector<std::vector<CellOut>> rows;
+    friend bool operator==(const CellBlock&, const CellBlock&) = default;
+};
+
+
 
 namespace {
 
@@ -42,7 +116,8 @@ struct Area {
 
 std::uint64_t key(Pos p) { return (std::uint64_t{p.first} << 32) | p.second; }
 
-[[noreturn]] void fail(std::string message) { throw DocsError::invalid(Format::Xlsx, std::move(message)); }
+[[noreturn]] void fail(std::string message) { throw Failure{Error(Errc::parse, std::move(message))}; }
+[[noreturn]] void reject(std::string message) { throw Failure{Error(Errc::invalid_argument, std::move(message))}; }
 
 std::uint64_t sat_u64(double v) {
     if (!(v > 0)) return 0;
@@ -450,10 +525,10 @@ class Reader {
 
     Doc load(const std::string& path) {
         auto bytes = package_.read(path);
-        if (!bytes) throw std::move(bytes.error());
+        if (!bytes) throw Failure{std::move(bytes.error())};
         if (!*bytes) return nullptr;
-        auto doc = ooxml::xml_reader(std::string_view(reinterpret_cast<const char*>((*bytes)->data()), (*bytes)->size()));
-        if (!doc) fail("Xml error: " + doc.error());
+        auto doc = ooxml::parse_xml(**bytes);
+        if (!doc) fail("Xml error: " + doc.error().msg);
         return std::move(*doc);
     }
 
@@ -744,7 +819,7 @@ Pos parse_cell(std::string_view text) {
     const auto [p, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), row);
     const bool ok = !digits.empty() && ec == std::errc() && p == digits.data() + digits.size();
     if (ok && row >= 1 && row <= MAX_ROWS && col >= 1 && col <= MAX_COLUMNS) return Pos{row - 1, static_cast<std::uint32_t>(col - 1)};
-    throw DocsError::request(std::format("`{}` is not a cell in A1 notation such as B3", text));
+    reject(std::format("`{}` is not a cell in A1 notation such as B3", text));
 }
 
 template <typename WidthOf>
@@ -810,54 +885,46 @@ std::string general(double v) {
 
 } // namespace xlsx
 
-struct XlsxDoc::Impl {
-    std::vector<Sheet> sheets;
+namespace {
+
+class XlsxDoc final : public Paged {
+  public:
+    std::vector<Sheet> sheets_;
+
+    std::size_t page_count() const override { return sheets_.size(); }
+    Result<PageSize> page_size(std::size_t index) const override {
+        if (index >= sheets_.size()) return page_range(index, sheets_.size());
+        const auto [rows, cols] = sheets_[index].render_extent();
+        return PageSize{xlsx::ROW_HEADER_WIDTH + float(cols) * xlsx::COLUMN_WIDTH, float(rows + 1) * xlsx::ROW_HEIGHT};
+    }
+    std::optional<Result<json::Value>> query(const DataQuery& q) const override;
+    Result<Rgba> render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const override;
+    std::vector<SheetInfo> sheets() const;
+    Result<CellBlock> cells(std::optional<std::string_view> sheet, std::string_view range) const;
+
 
     [[nodiscard]] const Sheet& sheet(std::optional<std::string_view> name) const {
         if (!name) {
-            if (sheets.empty()) throw DocsError::request("the workbook has no sheets");
-            return sheets.front();
+            if (sheets_.empty()) reject("the workbook has no sheets");
+            return sheets_.front();
         }
         const auto lower = [](std::string_view s) {
             std::string out(s);
             for (char& c : out) c = static_cast<char>(ascii_lower(static_cast<unsigned char>(c)));
             return out;
         };
-        if (const auto it = std::ranges::find(sheets, *name, &Sheet::name); it != sheets.end()) return *it;
-        for (const auto& s : sheets)
+        if (const auto it = std::ranges::find(sheets_, *name, &Sheet::name); it != sheets_.end()) return *it;
+        for (const auto& s : sheets_)
             if (lower(s.name) == lower(*name)) return s;
         std::string names;
-        for (const auto& s : sheets) names += (names.empty() ? "" : ", ") + s.name;
-        throw DocsError::request(std::format("no sheet named `{}`, the sheets are: {}", *name, names));
+        for (const auto& s : sheets_) names += (names.empty() ? "" : ", ") + s.name;
+        reject(std::format("no sheet named `{}`, the sheets are: {}", *name, names));
     }
 };
 
-XlsxDoc::XlsxDoc(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-XlsxDoc::~XlsxDoc() = default;
-
-Result<std::unique_ptr<XlsxDoc>> XlsxDoc::parse(std::span<const std::uint8_t> bytes) {
-    try {
-        if (password_protected(bytes)) fail("Workbook is password protected");
-        auto package = ooxml::Package::open(bytes, Format::Xlsx);
-        if (!package) {
-            std::string message = package.error().message();
-            const std::string prefix = std::format("invalid {} file: ", to_string(Format::Xlsx));
-            if (message.starts_with(prefix)) message.erase(0, prefix.size());
-            fail("Zip error: " + message);
-        }
-        auto impl = std::make_unique<Impl>();
-        impl->sheets = Reader(std::move(*package)).read();
-        return std::unique_ptr<XlsxDoc>(new XlsxDoc(std::move(impl)));
-    } catch (const DocsError& e) {
-        return std::unexpected(e);
-    } catch (...) {
-        return std::unexpected(DocsError::invalid(Format::Xlsx, "malformed document part"));
-    }
-}
-
 std::vector<SheetInfo> XlsxDoc::sheets() const {
     std::vector<SheetInfo> out;
-    for (const auto& s : impl_->sheets) {
+    for (const auto& s : sheets_) {
         SheetInfo& info = out.emplace_back(SheetInfo{s.name, 0, 0, std::nullopt});
         if (!s.used) continue;
         info.rows = s.used->end.first - s.used->start.first + 1;
@@ -869,7 +936,7 @@ std::vector<SheetInfo> XlsxDoc::sheets() const {
 
 Result<CellBlock> XlsxDoc::cells(std::optional<std::string_view> sheet_name, std::string_view range) const {
     try {
-        const Sheet& s = impl_->sheet(sheet_name);
+        const Sheet& s = sheet(sheet_name);
         const auto colon = range.find(':');
         const Pos a = parse_cell(range.substr(0, colon));
         Area area = Area{a, a}.include(colon == std::string_view::npos ? a : parse_cell(range.substr(colon + 1)));
@@ -877,7 +944,7 @@ Result<CellBlock> XlsxDoc::cells(std::optional<std::string_view> sheet_name, std
         area.end = {std::max(std::min(area.end.first, last.first), area.start.first),
                     std::max(std::min(area.end.second, last.second), area.start.second)};
         if (area.len() > MAX_BLOCK_CELLS)
-            throw DocsError::request(std::format("range {} has {} cells, request at most {} at a time", area_name(area), area.len(), MAX_BLOCK_CELLS));
+            reject(std::format("range {} has {} cells, request at most {} at a time", area_name(area), area.len(), MAX_BLOCK_CELLS));
         CellBlock block{s.name, area_name(area), {}};
         for (std::uint32_t row = area.start.first; row <= area.end.first; ++row) {
             auto& cells = block.rows.emplace_back();
@@ -885,33 +952,21 @@ Result<CellBlock> XlsxDoc::cells(std::optional<std::string_view> sheet_name, std
                 cells.push_back(CellOut{xlsx::address(row, col), s.value(row, col), s.formula(row, col)});
         }
         return block;
-    } catch (const DocsError& e) {
-        return std::unexpected(e);
-    } catch (...) {
-        return std::unexpected(DocsError::invalid(Format::Xlsx, "malformed document part"));
+    } catch (Failure& f) {
+        return std::unexpected(std::move(f.error));
     }
 }
 
-std::size_t XlsxDoc::page_count() const { return impl_->sheets.size(); }
-
-Result<PageSize> XlsxDoc::page_size(std::size_t index) const {
-    if (index >= impl_->sheets.size()) return std::unexpected(DocsError::page_range(index, impl_->sheets.size()));
-    const auto [rows, cols] = impl_->sheets[index].render_extent();
-    return PageSize{xlsx::ROW_HEADER_WIDTH + static_cast<float>(cols) * xlsx::COLUMN_WIDTH, static_cast<float>(rows + 1) * xlsx::ROW_HEIGHT};
-}
-
-std::optional<Result<json::Value>> XlsxDoc::query(const DataQuery& query) const {
-    if (std::holds_alternative<query::Sheets>(query.v)) {
+std::optional<Result<json::Value>> XlsxDoc::query(const DataQuery& q) const {
+    if (q.kind == "sheets") {
         json::Array out;
         for (const auto& s : sheets())
-            out.emplace_back(json::Object{
-                {"name", s.name}, {"rows", std::uint64_t{s.rows}}, {"columns", std::uint64_t{s.columns}}, {"start", opt_string(s.start)}});
-        return Result<json::Value>(json::Value(std::move(out)));
+            out.emplace_back(json::Object{{"name", s.name}, {"rows", std::uint64_t{s.rows}}, {"columns", std::uint64_t{s.columns}}, {"start", opt_string(s.start)}});
+        return json::Value(std::move(out));
     }
-    const auto* c = std::get_if<query::Cells>(&query.v);
-    if (c == nullptr) return std::nullopt;
-    auto block = cells(c->sheet ? std::optional<std::string_view>(*c->sheet) : std::nullopt, c->range);
-    if (!block) return Result<json::Value>(std::unexpected(std::move(block.error())));
+    if (q.kind != "cells") return std::nullopt;
+    auto block = cells(q.sheet ? std::optional<std::string_view>(*q.sheet) : std::nullopt, q.range);
+    if (!block) return std::unexpected(std::move(block.error()));
     json::Array rows;
     for (const auto& row : block->rows) {
         json::Array cells;
@@ -919,24 +974,22 @@ std::optional<Result<json::Value>> XlsxDoc::query(const DataQuery& query) const 
             cells.emplace_back(json::Object{{"address", cell.address}, {"value", cell_json(cell.value)}, {"formula", opt_string(cell.formula)}});
         rows.emplace_back(std::move(cells));
     }
-    return Result<json::Value>(json::Object{{"sheet", block->sheet}, {"range", block->range}, {"rows", std::move(rows)}});
+    return json::Value(json::Object{{"sheet", block->sheet}, {"range", block->range}, {"rows", std::move(rows)}});
 }
 
 Result<Rgba> XlsxDoc::render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const {
     auto size = page_size(index);
     if (!size) return std::unexpected(std::move(size.error()));
-    const Sheet& sheet = impl_->sheets[index];
+    const Sheet& sheet = sheets_[index];
     const auto [rows, cols] = sheet.render_extent();
     const auto [width, height] = size->pixels(scale);
     const float w = static_cast<float>(width), h = static_cast<float>(height);
     const float col_w = xlsx::COLUMN_WIDTH * scale, row_h = xlsx::ROW_HEIGHT * scale, head_w = xlsx::ROW_HEADER_WIDTH * scale,
                 pad = xlsx::CELL_PADDING * scale;
     const auto& palette = opts.palette;
-    const TextStyle style = opts.text(opts.typography.cell * scale);
-    TextStyle header_style = style;
-    header_style.color = palette.header_text;
-    const float text_top = (row_h - fonts.line_height(style.size)) / 2.0F;
-    const auto width_of = [&](std::string_view text) { return fonts.text_width(text, style.size, false); };
+    const float px = opts.typography.cell * scale;
+    const float text_top = (row_h - fonts.line_height(px)) / 2.0F;
+    const auto width_of = [&](std::string_view text) { return fonts.text_width(text, px, false); };
     Canvas canvas(width, height, palette.page);
 
     canvas.fill_rect(0.0F, 0.0F, w, row_h, palette.header);
@@ -950,13 +1003,13 @@ Result<Rgba> XlsxDoc::render(std::size_t index, float scale, const Fonts& fonts,
 
     for (std::uint32_t c = 0; c < cols; ++c) {
         const std::string name = xlsx::column_name(c);
-        canvas.draw_text(fonts, header_style, head_w + static_cast<float>(c) * col_w + (col_w - width_of(name)) / 2.0F, text_top, name);
+        canvas.draw_text(fonts, px, false, palette.header_text, head_w + static_cast<float>(c) * col_w + (col_w - width_of(name)) / 2.0F, text_top, name);
     }
     const float avail = col_w - 2.0F * pad;
     for (std::uint32_t r = 0; r < rows; ++r) {
         const float y = static_cast<float>(r + 1) * row_h + text_top;
         const std::string number = std::to_string(std::uint64_t{r} + 1);
-        canvas.draw_text(fonts, header_style, (head_w - width_of(number)) / 2.0F, y, number);
+        canvas.draw_text(fonts, px, false, palette.header_text, (head_w - width_of(number)) / 2.0F, y, number);
         for (std::uint32_t c = 0; c < cols; ++c) {
             const auto [full, align] = display(sheet.value(r, c));
             std::string text;
@@ -966,10 +1019,27 @@ Result<Rgba> XlsxDoc::render(std::size_t index, float scale, const Fonts& fonts,
             } else {
                 text = std::string(fit(std::string_view(full).substr(0, full.find('\n')), avail, width_of));
             }
-            canvas.draw_text(fonts, style, head_w + static_cast<float>(c) * col_w + pad + (avail - width_of(text)) * align, y, text);
+            canvas.draw_text(fonts, px, false, palette.text, head_w + static_cast<float>(c) * col_w + pad + (avail - width_of(text)) * align, y, text);
         }
     }
     return std::move(canvas).into_rgba();
 }
 
-} // namespace loa::surfaces::docs
+} // namespace
+
+Result<std::unique_ptr<Paged>> open_xlsx(std::span<const std::uint8_t> bytes) {
+    try {
+        if (password_protected(bytes)) fail("Workbook is password protected");
+        auto package = ooxml::Package::open(bytes);
+        if (!package) fail("Zip error: " + package.error().msg);
+        auto doc = std::make_unique<XlsxDoc>();
+        doc->sheets_ = Reader(std::move(*package)).read();
+        return std::unique_ptr<Paged>(std::move(doc));
+    } catch (Failure& f) {
+        return std::unexpected(std::move(f.error));
+    } catch (...) {
+        return loa::fail(Errc::parse, "malformed document part");
+    }
+}
+
+} // namespace loa::surfaces::docs::detail
