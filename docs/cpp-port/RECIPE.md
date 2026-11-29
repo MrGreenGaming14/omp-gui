@@ -132,7 +132,9 @@ TSAN_OPTIONS="suppressions=$PWD/cpp/tests/tsan.supp halt_on_error=0" \
   mmap randomization.
 - `cpp/tests/tsan.supp` suppresses only stacks containing a Rust frame (v0 symbols `_R…`, Rust std/registry sources,
   biscuit's `loa_bsc_*`): the iroh and biscuit FFI libraries are built by cargo without TSan instrumentation, so their
-  tokio synchronisation is invisible and every handoff reads as a race. Any report without a Rust frame is real.
+  tokio synchronisation is invisible and every handoff reads as a race. The one C++ entry is Asio's
+  `shared_target_executor` release, ordered by an acquire fence TSan does not model (GCC's `-Wtsan` warning). Any other
+  report is real.
 - Never hold a `std::mutex` lock across `co_await` (the coroutine may resume on another executor thread), and complete
   blocking work through `loa::runtime::offload` / `loa::runtime::Completion` (`loa/runtime/asio/offload.hpp`) rather than
   posting from a detached thread: a raw post races the context's destructor.

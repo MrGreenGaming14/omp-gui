@@ -20,6 +20,12 @@ race:library/alloc/src/
 # Plain-named `extern "C"` entry points defined in Rust: the biscuit fork's `loa_bsc_*`.
 race:^loa_bsc_
 
+# Asio's reference-counted executor (`any_io_executor` holding a strand) frees on the last
+# `ref_count_down`, which orders the free with `std::atomic_thread_fence(acquire)`; TSan does not
+# model fences (GCC warns "-Wtsan: atomic_thread_fence is not supported"), so two threads
+# dropping copies of one strand executor read as a race. Only the release path is matched.
+race:asio::execution::detail::shared_target_executor::~shared_target_executor
+
 # tokio workers still running when a test ends (the runtime shuts down asynchronously).
 thread:^_RN
 thread:library/std/src/sys/thread/
