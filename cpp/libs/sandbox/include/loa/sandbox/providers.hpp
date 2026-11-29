@@ -12,6 +12,8 @@ inline constexpr std::string_view PEER_PROTOCOL = "loa-sandbox";
 
 // `LOA_SANDBOX_STUB`, then next to the running executable or up to five directories above, then `PATH`.
 [[nodiscard]] std::optional<std::filesystem::path> find_stub();
+// What Windows processes need to start at all; empty on Unix.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> system_env();
 
 // The stub is a child in the host workspace.
 class LocalProvider final : public SandboxProvider {

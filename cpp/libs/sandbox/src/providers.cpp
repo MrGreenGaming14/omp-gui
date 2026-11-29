@@ -24,9 +24,14 @@ using contracts::Awaitable;
 
 namespace {
 
-#if defined(__APPLE__)
+#ifdef _WIN32
+constexpr bool WINDOWS = true;
+constexpr std::string_view OS = "windows";
+#elif defined(__APPLE__)
+constexpr bool WINDOWS = false;
 constexpr std::string_view OS = "macos";
 #else
+constexpr bool WINDOWS = false;
 constexpr std::string_view OS = "linux";
 #endif
 #if defined(__aarch64__)
@@ -40,8 +45,11 @@ constexpr std::string_view MOUNTED_STUB = "/opt/loa/loa-sandbox-stub";
 // Where SSH runs get their private directories on the host.
 constexpr std::string_view REMOTE_ROOT = "/tmp/loa-sandbox";
 // Host variables the Docker CLI needs to find its daemon; they never reach the container.
-constexpr const char* CLIENT_ENV[] = {"PATH",          "HOME",          "XDG_RUNTIME_DIR",  "DOCKER_HOST",
-                                      "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"};
+constexpr const char* CLIENT_ENV[] = {
+    "PATH", "HOME", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+    // Windows: where processes find the system, and the user profile that holds `.docker`.
+    "SystemRoot", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles",
+};
 
 Awaitable<Result<std::unique_ptr<Sandbox>>> started(Result<std::unique_ptr<ProcessSandbox>> sandbox) {
     if (!sandbox) co_return std::unexpected(sandbox.error());
@@ -133,6 +141,7 @@ std::shared_ptr<SandboxProvider> build_local(const Machine& machine, const Sandb
 
 Awaitable<ProviderStatus> probe_docker(const Machine& machine, const SandboxConfig& config) {
     constexpr auto kind = SandboxKind::Docker;
+    if (WINDOWS) co_return status(kind, Availability::Unavailable, std::string(REMOTE_STUB_UNSUPPORTED));
     const auto program = machine.which("docker");
     if (!program) co_return status(kind, Availability::Unavailable, "Docker is not installed");
     if (!machine.stub) co_return status(kind, Availability::Unavailable, std::string(NO_STUB));
@@ -142,6 +151,7 @@ Awaitable<ProviderStatus> probe_docker(const Machine& machine, const SandboxConf
 }
 
 std::shared_ptr<SandboxProvider> build_docker(const Machine& machine, const SandboxConfig& config) {
+    if (WINDOWS) return nullptr;
     auto program = machine.which("docker");
     if (!program || !machine.stub) return nullptr;
     return std::make_shared<DockerProvider>(*program, *machine.stub, config.docker_image, config.docker_network);
@@ -149,6 +159,7 @@ std::shared_ptr<SandboxProvider> build_docker(const Machine& machine, const Sand
 
 Awaitable<ProviderStatus> probe_ssh(const Machine& machine, const SandboxConfig& config) {
     constexpr auto kind = SandboxKind::Ssh;
+    if (WINDOWS) co_return status(kind, Availability::Unavailable, std::string(REMOTE_STUB_UNSUPPORTED));
     if (!machine.which("ssh")) co_return status(kind, Availability::Unavailable, "No ssh client is installed");
     if (!machine.stub) co_return status(kind, Availability::Unavailable, std::string(NO_STUB));
     const auto list = ssh_hosts(config);
@@ -157,6 +168,7 @@ Awaitable<ProviderStatus> probe_ssh(const Machine& machine, const SandboxConfig&
 }
 
 std::shared_ptr<SandboxProvider> build_ssh(const Machine& machine, const SandboxConfig& config) {
+    if (WINDOWS) return nullptr;
     auto ssh = machine.which("ssh");
     if (!ssh || !machine.stub) return nullptr;
     return std::make_shared<SshProvider>(*ssh, ssh_hosts(config), *machine.stub);
@@ -211,12 +223,28 @@ std::optional<fs::path> find_stub() {
     return runtime::exec::which(fs::path(STUB_NAME));
 }
 
+std::vector<std::pair<std::string, std::string>> system_env() {
+    std::vector<std::pair<std::string, std::string>> env;
+    if (!WINDOWS) return env;
+    for (const char* key : {"SystemRoot", "windir", "ComSpec", "PATHEXT"}) {
+        if (const char* value = std::getenv(key)) env.emplace_back(key, value);
+    }
+    if (const char* root = std::getenv("SystemRoot")) {
+        std::string sh;
+        if (auto found = runtime::exec::which("sh")) sh = ";" + found->parent_path().string();
+        env.emplace_back("PATH", std::format("{}\\System32;{}{}", root, root, sh));
+    }
+    return env;
+}
+
 std::string LocalProvider::describe() const {
     return "this machine, in the workspace or its isolated checkout; no OS level isolation";
 }
 
 Result<std::unique_ptr<ProcessSandbox>> LocalProvider::start_blocking(const SandboxSpec& spec) const {
-    return process("local", HostCommand{stub_, {spec.workspace.string()}, spec.workspace, true, spec.env}, WorkspaceMode::Shared);
+    HostCommand cmd{stub_, {spec.workspace.string()}, spec.workspace, true, system_env()};
+    cmd.env.insert(cmd.env.end(), spec.env.begin(), spec.env.end());
+    return process("local", cmd, WorkspaceMode::Shared);
 }
 
 Awaitable<Result<std::unique_ptr<Sandbox>>> LocalProvider::start(const SandboxSpec& spec) const { return started(start_blocking(spec)); }
@@ -289,7 +317,7 @@ std::vector<std::string> ssh_hosts(const SandboxConfig& config) {
 Result<> serve_stub_blocking(Channel channel, const fs::path& stub) {
     auto root = runtime::TempDir::create();
     if (!root) return std::unexpected(root.error());
-    auto sandbox = process("peer", HostCommand{stub, {root->path().string()}, root->path(), true, {}}, WorkspaceMode::Copied);
+    auto sandbox = process("peer", HostCommand{stub, {root->path().string()}, root->path(), true, system_env()}, WorkspaceMode::Copied);
     if (!sandbox) return std::unexpected(sandbox.error());
     auto stub_channel = (*sandbox)->take_channel();
     // Copies `from` to `to` until either ends; the error of the read, or of the write when `own_write`.

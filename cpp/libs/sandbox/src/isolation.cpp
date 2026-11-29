@@ -101,9 +101,10 @@ constexpr CheckoutBackend OVNFS{"ovnfs", ovnfs_create, ovnfs_remove};
 #endif
 
 // The backends to try, in order. An installed ovnfs is authoritative: its failure must not
-// silently degrade to another isolation mechanism.
+// silently degrade to another isolation mechanism. ovnfs is a Linux filesystem: Windows always
+// isolates with a worktree.
 std::vector<const CheckoutBackend*> backends() {
-#ifdef LOA_SANDBOX_OVNFS
+#if defined(LOA_SANDBOX_OVNFS) && !defined(_WIN32)
     if (runtime::exec::which("ovnfs")) return {&OVNFS};
 #endif
     return {&WORKTREE, &CLONE};

@@ -147,6 +147,8 @@ struct ProviderStatus {
 };
 
 inline constexpr std::string_view NO_STUB = "loa-sandbox-stub was not found next to the app or on PATH (set LOA_SANDBOX_STUB)";
+// Docker and SSH run the stub inside a Linux guest; a Windows host only has a Windows stub.
+inline constexpr std::string_view REMOTE_STUB_UNSUPPORTED = "the sandbox stub on Windows runs only on the local provider";
 
 // Probes one kind of provider and builds it (null when this machine lacks the programs or
 // settings; it can still fail at run time).
