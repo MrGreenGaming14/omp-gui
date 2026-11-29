@@ -1,5 +1,3 @@
-#include "loa/p2p/yamux.hpp"
-
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
@@ -8,7 +6,56 @@
 #include <mutex>
 #include <thread>
 
-namespace loa::p2p::yamux {
+#include "p2p.hpp"
+
+namespace loa::p2p {
+namespace yamux {
+
+
+enum class Tag : std::uint8_t { data = 0, window_update = 1, ping = 2, go_away = 3 };
+
+inline constexpr std::uint16_t SYN = 1;
+inline constexpr std::uint16_t ACK = 2;
+inline constexpr std::uint16_t FIN = 4;
+inline constexpr std::uint16_t RST = 8;
+
+inline constexpr std::size_t HEADER_SIZE = 12;
+// The initial window of every stream, per the yamux specification.
+inline constexpr std::uint32_t DEFAULT_CREDIT = 256 * 1024;
+// The largest data body a peer may send in one frame.
+inline constexpr std::uint32_t MAX_FRAME_BODY = 1024 * 1024;
+
+inline constexpr std::uint32_t GO_AWAY_NORMAL = 0;
+inline constexpr std::uint32_t GO_AWAY_PROTOCOL_ERROR = 1;
+inline constexpr std::uint32_t GO_AWAY_INTERNAL_ERROR = 2;
+
+struct Header {
+    std::uint8_t version = 0;
+    Tag tag = Tag::data;
+    std::uint16_t flags = 0;
+    std::uint32_t stream_id = 0;
+    // Body length for data; credit for window updates; opaque id for pings; code for go-away.
+    std::uint32_t length = 0;
+
+    static Header data(std::uint32_t id, std::uint32_t len, std::uint16_t flags = 0) { return {0, Tag::data, flags, id, len}; }
+    static Header window_update(std::uint32_t id, std::uint32_t credit, std::uint16_t flags = 0) {
+        return {0, Tag::window_update, flags, id, credit};
+    }
+    static Header ping(std::uint32_t id, std::uint16_t flags) { return {0, Tag::ping, flags, 0, id}; }
+    static Header go_away(std::uint32_t code) { return {0, Tag::go_away, 0, 0, code}; }
+
+    friend bool operator==(const Header&, const Header&) = default;
+};
+
+[[nodiscard]] std::array<std::uint8_t, HEADER_SIZE> encode(const Header& header);
+// Refuses versions other than 0 and unknown tags (`decode` errors).
+[[nodiscard]] Result<Header> decode(std::span<const std::uint8_t, HEADER_SIZE> bytes);
+
+struct Config {
+    std::size_t max_num_streams = 512;
+    std::size_t split_send_size = 16 * 1024;
+};
+
 
 std::array<std::uint8_t, HEADER_SIZE> encode(const Header& h) {
     std::array<std::uint8_t, HEADER_SIZE> out{h.version, static_cast<std::uint8_t>(h.tag), static_cast<std::uint8_t>(h.flags >> 8),
@@ -21,8 +68,8 @@ std::array<std::uint8_t, HEADER_SIZE> encode(const Header& h) {
 }
 
 Result<Header> decode(std::span<const std::uint8_t, HEADER_SIZE> b) {
-    if (b[0] != 0) return fail(NodeError::Kind::decode, std::format("unknown yamux version {}", b[0]));
-    if (b[1] > 3) return fail(NodeError::Kind::decode, std::format("unknown yamux frame type {}", b[1]));
+    if (b[0] != 0) return fail(Errc::parse, std::format("unknown yamux version {}", b[0]));
+    if (b[1] > 3) return fail(Errc::parse, std::format("unknown yamux frame type {}", b[1]));
     const auto be32 = [&](std::size_t i) {
         return std::uint32_t{b[i]} << 24 | std::uint32_t{b[i + 1]} << 16 | std::uint32_t{b[i + 2]} << 8 | b[i + 3];
     };
@@ -49,12 +96,15 @@ Bytes frame(const Header& h, std::span<const std::uint8_t> body = {}) {
 
 } // namespace
 
-struct Session::Impl : std::enable_shared_from_this<Impl> {
-    Impl(std::shared_ptr<Socket> s, Mode md, Config c)
-        : socket(std::move(s)), mode(md), config(c), next_id(md == Mode::client ? 1 : 2) {}
+} // namespace yamux
+using namespace yamux;
+
+struct Mux::Impl : std::enable_shared_from_this<Impl> {
+    Impl(std::shared_ptr<Socket> s, bool client_, Config c)
+        : socket(std::move(s)), client(client_), config(c), next_id(client_ ? 1 : 2) {}
 
     std::shared_ptr<Socket> socket;
-    Mode mode;
+    bool client;
     Config config;
     std::mutex m;
     std::condition_variable cv;
@@ -112,7 +162,7 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
         for (bool any = false; !buf.empty(); any = true) {
             auto n = socket->read(buf);
             if (!n) return std::unexpected(n.error());
-            if (*n == 0) return any ? fail(NodeError::Kind::io, "early eof") : Result<bool>(false);
+            if (*n == 0) return any ? fail(Errc::io, "early eof") : Result<bool>(false);
             buf = buf.subspan(*n);
         }
         return true;
@@ -167,7 +217,7 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
             return true;
         }
         if (h.flags & SYN) {
-            const bool remote_id = id != 0 && id % 2 == (mode == Mode::client ? 0u : 1u);
+            const bool remote_id = id != 0 && id % 2 == (client ? 0u : 1u);
             if (!remote_id || it != streams.end()) return protocol(std::format("invalid stream id {}", id));
             if (streams.size() >= config.max_num_streams) {
                 terminate(data ? GO_AWAY_INTERNAL_ERROR : GO_AWAY_PROTOCOL_ERROR, "maximum number of streams reached");
@@ -204,7 +254,7 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
 
 namespace {
 
-using Impl = Session::Impl;
+using Impl = Mux::Impl;
 
 struct Handle {
     std::shared_ptr<Impl> session;
@@ -233,9 +283,9 @@ struct YamuxSend final : SendHalf {
         std::unique_lock lock(s.m);
         while (!data.empty()) {
             s.cv.wait(lock, [&] { return st.send_window > 0 || st.reset || st.send_closed || s.ended; });
-            if (s.ended) return fail(NodeError::Kind::io, "connection is closed");
-            if (st.reset) return fail(NodeError::Kind::io, "stream reset");
-            if (st.send_closed) return fail(NodeError::Kind::io, "write after shutdown");
+            if (s.ended) return fail(Errc::io, "connection is closed");
+            if (st.reset) return fail(Errc::io, "stream reset");
+            if (st.send_closed) return fail(Errc::io, "write after shutdown");
             const auto k = std::min({static_cast<std::size_t>(st.send_window), data.size(), s.config.split_send_size});
             st.send_window -= static_cast<std::uint32_t>(k);
             s.enqueue(frame(Header::data(st.id, static_cast<std::uint32_t>(k)), data.first(k)));
@@ -265,7 +315,7 @@ struct YamuxRecv final : RecvHalf {
         auto& st = *h->st;
         std::unique_lock lock(s.m);
         s.cv.wait(lock, [&] { return !st.buf.empty() || st.recv_closed || st.reset || s.ended; });
-        if (st.buf.empty()) return st.reset ? fail(NodeError::Kind::io, "stream reset") : Result<std::size_t>(0);
+        if (st.buf.empty()) return st.reset ? fail(Errc::io, "stream reset") : Result<std::size_t>(0);
         const auto n = std::min(buf.size(), st.buf.size());
         std::copy_n(st.buf.begin(), n, buf.begin());
         st.buf.erase(st.buf.begin(), st.buf.begin() + static_cast<std::ptrdiff_t>(n));
@@ -286,23 +336,21 @@ Stream make_stream(std::shared_ptr<Impl> s, std::shared_ptr<StreamState> st) {
 
 } // namespace
 
-Session::Session(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Mux::~Mux() { close("connection handles dropped"); }
 
-Session::~Session() { close("connection handles dropped"); }
-
-std::shared_ptr<Session> Session::start(std::shared_ptr<Socket> socket, Mode mode, Config config) {
-    auto impl = std::make_shared<Impl>(std::move(socket), mode, config);
+std::shared_ptr<Mux> Mux::start(std::shared_ptr<Socket> socket, bool client) {
+    auto impl = std::make_shared<Impl>(std::move(socket), client, Config{});
     std::thread([impl] { impl->reader(); }).detach();
     std::thread([impl] { impl->writer(); }).detach();
-    return std::shared_ptr<Session>(new Session(std::move(impl)));
+    return std::shared_ptr<Mux>(new Mux(std::move(impl)));
 }
 
-Result<Stream> Session::open() {
+Result<Stream> Mux::open() {
     std::lock_guard lock(impl_->m);
-    if (impl_->ended) return fail(NodeError::Kind::net, "connection is closed");
+    if (impl_->ended) return fail(Errc::io, "connection is closed");
     if (impl_->streams.size() >= impl_->config.max_num_streams)
-        return fail(NodeError::Kind::net, "maximum number of streams reached");
-    if (impl_->next_id > UINT32_MAX - 2) return fail(NodeError::Kind::net, "number of stream ids has been exhausted");
+        return fail(Errc::io, "maximum number of streams reached");
+    if (impl_->next_id > UINT32_MAX - 2) return fail(Errc::io, "number of stream ids has been exhausted");
     const auto id = std::exchange(impl_->next_id, impl_->next_id + 2);
     auto st = std::make_shared<StreamState>(StreamState{.id = id, .send_window = DEFAULT_CREDIT});
     impl_->streams.emplace(id, st);
@@ -310,25 +358,25 @@ Result<Stream> Session::open() {
     return make_stream(impl_, std::move(st));
 }
 
-Result<Stream> Session::accept() {
+Result<Stream> Mux::accept() {
     std::unique_lock lock(impl_->m);
     impl_->cv.wait(lock, [&] { return !impl_->inbound.empty() || impl_->ended; });
-    if (impl_->inbound.empty()) return fail(NodeError::Kind::net, impl_->reason);
+    if (impl_->inbound.empty()) return fail(Errc::io, impl_->reason);
     auto st = std::move(impl_->inbound.front());
     impl_->inbound.pop_front();
     lock.unlock();
     return make_stream(impl_, std::move(st));
 }
 
-void Session::close(std::string reason) {
+void Mux::close(std::string reason) {
     std::lock_guard lock(impl_->m);
     impl_->terminate(GO_AWAY_NORMAL, std::move(reason));
 }
 
-std::string Session::closed() {
+std::string Mux::closed() {
     std::unique_lock lock(impl_->m);
     impl_->cv.wait(lock, [&] { return impl_->ended; });
     return impl_->reason;
 }
 
-} // namespace loa::p2p::yamux
+} // namespace loa::p2p

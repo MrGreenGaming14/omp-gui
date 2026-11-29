@@ -1,7 +1,11 @@
-
-#include "loa/p2p/discovery.hpp"
-
 #include <algorithm>
+#include "loa/runtime/time.hpp"
+#include <cctype>
+#include <format>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include "loa/runtime/json.hpp"
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -15,17 +19,169 @@
 #include <stop_token>
 #include <thread>
 #include <tuple>
-
-#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <sys/socket.h>
-
 #include <mdns.h>
+#include "loa/runtime/proc.hpp"
+
+#include "p2p.hpp"
 
 namespace loa::p2p {
+
+namespace {
+
+NearbyPeer nearby(NodeId key, NearbySource source, std::optional<std::string> name, std::vector<SocketAddr> addresses) {
+    return NearbyPeer{key, std::move(name), std::move(addresses), source, runtime::time::now_ms(), {}, {}};
+}
+
+} // namespace
+
+
+void merge(NearbyPeer& into, NearbyPeer seen) {
+    if (seen.source != NearbySource::incoming) into.source = seen.source;
+    into.seen_ms = seen.seen_ms;
+    if (seen.name) into.name = std::move(seen.name);
+    if (seen.app_version) into.app_version = std::move(seen.app_version);
+    if (!seen.protocols.empty()) into.protocols = std::move(seen.protocols);
+    into.addresses = merge_addresses(into.addresses, std::move(seen.addresses), seen.source == NearbySource::mdns);
+}
+
+std::vector<SocketAddr> merge_addresses(std::span<const SocketAddr> old, std::vector<SocketAddr> found, bool replace) {
+    if (found.empty()) return {old.begin(), old.end()};
+    if (!replace) {
+        std::vector<SocketAddr> missing;
+        for (const auto& a : old)
+            if (std::ranges::find(found, a) == found.end()) missing.push_back(a);
+        found.insert(found.end(), missing.begin(), missing.end());
+    }
+    return found;
+}
+
+
+namespace {
+
+namespace json = loa::runtime::json;
+
+std::optional<std::string> dns_name(std::string_view raw) {
+    std::string_view name = raw.ends_with('.') ? raw.substr(0, raw.size() - 1) : raw;
+    auto label_ok = [](std::string_view l) {
+        return !l.empty() && l.size() <= 63 && !l.starts_with('-') && !l.ends_with('-') &&
+               std::ranges::all_of(l, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-'; });
+    };
+    if (name.size() > 253 || name.find('.') == std::string_view::npos) return std::nullopt;
+    for (std::size_t start = 0;;) {
+        const auto dot = name.find('.', start);
+        if (!label_ok(name.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start)))
+            return std::nullopt;
+        if (dot == std::string_view::npos) break;
+        start = dot + 1;
+    }
+    std::string out(name);
+    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string_view trimmed(std::string_view s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+} // namespace
+
+static std::expected<std::vector<SocketAddr>, std::string> lookup_host(const std::string& host, std::uint16_t port) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* found = nullptr;
+    if (int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found); rc != 0)
+        return std::unexpected(gai_strerror(rc));
+    std::vector<SocketAddr> out;
+    for (auto* ai = found; ai; ai = ai->ai_next) {
+        char ip[INET6_ADDRSTRLEN] = {};
+        SocketAddr text;
+        if (ai->ai_family == AF_INET) {
+            inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(ai->ai_addr)->sin_addr, ip, sizeof ip);
+            text = std::format("{}:{}", ip, port);
+        } else if (ai->ai_family == AF_INET6) {
+            inet_ntop(AF_INET6, &reinterpret_cast<sockaddr_in6*>(ai->ai_addr)->sin6_addr, ip, sizeof ip);
+            text = std::format("[{}]:{}", ip, port);
+        } else {
+            continue;
+        }
+        if (std::ranges::find(out, text) == out.end()) out.push_back(std::move(text));
+    }
+    freeaddrinfo(found);
+    return out;
+}
+
+Result<std::vector<std::string>> parse_tailscale_status(std::string_view text) {
+    auto root = json::parse(text);
+    if (!root) return fail(Errc::io, "invalid tailscale status: " + root.error().msg);
+    const auto* peer_value = root->find("Peer");
+    const auto* peers = peer_value ? peer_value->as_object() : nullptr;
+    if (!peers) return fail(Errc::io, "tailscale status has no Peer object");
+    std::vector<std::string> names;
+    for (const auto& [_, peer] : *peers) {
+        const auto* online = peer.find("Online");
+        if (online && online->as_bool() && !*online->as_bool()) continue;
+        const auto* dns = peer.find("DNSName");
+        if (!dns || !dns->as_string()) continue;
+        if (auto name = dns_name(*dns->as_string())) names.push_back(std::move(*name));
+    }
+    std::ranges::sort(names);
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+Result<std::vector<NearbyPeer>> scan_tailnet(const std::filesystem::path& executable, std::uint16_t port,
+                                             const NodeProbe& probe) {
+    auto output = runtime::run(runtime::ProcSpec{.program = executable, .args = {"status", "--json"}}, {},
+                               std::chrono::seconds(10));
+    if (!output) return std::unexpected(output.error());
+    if (!output->status.ok())
+        return fail(Errc::io, std::format("tailscale status exited with {}: {}", output->status.to_string(),
+                                                      trimmed(output->err)));
+    auto names = parse_tailscale_status(output->out);
+    if (!names) return std::unexpected(names.error());
+    std::vector<NearbyPeer> found;
+    for (const auto& name : *names) {
+        for (const auto& address : lookup_host(name, port).value_or(std::vector<SocketAddr>{})) {
+            if (auto key = probe(address)) {
+                found.push_back(nearby(*key, NearbySource::tailscale, name.substr(0, name.find('.')), {address}));
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+
+std::uint16_t port_of(std::string_view addr) {
+    const auto colon = addr.rfind(':');
+    std::uint16_t port = 0;
+    if (colon == std::string_view::npos ||
+        std::from_chars(addr.data() + colon + 1, addr.data() + addr.size(), port).ptr != addr.data() + addr.size())
+        return 0;
+    return port;
+}
+
+Result<std::vector<SocketAddr>> resolve(std::string_view address, std::uint16_t default_port) {
+    std::string host(address);
+    std::uint16_t port = default_port;
+    if (const auto p = port_of(address); p != 0 || address.ends_with(":0")) {
+        port = p;
+        host = std::string(address.substr(0, address.rfind(':')));
+    }
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
+    auto out = lookup_host(host, port);
+    if (out && out->empty()) out = std::unexpected(std::string("no addresses"));
+    if (!out) return fail(Errc::invalid_argument, std::format("invalid address \"{}\": {}", address, out.error()));
+    return std::move(*out);
+}
+
 namespace {
 
 constexpr std::string_view KEY = "node";
@@ -112,14 +268,26 @@ struct Heard {
 
 } // namespace
 
-const std::string* ServiceRecord::property(std::string_view key) const {
-    for (const auto& [k, v] : txt)
+namespace {
+
+const std::string* property(const ServiceRecord& record, std::string_view key) {
+    for (const auto& [k, v] : record.txt)
         if (k == key) return &v;
     return nullptr;
 }
 
+// What a node announces about itself.
+struct Announce {
+    NodeId node;
+    std::uint16_t udp_port = 0, tcp_port = 0;
+    std::string name;
+    [[nodiscard]] Result<ServiceRecord> info() const;
+};
+
+} // namespace
+
 Result<ServiceRecord> Announce::info() const {
-    if (udp_port == 0 || tcp_port == 0) return fail(NodeError::Kind::net, "mDNS ports must not be zero");
+    if (udp_port == 0 || tcp_port == 0) return fail(Errc::io, "mDNS ports must not be zero");
     auto key = node.to_string();
     auto label = "loa-" + key.substr(0, LABEL_KEY_CHARS);
     ServiceRecord record;
@@ -135,12 +303,12 @@ Result<ServiceRecord> Announce::info() const {
 std::optional<NearbyPeer> parse_service(const ServiceRecord& service) {
     auto port = service.port;
     if (service.ty_domain != MDNS_SERVICE_TYPE || port == 0) return std::nullopt;
-    const auto* key = service.property(KEY);
+    const auto* key = property(service, KEY);
     if (!key) return std::nullopt;
     auto node = NodeId::parse(*key);
     if (!node) return std::nullopt;
     auto tcp = port;
-    if (const auto* text = service.property(TCP)) {
+    if (const auto* text = property(service, TCP)) {
         auto parsed = parse_port(*text);
         if (!parsed) return std::nullopt;
         tcp = *parsed;
@@ -154,8 +322,8 @@ std::optional<NearbyPeer> parse_service(const ServiceRecord& service) {
     if (tcp != port)
         for (const auto& ip : ips) addresses.push_back(ip.with_port(tcp));
     std::optional<std::string> name;
-    if (const auto* text = service.property(NAME); text && !text->empty()) name = *text;
-    return NearbyPeer::make(*node, NearbySource::mdns, std::move(name), std::move(addresses));
+    if (const auto* text = property(service, NAME); text && !text->empty()) name = *text;
+    return nearby(*node, NearbySource::mdns, std::move(name), std::move(addresses));
 }
 
 struct Mdns::Impl {
@@ -407,7 +575,9 @@ Mdns::Mdns(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 Mdns::~Mdns() = default;
 
-Result<std::unique_ptr<Mdns>> Mdns::start(const Announce& announce) {
+Result<std::unique_ptr<Mdns>> Mdns::start(const NodeId& node, std::uint16_t udp_port, std::uint16_t tcp_port,
+                                          const std::string& name) {
+    const Announce announce{node, udp_port, tcp_port, name};
     auto info = announce.info();
     if (!info) return std::unexpected(info.error());
     auto impl = std::make_unique<Impl>();
@@ -432,7 +602,7 @@ Result<std::unique_ptr<Mdns>> Mdns::start(const Announce& announce) {
     if (sock4 < 0) {
         for (int sock : impl->sockets) mdns_socket_close(sock);
         impl->sockets.clear();
-        return fail(NodeError::Kind::net,
+        return fail(Errc::io,
                     "mDNS: cannot open the IPv4 multicast socket on port 5353: " + std::string(std::strerror(open_error)));
     }
 

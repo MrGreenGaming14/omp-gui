@@ -1,5 +1,3 @@
-#include "quic/relay.hpp"
-
 #include <fcntl.h>
 #include <gnutls/crypto.h>
 #include <gnutls/gnutls.h>
@@ -11,9 +9,7 @@
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
 #include <blake3.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -21,9 +17,10 @@
 #include <cstring>
 #include <format>
 #include <optional>
-
 #include "loa/core/base64.hpp"
 #include "loa/runtime/log.hpp"
+
+#include "quic.hpp"
 
 namespace loa::p2p::quic {
 namespace {
@@ -37,7 +34,7 @@ constexpr std::size_t MAX_MESSAGE = 1024 * 1024;
 constexpr int IO_TIMEOUT_MS = 10'000;
 constexpr std::uint8_t WS_BINARY = 0x2, WS_CLOSE = 0x8, WS_PING = 0x9, WS_PONG = 0xA;
 
-std::unexpected<NodeError> relay_error(std::string message) { return fail(NodeError::Kind::net, "relay: " + std::move(message)); }
+std::unexpected<Error> relay_error(std::string message) { return fail(Errc::io, "relay: " + std::move(message)); }
 
 std::span<const std::uint8_t> bytes(std::string_view s) { return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()}; }
 
@@ -103,7 +100,7 @@ Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> ma
 }
 
 Result<RelayUrl> RelayUrl::parse(std::string_view url) {
-    const auto invalid = [&] { return fail(NodeError::Kind::invalid_address, std::format("invalid address \"{}\": not a relay URL", url)); };
+    const auto invalid = [&] { return fail(Errc::invalid_argument, std::format("invalid address \"{}\": not a relay URL", url)); };
     RelayUrl out;
     out.tls = url.starts_with("https://");
     if (!out.tls && !url.starts_with("http://")) return invalid();
@@ -496,7 +493,7 @@ void RelayClient::run() {
             result = session.serve();
         }
         if (stopping_.load()) return;
-        if (!result) runtime::log::debug("p2p", result.error().message());
+        if (!result) runtime::log::debug("p2p", result.error().msg);
         const auto until = std::chrono::steady_clock::now() + delay;
         while (!stopping_.load()) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now());

@@ -1,16 +1,16 @@
 #pragma once
 
+// QUIC on ngtcp2 + GnuTLS raw public keys, and the iroh relay client (quic.cpp, relay.cpp).
+
 #include <gnutls/gnutls.h>
 #include <netinet/in.h>
 #include <ngtcp2/ngtcp2.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 #include <sys/socket.h>
-
 #include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <asio/ip/udp.hpp>
 #include <asio/steady_timer.hpp>
-
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -25,9 +25,82 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <array>
+#include <cstdint>
+#include <string_view>
 
-#include "loa/p2p/quic.hpp"
-#include "quic/relay.hpp"
+#include "p2p.hpp"
+
+namespace loa::p2p::quic {
+
+using Key = std::array<std::uint8_t, 32>;
+
+// Connection timing; the defaults are iroh 1.5's.
+struct QuicOptions {
+    std::chrono::milliseconds idle_timeout{30'000}; // silence after which a connection is gone
+    std::chrono::milliseconds keep_alive{5'000};    // PING cadence on idle connections; 0 sends none
+    std::chrono::milliseconds dial_timeout{30'000}; // how long `dial` waits for a handshake
+};
+
+
+// `blake3::hash(input)`.
+[[nodiscard]] Key blake3_hash(std::span<const std::uint8_t> input);
+// `blake3::derive_key(context, material)`.
+[[nodiscard]] Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material);
+
+struct RelayUrl {
+    bool tls = false;
+    std::string host;
+    std::string port;
+    // The upgrade path: the URL's path joined with `relay` (iroh `RELAY_RELATIVE_PATH`).
+    std::string path;
+
+    // `http://` or `https://` URLs only, like iroh `RelayUrl`.
+    static Result<RelayUrl> parse(std::string_view url);
+};
+
+class RelayClient {
+  public:
+    // A datagram from `from`; runs on the relay thread.
+    using OnDatagram = std::function<void(const Key& from, std::vector<std::uint8_t> packet)>;
+
+    RelayClient(RelayUrl url, trust::NodeIdentity identity, OnDatagram on_datagram);
+    RelayClient(const RelayClient&) = delete;
+    RelayClient& operator=(const RelayClient&) = delete;
+    ~RelayClient();
+
+    // Queues one QUIC packet for `to`; dropped while the queue is full.
+    void send(const Key& to, std::span<const std::uint8_t> packet);
+    void stop();
+
+    struct Session;
+
+  private:
+    void run();
+    void wake() const;
+    void drain() const;
+
+    RelayUrl url_;
+    trust::NodeIdentity identity_;
+    OnDatagram on_datagram_;
+    int wake_ = -1; // eventfd: queued frames or stop
+    std::atomic<bool> stopping_{false};
+    std::mutex mutex_;
+    std::deque<std::vector<std::uint8_t>> queue_;
+    std::thread thread_;
+};
+
+// Relay frame codec (iroh-relay `protos::{common,relay,handshake}`), exposed for tests.
+namespace relay_frame {
+inline constexpr std::uint8_t SERVER_CHALLENGE = 0, CLIENT_AUTH = 1, SERVER_CONFIRMS_AUTH = 2, SERVER_DENIES_AUTH = 3,
+                              CLIENT_TO_RELAY_DATAGRAM = 4, RELAY_TO_CLIENT_DATAGRAM = 6,
+                              RELAY_TO_CLIENT_DATAGRAM_BATCH = 7, PING = 9, PONG = 10;
+// `ClientAuth`: the public key, then the signature of `blake3::derive_key(<domain>, challenge)`.
+[[nodiscard]] std::vector<std::uint8_t> client_auth(const trust::NodeIdentity& identity, std::span<const std::uint8_t, 16> challenge);
+[[nodiscard]] std::vector<std::uint8_t> datagram(const Key& to, std::span<const std::uint8_t> packet);
+} // namespace relay_frame
+
+} // namespace loa::p2p::quic
 
 namespace loa::p2p::quic {
 
@@ -151,7 +224,7 @@ class Conn : public std::enable_shared_from_this<Conn> {
     void report(std::unique_lock<std::mutex>& lock);
     Result<> init(const std::vector<std::string>& alpns, const ngtcp2_cid& dcid, const ngtcp2_cid& scid, std::uint32_t version,
                   const ngtcp2_pkt_hd* hd);
-    [[nodiscard]] std::unexpected<NodeError> lost_locked() const;
+    [[nodiscard]] std::unexpected<Error> lost_locked() const;
 
     std::weak_ptr<Engine> weak_;
     // Reset by `release` on the I/O thread, so no timer outlives the io_context.
@@ -222,3 +295,28 @@ class Engine : public std::enable_shared_from_this<Engine> {
 };
 
 } // namespace loa::p2p::quic
+
+namespace loa::p2p {
+
+// The DER SubjectPublicKeyInfo of an Ed25519 key, before its 32 key bytes.
+inline constexpr std::array<std::uint8_t, 12> ED25519_SPKI_PREFIX{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03,
+                                                                  0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
+
+// One UDP endpoint serving every label in `alpns`.
+class Quic {
+  public:
+    static Result<std::shared_ptr<Quic>> bind(const std::array<std::uint8_t, 32>& seed, const SocketAddr& bind,
+                                              const RelayConfig& relay, std::vector<std::string> alpns, Accept accept,
+                                              quic::QuicOptions options = {});
+    ~Quic();
+    // Dials the direct `hints`; with a relay, also through it (alone when there are no hints).
+    Result<Connection> dial(const NodeId& peer, std::span<const SocketAddr> hints, std::string_view alpn);
+    [[nodiscard]] std::vector<SocketAddr> local_addrs() const;
+    void close(); // every connection (code 0) and the socket
+
+  private:
+    explicit Quic(std::shared_ptr<quic::Engine> engine) : engine_(std::move(engine)) {}
+    std::shared_ptr<quic::Engine> engine_;
+};
+
+} // namespace loa::p2p
