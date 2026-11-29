@@ -6,17 +6,13 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "loa/contracts/account.hpp"
 #include "loa/harness/account_support/process.hpp"
-#include "loa/settings/models/error.hpp"
 
 namespace loa::harness::codex {
 
-// Codex CLI account and its user-level config.toml settings.
 enum class ReasoningEffort { None, Minimal, Low, Medium, High, XHigh };
-
 [[nodiscard]] std::optional<ReasoningEffort> parse_reasoning_effort(std::string_view value);
 [[nodiscard]] std::string_view reasoning_effort_name(ReasoningEffort effort);
 
@@ -26,21 +22,23 @@ struct CodexModelSettings {
     friend bool operator==(const CodexModelSettings&, const CodexModelSettings&) = default;
 };
 
+// Codex CLI account and its user-level config.toml settings.
 class Codex final : public loa::contracts::HarnessAccount {
   public:
     Codex(std::filesystem::path program, std::filesystem::path config_path,
-          std::shared_ptr<const account_support::ProcessRunner> runner);
-    // Resolve `$CODEX_HOME/config.toml`, falling back to `$HOME/.codex/config.toml`.
+          std::shared_ptr<const account_support::ProcessRunner> runner)
+        : program_(std::move(program)), config_path_(std::move(config_path)), runner_(std::move(runner)) {}
+    // `$CODEX_HOME/config.toml`, falling back to `$HOME/.codex/config.toml`.
     Codex(std::filesystem::path program, std::shared_ptr<const account_support::ProcessRunner> runner);
 
-    [[nodiscard]] std::string_view id() const override;
-    [[nodiscard]] std::string_view name() const override;
+    [[nodiscard]] std::string_view id() const override { return "codex"; }
+    [[nodiscard]] std::string_view name() const override { return "Codex"; }
     [[nodiscard]] loa::contracts::Awaitable<loa::contracts::SignInState> sign_in_state() const override;
     [[nodiscard]] loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>>
     login(loa::contracts::LoginKind kind) const override;
     [[nodiscard]] std::optional<loa::contracts::CommandSpec> logout_command() const override;
     [[nodiscard]] std::span<const std::string_view> efforts() const override;
-    [[nodiscard]] std::optional<std::filesystem::path> config_path() const override;
+    [[nodiscard]] std::optional<std::filesystem::path> config_path() const override { return config_path_; }
     [[nodiscard]] loa::contracts::Result<loa::contracts::ModelSettings> read_model() const override;
     [[nodiscard]] loa::contracts::Result<> write_model(const loa::contracts::ModelSettings& settings) const override;
 
@@ -49,9 +47,6 @@ class Codex final : public loa::contracts::HarnessAccount {
     [[nodiscard]] loa::settings::models::Result<> set_reasoning_effort(std::optional<ReasoningEffort> effort) const;
 
   private:
-    [[nodiscard]] loa::contracts::CommandSpec command(std::vector<std::string> args) const;
-    [[nodiscard]] loa::settings::models::Result<> edit(std::string_view key, std::optional<std::string_view> setting) const;
-
     std::filesystem::path program_;
     std::filesystem::path config_path_;
     std::shared_ptr<const account_support::ProcessRunner> runner_;

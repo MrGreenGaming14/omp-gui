@@ -9,6 +9,7 @@
 
 #include "loa/harness/account_support/account_support.hpp"
 #include "loa/harness/account_support/cli.hpp"
+#include "loa/harness/account_support/configdoc.hpp"
 #include "loa/harness/claude/driver.hpp"
 #include "loa/runtime/json.hpp"
 #include "../kit/try.hpp"
@@ -132,12 +133,8 @@ account_support::Result<> ClaudeCode::set_model_effort(std::string_view model, s
 
 std::string_view ClaudeCode::id() const { return HARNESS; }
 
-loa::contracts::CommandSpec ClaudeCode::command(std::vector<std::string> args) const {
-    return loa::contracts::CommandSpec::make(program_, std::move(args));
-}
-
 loa::contracts::Awaitable<SignInState> ClaudeCode::sign_in_state() const {
-    const auto spec = command({"auth", "status"});
+    const auto spec = loa::contracts::CommandSpec::make(program_, {"auth", "status"});
     auto output = co_await runner_->output(spec);
     if (!output) {
         if (output.error().kind == Error::Kind::Process)
@@ -155,7 +152,7 @@ loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>> ClaudeCod
     return account_support::cli_login(runner_, program_, table, kind, "Claude Code has no device code login");
 }
 
-std::optional<loa::contracts::CommandSpec> ClaudeCode::logout_command() const { return command({"auth", "logout"}); }
+std::optional<loa::contracts::CommandSpec> ClaudeCode::logout_command() const { return loa::contracts::CommandSpec::make(program_, {"auth", "logout"}); }
 std::span<const std::string_view> ClaudeCode::efforts() const { return EFFORTS; }
 
 loa::contracts::Result<loa::contracts::ModelSettings> ClaudeCode::read_model() const {

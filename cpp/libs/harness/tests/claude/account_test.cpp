@@ -5,6 +5,7 @@
 
 #include "../kit/support.hpp"
 #include "loa/contracts/login_channels.hpp"
+#include "loa/harness/account_support/configdoc.hpp"
 #include "loa/harness/claude/account.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/tempfile.hpp"

@@ -220,6 +220,14 @@ Awaitable<Result<SessionPtr>> launch(SessionConfig config, Mapper mapper, const 
     SessionPtr session = std::make_unique<ClaudeSession>(std::move(shared), std::move(*rpc), std::move(models));
     co_return Result<SessionPtr>(std::move(session));
 }
+Awaitable<Result<SessionPtr>> reopen(SessionConfig config, const loa::core::Dom& dom, std::shared_ptr<loa::core::PatchSink> sink,
+                                     bool fork, std::filesystem::path executable) {
+    auto args = resume_args(dom, fork);
+    if (!args) co_return std::unexpected(args.error());
+    auto mapper = Mapper::attach(sink, dom);
+    if (!mapper) co_return std::unexpected(mapper.error());
+    co_return co_await launch(std::move(config), std::move(*mapper), *args, executable);
+}
 } // namespace
 
 std::vector<std::string> command_args(const SessionConfig& config, const std::vector<std::string>& resume) {
@@ -329,18 +337,10 @@ Awaitable<Result<SessionPtr>> ClaudeAdapter::start(SessionConfig config, std::sh
     co_return co_await launch(std::move(config), std::move(*mapper), {}, executable_);
 }
 Awaitable<Result<SessionPtr>> ClaudeAdapter::resume(SessionConfig config, const loa::core::Dom& dom, std::shared_ptr<loa::core::PatchSink> sink) const {
-    auto args = resume_args(dom, false);
-    if (!args) co_return std::unexpected(args.error());
-    auto mapper = Mapper::attach(sink, dom);
-    if (!mapper) co_return std::unexpected(mapper.error());
-    co_return co_await launch(std::move(config), std::move(*mapper), *args, executable_);
+    return reopen(std::move(config), dom, std::move(sink), false, executable_);
 }
 Awaitable<Result<SessionPtr>> ClaudeAdapter::fork(SessionConfig config, const loa::core::Dom& dom, std::shared_ptr<loa::core::PatchSink> sink) const {
-    auto args = resume_args(dom, true);
-    if (!args) co_return std::unexpected(args.error());
-    auto mapper = Mapper::attach(sink, dom);
-    if (!mapper) co_return std::unexpected(mapper.error());
-    co_return co_await launch(std::move(config), std::move(*mapper), *args, executable_);
+    return reopen(std::move(config), dom, std::move(sink), true, executable_);
 }
 Result<> ClaudeAdapter::import(const std::filesystem::path& path, loa::core::PatchSink& sink) const { return native::import(path, sink); }
 Result<> ClaudeAdapter::export_(const loa::core::Dom& dom, const std::filesystem::path& out) const { return native::export_(dom, out); }
