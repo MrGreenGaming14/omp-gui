@@ -1,119 +1,76 @@
+// Digests: the `<digest>` element, the debounced rebuild worker, the summarizer prompt and
+// answer, BM25 + recency ranking and the Markdown context for new chats.
+
 #include <algorithm>
-#include <array>
-#include <asio/awaitable.hpp>
 #include <cmath>
-#include <limits>
 #include <unordered_map>
 
-#include "loa/projects/projects.hpp"
+#include "internal.hpp"
+#include "loa/core/schema.hpp"
 #include "loa/runtime/log.hpp"
+#include "loa/runtime/text.hpp"
 
 namespace loa::projects {
-
 namespace attr = core::attr;
-namespace json = runtime::json;
 using K = core::ElementKind;
-using core::Node;
-using core::Value;
 using runtime::text::clip;
 using runtime::text::clip_marked;
-using settings::DigestContent;
-using settings::FileNote;
 
 namespace {
+constexpr std::string_view OWN_PATCHES = "x-own_patches"; // patches the digest's own write committed
 
-const Node* digest_node(const core::Dom& dom) {
-    const auto* root = dom.root();
-    if (!root) return nullptr;
-    auto digests = dom.children_of_kind(root->id, K::Digest);
+const core::Node* digest_node(const core::Dom& dom) {
+    auto digests = dom.root() ? dom.children_of_kind(dom.root()->id, K::Digest) : std::vector<const core::Node*>{};
     return digests.empty() ? nullptr : digests.back();
 }
-
-std::uint64_t uint(const Node& node, std::string_view name) {
-    return static_cast<std::uint64_t>(std::max<std::int64_t>(node.int_attr(name).value_or(0), 0));
+std::uint64_t uint(const core::Node& n, std::string_view name) { return static_cast<std::uint64_t>(std::max<std::int64_t>(n.int_attr(name).value_or(0), 0)); }
+bool stale(const core::Dom& dom, const core::Node& n) {
+    return n.bool_attr(attr::STALE) == true || dom.seq() > uint(n, attr::SOURCE_SEQ) + uint(n, OWN_PATCHES);
 }
-
-bool is_stale(const core::Dom& dom, const Node& node) {
-    if (node.bool_attr(attr::STALE) == true) return true;
-    const auto seq = uint(node, attr::SOURCE_SEQ), own = uint(node, OWN_PATCHES);
-    constexpr auto MAX = std::numeric_limits<std::uint64_t>::max();
-    return dom.seq() > (seq > MAX - own ? MAX : seq + own);
-}
-
-Value int_value(std::uint64_t n) {
-    return Value(static_cast<std::int64_t>(std::min<std::uint64_t>(n, std::numeric_limits<std::int64_t>::max())));
-}
-
-Value strings(const std::vector<std::string>& items) { return Value(Value::List(items.begin(), items.end())); }
-
-std::string join(const std::vector<std::string>& items, std::string_view sep) {
-    std::string out;
-    for (std::size_t i = 0; i < items.size(); ++i) out += (i ? std::string(sep) : "") + items[i];
+std::vector<std::string> list(const core::Node& n, std::string_view name) {
+    std::vector<std::string> out;
+    if (const auto* v = n.attr(name))
+        for (auto s : v->str_items()) out.emplace_back(s);
     return out;
 }
-
+std::string join(const std::vector<std::string>& items, std::string_view sep) {
+    std::string out;
+    for (const auto& i : items) out += (out.empty() ? "" : std::string(sep)) + i;
+    return out;
+}
 } // namespace
 
 std::optional<Digest> digest_of(const core::Dom& dom) {
-    const auto* node = digest_node(dom);
-    if (!node) return std::nullopt;
-    const auto list = [&](std::string_view name) {
-        std::vector<std::string> out;
-        if (const auto* v = node->attr(name))
-            for (auto s : v->str_items()) out.emplace_back(s);
-        return out;
-    };
-    DigestContent content{node->text, list(attr::DECISIONS), {}, list(attr::OPEN_ITEMS), {}};
-    for (const auto& f : list(attr::FILES)) content.files.push_back(FileNote::parse(f));
-    if (const auto* v = node->attr(attr::POINTERS))
-        if (auto items = v->as_list())
-            for (const auto& item : *items)
-                if (auto id = item.as_int()) content.pointers.push_back(core::NodeId{static_cast<std::uint64_t>(std::max<std::int64_t>(*id, 0))});
-    std::optional<std::string> model;
-    if (auto m = node->str_attr(attr::MODEL)) model = std::string(*m);
-    return Digest{node->id, std::move(content), uint(*node, attr::SOURCE_SEQ), is_stale(dom, *node), std::move(model)};
+    const auto* n = digest_node(dom);
+    if (!n) return std::nullopt;
+    DigestContent c{n->text, list(*n, attr::DECISIONS), {}, list(*n, attr::OPEN_ITEMS), {}};
+    for (const auto& f : list(*n, attr::FILES)) {
+        auto at = f.find(": ");
+        c.files.push_back(at == std::string::npos ? FileNote{f, {}} : FileNote{f.substr(0, at), f.substr(at + 2)});
+    }
+    if (const auto* p = n->attr(attr::POINTERS); p && p->as_list())
+        for (const auto& item : *p->as_list())
+            if (auto id = item.as_int()) c.pointers.push_back(core::NodeId{static_cast<std::uint64_t>(std::max<std::int64_t>(*id, 0))});
+    auto model = n->str_attr(attr::MODEL);
+    return Digest{n->id, std::move(c), uint(*n, attr::SOURCE_SEQ), stale(dom, *n), model ? std::optional<std::string>(*model) : std::nullopt};
 }
 
-settings::DigestState digest_state(const core::Dom& dom) {
-    const auto* node = digest_node(dom);
-    if (!node) return settings::DigestState::Missing;
-    return is_stale(dom, *node) ? settings::DigestState::Stale : settings::DigestState::Fresh;
+DigestState digest_state(const core::Dom& dom) {
+    const auto* n = digest_node(dom);
+    return !n ? DigestState::Missing : stale(dom, *n) ? DigestState::Stale : DigestState::Fresh;
 }
 
-std::vector<core::Draft> write_drafts(const core::Dom& dom, const DigestContent& content, std::uint64_t source_seq,
-                                      std::optional<std::string_view> model, std::int64_t created) {
-    const auto* root = dom.root();
-    if (!root) return {};
-    std::vector<core::Draft> drafts;
-    for (const auto* d : dom.children_of_kind(root->id, K::Digest)) drafts.push_back(core::Draft::remove(d->id));
-    std::vector<std::string> files;
-    for (const auto& f : content.files) files.push_back(f.encode());
-    Value::List pointers;
-    for (const auto& p : content.pointers) pointers.push_back(int_value(p.value));
-    core::Attrs attrs;
-    const auto set = [&](std::string_view name, Value value) { attrs.insert_or_assign(std::string(name), std::move(value)); };
-    set(attr::SOURCE_SEQ, int_value(source_seq));
-    set(OWN_PATCHES, int_value(drafts.size() + 1));
-    set(attr::DECISIONS, strings(content.decisions));
-    set(attr::FILES, strings(files));
-    set(attr::OPEN_ITEMS, strings(content.open_items));
-    set(attr::POINTERS, Value(std::move(pointers)));
-    set(attr::CREATED, Value(created));
-    if (model) set(attr::MODEL, Value(*model));
-    drafts.push_back(core::Draft::insert(root->id, K::Digest, std::move(attrs), content.summary));
-    return drafts;
+std::int64_t last_active(const core::Dom& dom) {
+    if (!dom.root()) return 0;
+    auto latest = dom.root()->int_attr(attr::CREATED).value_or(0);
+    for (const auto* t : dom.children_of_kind(dom.root()->id, K::Turn))
+        for (auto name : {attr::STARTED, attr::ENDED}) latest = std::max(latest, t->int_attr(name).value_or(latest));
+    return latest;
 }
 
-std::optional<core::Draft> mark_stale_draft(const core::Dom& dom) {
-    const auto* node = digest_node(dom);
-    if (!node || node->bool_attr(attr::STALE) == true) return std::nullopt;
-    return core::Draft::set(node->id, std::string(attr::STALE), true);
-}
-
-// ---- digest prompt and answer
+// ---- the prompt ----
 
 namespace {
-
 constexpr std::string_view INSTRUCTIONS =
     R"(You write the digest of one coding session, so other sessions in the same project know what it did.
 Answer with exactly one JSON object and nothing else, in this shape:
@@ -125,147 +82,75 @@ Answer with exactly one JSON object and nothing else, in this shape:
 Every key is required; use [] when there is nothing. Pointers must be labels that appear below.
 )";
 
-template <typename E>
-std::optional<E> parsed_attr(const Node& node, std::string_view name) {
-    auto value = node.str_attr(name);
-    return value ? core::parse<E>(*value) : std::nullopt;
+template <class E>
+std::optional<E> parsed(const core::Node& n, std::string_view name) {
+    auto v = n.str_attr(name);
+    return v ? core::parse<E>(*v) : std::nullopt;
 }
 
-void render_open_items(const core::Dom& dom, const Node& root, const PromptLimits& limits, std::string& out) {
-    std::vector<const Node*> todos, waiting;
-    for (const auto& n : dom.descendants(root.id)) {
-        if (n.kind == K::Todo) {
-            auto state = parsed_attr<core::TodoState>(n, attr::STATE);
-            if (!state || *state == core::TodoState::Pending || *state == core::TodoState::InProgress) todos.push_back(&n);
-        } else if (n.kind == K::Decision && parsed_attr<core::DecisionStatus>(n, attr::STATUS) == core::DecisionStatus::Waiting) {
-            waiting.push_back(&n);
-        }
-    }
-    if (!todos.empty() || !waiting.empty()) out += "\n## Open\n";
-    for (const auto* n : todos) out += "- todo: " + std::string(clip(n->text, limits.brief_chars)) + "\n";
-    for (const auto* n : waiting)
-        out += "- waiting for an answer: " +
-               std::string(clip(n->str_attr(attr::TITLE).value_or(std::string_view(n->text)), limits.brief_chars)) + "\n";
+std::string render_decision(const core::Node& d, std::size_t max) {
+    const auto what = d.str_attr(attr::TITLE).value_or(std::string_view(d.text));
+    auto answer = list(d, attr::ANSWER);
+    return "Decision (" + std::string(d.str_attr(attr::KIND).value_or("decision")) + "): " + std::string(clip(text::trim(what), max)) + " -> " +
+           (answer.empty() ? "unanswered" : join(answer, ", ")) + "\n";
 }
 
-void render_decision(const Node& decision, std::size_t max, std::string& out) {
-    std::vector<std::string> answer;
-    if (const auto* a = decision.attr(attr::ANSWER))
-        for (auto s : a->str_items()) answer.emplace_back(s);
-    const auto what = decision.str_attr(attr::TITLE).value_or(std::string_view(decision.text));
-    out += "Decision (" + std::string(decision.str_attr(attr::KIND).value_or("decision")) + "): " +
-           std::string(clip(text::trim(what), max)) + " -> " + (answer.empty() ? "unanswered" : join(answer, ", ")) + "\n";
-}
-
-void render_call(const core::Dom& dom, const Node& call, const PromptLimits& limits, std::string& out) {
-    out += "Tool " + std::string(call.str_attr(attr::TOOL).value_or("tool"));
-    if (auto title = call.str_attr(attr::TITLE)) out += " (" + std::string(clip(*title, 120)) + ")";
-    if (parsed_attr<core::CallStatus>(call, attr::STATUS) == core::CallStatus::Error) out += " [error]";
-    out.push_back('\n');
-    for (const auto* child : dom.children(call.id)) {
-        if (child->kind == K::Decision) render_decision(*child, limits.tool_chars, out);
-        if (child->kind != K::Input && child->kind != K::Result) continue;
-        out += std::string(child->kind == K::Input ? "  input: " : "  result: ") +
-               clip_marked(text::trim(child->text), limits.tool_chars) + "\n";
-    }
-}
-
-std::string render_turn(const core::Dom& dom, const Node& turn, std::size_t label, bool full, const PromptLimits& limits) {
+std::string render_turn(const core::Dom& dom, const core::Node& turn, std::size_t label, bool full, const ServiceConfig& c) {
     std::string out = "\n### T" + std::to_string(label) + (full ? "" : " (abbreviated)") + "\n";
-    const auto message_chars = full ? limits.message_chars : limits.brief_chars;
+    const auto chars = full ? c.message_chars : c.brief_chars;
     std::vector<std::string> tools;
-    for (const auto* node : dom.children(turn.id)) {
-        if (node->kind == K::Message) {
-            if (parsed_attr<core::MessageKind>(*node, attr::KIND) == core::MessageKind::Thinking) continue;
-            const auto role = parsed_attr<core::Role>(*node, attr::ROLE);
-            const char* who = role == core::Role::User ? "User" : role == core::Role::Assistant ? "Assistant" : "System";
-            out += std::string(who) + ": " + clip_marked(text::trim(node->text), message_chars) + "\n";
-        } else if (node->kind == K::Call && full) {
-            render_call(dom, *node, limits, out);
-        } else if (node->kind == K::Call) {
-            const auto tool = std::string(node->str_attr(attr::TOOL).value_or("tool"));
-            auto title = node->str_attr(attr::TITLE);
-            tools.push_back(title ? tool + " (" + std::string(clip(*title, 80)) + ")" : tool);
-        } else if (node->kind == K::Decision) {
-            render_decision(*node, message_chars, out);
+    for (const auto* n : dom.children(turn.id)) {
+        if (n->kind == K::Message && parsed<core::MessageKind>(*n, attr::KIND) != core::MessageKind::Thinking) {
+            const auto role = parsed<core::Role>(*n, attr::ROLE);
+            out += std::string(role == core::Role::User ? "User" : role == core::Role::Assistant ? "Assistant" : "System") + ": " +
+                   clip_marked(text::trim(n->text), chars) + "\n";
+        } else if (n->kind == K::Decision) {
+            out += render_decision(*n, chars);
+        } else if (n->kind == K::Call && !full) {
+            auto title = n->str_attr(attr::TITLE);
+            tools.push_back(std::string(n->str_attr(attr::TOOL).value_or("tool")) + (title ? " (" + std::string(clip(*title, 80)) + ")" : ""));
+        } else if (n->kind == K::Call) {
+            auto title = n->str_attr(attr::TITLE);
+            out += "Tool " + std::string(n->str_attr(attr::TOOL).value_or("tool")) + (title ? " (" + std::string(clip(*title, 120)) + ")" : "") +
+                   (parsed<core::CallStatus>(*n, attr::STATUS) == core::CallStatus::Error ? " [error]" : "") + "\n";
+            for (const auto* ch : dom.children(n->id)) {
+                if (ch->kind == K::Decision) out += render_decision(*ch, c.tool_chars);
+                if (ch->kind == K::Input || ch->kind == K::Result)
+                    out += std::string(ch->kind == K::Input ? "  input: " : "  result: ") + clip_marked(text::trim(ch->text), c.tool_chars) + "\n";
+            }
         }
     }
     if (!tools.empty()) out += "Tools: " + join(tools, ", ") + "\n";
     return out;
 }
 
-// serde's name for an unexpected JSON value.
-std::string json_type(const json::Value& v) {
-    if (v.is_null()) return "null";
-    if (v.is_bool()) return "boolean";
-    if (v.is_number()) return "number";
-    if (v.is_string()) return "string";
-    return v.is_array() ? "sequence" : "map";
-}
+struct Prompt {
+    std::string text;
+    std::vector<core::NodeId> labels; // T1.. -> turn ids
+};
 
-std::unexpected<std::string> invalid(const json::Value& v, std::string_view expected) {
-    return std::unexpected("invalid type: " + json_type(v) + ", expected " + std::string(expected));
-}
-
-std::expected<std::string, std::string> need_string(const json::Value& obj, std::string_view key) {
-    const auto* v = obj.find(key);
-    if (!v) return std::unexpected("missing field `" + std::string(key) + "`");
-    if (const auto* s = v->as_string()) return *s;
-    return invalid(*v, "a string");
-}
-
-// The array's trimmed, non-blank strings when `lines`.
-std::expected<std::vector<std::string>, std::string> need_strings(const json::Value& obj, std::string_view key, bool lines) {
-    const auto* v = obj.find(key);
-    if (!v) return std::unexpected("missing field `" + std::string(key) + "`");
-    if (!v->as_array()) return invalid(*v, "a sequence");
-    std::vector<std::string> out;
-    for (const auto& item : *v->as_array()) {
-        if (!item.as_string()) return invalid(item, "a string");
-        if (!lines) out.push_back(*item.as_string());
-        else if (auto t = text::trim(*item.as_string()); !t.empty()) out.emplace_back(t);
-    }
-    return out;
-}
-
-// The answer's file notes, still untrimmed.
-std::expected<std::vector<FileNote>, std::string> need_files(const json::Value& v) {
-    const auto* files = v.find("files");
-    if (!files) return std::unexpected("missing field `files`");
-    if (!files->is_array()) return invalid(*files, "a sequence");
-    std::vector<FileNote> notes;
-    for (const auto& f : *files->as_array()) {
-        if (!f.is_object()) return invalid(f, "struct FileNote");
-        auto path = need_string(f, "path");
-        if (!path) return std::unexpected(path.error());
-        std::string note;
-        if (const auto* n = f.find("note")) {
-            if (!n->as_string()) return invalid(*n, "a string");
-            note = *n->as_string();
-        }
-        notes.push_back(FileNote{std::move(*path), std::move(note)});
-    }
-    return notes;
-}
-
-} // namespace
-
-Result<DigestPrompt> build_prompt(const core::Dom& dom, const PromptLimits& limits) {
+Result<Prompt> build_prompt(const core::Dom& dom, const ServiceConfig& c) {
     const auto* root = dom.root();
-    const auto turns = root ? dom.children_of_kind(root->id, K::Turn) : std::vector<const Node*>{};
-    if (turns.empty()) return std::unexpected(Error::nothing_to_digest());
+    const auto turns = root ? dom.children_of_kind(root->id, K::Turn) : std::vector<const core::Node*>{};
+    if (turns.empty()) return fail(Errc::invalid_argument, "nothing to digest");
     std::string out = "\n# Session\n";
-    if (auto title = root->str_attr(attr::TITLE)) out += "Title: " + std::string(clip(*title, limits.brief_chars)) + "\n";
-    render_open_items(dom, *root, limits, out);
+    if (auto title = root->str_attr(attr::TITLE)) out += "Title: " + std::string(clip(*title, c.brief_chars)) + "\n";
+    std::string open;
+    for (const auto& n : dom.descendants(root->id)) {
+        auto state = n.kind == K::Todo ? parsed<core::TodoState>(n, attr::STATE) : std::nullopt;
+        if (n.kind == K::Todo && (!state || *state == core::TodoState::Pending || *state == core::TodoState::InProgress))
+            open += "- todo: " + std::string(clip(n.text, c.brief_chars)) + "\n";
+        else if (n.kind == K::Decision && parsed<core::DecisionStatus>(n, attr::STATUS) == core::DecisionStatus::Waiting)
+            open += "- waiting for an answer: " + std::string(clip(n.str_attr(attr::TITLE).value_or(std::string_view(n.text)), c.brief_chars)) + "\n";
+    }
+    if (!open.empty()) out += "\n## Open\n" + open;
     if (auto compactions = dom.children_of_kind(root->id, K::Compaction); !compactions.empty())
-        out += "\n## Earlier summary\n" + clip_marked(compactions.back()->text, limits.message_chars) + "\n";
-    // Newest first until the budget runs out, then emitted oldest first.
-    std::vector<std::string> sections;
-    std::size_t used = 0;
-    for (std::size_t age = 0; age < turns.size(); ++age) {
+        out += "\n## Earlier summary\n" + clip_marked(compactions.back()->text, c.message_chars) + "\n";
+    std::vector<std::string> sections; // newest first
+    for (std::size_t age = 0, used = 0; age < turns.size(); ++age) {
         const std::size_t i = turns.size() - 1 - age;
-        auto section = render_turn(dom, *turns[i], i + 1, age < limits.full_turns, limits);
-        const auto room = limits.max_chars > used ? limits.max_chars - used : 0;
+        auto section = render_turn(dom, *turns[i], i + 1, age < c.full_turns, c);
+        const auto room = c.max_prompt_chars > used ? c.max_prompt_chars - used : 0;
         if (section.size() > room) {
             if (sections.empty()) sections.push_back(clip_marked(section, room));
             break;
@@ -274,265 +159,273 @@ Result<DigestPrompt> build_prompt(const core::Dom& dom, const PromptLimits& limi
         sections.push_back(std::move(section));
     }
     out += "\n## Turns\n";
-    if (const auto omitted = turns.size() - sections.size(); omitted > 0)
-        out += "[" + std::to_string(omitted) + " earlier turns omitted]\n";
+    if (turns.size() > sections.size()) out += "[" + std::to_string(turns.size() - sections.size()) + " earlier turns omitted]\n";
     for (auto it = sections.rbegin(); it != sections.rend(); ++it) out += *it;
-    DigestPrompt prompt{std::move(out), {}, dom.seq()};
-    for (const auto* t : turns) prompt.labels.push_back(t->id);
-    return prompt;
+    Prompt p{std::move(out), {}};
+    for (const auto* t : turns) p.labels.push_back(t->id);
+    return p;
 }
 
-Result<DigestContent> parse_answer(std::string_view answer_text, const DigestPrompt& prompt) {
-    const auto bad = [](std::string why) { return std::unexpected(Error::invalid_answer(std::move(why))); };
-    const auto start = answer_text.find('{');
-    const auto end = answer_text.rfind('}');
-    if (start == std::string_view::npos || end == std::string_view::npos || start >= end)
-        return bad("no JSON object in the answer");
-    auto parsed = json::parse(answer_text.substr(start, end - start + 1));
-    if (!parsed) return bad(parsed.error().message());
-    const auto& v = *parsed;
-    if (!v.is_object()) return bad(invalid(v, "struct Answer").error());
-    auto summary = need_string(v, "summary");
-    if (!summary) return bad(summary.error());
-    auto decisions = need_strings(v, "decisions", true);
-    if (!decisions) return bad(decisions.error());
-    auto files = need_files(v);
-    if (!files) return bad(files.error());
-    auto open_items = need_strings(v, "open_items", true);
-    if (!open_items) return bad(open_items.error());
-    auto pointers = need_strings(v, "pointers", false);
-    if (!pointers) return bad(pointers.error());
+struct AnswerFile {
+    std::string path, note;
+};
+LOA_FIELDS(AnswerFile) {
+    f("path", s.path, settings::Required);
+    f("note", s.note);
+}
+struct Answer {
+    std::string summary;
+    std::vector<std::string> decisions, open_items, pointers;
+    std::vector<AnswerFile> files;
+};
+LOA_FIELDS(Answer) {
+    f("summary", s.summary, settings::Required);
+    f("decisions", s.decisions, settings::Required);
+    f("files", s.files, settings::Required);
+    f("open_items", s.open_items, settings::Required);
+    f("pointers", s.pointers, settings::Required);
+}
 
-    DigestContent content{std::string(text::trim(*summary)), std::move(*decisions), {}, std::move(*open_items), {}};
-    if (content.summary.empty()) return bad("empty summary");
-    for (auto& f : *files) {
-        const auto path = text::trim(f.path);
-        if (path.empty()) return bad("a file entry has an empty path");
-        content.files.push_back(FileNote{std::string(path), std::string(text::trim(f.note))});
+// The answer's JSON object (text around it ignored), validated against the prompt's labels.
+Result<DigestContent> parse_answer(std::string_view text, const Prompt& prompt) {
+    auto bad = [](std::string why) { return fail(Errc::protocol, "invalid digest answer: " + why); };
+    const auto start = text.find('{'), end = text.rfind('}');
+    if (start == text.npos || end == text.npos || start >= end) return bad("no JSON object in the answer");
+    auto value = runtime::json::parse(text.substr(start, end - start + 1));
+    auto a = value ? settings::from_json<Answer>(*value) : std::unexpected(value.error());
+    if (!a) return bad(a.error().msg);
+    auto lines = [](const std::vector<std::string>& in) {
+        std::vector<std::string> out;
+        for (const auto& s : in)
+            if (!text::trim(s).empty()) out.emplace_back(text::trim(s));
+        return out;
+    };
+    DigestContent c{std::string(text::trim(a->summary)), lines(a->decisions), {}, lines(a->open_items), {}};
+    if (c.summary.empty()) return bad("empty summary");
+    for (const auto& f : a->files) {
+        if (text::trim(f.path).empty()) return bad("a file entry has an empty path");
+        c.files.push_back({std::string(text::trim(f.path)), std::string(text::trim(f.note))});
     }
-    for (const auto& raw : *pointers) {
+    for (const auto& raw : a->pointers) {
         const auto label = text::trim(raw);
-        std::optional<core::NodeId> id;
-        if (!label.empty() && (label[0] == 'T' || label[0] == 't'))
-            if (auto n = text::parse_usize(label.substr(1)); n && *n >= 1 && *n <= prompt.labels.size()) id = prompt.labels[*n - 1];
-        if (!id) return bad("pointer `" + std::string(label) + "` names no turn");
-        if (std::ranges::find(content.pointers, *id) == content.pointers.end()) content.pointers.push_back(*id);
+        std::size_t n = 0;
+        const bool ok = label.size() > 1 && (label[0] == 'T' || label[0] == 't') &&
+                        std::from_chars(label.data() + 1 + (label[1] == '+'), label.data() + label.size(), n).ptr == label.data() + label.size() &&
+                        n >= 1 && n <= prompt.labels.size();
+        if (!ok) return bad("pointer `" + std::string(label) + "` names no turn");
+        if (std::ranges::find(c.pointers, prompt.labels[n - 1]) == c.pointers.end()) c.pointers.push_back(prompt.labels[n - 1]);
     }
-    return content;
+    return c;
 }
 
-contracts::Awaitable<Result<BuiltDigest>> Digester::digest(const core::Dom& dom, std::optional<std::string> model) const {
-    auto prompt = build_prompt(dom, limits_);
-    if (!prompt) co_return std::unexpected(prompt.error());
-    auto [summarizer, recorded] = summarizers_->on(model ? std::optional<std::string_view>(*model) : std::nullopt);
-    auto answer = co_await summarizer->summarize(std::string(INSTRUCTIONS), prompt->text);
-    if (!answer) co_return std::unexpected(Error::summarizer(answer.error()));
-    auto content = parse_answer(*answer, *prompt);
-    if (!content) co_return std::unexpected(content.error());
-    co_return BuiltDigest{std::move(*content), prompt->source_seq, std::move(recorded)};
+// The drafts replacing the digest; committed back to back.
+std::vector<core::Draft> write_drafts(const core::Dom& dom, const DigestContent& c, std::uint64_t seq, const std::optional<std::string>& model) {
+    std::vector<core::Draft> drafts;
+    for (const auto* d : dom.children_of_kind(dom.root()->id, K::Digest)) drafts.push_back(core::Draft::remove(d->id));
+    auto ints = [](std::uint64_t n) { return core::Value(static_cast<std::int64_t>(std::min<std::uint64_t>(n, INT64_MAX))); };
+    auto strs = [](const std::vector<std::string>& v) { return core::Value(core::Value::List(v.begin(), v.end())); };
+    std::vector<std::string> files;
+    for (const auto& f : c.files) files.push_back(f.note.empty() ? f.path : f.path + ": " + f.note);
+    core::Value::List pointers;
+    for (const auto& p : c.pointers) pointers.push_back(ints(p.value));
+    core::Attrs a{{std::string(attr::SOURCE_SEQ), ints(seq)}, {std::string(OWN_PATCHES), ints(drafts.size() + 1)},
+                  {std::string(attr::DECISIONS), strs(c.decisions)}, {std::string(attr::FILES), strs(files)},
+                  {std::string(attr::OPEN_ITEMS), strs(c.open_items)}, {std::string(attr::POINTERS), core::Value(std::move(pointers))},
+                  {std::string(attr::CREATED), core::Value(core::now_ms())}};
+    if (model) a.insert_or_assign(std::string(attr::MODEL), core::Value(*model));
+    drafts.push_back(core::Draft::insert(dom.root()->id, K::Digest, std::move(a), c.summary));
+    return drafts;
+}
+} // namespace
+
+// ---- the worker ----
+
+RebuildOutcome Service::Inner::rebuild(const std::string& session) const {
+    RebuildOutcome out{session};
+    auto dom = load(session);
+    if (dom && !*dom) dom = fail(Errc::not_found, "no session " + session);
+    if (!dom) return out.error = dom.error().msg, out;
+    const auto& d = **dom;
+    if (!d.root() || is_excluded(d) || d.children_of_kind(d.root()->id, K::Turn).empty() || digest_state(d) == DigestState::Fresh)
+        return out.skipped = true, out;
+    auto work = [&]() -> Result<std::uint64_t> {
+        std::optional<std::string> model;
+        if (auto project = project_of(d)) {
+            auto s = load_settings(*project);
+            if (!s) return std::unexpected(s.error());
+            model = s->digest_model;
+        }
+        auto prompt = build_prompt(d, config);
+        auto answer = prompt ? summarize(model, std::string(INSTRUCTIONS), prompt->text) : std::unexpected(prompt.error());
+        auto content = answer ? parse_answer(answer->first, *prompt) : std::unexpected(answer.error());
+        if (!content) return std::unexpected(content.error());
+        for (auto& draft : write_drafts(d, *content, d.seq(), answer->second))
+            if (auto r = commit(session, std::move(draft)); !r) return std::unexpected(r.error());
+        return d.seq();
+    };
+    if (auto seq = work()) return out.source_seq = *seq, out;
+    else out.error = seq.error().msg;
+    if (const auto* n = digest_node(d); n && n->bool_attr(attr::STALE) != true) // keep the old digest, flagged stale
+        if (auto r = commit(session, core::Draft::set(n->id, std::string(attr::STALE), true)); !r)
+            out.error += "; flagging the old digest stale failed: " + r.error().msg;
+    runtime::log::warn("loa_projects", "digest rebuild failed: session=" + session + " error=" + out.error);
+    return out;
 }
 
-// ---- ranking and context
-
-std::optional<Candidate> Candidate::from_dom(const core::Dom& dom) {
-    const auto* root = dom.root();
-    auto id = root ? root->str_attr(attr::ID) : std::nullopt;
-    auto digest = id ? digest_of(dom) : std::nullopt;
-    if (!digest) return std::nullopt;
-    std::optional<std::string> title;
-    if (auto t = root->str_attr(attr::TITLE)) title = std::string(*t);
-    return Candidate{std::string(*id), std::move(title), std::move(*digest), projects::last_active(dom), is_excluded(dom)};
+void Service::Inner::run(std::stop_token) {
+    std::unique_lock lock(mutex);
+    while (true) {
+        if (stopping && due.empty()) return;
+        auto next = std::ranges::min_element(due, {}, [](const auto& e) { return e.second; });
+        if (!stopping && next != due.end() && next->second > std::chrono::steady_clock::now()) wake.wait_until(lock, next->second);
+        else if (!stopping && next == due.end()) wake.wait(lock);
+        else { // due now, or pending at shutdown: run right away
+            const std::string session = next->first;
+            due.erase(next);
+            lock.unlock();
+            auto outcome = rebuild(session);
+            if (on_rebuilt) on_rebuilt(outcome);
+            lock.lock();
+        }
+    }
 }
 
-std::int64_t last_active(const core::Dom& dom) {
-    const auto* root = dom.root();
-    if (!root) return 0;
-    auto latest = root->int_attr(attr::CREATED).value_or(0);
-    for (const auto* t : dom.children_of_kind(root->id, K::Turn))
-        for (auto name : {attr::STARTED, attr::ENDED}) latest = std::max(latest, t->int_attr(name).value_or(latest));
-    return latest;
-}
+// ---- ranking and context ----
 
 namespace {
+struct Candidate {
+    std::string session;
+    std::optional<std::string> title;
+    Digest digest;
+    std::int64_t last_active = 0;
+    std::string section;
+    double score = 0;
+};
 
-// Lowercase alphanumeric runs of two or more chars, minus English stop words.
 std::vector<std::string> words(std::string_view s) {
-    static constexpr std::array<std::string_view, 24> STOP = {
-        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is", "it", "of", "on", "or", "that",
-        "the", "this", "to", "was", "were", "with",
-    };
+    static constexpr std::string_view STOP[] = {"a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into",
+                                                "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "were", "with"};
     std::vector<std::string> out;
     std::size_t start = 0, chars = 0;
     for (std::size_t i = 0; i <= s.size();) {
         const std::size_t at = i;
-        if (i < s.size() && text::is_alphanumeric(text::decode(s, i))) {
+        if (i < s.size() && text::alnum(text::decode(s, i))) {
             ++chars;
             continue;
         }
-        if (chars >= 2)
-            if (auto w = text::to_lowercase(s.substr(start, at - start)); std::ranges::find(STOP, w) == STOP.end()) out.push_back(std::move(w));
+        if (auto w = text::lower(s.substr(start, at - start)); chars >= 2 && std::ranges::find(STOP, w) == std::end(STOP)) out.push_back(std::move(w));
         if (at == s.size()) break;
-        start = i;
-        chars = 0;
+        start = i, chars = 0;
     }
     return out;
 }
 
-// BM25 (k1 1.2, b 0.75) fitted on the candidates, each divided by the best candidate's score.
-std::vector<double> bm25(const std::vector<Candidate>& candidates, const std::vector<std::string>& query) {
-    using Counts = std::unordered_map<std::string, std::size_t>;
-    std::unordered_map<std::string, Counts> docs;
-    for (const auto& c : candidates) {
-        Counts counts;
+// BM25 relevance of each candidate's digest to `query`, scaled to the best one.
+std::vector<double> bm25(const std::vector<Candidate>& cands, const std::vector<std::string>& query) {
+    std::vector<std::unordered_map<std::string, double>> docs;
+    std::unordered_map<std::string, double> df;
+    double total = 0;
+    for (const auto& c : cands) {
+        auto& doc = docs.emplace_back();
         const auto& d = c.digest.content;
         std::vector<std::string_view> fields{d.summary};
-        if (c.title) fields.insert(fields.begin(), *c.title);
+        if (c.title) fields.push_back(*c.title);
         fields.insert(fields.end(), d.decisions.begin(), d.decisions.end());
         fields.insert(fields.end(), d.open_items.begin(), d.open_items.end());
         for (const auto& f : d.files) fields.insert(fields.end(), {f.path, f.note});
         for (auto field : fields)
-            for (auto& w : words(field)) ++counts[std::move(w)];
-        docs.insert_or_assign(c.session, std::move(counts));
+            for (auto& w : words(field)) doc[w] += 1, total += 1;
+        for (const auto& [w, _] : doc) df[w] += 1;
     }
-    std::size_t total = 0;
-    std::unordered_map<std::string, std::size_t> frequencies;
-    for (const auto& [_, doc] : docs)
-        for (const auto& [word, n] : doc) {
-            total += n;
-            ++frequencies[word];
-        }
-    const auto n = static_cast<double>(docs.size());
-    const double avg_len = static_cast<double>(total) / static_cast<double>(std::max<std::size_t>(docs.size(), 1));
-    const auto raw = [&](const std::string& session) {
-        const auto& doc = docs.at(session);
-        double len = 0.0, sum = 0.0;
-        for (const auto& [_, count] : doc) len += static_cast<double>(count);
+    const double n = static_cast<double>(docs.size()), avg = std::max(total / std::max(n, 1.0), 1.0);
+    std::vector<double> scores;
+    for (const auto& doc : docs) {
+        double len = 0, sum = 0;
+        for (const auto& [_, count] : doc) len += count;
         for (const auto& t : query) {
             auto f = doc.find(t);
-            const double tf = f == doc.end() ? 0.0 : static_cast<double>(f->second);
-            auto df = frequencies.find(t);
-            const double d = df == frequencies.end() ? 0.0 : static_cast<double>(df->second);
-            const double idf = df == frequencies.end() ? 0.0 : std::log(1.0 + (n - d + 0.5) / (d + 0.5));
-            sum += idf * tf * (1.2 + 1.0) / (tf + 1.2 * (1.0 - 0.75 + 0.75 * len / std::max(avg_len, 1.0)));
+            auto d = df.find(t);
+            const double tf = f == doc.end() ? 0 : f->second, dfv = d == df.end() ? 0 : d->second;
+            if (d != df.end()) sum += std::log(1 + (n - dfv + 0.5) / (dfv + 0.5)) * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len / avg));
         }
-        return sum;
-    };
-    std::vector<double> scores;
-    for (const auto& c : candidates) scores.push_back(raw(c.session));
-    double best = 0.0;
-    for (double s : scores) best = std::max(best, s);
-    for (auto& s : scores) s = best > 0.0 ? s / best : 0.0;
+        scores.push_back(sum);
+    }
+    const double best = scores.empty() ? 0 : *std::ranges::max_element(scores);
+    for (auto& s : scores) s = best > 0 ? s / best : 0;
     return scores;
 }
 
-std::size_t estimate_tokens(std::string_view s) noexcept { return (s.size() + 3) / 4; }
-
-std::string render_digest_section(const Candidate& candidate) {
-    const auto& d = candidate.digest.content;
-    std::string out = "\n### " + candidate.title.value_or("Untitled session") + " (session `" + candidate.session + "`)\n\n";
-    if (candidate.digest.stale) out += "_This digest may be out of date._\n\n";
+std::string render_section(const Candidate& c) {
+    const auto& d = c.digest.content;
+    std::string out = "\n### " + c.title.value_or("Untitled session") + " (session `" + c.session + "`)\n\n";
+    if (c.digest.stale) out += "_This digest may be out of date._\n\n";
     out += std::string(text::trim(d.summary)) + "\n";
-    std::vector<std::string> files;
+    std::vector<std::string> files, turns;
     for (const auto& f : d.files) files.push_back("`" + f.path + "`" + (f.note.empty() ? "" : ": " + f.note));
-    const std::pair<std::string_view, const std::vector<std::string>*> lists[] = {
-        {"Decisions", &d.decisions}, {"Files", &files}, {"Open items", &d.open_items}};
-    for (const auto& [heading, items] : lists) {
+    using Item = std::pair<const char*, const std::vector<std::string>*>;
+    for (const auto& [heading, items] : {Item{"Decisions", &d.decisions}, Item{"Files", &files}, Item{"Open items", &d.open_items}}) {
         if (!items->empty()) out += "\n" + std::string(heading) + ":\n";
         for (const auto& item : *items) out += "- " + item + "\n";
     }
-    std::vector<std::string> turns;
     for (const auto& p : d.pointers) turns.push_back(core::to_string(p));
     if (!turns.empty()) out += "\nTurns: " + join(turns, ", ") + "\n";
     return out;
 }
 
-std::string render_header(std::string_view project, const settings::ProjectSettings& settings,
-                          const std::optional<std::string>& ideas, bool with_digests) {
+std::string render_header(std::string_view project, const ProjectSettings& s, const std::optional<std::string>& ideas, bool digests) {
     std::string out = "# Project context: " + std::string(project) + "\n";
-    if (const auto instructions = text::trim(settings.instructions); !instructions.empty())
-        out += "\n## Shared instructions\n\n" + std::string(instructions) + "\n";
-    if (ideas)
-        out += "\n## Ideas and notes\n\nThe user's own development ideas and notes for this project.\n\n" +
-               std::string(text::trim(*ideas)) + "\n";
-    if (!settings.pinned.empty()) out += "\n## Pinned files\n\n";
-    for (const auto& file : settings.pinned) {
-        const auto note = file.note ? text::trim(*file.note) : std::string_view{};
-        out += "- `" + file.path + "`" + (note.empty() ? "" : ": " + std::string(note)) + "\n";
+    if (auto i = text::trim(s.instructions); !i.empty()) out += "\n## Shared instructions\n\n" + std::string(i) + "\n";
+    if (ideas) out += "\n## Ideas and notes\n\nThe user's own development ideas and notes for this project.\n\n" + std::string(text::trim(*ideas)) + "\n";
+    if (!s.pinned.empty()) out += "\n## Pinned files\n\n";
+    for (const auto& f : s.pinned) {
+        const auto note = f.note ? text::trim(*f.note) : std::string_view();
+        out += "- `" + f.path + "`" + (note.empty() ? "" : ": " + std::string(note)) + "\n";
     }
-    if (with_digests)
-        out += "\n## Other sessions in this project\n\nDigests of other sessions. Call `project_search` to search "
-               "them, and `project_read` with a session id (and a node id from the turns listed) to read the full record.\n";
+    if (digests)
+        out += "\n## Other sessions in this project\n\nDigests of other sessions. Call `project_search` to search them, and `project_read` "
+               "with a session id (and a node id from the turns listed) to read the full record.\n";
     return out;
 }
-
 } // namespace
 
-std::vector<Ranked> rank_and_pack(std::vector<Candidate> candidates, std::string_view query, const RankParams& params) {
-    std::erase_if(candidates, [](const Candidate& c) { return c.excluded; });
+Result<std::string> Service::Inner::context(std::string_view project, std::optional<std::string_view> session, std::string_view query) const {
+    auto s = load_settings(project);
+    if (!s) return std::unexpected(s.error());
+    std::optional<std::string> ideas;
+    if (s->ideas_in_context) {
+        auto loaded = load_ideas(project);
+        if (!loaded) runtime::log::warn("loa_projects", "leaving unreadable ideas notes out of the project context: " + loaded.error().msg);
+        else if (!text::trim(loaded->text).empty()) ideas = std::move(loaded->text);
+    }
+    auto sessions = sessions_of(project);
+    if (!sessions) return std::unexpected(sessions.error());
+    std::vector<Candidate> cands;
+    for (const auto& [info, dom] : *sessions)
+        if (info.id != session && !is_excluded(*dom))
+            if (auto d = digest_of(*dom)) cands.push_back({info.id, info.title, std::move(*d), last_active(*dom)});
     auto q = words(query);
     std::ranges::sort(q);
     q.erase(std::unique(q.begin(), q.end()), q.end());
-    const auto relevance = bm25(candidates, q);
-    std::vector<Ranked> ranked;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        auto& c = candidates[i];
-        // `saturating_sub`, then at least 0.
-        std::int64_t age = 0;
-        if (__builtin_sub_overflow(params.now, c.last_active, &age))
-            age = c.last_active > 0 ? std::numeric_limits<std::int64_t>::min() : std::numeric_limits<std::int64_t>::max();
-        const double recency =
-            std::pow(0.5, static_cast<double>(std::max<std::int64_t>(age, 0)) / static_cast<double>(std::max<std::int64_t>(params.half_life_ms, 1)));
-        const double score = params.relevance_weight * relevance[i] + (1.0 - params.relevance_weight) * recency;
-        auto section = render_digest_section(c);
-        ranked.push_back(Ranked{std::move(c), score, std::move(section)});
+    const auto relevance = bm25(cands, q);
+    const auto now = core::now_ms();
+    constexpr double WEIGHT = 0.7, HALF_LIFE_MS = 7.0 * 24 * 3600 * 1000; // relevance share; recency halves weekly
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+        const double age = std::max<double>(static_cast<double>(now) - static_cast<double>(cands[i].last_active), 0);
+        cands[i].score = WEIGHT * relevance[i] + (1 - WEIGHT) * std::pow(0.5, age / HALF_LIFE_MS);
+        cands[i].section = render_section(cands[i]);
     }
-    std::ranges::stable_sort(ranked, [](const Ranked& a, const Ranked& b) {
-        if (auto o = std::strong_order(b.score, a.score); o != 0) return o < 0;
-        if (a.candidate.last_active != b.candidate.last_active) return a.candidate.last_active > b.candidate.last_active;
-        return a.candidate.session < b.candidate.session;
+    std::ranges::stable_sort(cands, [](const auto& a, const auto& b) {
+        return std::tuple(b.score, b.last_active, a.session) < std::tuple(a.score, a.last_active, b.session);
     });
-    std::size_t left = params.budget_tokens;
-    std::erase_if(ranked, [&](const Ranked& r) {
-        const auto tokens = estimate_tokens(r.section);
-        if (tokens > left) return true;
-        left -= tokens;
-        return false;
+    const auto header = (render_header(project, *s, ideas, true).size() + 3) / 4; // a token is four bytes
+    std::size_t left = config.context_budget > header ? config.context_budget - header : 0;
+    std::erase_if(cands, [&](const Candidate& c) {
+        const auto tokens = (c.section.size() + 3) / 4;
+        return tokens > left ? true : (left -= tokens, false);
     });
-    return ranked;
-}
-
-Result<PackedContext> build_context(const SessionSource& source, const Access& access, const FileSettingsStore& store,
-                                    const ContextRequest& request) {
-    auto settings = store.load(request.project);
-    if (!settings) return std::unexpected(settings.error());
-    std::optional<std::string> ideas;
-    if (settings->ideas_in_context) {
-        auto loaded = store.load_ideas(request.project);
-        if (!loaded)
-            runtime::log::warn("loa_projects", "leaving unreadable ideas notes out of the project context: project=" +
-                                                   std::string(request.project) + " error=" + loaded.error().to_string());
-        else if (!text::trim(loaded->text).empty())
-            ideas = std::move(loaded->text);
-    }
-    auto visible = visible_sessions(source, access, request.project);
-    if (!visible) return std::unexpected(visible.error());
-    std::vector<Candidate> candidates;
-    for (const auto& info : *visible) {
-        if (request.session == info.id) continue;
-        auto dom = source.load(info.id);
-        if (!dom) return std::unexpected(dom.error());
-        if (*dom)
-            if (auto c = Candidate::from_dom(**dom)) candidates.push_back(std::move(*c));
-    }
-    const auto header = estimate_tokens(render_header(request.project, *settings, ideas, true));
-    const auto budget = request.budget_tokens > header ? request.budget_tokens - header : 0;
-    auto digests = rank_and_pack(std::move(candidates), request.query, RankParams::make(request.now, budget));
-    return PackedContext{std::string(request.project), std::move(*settings), std::move(ideas), std::move(digests)};
-}
-
-std::string render_markdown(const PackedContext& context) {
-    auto out = render_header(context.project, context.settings, context.ideas, !context.digests.empty());
-    for (const auto& d : context.digests) out += d.section;
+    if (cands.empty() && text::trim(s->instructions).empty() && s->pinned.empty() && !ideas) return std::string();
+    auto out = render_header(project, *s, ideas, !cands.empty());
+    for (const auto& c : cands) out += c.section;
     return out;
 }
 
