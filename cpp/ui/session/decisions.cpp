@@ -167,6 +167,17 @@ std::string answer_summary(K kind, const std::vector<std::string>& values) {
     if (values.size() == 1 && (kind == K::Approval || kind == K::Plan))
         if (auto it = PAST.find(values[0]); it != PAST.end()) return it->second;
     std::string out;
+    // A form's answer is one JSON object: shown as `field: value` lines.
+    if (auto form = kind == K::Form && values.size() == 1 ? json::parse(values[0]) : json::parse("null"); form && form->as_object()) {
+        for (const auto& [name, v] : *form->as_object()) {
+            std::string shown;
+            if (const auto* items = v.as_array())
+                for (const auto& i : *items) shown += (shown.empty() ? "" : ", ") + (i.as_string() ? *i.as_string() : json::dump(i));
+            else shown = v.as_string() ? *v.as_string() : json::dump(v);
+            out += (out.empty() ? "" : "\n") + name + ": " + shown;
+        }
+        return out;
+    }
     for (const auto& v : values) out += (out.empty() ? "" : ", ") + v;
     return out;
 }
@@ -315,7 +326,8 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
     const auto who = d->kind == K::Approval && d->tool ? QStringLiteral("%1 wants to run").arg(qs(*d->tool)) : QLatin1String(VERBS[int(d->kind)]);
     head->addWidget(label(d->title ? qs(*d->title) : who, "heading"), 1);
     box->addLayout(head);
-    if (!d->body.empty()) {
+    // A waiting form's questions are its field labels; its body repeats them.
+    if (!d->body.empty() && !(d->kind == K::Form && d->status == core::DecisionStatus::Waiting)) {
         auto* body = label(qs(d->body), d->kind == K::Approval ? "mono" : "body");
         body->setTextFormat(Qt::PlainText);
         body->setWordWrap(true);
@@ -323,9 +335,12 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
     }
     if (d->status != core::DecisionStatus::Waiting) {
         auto line = answer_summary(d->kind, d->answer);
-        if (d->by) line += " by " + *d->by;
+        if (d->by) line += " by " + (*d->by == wb_.services.node_key ? std::string("you") : d->by->size() > 16 ? d->by->substr(0, 8) + "\u2026" : *d->by);
         if (d->reason) line += ": " + *d->reason;
-        box->addWidget(label(qs(line), "label", "muted"));
+        auto* said = label(qs(line), "label", "muted");
+        said->setTextFormat(Qt::PlainText);
+        said->setWordWrap(true);
+        box->addWidget(said);
         return card;
     }
     const bool locked = sending_.contains({session.str(), id});
@@ -369,12 +384,20 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
                 const auto* title = prop.find("title");
                 const auto* e = prop.find("enum");
                 QWidget* w;
+                const auto* items = prop.find("items");
+                const auto* many = items ? items->find("enum") : nullptr;
                 if (const auto* t = prop.find("type"); t && t->as_string() && *t->as_string() == "boolean") {
                     w = new QCheckBox;
+                } else if (many && many->as_array()) {
+                    w = new QWidget;
+                    auto* v = new QVBoxLayout(w);
+                    v->setContentsMargins(0, 0, 0, 0);
+                    for (const auto& o : *many->as_array()) v->addWidget(new QCheckBox(qs(o.as_string() ? *o.as_string() : json::dump(o))));
                 } else if (e && e->as_array()) {
                     auto* combo = new QComboBox;
                     combo->addItem(QString());
                     for (const auto& v : *e->as_array()) combo->addItem(qs(v.as_string() ? *v.as_string() : json::dump(v)));
+                    if (const auto* def = prop.find("default"); def && def->as_string()) combo->setCurrentText(qs(*def->as_string()));
                     w = combo;
                 } else {
                     w = new QLineEdit;
@@ -400,7 +423,10 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
             for (const auto& [name, w] : fields) {
                 if (auto* c = qobject_cast<QCheckBox*>(w)) values[name] = c->isChecked() ? "true" : "false";
                 else if (auto* c = qobject_cast<QComboBox*>(w)) values[name] = c->currentText().toStdString();
-                else values[name] = static_cast<QLineEdit*>(w)->text().toStdString();
+                else if (auto* l = qobject_cast<QLineEdit*>(w)) values[name] = l->text().toStdString();
+                else
+                    for (auto* c : w->findChildren<QCheckBox*>())
+                        if (c->isChecked()) values[name] += (values[name].empty() ? "" : "\n") + c->text().toStdString();
             }
             auto r = form_answer(d.fields.value_or("{}"), values);
             if (!r) return notify(QString::fromStdString(r.error().msg));

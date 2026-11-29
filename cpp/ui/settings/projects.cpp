@@ -76,12 +76,13 @@ QWidget* section(const QString& title, const QString& hint, std::vector<QWidget*
     return w;
 }
 
-// A right-aligned row: `lead` widgets, a stretch, then `trail`.
+// A row: `lead` widgets, then `trail` at the right.
 QWidget* bar(std::vector<QWidget*> lead, std::vector<QWidget*> trail) {
     QHBoxLayout* l = nullptr;
     auto* w = box<QHBoxLayout>(Size::s, &l);
-    for (auto* x : lead) l->addWidget(x);
-    l->addStretch(1);
+    // The first lead widget takes the free width, so fields fill the row and text wraps before buttons hide.
+    for (auto* x : lead) l->addWidget(x, x == lead.front() ? 1 : 0);
+    if (lead.empty()) l->addStretch(1);
     for (auto* x : trail) l->addWidget(x);
     return w;
 }
@@ -477,7 +478,11 @@ void Projects::refresh_header() {
     if (overview_) {
         auto details = QStringLiteral("%1  ·  %2").arg(cwd ? qs(*cwd) : QStringLiteral("No folder"),
                                                       count(overview_->sessions.size(), "session", "sessions"));
-        lay(left)->addWidget(bar({label(details, "caption", "muted"),
+        // Break paths after each '/' so the header reflows in a narrow pane.
+        auto* path = label(details.replace(QLatin1Char('/'), QStringLiteral("/\u200B")), "caption", "muted");
+        path->setWordWrap(true);
+        path->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        lay(left)->addWidget(bar({path,
                                   button(cwd ? QStringLiteral("Change folder…") : QStringLiteral("Set folder…"), "ghost",
                                          [this] { change_folder(); })},
                                  {}));
@@ -820,12 +825,13 @@ void Projects::build_form() {
     form_name_->setPlaceholderText(QStringLiteral("Launch plan"));
     form_folder_ = new QLineEdit(QString::fromStdString(wb_.runtime.cwd().string()));
     form_folder_->setPlaceholderText(QStringLiteral("/path/to/folder"));
+    form_folder_->setCursorPosition(0); // show the start of the path
     form_instructions_ = editor(QStringLiteral("Conventions, constraints, where things live…"));
     form_error_ = label({}, "caption", "danger");
     form_error_->hide();
     auto* choose = button(QStringLiteral("Choose…"), "secondary", [this] {
         auto d = QFileDialog::getExistingDirectory(this, QStringLiteral("Project folder"), form_folder_->text().trimmed());
-        if (!d.isEmpty()) form_folder_->setText(d), form_error_->hide();
+        if (!d.isEmpty()) form_folder_->setText(d), form_folder_->setCursorPosition(0), form_error_->hide();
     });
     form_create_ = button(QStringLiteral("Create project"), "primary", [this] { submit_form(); });
     auto update = [this] { form_create_->setEnabled(!form_name_->text().trimmed().isEmpty() && !form_folder_->text().trimmed().isEmpty()); };

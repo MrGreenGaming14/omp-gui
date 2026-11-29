@@ -596,7 +596,7 @@ void AgentsSection::remove() {
     if (!f || !confirm(this, QStringLiteral("Delete agent"), QStringLiteral("Delete %1?").arg(q(f->agent.name())))) return;
     const auto name = f->agent.name();
     if (auto removed = omp::remove_agent(f->path); !removed) return show_error(q(removed.error().to_string()));
-    notify(QStringLiteral("Deleted %1. omp sessions started from now on won't have it; sessions already running keep it.").arg(q(name)));
+    notify_ok(QStringLiteral("Deleted %1. omp sessions started from now on won't have it; sessions already running keep it.").arg(q(name)));
     files_ = omp::list_agents(*agent_dir_, wb_.runtime.cwd()).files;
     relist();
     fill(nullptr, false);
@@ -921,7 +921,7 @@ void WorkflowsSection::remove() {
 void WorkflowsSection::finished(const Result<>& result, std::optional<std::string> role) {
     busy_ = false;
     if (!result) return set_error(q(result.error().to_string()));
-    notify(role ? QStringLiteral("Workflow saved") : QStringLiteral("Workflow deleted"));
+    notify_ok(role ? QStringLiteral("Workflow saved") : QStringLiteral("Workflow deleted"));
     previous_ = std::move(role);
     load();
 }
@@ -1594,7 +1594,7 @@ void RulesSection::load() {
 void RulesSection::save() {
     if (!files_) return;
     if (auto r = runtime::fs::write_atomic(files_->rules(), rules_->toPlainText().toStdString()); !r) return report(u"RULES.md", r.error());
-    notify(QStringLiteral("Saved RULES.md. omp sessions started from now on follow it."));
+    notify_ok(QStringLiteral("Saved RULES.md. omp sessions started from now on follow it."));
 }
 
 } // namespace

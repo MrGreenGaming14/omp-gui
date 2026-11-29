@@ -171,6 +171,16 @@ QString Theme::stylesheet() const {
     q += QStringLiteral("QComboBox::drop-down { border: none; width: %1px; } QComboBox::down-arrow { image: url(%2); }\n")
              .arg(size(Size::l))
              .arg(icon_png(Icon::ChevronDown, color(R::text), mark));
+    q += QStringLiteral("QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: %1px; border: none; background: transparent; }\n"
+                        "QAbstractSpinBox::up-button { subcontrol-position: top right; }\n"
+                        "QAbstractSpinBox::down-button { subcontrol-position: bottom right; }\n"
+                        "QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: %2; }\n"
+                        "QAbstractSpinBox::up-arrow { image: url(%3); width: %4px; height: %4px; }\n"
+                        "QAbstractSpinBox::down-arrow { image: url(%5); width: %4px; height: %4px; }\n")
+             .arg(size(Size::l))
+             .arg(c(R::hover), icon_png(Icon::ChevronUp, color(R::text2), mark))
+             .arg(mark)
+             .arg(icon_png(Icon::ChevronDown, color(R::text2), mark));
     q += QStringLiteral("QScrollBar { background: transparent; border: none; width: %1px; height: %1px; }\n"
                         "QScrollBar::handle { background: %2; border-radius: 4px; }\n"
                         "QScrollBar::handle:hover { background: %3; }\n"

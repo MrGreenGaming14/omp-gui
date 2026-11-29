@@ -538,17 +538,28 @@ void Composer::update_popup() {
         items = files_;
     }
     popup_->clear();
+    // As wide as the composer, so descriptions have room; the command in text, its description muted.
+    const auto* body = editor_->parentWidget()->parentWidget();
+    const auto muted = theme().color(Role::text2).name();
+    const int pad = theme().size(Size::s);
     for (const int i : fuzzy_filter(word, items, 50)) {
-        auto* item = new QListWidgetItem(slash ? QStringLiteral("/%1  %2").arg(items[i], details[i]) : items[i], popup_);
+        auto* item = new QListWidgetItem(popup_);
         item->setData(Qt::UserRole, items[i]);
+        auto* row = new QLabel(slash ? QStringLiteral("/%1&nbsp;&nbsp;<span style='color:%2'>%3</span>")
+                                           .arg(items[i].toHtmlEscaped(), muted,
+                                                popup_->fontMetrics().elidedText(details[i], Qt::ElideRight, body->width() / 2).toHtmlEscaped())
+                                     : items[i].toHtmlEscaped());
+        row->setTextFormat(Qt::RichText);
+        row->setContentsMargins(pad, pad / 2, pad, pad / 2);
+        item->setSizeHint(row->sizeHint());
+        popup_->setItemWidget(item, row);
     }
     if (popup_->count() == 0) return popup_->hide();
     popup_->setCurrentRow(0);
     const int rows = std::min(popup_->count(), 8);
-    // As wide as the card, so descriptions have room.
-    const auto* card = editor_->parentWidget();
-    popup_->resize(card->width(), popup_->sizeHintForRow(0) * rows + 2 * popup_->frameWidth());
-    popup_->move(card->mapToGlobal(QPoint(0, -popup_->height())));
+    popup_->resize(body->width(), popup_->sizeHintForRow(0) * rows + 2 * popup_->frameWidth() + pad);
+    // Above the whole composer, so the chip row and the card stay visible.
+    popup_->move(body->mapToGlobal(QPoint(0, -popup_->height() - pad / 2)));
     popup_->show();
 }
 

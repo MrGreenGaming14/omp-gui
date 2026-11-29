@@ -20,7 +20,7 @@ TEST_CASE("render_markdown: blocks and spans") {
         {"- a\n- b", "<ul><li>a</li><li>b</li></ul>"},
         {"3. c", "<ol start=\"3\">"},
         {"- [x] done\n- [ ] todo", "\u2611 done"},
-        {"> quoted", "<blockquote>"},
+        {"> quoted", "<td class=\"bar\" width=\"3\"></td><td class=\"quote\"><p>quoted</p></td>"},
         {"---", "<hr/>"},
         {"[link](https://e.org)", "<a href=\"https://e.org\">link</a>"},
         {"see https://e.org/x", "<a href=\"https://e.org/x\">"},

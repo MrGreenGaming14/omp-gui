@@ -71,6 +71,8 @@ class Peers : public QWidget {
     // Peer list order: name, online first, recently seen, app version.
     int sort_ = 0;
     QVBoxLayout* body_;
+    // The scroll offset a burst of rebuilds restores once its layout settles.
+    std::optional<int> restore_;
     // The peer whose grants the form writes, and the peer being renamed.
     std::string selected_, renaming_;
     // Recents ids of the peers' sessions listed in the sidebar.

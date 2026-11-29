@@ -799,7 +799,7 @@ void SettingsPage::save() {
         }
         base_ = std::move(*result);
         revert();
-        notify(QStringLiteral("Model settings saved"));
+        notify_ok(QStringLiteral("Model settings saved"));
     });
 }
 

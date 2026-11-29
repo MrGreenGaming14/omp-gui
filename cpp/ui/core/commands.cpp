@@ -124,10 +124,11 @@ void Palette::refill() {
         list_->setItemWidget(item, row);
     }
     list_->setCurrentRow(0);
-    // The popup fits its rows, up to a dozen; the list scrolls past that.
+    // The popup fits its rows exactly, up to a dozen; the list scrolls past that.
     int height = 0;
     for (int i = 0; i < std::min(list_->count(), 12); ++i) height += list_->sizeHintForRow(i);
-    list_->setFixedHeight(std::max(height, filter_->sizeHint().height()) + 2 * list_->frameWidth());
+    list_->setVisible(list_->count() > 0);
+    list_->setFixedHeight(height + 2 * list_->frameWidth());
     resize(width(), sizeHint().height());
 }
 

@@ -104,6 +104,12 @@ TEST_CASE("selected item rows keep the text colour on the selected tint") {
     CHECK(q.contains(QStringLiteral("QAbstractItemView::item:selected")));
 }
 
+TEST_CASE("spin box steppers draw Lucide chevrons") {
+    const auto q = load_theme(look("light"), false).first.stylesheet();
+    CHECK(q.contains(QStringLiteral("QAbstractSpinBox::up-arrow { image: url(")));
+    CHECK(q.contains(QStringLiteral("QAbstractSpinBox::down-arrow { image: url(")));
+}
+
 TEST_CASE("an unfocused combo box passes the wheel on") {
     test::app();
     QWidget page;
