@@ -93,6 +93,7 @@ void set_rows(QScrollArea* scroll, const std::vector<QWidget*>& rows, int inset 
         old->deleteLater();
     }
     scroll->setWidget(col);
+    col->setAutoFillBackground(false); // setWidget turns it on; keep the panel surface showing through
 }
 
 QScrollArea* make_scroll(QWidget* owner, std::string_view name) {
@@ -102,6 +103,9 @@ QScrollArea* make_scroll(QWidget* owner, std::string_view name) {
     s->setWidgetResizable(true);
     s->setFrameShape(QFrame::NoFrame);
     s->setAccessibleName(qs(name));
+    // Transparent like iced's scrollable: the panel's own surface shows through, not the palette's Window.
+    s->viewport()->setAutoFillBackground(false);
+    s->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
     l->addWidget(s);
     return s;
 }
@@ -354,6 +358,8 @@ void DiffView::render(const diff::State& state) {
             entries.push_back(entry);
         }
         auto* list = new QScrollArea;
+        list->viewport()->setAutoFillBackground(false);
+        list->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
         list->setFrameShape(QFrame::NoFrame);
         list->setWidgetResizable(true);
         list->setAccessibleName(QStringLiteral("diff files"));
