@@ -10,7 +10,7 @@
 
 #include "loa/core/xml.hpp"
 #include "loa/runtime/tempfile.hpp"
-#include "loa/settings/models/selector.hpp"
+#include "loa/settings/models.hpp"
 
 namespace loa::session {
 
@@ -369,17 +369,16 @@ Result<RoleSelected> select_role(const Send& send, core::PatchSink& sink, NodeId
                                  std::vector<std::string> candidates) {
     std::optional<Error> last;
     for (const auto& candidate : candidates) {
-        auto selector = settings::models::selector::Selector::parse(candidate);
+        auto selector = settings::omp::Selector::parse(candidate);
         if (!selector) {
             last = Error(Errc::invalid_argument, selector.error().to_string());
             continue;
         }
-        auto name = selector->model_name();
-        if (!name) {
+        if (selector->role) {
             last = Error(Errc::invalid_argument, "role alias " + candidate + " cannot be selected as a model");
             continue;
         }
-        const std::string model(*name);
+        const std::string model = selector->name;
         if (auto set = send(contracts::SetModel{model, std::nullopt}); !set) {
             last = set.error();
             continue;
@@ -388,7 +387,7 @@ Result<RoleSelected> select_role(const Send& send, core::PatchSink& sink, NodeId
             if (auto ok = sink.commit(Draft::set(root, std::string(k), Value(v))); !ok) return std::unexpected(ok.error());
         // The model runs now: a thinking level the harness refuses doesn't undo the switch.
         std::optional<std::string> effort_error;
-        if (const auto& effort = selector->thinking()) {
+        if (const auto& effort = selector->thinking) {
             if (auto applied = send(contracts::SetEffort{*effort}); !applied)
                 effort_error = *effort + " thinking wasn't applied: " + applied.error().msg;
             else if (auto ok = sink.commit(Draft::set(root, std::string(attr::EFFORT), Value(*effort))); !ok)
