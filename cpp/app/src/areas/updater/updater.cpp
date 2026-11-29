@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 
+#include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -267,13 +268,17 @@ QWidget* State::view_screen(const Ctx&, const Emit& send) const {
     } else {
         body = loa::ui::kit::widgets::label(updater_.error(), theme::TextRole::Body, loa::ui::kit::Tone::Normal);
     }
+    // iced `max_width` on a filling container: as wide as allowed, then centred.
     body->setMaximumWidth(px(theme::width(theme::LayoutRole::ContentWidth)));
+    body->setSizePolicy(QSizePolicy::Expanding, body->sizePolicy().verticalPolicy());
     auto* root = new QWidget;
     root->setAccessibleName(QStringLiteral("updater"));
-    auto* layout = new QVBoxLayout(root);
+    auto* layout = new QHBoxLayout(root);
     layout->setContentsMargins(px(theme::sp(theme::SpaceRole::Xl)), px(theme::sp(theme::SpaceRole::M)), px(theme::sp(theme::SpaceRole::Xl)),
                                px(theme::sp(theme::SpaceRole::M)));
-    layout->addWidget(body, 1, Qt::AlignHCenter);
+    layout->addStretch(1);
+    layout->addWidget(body, 100);
+    layout->addStretch(1);
     return root;
 }
 

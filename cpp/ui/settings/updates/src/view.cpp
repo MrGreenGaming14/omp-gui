@@ -6,12 +6,15 @@
 #include <format>
 
 #include <QFrame>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
 #include "loa/runtime/time.hpp"
+#include "loa/ui/kit/layout_button.hpp"
+#include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/text.hpp"
 #include "settings_widgets.hpp"
 #include "strings.hpp"
@@ -179,11 +182,21 @@ void UpdatesView::render(const State& state) {
         const char* kind = std::holds_alternative<vu::product_kind::App>(p.kind) ? "app"
                            : std::holds_alternative<vu::product_kind::Omp>(p.kind) ? "omp"
                                                                                    : "harness";
-        auto* name = kw::text_button(std::format("{} {}", open ? "\u25be" : "\u25b8", p.label), ButtonKind::flat(),
-                                     [post, id = p.id] { post(Message::local(local::Toggle{id})); });
+        // Rust: a flat button around chevron, name and kind badge, then the versions.
+        auto* name = new kit::LayoutButton;
         name->setAccessibleName(qs(p.label));
+        auto* nl = new QHBoxLayout(name);
+        nl->setContentsMargins(spi(SpaceRole::Xs), spi(SpaceRole::Xs), spi(SpaceRole::Xs), spi(SpaceRole::Xs));
+        nl->setSpacing(spi(SpaceRole::S));
+        auto* chevron = new QLabel;
+        chevron->setPixmap(kit::tinted(open ? kit::Icon::ChevronDown : kit::Icon::ChevronRight, TextRole::Caption, Tone::Muted));
+        nl->addWidget(chevron);
+        nl->addWidget(kw::label(p.label, TextRole::Body, Tone::Normal));
+        nl->addWidget(kw::badge(kind, Tone::Muted));
+        kit::qt::style_button(*name, ButtonKind::flat());
+        QObject::connect(name, &QPushButton::clicked, name, [post, id = p.id] { post(Message::local(local::Toggle{id})); });
         const auto versions = !p.current ? std::string("not installed") : p.offer ? std::format("{} \u2192 {}", *p.current, *p.offer) : *p.current;
-        auto* top = hrow({name, kw::badge(kind, Tone::Muted), kw::label(versions, TextRole::Mono, Tone::Normal)}, spi(SpaceRole::M));
+        auto* top = hrow({name, kw::label(versions, TextRole::Mono, Tone::Normal)}, spi(SpaceRole::M));
         stretch(top);
         add(top, actions(p));
         auto* col = vcol({top, hrow({dot(tone), kw::label(line, TextRole::Label, tone)})}, spi(SpaceRole::S));
@@ -227,7 +240,8 @@ void UpdatesView::render(const State& state) {
                           section("Peers", peers)},
                          spi(SpaceRole::L));
     stretch(content);
-    content_ = swap_content(*this, content_, sw::scroll(content, true));
+    // Rust `scroll`: the updater area does the centring at ContentWidth.
+    content_ = swap_content(*this, content_, sw::scroll(content, false));
 }
 
 } // namespace loa::ui::settings::updates
