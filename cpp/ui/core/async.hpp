@@ -47,6 +47,8 @@ void async(QObject* owner, Job job, Then then) {
 // Starts `task` on the app's executor; `done` runs on the GUI thread once it finished (defined by
 // `Application`).
 void run_task(runtime::Task task, std::function<void()> done);
+// The app's executor (defined by `Application`).
+[[nodiscard]] runtime::Executor& executor();
 
 template <class T, class Then>
 void spawn(QObject* owner, asio::awaitable<T, asio::any_io_executor> work, Then then) {
