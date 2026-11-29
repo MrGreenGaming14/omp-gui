@@ -429,7 +429,8 @@ void AppView::render_start(const App& app) {
 
 void AppView::render_panel(const App& app) {
     const auto tab = app.ctx.shell.active_tab();
-    if (!tab) return;
+    // A detached tab draws in its own window; the shell shows the note in its place.
+    if (!tab || app.ctx.shell.is_detached(*tab)) return;
     if (const auto* pane = panes::find(app, *tab)) {
         switch (pane->kind) {
         case panes::Kind::Diff:
@@ -466,7 +467,24 @@ void AppView::render_panel(const App& app) {
 }
 
 void AppView::render_terminal(const App& app) {
-    if (panel_->currentWidget() == terminal_) terminal_->render(app.terminal);
+    // Shown in the panel, or held by a detached window.
+    if (panel_->currentWidget() == terminal_ || panel_->indexOf(terminal_) < 0) terminal_->render(app.terminal);
+}
+
+QWidget* AppView::pane_widget(const App& app, std::string_view tab) {
+    const auto* pane = panes::find(app, tab);
+    if (!pane) return nullptr;
+    switch (pane->kind) {
+    case panes::Kind::Diff: diff_->render(app.diff); return diff_;
+    case panes::Kind::Files: files_->render(app.files); return files_;
+    case panes::Kind::Terminal: terminal_->render(app.terminal); return terminal_;
+    }
+    return nullptr;
+}
+
+void AppView::dock_panes(const QWidget* window) {
+    for (auto* w : {static_cast<QWidget*>(diff_), static_cast<QWidget*>(files_), static_cast<QWidget*>(terminal_)})
+        if (panel_->indexOf(w) < 0 && w->window() == window) panel_->addWidget(w);
 }
 
 void AppView::render_overlay(const App& app) {
@@ -795,7 +813,10 @@ void AppHost::run(Task task) {
                        },
                        [&](const ui_op::CloseWindow& c) {
                            if (auto it = detached_.find(c.id); it != detached_.end()) {
-                               if (it->second) it->second->deleteLater();
+                               if (it->second) {
+                                   if (view_) view_->dock_panes(it->second);
+                                   it->second->deleteLater();
+                               }
                                detached_.erase(it);
                            }
                        },
@@ -874,18 +895,41 @@ void AppHost::render_detached() {
         QWidget* window = it->second;
         window->setWindowTitle(QString::fromStdString(app_->title(id)));
         auto* layout = static_cast<QVBoxLayout*>(window->layout());
+        const auto* tab = std::get_if<detached::Tab>(&what);
+        // The built-in panes move into the window whole (the terminal keeps its screen); keep them out of `clear`.
+        QWidget* pane = view_ && tab ? view_->pane_widget(*app_, tab->id) : nullptr;
+        if (pane) layout->removeWidget(pane);
         clear(layout);
+        // Rust `view_window`: an icon, the title and Reattach on the side surface, a rule, the view on the ground.
+        window->setObjectName(QStringLiteral("detached-window"));
+        kit::qt::style_container(*window, kit::Surface::Ground);
+        layout->setSpacing(0);
         auto* header = new QWidget;
+        header->setObjectName(QStringLiteral("detached-header"));
+        header->setAccessibleName(QStringLiteral("detached header"));
+        kit::qt::style_container(*header, kit::Surface::Side);
         auto* row = new QHBoxLayout(header);
+        row->setContentsMargins(px(theme::sp(theme::SpaceRole::M)), px(theme::sp(theme::SpaceRole::Xs)),
+                                px(theme::sp(theme::SpaceRole::M)), px(theme::sp(theme::SpaceRole::Xs)));
+        row->setSpacing(px(theme::sp(theme::SpaceRole::S)));
+        auto* glyph = new QLabel;
+        glyph->setPixmap(kit::tinted(kit::Icon::ExternalLink, theme::TextRole::Body, kit::Tone::Muted));
+        row->addWidget(glyph);
         row->addWidget(widgets::label(app_->detached_title(what), theme::TextRole::Body, kit::Tone::Normal), 1);
         row->addWidget(widgets::text_button("Reattach", kit::ButtonKind::ghost(), [send = emitter(), id] {
             send(msg::Window{window_msg::Reattach{id}});
         }));
         layout->addWidget(header);
-        QWidget* body = nullptr;
-        if (const auto* tab = std::get_if<detached::Tab>(&what)) {
+        auto* rule = new QFrame;
+        rule->setObjectName(QStringLiteral("detached-rule"));
+        rule->setFixedHeight(1);
+        rule->setStyleSheet(QStringLiteral("#detached-rule { background: %1; border: none; }")
+                                .arg(q(kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
+        layout->addWidget(rule);
+        QWidget* body = pane;
+        if (tab) {
             for (const auto& area : app_->areas.iter())
-                if ((body = area->view_tab(tab->id, app_->ctx, emitter()))) break;
+                if (body || (body = area->view_tab(tab->id, app_->ctx, emitter()))) break;
         } else {
             const auto& key = std::get<detached::Transcript>(what).key;
             if (auto found = app_->sessions.detached_transcripts.find(key); found != app_->sessions.detached_transcripts.end()) {
@@ -904,6 +948,8 @@ void AppHost::render_detached() {
         layout->addWidget(body ? body
                                : widgets::label("This transcript is no longer open", theme::TextRole::Body, kit::Tone::Muted),
                           1);
+        // The panel's stack hid the pane when it was not the current page.
+        if (pane) pane->show();
     }
 }
 
@@ -918,6 +964,8 @@ void AppHost::render() {
         rebuild_view();
     }
     view_->render(*app_);
+    // Detached views follow the state too (a sub-tab picked in the window, new data), as iced redraws every window.
+    if (!detached_.empty()) render_detached();
     if (main_) main_->setWindowTitle(QString::fromStdString(app_->title(app_->windows.main.value_or(0))));
 }
 
@@ -941,6 +989,10 @@ void AppHost::query_system_theme() {
 
 bool AppHost::eventFilter(QObject* watched, QEvent* event) {
     if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
+    // A detached window closing hands its pane back to the panel before its children go with it.
+    if (event->type() == QEvent::Close && view_ && watched != main_)
+        for (const auto& [id, window] : detached_)
+            if (window && window == watched) view_->dock_panes(window);
     // A press anywhere outside the open palette closes it and goes no further (Rust: the palette's
     // backdrop `mouse_area(..).on_press(Close)` covers the window).
     if (event->type() == QEvent::MouseButtonPress && main_ && view_ && app_->palette.is_open()) {

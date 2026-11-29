@@ -285,9 +285,25 @@ QWidget* tab_strip(const std::vector<Tab>& tabs, QWidget* parent) {
         auto* pill = new QPushButton(qs(t.label));
         pill->setFont(qt::font(TextRole::Label));
         if (t.icon) {
-            pill->setIcon(qicon(*t.icon, TextRole::Label, t.active ? Tone::Normal : Tone::Muted));
+            // Qt puts a fixed 4px between a push button's icon and text; Rust's pill row spaces them Xs.
+            // The icon pixmap carries the difference as transparent space on its right.
+            constexpr int QT_ICON_TEXT_GAP = 4;
             const int s = static_cast<int>(std::lround(theme::text_size(TextRole::Label)));
-            pill->setIconSize(QSize(s, s));
+            const int extra = std::max(0, spi(SpaceRole::Xs) - QT_ICON_TEXT_GAP);
+            const QIcon base = qicon(*t.icon, TextRole::Label, t.active ? Tone::Normal : Tone::Muted);
+            QIcon padded;
+            for (const auto mode : {QIcon::Normal, QIcon::Disabled}) {
+                const qreal dpr = 2.0;
+                QPixmap wide(QSize(s + extra, s) * dpr);
+                wide.setDevicePixelRatio(dpr);
+                wide.fill(Qt::transparent);
+                QPainter p(&wide);
+                p.drawPixmap(0, 0, base.pixmap(QSize(s, s), dpr, mode));
+                p.end();
+                padded.addPixmap(wide, mode);
+            }
+            pill->setIcon(padded);
+            pill->setIconSize(QSize(s + extra, s));
         }
         qt::style_button(*pill, ButtonKind::tab(t.active));
         connect_click(pill, t.on);

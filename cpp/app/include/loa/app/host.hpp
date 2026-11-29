@@ -59,6 +59,11 @@ class AppView : public QWidget {
     void apply(const UiOp& op);
     // Redraws the terminal pane alone, for terminal messages.
     void render_terminal(const App& app);
+    // The built-in pane (diff, files, terminal) for panel tab `tab`, rendered, for a detached window to
+    // hold; `nullptr` for area tabs.
+    [[nodiscard]] QWidget* pane_widget(const App& app, std::string_view tab);
+    // Gives the panes that `window` holds back to the panel before the window goes.
+    void dock_panes(const QWidget* window);
 
     [[nodiscard]] ui::shell::ShellView* shell() const { return shell_; }
     [[nodiscard]] ui::shell::PaletteView* palette() const { return palette_; }

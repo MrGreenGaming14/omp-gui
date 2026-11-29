@@ -259,3 +259,21 @@ TEST_CASE("app stylesheet: checked boxes draw a tinted check mark per theme") {
     }
     if (marks.size() == 2) CHECK(marks[0] != marks[1]);
 }
+
+// iced draws a text selection under the text, which keeps its colour (Qt's default HighlightedText
+// was dark on the accent tint), and a tab pill spaces its icon Xs from the label as Rust's row does.
+TEST_CASE("inputs keep the text colour when selected; tab icons sit Xs from the label") {
+    qt_app();
+    using namespace loa::ui::kit::theme;
+    const auto t = tokens();
+    const auto qss = qt::app_qss(*t);
+    CHECK(qss.find("selection-color: " + qt::css(t->color(ColorRole::Text)) + ";") != std::string::npos);
+
+    auto* strip = tab_strip({Tab{"Diff", Icon::GitCompare, true, [] {}, nullptr}});
+    auto* pill = strip->findChild<QPushButton*>();
+    REQUIRE(pill != nullptr);
+    const int s = static_cast<int>(std::lround(text_size(TextRole::Label)));
+    // Qt adds 4px after the icon; the pixmap carries the rest of Xs.
+    CHECK(pill->iconSize().width() + 4 == s + static_cast<int>(std::lround(sp(SpaceRole::Xs))));
+    delete strip;
+}
