@@ -107,6 +107,7 @@ class State : public TypedArea<State> {
     Task update_typed(Message message, Ctx& ctx);
     [[nodiscard]] std::vector<PanelTab> panel_tabs() const override;
     [[nodiscard]] QWidget* view_tab(std::string_view id, const Ctx& ctx, const Emit& send) const override;
+    [[nodiscard]] bool redraw_tab(std::string_view id, QWidget& drawn, const Ctx& ctx) const override;
     void contribute(contracts::SessionConfig& config, const Target& target, const Ctx& ctx) const override;
     [[nodiscard]] std::optional<HostToolSet> host_tools(const contracts::SessionConfig& config, const Target& target,
                                                         const Ctx& ctx) const override;

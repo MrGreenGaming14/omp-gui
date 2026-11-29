@@ -399,6 +399,9 @@ void ShellView::render(const layout::State& state) {
     if (show(layout::Pane::Center)) {
         auto* center = new QWidget;
         center->setAccessibleName(QStringLiteral("center"));
+        // The centre gives way down to Rust's MIN_CENTER_WIDTH, which `max_panel_width` leaves it;
+        // its content's own minimum (the composer, the topbar) would push the panel off the window.
+        center->setMinimumWidth(px(layout::MIN_CENTER_WIDTH));
         auto* col = column(center);
         if (state.project_tabs()) {
             col->addWidget(build_project_tabs(state));

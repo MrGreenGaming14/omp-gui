@@ -691,6 +691,16 @@ QWidget* State::view_tab(std::string_view id, const Ctx&, const Emit& send) cons
     return nullptr;
 }
 
+// The remote shell keeps its view: a new one per render lost the grid's focus and scroll and
+// piled up widgets on every PTY read.
+bool State::redraw_tab(std::string_view id, QWidget& drawn, const Ctx&) const {
+    if (id != SHELL_TAB) return false;
+    auto* view = qobject_cast<terminal::TerminalView*>(&drawn);
+    if (!view) return false;
+    view->render(terminal_);
+    return true;
+}
+
 void State::contribute(contracts::SessionConfig& config, const Target& target, const Ctx& ctx) const {
     const auto* capabilities = target.capabilities;
     // A harness that takes neither MCP servers nor host tools runs without the app's tools
