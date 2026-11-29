@@ -143,15 +143,20 @@ TEST_CASE("the canvas reports its settled grid once per event-loop turn") {
             return c && std::holds_alternative<canvas_event::Resized>(c->event);
         });
     };
+    // The window's own first layout passes settle over a few turns.
+    for (int i = 0; i < 20; ++i) QApplication::processEvents();
     got.clear();
+    auto* canvas = view.findChild<Canvas*>();
+    REQUIRE(canvas != nullptr);
+    const QSize settled = canvas->size();
     // Bounced through a transient size and back within one turn: no report.
-    view.resize(200, 120);
-    view.resize(400, 300);
+    canvas->resize(settled / 2);
+    canvas->resize(settled);
     QApplication::processEvents();
     CHECK(resizes() == 0);
     // Several sizes in one turn: one report, of the last.
-    view.resize(300, 200);
-    view.resize(500, 400);
+    canvas->resize(settled / 2);
+    canvas->resize(settled - QSize(40, 40));
     QApplication::processEvents();
     CHECK(resizes() == 1);
 }
