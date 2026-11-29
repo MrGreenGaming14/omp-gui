@@ -197,7 +197,7 @@ Transcript::Transcript(QWidget* parent) : QScrollArea(parent) {
     column_ = column(content, Size::l, Size::m);
     column_->addStretch(1);
     setWidget(content);
-    jump_ = button(QStringLiteral("Jump to latest \u2193"), "secondary", [this] { verticalScrollBar()->setValue(verticalScrollBar()->maximum()); }, this);
+    jump_ = button(QStringLiteral("Jump to latest \u2193"), "primary", [this] { verticalScrollBar()->setValue(verticalScrollBar()->maximum()); }, this);
     jump_->hide();
     // Following tracks whether the user left the bottom; growth while following re-pins it.
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
@@ -261,7 +261,7 @@ void Transcript::rebuild(const core::Dom& dom, std::optional<core::NodeId> top) 
     for (auto& [key, w] : widgets_) {
         const bool stale = !top || std::ranges::any_of(rows_, [&](const Row& r) { return r.key == key && r.top == *top; }) ||
                            std::ranges::none_of(rows, [&](const Row& r) { return r.key == key; });
-        if (stale) w->deleteLater();
+        if (stale) { if (w) w->deleteLater(); }
         else keep.emplace(key, w);
     }
     widgets_ = std::move(keep);
@@ -270,7 +270,13 @@ void Transcript::rebuild(const core::Dom& dom, std::optional<core::NodeId> top) 
     int at = 0;
     for (const auto& row : rows_) {
         auto& w = widgets_[row.key];
-        if (!w || (top && row.top == *top)) w = view(dom, row);
+        if (!w || (top && row.top == *top)) {
+            // A kept widget whose row moved into `top` (a message re-parented under a new turn) is replaced, not leaked.
+            if (w) w->deleteLater();
+            w = view(dom, row);
+            // A row never widens the column past the viewport: wide content wraps or clips inside it.
+            if (w) w->setSizePolicy(QSizePolicy::Ignored, w->sizePolicy().verticalPolicy());
+        }
         if (w) column_->insertWidget(at++, w);
     }
 }
@@ -417,7 +423,7 @@ QWidget* Transcript::view(const core::Dom& dom, const Row& row) {
         auto* icon = new QLabel;
         icon->setPixmap(pixmap(agent ? Icon::Cpu : Icon::Terminal, Size::body, bad ? Role::danger : Role::text2));
         std::vector<QWidget*> parts{icon, muted(agent ? QStringLiteral("Agent") : QStringLiteral("Shell")), label(qs(name), "mono"),
-                                    muted(QLatin1String(WORDS[int(status)]))};
+                                    muted(QString::fromUtf8(WORDS[int(status)]))};
         if (const auto code = node->int_attr(attr::EXIT_CODE); code && *code != 0)
             parts.push_back(label(QStringLiteral("exit %1").arg(*code), "body", "danger"));
         return foldable(qs(name), parts, row.key, open && !node->text.empty() ? block(node->text, true, bad) : nullptr);

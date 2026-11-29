@@ -27,7 +27,8 @@ struct Html {
 
     void enter(MD_BLOCKTYPE type, void* detail) {
         switch (type) {
-        case MD_BLOCK_QUOTE: out += "<blockquote>"; break;
+        // Rich text has no border-left: a quote is a two-cell table whose first cell is the bar.
+        case MD_BLOCK_QUOTE: out += "<table cellspacing=\"0\" cellpadding=\"0\"><tr><td class=\"bar\" width=\"3\"></td><td class=\"quote\">"; break;
         case MD_BLOCK_UL: out += "<ul>"; break;
         case MD_BLOCK_OL: out += "<ol start=\"" + std::to_string(static_cast<MD_BLOCK_OL_DETAIL*>(detail)->start) + "\">"; break;
         case MD_BLOCK_LI: {
@@ -49,7 +50,7 @@ struct Html {
     }
     void leave(MD_BLOCKTYPE type, void* detail) {
         switch (type) {
-        case MD_BLOCK_QUOTE: out += "</blockquote>"; break;
+        case MD_BLOCK_QUOTE: out += "</td></tr></table>"; break;
         case MD_BLOCK_UL: out += "</ul>"; break;
         case MD_BLOCK_OL: out += "</ol>"; break;
         case MD_BLOCK_LI: out += "</li>"; break;
@@ -57,9 +58,9 @@ struct Html {
         case MD_BLOCK_CODE:
             in_code = false;
             if (code.ends_with('\n')) code.pop_back();
-            out += "<pre>";
+            out += "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"8\"><tr><td class=\"code\"><pre>";
             escape(code);
-            out += "</pre><p align=\"right\"><a href=\"copy:" + std::to_string(prose.code.size()) + "\">Copy</a></p>";
+            out += "</pre></td></tr></table><p align=\"right\"><a href=\"copy:" + std::to_string(prose.code.size()) + "\">Copy</a></p>";
             prose.code.push_back(code);
             break;
         case MD_BLOCK_P: out += "</p>"; break;
@@ -110,9 +111,9 @@ Prose render_markdown(std::string_view source) {
     parser.text = [](MD_TEXTTYPE t, const MD_CHAR* s, MD_SIZE n, void* u) { return static_cast<Html*>(u)->text(t, {s, n}), 0; };
     md_parse(source.data(), MD_SIZE(source.size()), &parser, &h);
     const auto& t = theme();
-    prose.html = QStringLiteral("<style>pre, code { font-family: monospace; background: %1; } a { color: %2; }"
-                                " th { text-align: left; } blockquote { color: %3; }</style>")
-                     .arg(t.color(Role::side).name(), t.color(Role::accent).name(), t.color(Role::text2).name()) +
+    prose.html = QStringLiteral("<style>pre, code, td.code { font-family: monospace; background: %1; } a { color: %2; }"
+                                " th { text-align: left; } td.quote { color: %3; padding-left: 8px; } td.bar { background: %4; }</style>")
+                     .arg(t.color(Role::side).name(), t.color(Role::accent).name(), t.color(Role::text2).name(), t.color(Role::line).name()) +
                  QString::fromStdString(h.out);
     return prose;
 }
