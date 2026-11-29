@@ -73,8 +73,6 @@ Value::List options(bool session) {
 Reply result(Json id, Json value) { return {Reply::Kind::Result, std::move(id), std::move(value)}; }
 } // namespace
 
-Mapper::Mapper(NodeId session, std::optional<std::string> model) : ledger_(session), model_(std::move(model)) {}
-
 Result<Mapper> Mapper::start(const loa::contracts::SessionConfig& config, std::string_view thread_id,
                              std::optional<std::string_view> model, const DomWriter& w) {
     std::optional<std::string> chosen = model ? std::optional<std::string>(*model) : config.model;
@@ -122,9 +120,6 @@ Result<Mapper> Mapper::attach(const Dom& dom, const DomWriter& w) {
     }
     return mapper;
 }
-
-std::optional<std::string_view> Mapper::turn_id() const { return turn_id_ ? std::optional<std::string_view>(*turn_id_) : std::nullopt; }
-std::optional<std::string_view> Mapper::model() const { return model_ ? std::optional<std::string_view>(*model_) : std::nullopt; }
 
 Result<> Mapper::opened(NodeId node, std::optional<std::string_view> id, bool prompted, const DomWriter& w) {
     LOA_CHECK_COMMIT(w.set(node, attr::STARTED, w.now()));

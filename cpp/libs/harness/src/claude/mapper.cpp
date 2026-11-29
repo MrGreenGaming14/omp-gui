@@ -67,11 +67,6 @@ Json control_response(std::string_view request_id, std::expected<Json,std::strin
     return line;
 }
 
-Mapper::Mapper(std::shared_ptr<PatchSink> sink, NodeId root, std::optional<std::string> native_id,
-               std::optional<std::string> model, std::optional<SessionMode> mode)
-    : sink_(std::move(sink)), ledger_(root), native_id_(std::move(native_id)), model_(std::move(model)), mode_(mode) {}
-DomWriter Mapper::w() const { return DomWriter(*sink_); }
-std::optional<NodeId> Mapper::turn() const { auto t=ledger_.turn(); return t ? std::optional(t->node) : std::nullopt; }
 
 Result<Mapper> Mapper::create(std::shared_ptr<PatchSink> sink, const loa::contracts::SessionConfig& config) {
     LOA_BIND(root, kit::insert_root(DomWriter(*sink),HARNESS,config));
