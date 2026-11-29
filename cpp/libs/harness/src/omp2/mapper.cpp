@@ -45,10 +45,7 @@ std::optional<Handle> handle_of(const Json* v) {
     return n ? std::optional(Handle{*n}) : std::nullopt;
 }
 // An optional handle: absent or `null` is `nullopt`; `false` when it is something else.
-bool opt_handle(const Json* v, std::optional<Handle>& out) {
-    out = handle_of(v);
-    return out || !v || v->is_null();
-}
+bool opt_handle(const Json* v, std::optional<Handle>& out) { out = handle_of(v); return out || !v || v->is_null(); }
 // An optional string field: absent or `null` is `nullopt`; `false` when it is something else.
 bool opt_str(const Json& obj, std::string_view key, std::optional<std::string>& out) {
     const Json* v = obj.find(key);
@@ -199,11 +196,7 @@ template <typename Map, typename Pred> void erase_where(Map& map, Pred pred) {
 
 struct Omp2Mapper::Impl {
     using Result = loa::Result<>;
-    struct Target {
-        TargetKind kind = TargetKind::Unset;
-        Id id{};
-        std::optional<Element> element;
-    };
+    struct Target { TargetKind kind = TargetKind::Unset; Id id{}; std::optional<Element> element; };
     struct Node {
         Tag tag;
         std::optional<Handle> parent;
@@ -337,10 +330,7 @@ struct Omp2Mapper::Impl {
         attrs.emplace(attr::CREATED, w.now());
         LOA_BIND(decision, w.insert(call.value_or(turn.value_or(ledger_.session)), ElementKind::Decision, std::move(attrs), std::move(text)));
         decisions_.emplace(*decision, std::move(pending));
-        if (turn) {
-            LOA_CHECK(w.set(*turn, attr::STATUS, TurnStatus::Waiting));
-            ledger_.wait(*decision);
-        }
+        if (turn) { LOA_CHECK(w.set(*turn, attr::STATUS, TurnStatus::Waiting)); ledger_.wait(*decision); }
         return {};
     }
 
@@ -403,10 +393,7 @@ struct Omp2Mapper::Impl {
     void set_target(Handle h, Target t) {
         if (auto it = tree_.find(h); it != tree_.end()) it->second.target = t;
     }
-    void bind(Handle h, Id id, Id parent) {
-        ids_.insert_or_assign(h, id);
-        back_.insert_or_assign(id, std::pair{h, parent});
-    }
+    void bind(Handle h, Id id, Id parent) { ids_.insert_or_assign(h, id); back_.insert_or_assign(id, std::pair{h, parent}); }
     loa::Result<std::pair<Id, std::optional<ElementKind>>> app_parent_of(Handle at) const {
         while (true) {
             LOA_BIND(n, node(at));
@@ -496,11 +483,7 @@ struct Omp2Mapper::Impl {
         while (!stack.empty()) {
             auto at = stack.back();
             stack.pop_back();
-            if (auto it = ids_.find(at); it != ids_.end()) {
-                gone.insert(it->second);
-                back_.erase(it->second);
-                ids_.erase(it);
-            }
+            if (auto it = ids_.find(at); it != ids_.end()) { gone.insert(it->second); back_.erase(it->second); ids_.erase(it); }
             if (auto it = tree_.find(at); it != tree_.end()) {
                 if (it->second.target.kind == TargetKind::Node) gone.insert(it->second.target.id);
                 it->second.target = {};
@@ -608,10 +591,7 @@ struct Omp2Mapper::Impl {
         const auto& node = tree_.at(h);
         LOA_BIND(app, app_parent(h, "an element without a parent"));
         LOA_BIND(bound, bind_pending(w, h, e, app->first));
-        if (*bound) {
-            set_target(h, {TargetKind::Node, **bound, e});
-            return {};
-        }
+        if (*bound) { set_target(h, {TargetKind::Node, **bound, e}); return {}; }
         Attrs attrs = fixed_attrs(e, node.tag);
         if (e == Element::Turn || e == Element::Call) attrs.insert_or_assign(std::string(attr::STARTED), w.now());
         if (e == Element::Block) {
@@ -680,10 +660,7 @@ struct Omp2Mapper::Impl {
     }
     Result write(const DomWriter& w, Id id, Element e, std::string_view prop, const Json& v) {
         auto [name, value] = element_write(e, prop, v);
-        if (!validate_set(kind(e), name, value ? &*value : nullptr)) {
-            name = x(prop);
-            value = to_value(v);
-        }
+        if (!validate_set(kind(e), name, value ? &*value : nullptr)) { name = x(prop); value = to_value(v); }
         LOA_CHECK(w.commit(Draft{id, core::op::Set{name, value}}));
         if (name != attr::STATUS || !value || !value->as_str()) return {};
         const auto status = *value->as_str();
@@ -775,11 +752,7 @@ struct Omp2Mapper::Impl {
         const auto* current = (*n)->prop(prop);
         return Stream{PropStream{h, std::string(prop), std::string(text.value_or(current && current->as_string() ? *current->as_string() : ""))}};
     }
-    struct SnapshotStream {
-        std::uint32_t sid;
-        Handle node;
-        std::string prop, text;
-    };
+    struct SnapshotStream { std::uint32_t sid; Handle node; std::string prop, text; };
     // A `snapshot@1` record's `{high_water, nodes: [{handle, parent, node}…], streams: [{sid, node, prop, text}…]}`.
     Result reset(const DomWriter& w, const Json& data) {
         const auto high_water = data.find("high_water") ? data.find("high_water")->as_u64() : std::nullopt;
@@ -817,10 +790,7 @@ struct Omp2Mapper::Impl {
         std::unordered_set<Id> gone;
         for (auto [id, pair] : back_) if (under(id, stale)) gone.insert(id);
         for (auto id : gone) {
-            if (auto it = back_.find(id); it != back_.end()) {
-                ids_.erase(it->second.first);
-                back_.erase(it);
-            }
+            if (auto it = back_.find(id); it != back_.end()) { ids_.erase(it->second.first); back_.erase(it); }
         }
         forget(gone);
         LOA_CHECK(reconcile(w, ROOT));

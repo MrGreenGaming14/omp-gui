@@ -32,9 +32,7 @@ const std::string* str_of(const Json& v, std::string_view key) {
 bool is_str(const Json* v, std::string_view s) { return v && v->as_string() && *v->as_string() == s; }
 
 Out ext_contents(const DomWriter& w, NodeId node, std::vector<Json>& items) {
-    for (auto& item : items) {
-        LOA_CHECK(w.ext(node, HARNESS, "tool_call_content", kit::jx::canonical(std::move(item))));
-    }
+    for (auto& item : items) LOA_CHECK(w.ext(node, HARNESS, "tool_call_content", kit::jx::canonical(std::move(item))));
     return {};
 }
 
@@ -84,9 +82,7 @@ bool tool_call_ok(const Json& v) {
            opt_is("status", [](const Json& f) { return f.as_string() && std::ranges::contains(TOOL_STATUSES, *f.as_string()); });
 }
 
-struct PermissionOption {
-    std::string option_id, name, kind;
-};
+struct PermissionOption { std::string option_id, name, kind; };
 
 // The canonical answer an option kind stands for.
 std::string_view canonical(std::string_view kind) {
@@ -162,16 +158,8 @@ struct AcpMapper::Impl {
             return nullptr;
         }
     };
-    struct Todo {
-        NodeId node;
-        std::string text;
-        TodoState state;
-        std::optional<std::string> priority;
-    };
-    struct Pending {
-        Json rpc_id;
-        std::vector<PermissionOption> options;
-    };
+    struct Todo { NodeId node; std::string text; TodoState state; std::optional<std::string> priority; };
+    struct Pending { Json rpc_id; std::vector<PermissionOption> options; };
 
     kit::TurnLedger<std::string> ledger;
     Turn turn;
@@ -182,10 +170,7 @@ struct AcpMapper::Impl {
     std::optional<std::string> replay;
 
     NodeId root() const { return ledger.session; }
-    std::optional<NodeId> turn_node() const {
-        const auto* t = ledger.turn();
-        return t ? std::optional(t->node) : std::nullopt;
-    }
+    std::optional<NodeId> turn_node() const { const auto* t = ledger.turn(); return t ? std::optional(t->node) : std::nullopt; }
     Out ext_here(const DomWriter& w, std::string_view kind, std::string raw) const {
         return w.ext(turn_node().value_or(root()), HARNESS, kind, std::move(raw)).transform([](auto&&) {});
     }
@@ -334,11 +319,7 @@ struct AcpMapper::Impl {
         return node;
     }
 
-    struct PlanEntry {
-        std::string content;
-        std::optional<std::string> priority;
-        TodoState state;
-    };
+    struct PlanEntry { std::string content; std::optional<std::string> priority; TodoState state; };
     Out plan(const DomWriter& w, const Json& update) {
         std::vector<PlanEntry> entries;
         const Json* list = update.find("entries");
@@ -391,10 +372,7 @@ struct AcpMapper::Impl {
             call = *inserted;
         }
         std::vector<std::string> ids, kinds, options;
-        for (const auto& o : offered) {
-            ids.push_back(o.option_id);
-            kinds.push_back(o.kind);
-        }
+        for (const auto& o : offered) { ids.push_back(o.option_id); kinds.push_back(o.kind); }
         for (std::string_view a : {answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY})
             if (std::ranges::any_of(offered, [&](const auto& o) { return canonical(o.kind) == a; })) options.emplace_back(a);
         Attrs attrs = attrs_of({{attr::KIND, Value(DecisionKind::Approval)}, {attr::STATUS, Value(DecisionStatus::Waiting)},
@@ -433,10 +411,7 @@ loa::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) {
     if (!answered) return impl_->apply(in, w);
     std::optional<NodeId> node;
     for (const auto& [id, pending] : impl_->decisions)
-        if (pending.rpc_id == answered->request) {
-            node = id;
-            break;
-        }
+        if (pending.rpc_id == answered->request) { node = id; break; }
     if (!node) return std::unexpected(::loa::Error(::loa::Errc::protocol, "no permission request " + json::dump(answered->request)));
     LOA_BIND(reply, answer(*node, answered->answer, w));
     std::vector<Reply> out;
@@ -467,10 +442,7 @@ loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWrite
             return lift(end_turn(w, Failed{"malformed session/prompt response: no known stopReason"}));
         return lift(end_turn(w, Stop{std::move(*reason)}));
     }
-    if (auto* load = std::get_if<input::Load>(&in)) {
-        replay = std::move(load->id);
-        return std::vector<Reply>{};
-    }
+    if (auto* load = std::get_if<input::Load>(&in)) { replay = std::move(load->id); return std::vector<Reply>{}; }
     if (std::holds_alternative<input::Interrupt>(in)) {
         if (!ledger.turn()) return std::vector<Reply>{};
         turn.interrupted = true;
@@ -496,10 +468,7 @@ loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWrite
     std::vector<PermissionOption> offered;
     for (const Json& o : list && list->as_array() ? *list->as_array() : json::Array{}) {
         auto id = kit::jx::opt(o, "/optionId"), name = kit::jx::opt(o, "/name"), kind = kit::jx::opt(o, "/kind");
-        if (!id || !name || !kind || !std::ranges::contains(OPTION_KINDS, *kind)) {
-            offered.clear();
-            break;
-        }
+        if (!id || !name || !kind || !std::ranges::contains(OPTION_KINDS, *kind)) { offered.clear(); break; }
         offered.push_back({std::move(*id), std::move(*name), std::move(*kind)});
     }
     if (!tool || !tool_call_ok(*tool) || !list || !list->as_array() || offered.size() != list->as_array()->size())

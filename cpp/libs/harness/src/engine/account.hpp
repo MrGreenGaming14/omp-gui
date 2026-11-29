@@ -30,10 +30,7 @@ namespace loa::harness::account {
 [[nodiscard]] Result<> validate_model_name(std::string_view field, std::string_view name);
 
 // One login kind and the space-separated CLI arguments that start it.
-struct CliLoginArgs {
-    contracts::LoginKind kind;
-    std::string_view args;
-};
+struct CliLoginArgs { contracts::LoginKind kind; std::string_view args; };
 // Runs `kind`'s row of `table` as a CLI login: cleaned output lines become `Progress`, the first
 // web URL a `Url`, an unterminated line ending in `:`, `?` or `>` a `Prompt`; submitted input goes
 // to stdin; `CancelLogin` kills it. `invalid_argument` saying `refusal` when `kind` has no row.
@@ -44,14 +41,8 @@ namespace cli {
 [[nodiscard]] std::optional<std::string_view> first_url(std::string_view text);
 // Without ANSI escapes, carriage returns and control characters, trimmed.
 [[nodiscard]] std::string clean(std::string_view text);
-struct Text {
-    std::string text;
-    friend bool operator==(const Text&, const Text&) = default;
-};
-struct Prompt {
-    std::string message;
-    friend bool operator==(const Prompt&, const Prompt&) = default;
-};
+struct Text { std::string text; friend bool operator==(const Text&, const Text&) = default; };
+struct Prompt { std::string message; friend bool operator==(const Prompt&, const Prompt&) = default; };
 using Line = std::variant<Text, Prompt>;
 class LineSplitter {
   public:

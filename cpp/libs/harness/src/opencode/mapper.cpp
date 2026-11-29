@@ -42,9 +42,7 @@ constexpr std::string_view TOOL_FIELDS[] = {"/id",   "/sessionID", "/messageID",
 constexpr std::string_view USER_FIELDS[] = {"/id", "/sessionID", "/role", "/time/created"};
 constexpr std::string_view ASSISTANT_FIELDS[] = {"/id", "/sessionID"};
 
-struct Todo {
-    std::string content, status, priority;
-};
+struct Todo { std::string content, status, priority; };
 
 // A todo list (`[{content, status, priority?}]`); `nullopt` when malformed.
 std::optional<std::vector<Todo>> parse_todos(const Value* value) {
@@ -184,10 +182,7 @@ struct ToolState {
 } // namespace
 
 struct Mapper::Impl {
-    struct Usage {
-        std::int64_t input = 0, output = 0, reasoning = 0, cache_read = 0, cache_write = 0;
-        double cost = 0;
-    };
+    struct Usage { std::int64_t input = 0, output = 0, reasoning = 0, cache_read = 0, cache_write = 0; double cost = 0; };
     struct TurnState {
         std::map<std::string, Usage> steps;
         bool error = false, aborted = false;
@@ -211,28 +206,15 @@ struct Mapper::Impl {
         std::optional<std::int64_t> started, ended;
         std::optional<NodeId> job;
     };
-    struct TextPart {
-        NodeId node;
-        std::string text;
-        MessageStatus status;
-    };
-    struct ExtPart {
-        NodeId node;
-        std::string text;
-    };
+    struct TextPart { NodeId node; std::string text; MessageStatus status; };
+    struct ExtPart { NodeId node; std::string text; };
     struct Part {
         NodeId turn;
         std::string message, oc;
         std::variant<TextPart, Call, ExtPart> kind;
-        [[nodiscard]] NodeId node() const {
-            return std::visit([](const auto& k) { return k.node; }, kind);
-        }
+        [[nodiscard]] NodeId node() const { return std::visit([](const auto& k) { return k.node; }, kind); }
     };
-    struct Owner {
-        NodeId turn;
-        bool user;
-        std::optional<std::string> model;
-    };
+    struct Owner { NodeId turn; bool user; std::optional<std::string> model; };
     struct Pending {
         std::string request_id;
         bool question = false;
@@ -246,16 +228,9 @@ struct Mapper::Impl {
         // Set while the job runs; routes the child's decisions.
         std::optional<NodeId> turn;
     };
-    struct Place {
-        NodeId parent;
-        std::optional<NodeId> call, turn;
-    };
+    struct Place { NodeId parent; std::optional<NodeId> call, turn; };
     // The user message `begin_turn` inserted, waiting for its native text part.
-    struct Binding {
-        std::string message;
-        NodeId node;
-        std::string text;
-    };
+    struct Binding { std::string message; NodeId node; std::string text; };
 
     NodeId root_;
     std::string native_id_, session_oc_;
@@ -458,10 +433,7 @@ struct Mapper::Impl {
         NodeId turn;
         if (auto it = messages_.find(id); it != messages_.end()) {
             Msg& msg = it->second;
-            if (msg.oc != text && msg.ext) {
-                LOA_CHECK(w.set_text(*msg.ext, text));
-                msg.oc = text;
-            }
+            if (msg.oc != text && msg.ext) { LOA_CHECK(w.set_text(*msg.ext, text)); msg.oc = text; }
             msg.summary = summary;
             if (model) msg.model = model;
             turn = msg.turn;
@@ -736,10 +708,7 @@ struct Mapper::Impl {
                        call && (call->status == CallStatus::Pending || call->status == CallStatus::Running)) {
                 call->status = CallStatus::Cancelled;
                 LOA_CHECK(w.set(call->node, attr::STATUS, CValue(CallStatus::Cancelled)));
-                if (!call->ended) {
-                    LOA_CHECK(w.set(call->node, attr::ENDED, CValue(w.now())));
-                    call->ended = w.now();
-                }
+                if (!call->ended) { LOA_CHECK(w.set(call->node, attr::ENDED, CValue(w.now()))); call->ended = w.now(); }
                 for (auto& [_, child] : children_) {
                     if (!call->job || child.job != call->job || !child.turn) continue;
                     child.turn.reset();
@@ -838,10 +807,7 @@ struct Mapper::Impl {
         const Value metadata = kit::jx::get(request, "/metadata");
         std::string body = lines;
         for (std::string_view p : {"/command", "/diff", "/filepath"})
-            if (auto s = sv(metadata, p)) {
-                body = std::string(*s);
-                break;
-            }
+            if (auto s = sv(metadata, p)) { body = std::string(*s); break; }
         const auto always = kit::jx::strings(request, "/always");
         const Value oc(json::Object{{"permission", permission},
                                     {"patterns", json::Array(patterns.begin(), patterns.end())},
@@ -1147,10 +1113,7 @@ loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {
                     for (const CValue& v : *list)
                         if (auto i = v.as_int(); i && (!last || *i > *last)) last = i;
             for (std::size_t at = 0; last && at < m.turn_seq_.size(); ++at)
-                if (CValue(m.turn_seq_[at]) == CValue(*last)) {
-                    m.covered_ = at + 1;
-                    break;
-                }
+                if (CValue(m.turn_seq_[at]) == CValue(*last)) { m.covered_ = at + 1; break; }
         }
     }
     if (auto turn = m.active())

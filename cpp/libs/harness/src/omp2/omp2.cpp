@@ -39,9 +39,7 @@ Framing framing() {
     return f;
 }
 
-struct State {
-    std::optional<Omp2Mapper> mapper;
-};
+struct State { std::optional<Omp2Mapper> mapper; };
 
 void keep(Engine& e, State& s, const Json& msg, std::string_view kind, std::string_view detail) {
     core::Attrs attrs{{std::string(core::attr::HARNESS), std::string(HARNESS)}, {std::string(core::attr::TYPE), std::string(kind)},

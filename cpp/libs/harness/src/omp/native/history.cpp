@@ -65,10 +65,7 @@ std::optional<std::pair<std::optional<json::Value>, json::Value>> read_header(st
         if (line.empty()) continue;
         auto parsed = json::parse(line);
         if (!parsed || !parsed->is_object()) continue;
-        if (!title_slot && str_field(*parsed, "type") == "title") {
-            title_slot = std::move(*parsed);
-            continue;
-        }
+        if (!title_slot && str_field(*parsed, "type") == "title") { title_slot = std::move(*parsed); continue; }
         if (str_field(*parsed, "type") != "session") return std::nullopt;
         return std::pair(std::move(title_slot), std::move(*parsed));
     }

@@ -107,10 +107,7 @@ void migrate(Line& header, std::vector<Line>& entries) {
     for (Line& entry : entries) {
         json::Value* message = str_field(entry.json, "type") == "message" ? get_mut(entry.json, "message") : nullptr;
         json::Object* fields = message ? message->as_object() : nullptr;
-        if (fields && str_field(*fields, "role") == "hookMessage") {
-            insert(*fields, "role", "custom");
-            entry.changed = true;
-        }
+        if (fields && str_field(*fields, "role") == "hookMessage") { insert(*fields, "role", "custom"); entry.changed = true; }
     }
     insert(header.json, "version", json::Value(VERSION));
     header.changed = true;
@@ -229,10 +226,7 @@ class Importer {
         const auto id = str_field(entry.json, "id");
         Attrs turn_attrs{{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), entry.ts}};
         Attrs attrs{{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done}};
-        if (id) {
-            turn_attrs.emplace(attr::ID, *id);
-            attrs.emplace(attr::ID, *id);
-        }
+        if (id) { turn_attrs.emplace(attr::ID, *id); attrs.emplace(attr::ID, *id); }
         LOA_BIND(turn, start_turn(std::move(turn_attrs), entry.ts));
         LOA_CHECK(insert(*turn, ElementKind::Message, marked(std::move(attrs), entry), content_text(get(message, "content")), entry.ts));
         return {};
@@ -398,10 +392,7 @@ Result<> import_str(std::string_view text, PatchSink& sink, std::string_view nod
     Importer importer(sink, session);
     if (title_slot) LOA_CHECK(importer.insert(session, ElementKind::Ext, ext_attrs("title", *title_slot), title_slot->raw, header.ts));
     std::vector<bool> on_path(entries.size(), false);
-    for (std::size_t index : active_path(entries)) {
-        on_path[index] = true;
-        LOA_CHECK(importer.entry(entries[index]));
-    }
+    for (std::size_t index : active_path(entries)) { on_path[index] = true; LOA_CHECK(importer.entry(entries[index])); }
     LOA_CHECK(importer.close_turn());
     for (std::size_t index = 0; index < entries.size(); ++index)
         if (!on_path[index]) LOA_CHECK(importer.insert(session, ElementKind::Ext, ext_attrs("branch", entries[index]), entries[index].raw, entries[index].ts));

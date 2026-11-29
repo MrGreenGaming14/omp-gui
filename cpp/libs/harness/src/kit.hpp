@@ -80,10 +80,7 @@ using J = Json;
 using Obj = runtime::json::Object;
 // Sorts object keys recursively.
 void sort_json(J& value);
-inline std::string canonical(J value) {
-    sort_json(value);
-    return runtime::json::dump(value);
-}
+inline std::string canonical(J value) { sort_json(value); return runtime::json::dump(value); }
 template <typename O>
 auto* member(O& obj, std::string_view key) {
     auto it = std::ranges::find_if(obj, [&](const auto& p) { return p.first == key; });
@@ -143,27 +140,15 @@ inline Result<contracts::ToolOutput> host_tool(const Engine& e, std::string_view
 // What `TurnLedger::end_turn` reports, in order: each child it cancels, then the turn.
 namespace end_event {
 template <typename K>
-struct Child {
-    const K* key;
-    NodeId node;
-};
-struct Decision {
-    NodeId node;
-};
-struct Turn {
-    NodeId node;
-    core::TurnStatus status;
-};
+struct Child { const K* key; NodeId node; };
+struct Decision { NodeId node; };
+struct Turn { NodeId node; core::TurnStatus status; };
 } // namespace end_event
 template <typename K>
 using EndEvent = std::variant<end_event::Child<K>, end_event::Decision, end_event::Turn>;
 
 template <typename K>
-struct OpenTurn {
-    NodeId node;
-    std::unordered_map<K, NodeId> open;
-    std::vector<NodeId> waiting;
-};
+struct OpenTurn { NodeId node; std::unordered_map<K, NodeId> open; std::vector<NodeId> waiting; };
 
 // A session's open turn and what is open inside it (messages and calls by harness key,
 // waiting decisions), so every dialect derives its state and closes turns alike.

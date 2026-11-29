@@ -27,11 +27,7 @@ struct RootInfo {
 };
 
 // `POST path` with `body`.
-struct Reply {
-    std::string path;
-    std::optional<json::Value> body;
-    friend bool operator==(const Reply&, const Reply&) = default;
-};
+struct Reply { std::string path; std::optional<json::Value> body; friend bool operator==(const Reply&, const Reply&) = default; };
 
 // One native session (and its subagent children) onto one DOM.
 class Mapper {

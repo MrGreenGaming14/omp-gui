@@ -151,12 +151,7 @@ struct Chunks {
 };
 
 // What the reader thread learns before `open` may look: the `ready` frame and chunk state.
-struct Wire {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::optional<Json> ready;
-    Chunks chunks;
-};
+struct Wire { std::mutex mutex; std::condition_variable cv; std::optional<Json> ready; Chunks chunks; };
 
 Framing framing(const std::shared_ptr<Wire>& wire) {
     Framing f;
@@ -321,10 +316,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     frame.set("streamingBehavior", "followUp");
     frame.set("id", id);
     auto ack = e.request("prompt", std::move(frame));
-    if (!ack) {
-        s.mapper->withdraw(id);
-        return std::unexpected(ack.error());
-    }
+    if (!ack) { s.mapper->withdraw(id); return std::unexpected(ack.error()); }
     // `agentInvoked: false`: no `prompt_result` follows.
     if (const Json* invoked = ack->find("agentInvoked"); invoked && invoked->as_bool() && !*invoked->as_bool())
         apply(e, s, InputFrame{Object{{"type", "prompt_result"}, {"id", id}, {"agentInvoked", false}, {"status", "completed"}, {"sessionSettled", true}}});
@@ -526,10 +518,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         };
     }
     auto e = account_rpc(program, a);
-    if (!e) {
-        channel.update(login::Failed{e.error().msg});
-        return std::unexpected(e.error());
-    }
+    if (!e) { channel.update(login::Failed{e.error().msg}); return std::unexpected(e.error()); }
     std::optional<Result<Json>> done;
     std::mutex done_mutex;
     std::jthread runner([&] {
@@ -559,10 +548,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         std::scoped_lock lock(a->mutex);
         a->on_ui = nullptr;
     }
-    if (!*done) {
-        channel.update(login::Failed{done->error().msg});
-        return std::unexpected(done->error());
-    }
+    if (!*done) { channel.update(login::Failed{done->error().msg}); return std::unexpected(done->error()); }
     channel.update(login::Succeeded{});
     return {};
 }

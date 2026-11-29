@@ -64,9 +64,7 @@ Result<std::string> read_text(const std::filesystem::path& path) {
     return std::move(text).str();
 }
 
-Result<> write_text(const std::filesystem::path& path, std::string_view text) {
-    return runtime::fs::write_atomic(path, text);
-}
+Result<> write_text(const std::filesystem::path& path, std::string_view text) { return runtime::fs::write_atomic(path, text); }
 
 namespace cli {
 
@@ -131,10 +129,7 @@ namespace {
 struct Chunks {
     std::mutex mutex;
     std::deque<std::optional<std::string>> items;
-    void push(std::optional<std::string> c) {
-        std::scoped_lock lock(mutex);
-        items.push_back(std::move(c));
-    }
+    void push(std::optional<std::string> c) { std::scoped_lock lock(mutex); items.push_back(std::move(c)); }
 };
 
 } // namespace
@@ -150,10 +145,7 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
         at = space + 1;
     }
     auto proc = runtime::Process::spawn({.program = program, .args = std::move(args), .in = runtime::Stdio::pipe});
-    if (!proc) {
-        channel.update(login::Failed{proc.error().msg});
-        return std::unexpected(proc.error());
-    }
+    if (!proc) { channel.update(login::Failed{proc.error().msg}); return std::unexpected(proc.error()); }
     Chunks chunks;
     auto pump = [&](bool err) {
         char buf[4096];
@@ -203,10 +195,7 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
     for (auto& line : lines.finish()) publish(std::move(line));
     proc->close_in();
     auto exit = proc->wait(std::chrono::seconds(10));
-    if (exit && exit->ok()) {
-        channel.update(login::Succeeded{std::nullopt});
-        return {};
-    }
+    if (exit && exit->ok()) { channel.update(login::Succeeded{std::nullopt}); return {}; }
     std::string why = !exit ? exit.error().msg
                      : last ? std::format("login exited with {}: {}", exit->to_string(), *last)
                             : std::format("login exited with {}", exit->to_string());
@@ -299,10 +288,7 @@ class Scanner {
             skip_blank();
             if (p_ >= s_.size()) break;
             const char c = s_[p_];
-            if (c == '\n' || c == '\r' || c == '#') {
-                to_line_end();
-                continue;
-            }
+            if (c == '\n' || c == '\r' || c == '#') { to_line_end(); continue; }
             Item item{.decor_start = decor};
             if (c == '[') {
                 item.header = true;

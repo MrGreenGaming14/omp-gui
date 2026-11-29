@@ -175,10 +175,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
                           {"settings", Object{{"model", *s.model}, {"reasoning_effort", s.effort ? Json(*s.effort) : Json()},
                                               {"developer_instructions", Json()}}}});
     auto out = e.request("turn/start", std::move(params));
-    if (!out) {
-        LOA_CHECK(s.mapper->turn_rejected(out.error().msg, w));
-        return std::unexpected(out.error());
-    }
+    if (!out) { LOA_CHECK(s.mapper->turn_rejected(out.error().msg, w)); return std::unexpected(out.error()); }
     if (auto id = str_at(out->find("turn"), "id")) return s.mapper->turn_accepted(*id, w);
     return {};
 }

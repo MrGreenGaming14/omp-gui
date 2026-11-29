@@ -28,10 +28,7 @@ std::optional<std::pair<std::string, Result<Json>>> jsonrpc_response(const Json&
     return std::pair{kit::id_key(*id), Result<Json>(result && !result->is_null() ? *result : Json(json::Object{}))};
 }
 
-void curl_init() {
-    static const bool done = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-    (void)done;
-}
+void curl_init() { static const bool done = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; (void)done; }
 
 struct Easy {
     CURL* h = nullptr;
@@ -101,10 +98,7 @@ void Transport::read_out() {
     }
     if (!pending.empty()) line(pending);
     Result<runtime::Exit> exit = fail(Errc::closed, "stopped");
-    if (!stopping_) {
-        std::scoped_lock lock(proc_mutex_);
-        exit = proc_->wait(ms(2000));
-    }
+    if (!stopping_) { std::scoped_lock lock(proc_mutex_); exit = proc_->wait(ms(2000)); }
     std::string tail;
     {
         std::scoped_lock lock(err_mutex_);
@@ -118,10 +112,7 @@ void Transport::read_out() {
 void Transport::line(std::string_view text) {
     if (kit::trim(text).empty()) return;
     auto parsed = json::parse(text);
-    if (!parsed) {
-        runtime::log::debug("loa::harness", "dropped a non-JSON line: " + std::string(text.substr(0, 200)));
-        return;
-    }
+    if (!parsed) { runtime::log::debug("loa::harness", "dropped a non-JSON line: " + std::string(text.substr(0, 200))); return; }
     std::optional<Json> frame = std::move(*parsed);
     if (framing_.unwrap) frame = framing_.unwrap(std::move(*frame));
     if (!frame) return;

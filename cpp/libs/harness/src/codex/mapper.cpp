@@ -28,10 +28,7 @@ std::optional<std::int64_t> integer(const Json& v, std::string_view key) {
     const Json* found = at(v, key);
     return found ? found->as_i64() : std::nullopt;
 }
-const json::Array& array(const Json* v) {
-    static const json::Array empty;
-    return v && v->as_array() ? *v->as_array() : empty;
-}
+const json::Array& array(const Json* v) { static const json::Array empty; return v && v->as_array() ? *v->as_array() : empty; }
 std::string dump(const Json* v) { return v ? canonical(*v) : std::string{}; }
 std::string first_line(std::string_view s) { return std::string(s.substr(0, s.find('\n'))); }
 std::string change_line(const Json& change) {
@@ -343,10 +340,7 @@ Result<> Mapper::item(const Json& params, bool started, const DomWriter& w) {
     LOA_BIND(node, message_item(turn, *id, kind, type, w));
     auto& entry = items_.at(std::string(*id));
     if (started) {
-        if (!body.empty() && !entry.streamed) {
-            LOA_CHECK_COMMIT(w.append(*node, body));
-            entry.streamed = body.size();
-        }
+        if (!body.empty() && !entry.streamed) { LOA_CHECK_COMMIT(w.append(*node, body)); entry.streamed = body.size(); }
         return {};
     }
     if (entry.streamed != body.size()) LOA_CHECK_COMMIT(w.set_text(*node, body));
@@ -542,10 +536,7 @@ Result<std::pair<NodeId, std::optional<NodeId>>> Mapper::decision_target(const J
         if (it != items_.end()) return std::pair{it->second.node, std::optional<NodeId>(it->second.node)};
     }
     if (ledger_.turn()) return std::pair{ledger_.turn()->node, std::optional<NodeId>{}};
-    if (auto id = str(params, "turnId")) {
-        LOA_BIND(turn, ensure_turn(id, w));
-        return std::pair{*turn, std::optional<NodeId>{}};
-    }
+    if (auto id = str(params, "turnId")) { LOA_BIND(turn, ensure_turn(id, w)); return std::pair{*turn, std::optional<NodeId>{}}; }
     return std::pair{ledger_.session, std::optional<NodeId>{}};
 }
 Result<> Mapper::decide(const Json& id, const Json& params, DecisionKind kind,

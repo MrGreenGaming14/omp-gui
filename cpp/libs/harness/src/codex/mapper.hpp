@@ -68,11 +68,7 @@ class Mapper {
         std::string question;
         Json permissions;
     };
-    struct InputGroup {
-        Json rpc_id;
-        std::size_t waiting;
-        loa::runtime::json::Object answers;
-    };
+    struct InputGroup { Json rpc_id; std::size_t waiting; loa::runtime::json::Object answers; };
 
     Mapper(NodeId session, std::optional<std::string> model) : ledger_(session), model_(std::move(model)) {}
     R<NodeId> ensure_turn(std::optional<std::string_view> id, const W& w);

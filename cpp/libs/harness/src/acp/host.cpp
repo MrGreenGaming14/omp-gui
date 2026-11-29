@@ -43,9 +43,7 @@ constexpr std::int64_t INVALID_PARAMS = -32602;
 constexpr std::int64_t INTERNAL = -32603;
 constexpr std::int64_t RESOURCE_NOT_FOUND = -32002;
 
-RpcError fail(std::int64_t code, std::string message) {
-    return HostError{code, std::move(message)};
-}
+RpcError fail(std::int64_t code, std::string message) { return HostError{code, std::move(message)}; }
 
 RpcError io_error(std::string_view path, const loa::Error& err) {
     std::int64_t code = INTERNAL;
@@ -207,10 +205,7 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
         for (std::size_t start = 0; start < text->size() && taken < take;) {
             std::size_t end = text->find('\n', start);
             end = end == std::string::npos ? text->size() : end + 1;
-            if (index >= skip) {
-                out.append(*text, start, end - start);
-                ++taken;
-            }
+            if (index >= skip) { out.append(*text, start, end - start); ++taken; }
             ++index;
             start = end;
         }
@@ -278,9 +273,7 @@ void Host::release_all() const {
 RpcResult<Json> Host::create_terminal(const Json& raw) const {
     LOA_BIND(command, need(raw, "command"));
     LOA_BIND(byte_limit, count(raw, "outputByteLimit", std::numeric_limits<std::uint64_t>::max()));
-    struct EnvVariable {
-        std::string name, value;
-    };
+    struct EnvVariable { std::string name, value; };
     std::vector<EnvVariable> env;
     for (const Json& item : kit::jx::items(raw, "/env")) {
         LOA_BIND(name, need(item, "name"));
@@ -435,10 +428,7 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
         if (null >= 0) { ::dup2(null, STDIN_FILENO); ::close(null); }
         int err = 0;
         if (::chdir(dir.c_str()) != 0) err = errno;
-        else {
-            ::execve(argv[0], argv.data(), envp.data());
-            err = errno;
-        }
+        else { ::execve(argv[0], argv.data(), envp.data()); err = errno; }
         (void)!::write(report[1], &err, sizeof(err));
         ::_exit(127);
     }

@@ -20,10 +20,7 @@
 namespace loa::harness::acp {
 
 // A JSON-RPC error answer: code and message.
-struct HostError {
-    std::int64_t code;
-    std::string message;
-};
+struct HostError { std::int64_t code; std::string message; };
 template <typename T = Json>
 using HostResult = std::expected<T, HostError>;
 

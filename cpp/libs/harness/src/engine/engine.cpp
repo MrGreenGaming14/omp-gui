@@ -51,10 +51,7 @@ Result<std::unique_ptr<Engine>> Engine::start(const Harness& harness, contracts:
     if (auto ok = e.transport_->start(); !ok) return std::unexpected(ok.error());
     e.decoder_ = std::jthread([&e] { e.run_decoder(); });
     std::scoped_lock lock(e.dialect_mutex_);
-    if (auto ok = e.dialect_.open(e, mode, dom); !ok) {
-        e.shutdown();
-        return std::unexpected(ok.error());
-    }
+    if (auto ok = e.dialect_.open(e, mode, dom); !ok) { e.shutdown(); return std::unexpected(ok.error()); }
     e.sync_state();
     return engine;
 }
@@ -99,10 +96,7 @@ void Engine::sync_state() {
     state_cv_.notify_all();
 }
 
-SessionState Engine::state() const {
-    std::scoped_lock lock(state_mutex_);
-    return state_;
-}
+SessionState Engine::state() const { std::scoped_lock lock(state_mutex_); return state_; }
 
 Result<> Engine::send(contracts::Command command) {
     if (!allowed(dialect_.caps, command)) return kit::unsupported(harness_, COMMAND_NAMES[command.index()]);
@@ -188,11 +182,7 @@ void Engine::listen(std::string path) { transport_->listen(std::move(path)); }
 
 void Engine::spawn(std::function<void()> job) { jobs_.emplace_back(std::move(job)); }
 
-void Engine::locked(const std::function<void()>& f) {
-    std::scoped_lock lock(dialect_mutex_);
-    f();
-    sync_state();
-}
+void Engine::locked(const std::function<void()>& f) { std::scoped_lock lock(dialect_mutex_); f(); sync_state(); }
 
 // ---------------------------------------------------------------- kit
 

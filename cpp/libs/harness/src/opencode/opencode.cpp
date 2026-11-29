@@ -29,10 +29,7 @@ std::string base_url(const contracts::SessionConfig& c) {
     return base;
 }
 
-struct State {
-    std::optional<Mapper> mapper;
-    core::SessionMode mode = core::SessionMode::Normal;
-};
+struct State { std::optional<Mapper> mapper; core::SessionMode mode = core::SessionMode::Normal; };
 
 Result<Json> post(Engine& e, const std::string& path, Json body) { return e.http("POST", path, &body); }
 
@@ -98,10 +95,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (s.mode == core::SessionMode::Plan) body.set("agent", "plan");
     LOA_BIND(turn, s.mapper->begin_turn(e.writer(), message_id, p.text, p.by));
     auto sent = post(e, "/session/" + s.mapper->native_id() + "/prompt_async", std::move(body));
-    if (!sent) {
-        LOA_CHECK(s.mapper->fail_turn(e.writer(), *turn, sent.error().msg));
-        return std::unexpected(sent.error());
-    }
+    if (!sent) { LOA_CHECK(s.mapper->fail_turn(e.writer(), *turn, sent.error().msg)); return std::unexpected(sent.error()); }
     return {};
 }
 

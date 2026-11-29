@@ -46,11 +46,7 @@ std::pair<std::string_view, std::string_view> split_model(std::string_view model
     return slash == std::string_view::npos ? std::pair{""sv, model} : std::pair{model.substr(0, slash), model.substr(slash + 1)};
 }
 
-struct Out {
-    std::string id;
-    Value info;
-    json::Array parts;
-};
+struct Out { std::string id; Value info; json::Array parts; };
 
 class Context {
   public:

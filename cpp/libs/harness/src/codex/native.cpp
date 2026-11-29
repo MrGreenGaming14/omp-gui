@@ -306,10 +306,7 @@ class Importer {
         }
         if (auto value = str_at(p->find("collaboration_mode"), "mode")) {
             auto mode = *value == "plan" ? core::SessionMode::Plan : core::SessionMode::Normal;
-            if (!mode_ || *mode_ != mode) {
-                mode_ = mode;
-                ok(w().set(*session_, attr::MODE, mode));
-            }
+            if (!mode_ || *mode_ != mode) { mode_ = mode; ok(w().set(*session_, attr::MODE, mode)); }
         }
     }
     bool task_started(Line l) {

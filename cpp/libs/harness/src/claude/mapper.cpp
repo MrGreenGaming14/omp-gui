@@ -138,9 +138,7 @@ Result<> Mapper::interrupt() {
     if(!turn_open()) return {};
     ++draining_; return end_turn(TurnStatus::Cancelled);
 }
-Result<> Mapper::exited() {
-    draining_=0; LOA_CHECK(end_turn(TurnStatus::Error)); ledger_.close(); return {};
-}
+Result<> Mapper::exited() { draining_=0; LOA_CHECK(end_turn(TurnStatus::Error)); ledger_.close(); return {}; }
 Result<std::optional<Output>> Mapper::handle(Json raw) {
     sort_json(raw);
     auto kind=text(raw,"type");

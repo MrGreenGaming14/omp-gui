@@ -467,10 +467,7 @@ class Writer {
         if (auto id = str_field(&line, "uuid"); id && field(&line, "parentUuid")) last_uuid = *id;
         if (eq(field(&line, "type"), "user")) assistant.reset();
     }
-    void push(J line) {
-        track(line);
-        out += j::dump(line); out += '\n';
-    }
+    void push(J line) { track(line); out += j::dump(line); out += '\n'; }
     std::int64_t fresh_ts(const Node& node) const {
         if (node.kind == ElementKind::Result)
             if (auto* parent = dom.get(node.parent)) if (auto ended = parent->int_attr(attr::ENDED)) return *ended;
