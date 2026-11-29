@@ -335,8 +335,11 @@ void DocumentView::render(const DocumentMode& mode) {
     // Keeps the reader's place while the new pages are laid out.
     QTimer::singleShot(0, this, [this, scroll] { verticalScrollBar()->setValue(scroll); });
     pages_->setSpacing(static_cast<int>(std::lround(page_gap())));
-    // Loading and failures sit in the middle of the tab; pages from the top left.
-    pages_->setAlignment(mode.loading() || mode.failure() ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignTop);
+    // Loading and failures sit in the middle of the tab; pages from the top left. iced lays a lone
+    // image out at the viewport's height, so Rust shows it at the left, centred vertically.
+    pages_->setAlignment(mode.loading() || mode.failure() ? Qt::AlignCenter
+                         : mode.image()                   ? Qt::AlignLeft | Qt::AlignVCenter
+                                                          : Qt::AlignLeft | Qt::AlignTop);
     const float zoom = mode.zoom();
     const auto zoomed = [zoom](Size s) { return QSize(static_cast<int>(s.width * zoom), static_cast<int>(s.height * zoom)); };
     if (mode.loading()) {
@@ -525,13 +528,30 @@ PanelView::PanelView(QWidget* parent) : QWidget(parent) {
     auto* strip = new QHBoxLayout;
     strip->setSpacing(sp(th::SpaceRole::Xs));
     strip->setContentsMargins(sp(th::SpaceRole::S), sp(th::SpaceRole::Xs), sp(th::SpaceRole::S), sp(th::SpaceRole::Xs));
-    tabs_ = new QHBoxLayout;
+    // Rust: the tabs scroll sideways under a thin (Xs/2) bar instead of squeezing.
+    tabs_scroll_ = new QScrollArea;
+    tabs_scroll_->setAccessibleName(QStringLiteral("surface tabs"));
+    tabs_scroll_->setWidgetResizable(true);
+    tabs_scroll_->setFrameShape(QFrame::NoFrame);
+    tabs_scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    tabs_scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    tabs_scroll_->horizontalScrollBar()->setProperty("loaThin", true);
+    see_through(*tabs_scroll_);
+    auto* tabs_host = new QWidget;
+    tabs_ = new QHBoxLayout(tabs_host);
     tabs_->setContentsMargins(0, 0, 0, 0);
-    strip->addLayout(tabs_, 1);
+    tabs_scroll_->setWidget(tabs_host);
+    strip->addWidget(tabs_scroll_, 1);
     launcher_button_ = new QPushButton;
     launcher_button_->setObjectName(QStringLiteral("loa-surface-launcher-button"));
     launcher_button_->setAccessibleName(QStringLiteral("Open a surface"));
     launcher_button_->setIcon(kit::qicon(Icon::Plus, th::TextRole::Body, Tone::Muted));
+    {
+        // Rust: Body-size icon padded Xs all round.
+        const int s = static_cast<int>(std::lround(th::text_size(th::TextRole::Body)));
+        launcher_button_->setIconSize(QSize(s, s));
+        launcher_button_->setFixedSize(s + 2 * sp(th::SpaceRole::Xs), s + 2 * sp(th::SpaceRole::Xs));
+    }
     connect(launcher_button_, &QPushButton::clicked, this, [this] { emit message(panel::msg::Launcher{}); });
     strip->addWidget(launcher_button_);
     col->addLayout(strip);
@@ -766,13 +786,18 @@ void PanelView::render(const Panel& panel) {
     tabs.reserve(panel.tabs().size());
     for (const auto& t : panel.tabs()) {
         const auto& info = t.state.info();
-        auto* close = kit::widgets::icon_button(Icon::X, "Close", [this, uri = info.uri] { emit message(surface::panel::msg::Close{uri}); });
+        auto* close = kit::widgets::icon_button(Icon::X, th::TextRole::Caption, "Close",
+                                                [this, uri = info.uri] { emit message(surface::panel::msg::Close{uri}); });
         close->setAccessibleName(QStringLiteral("Close %1").arg(qs(info.name)));
         tabs.push_back(kit::widgets::Tab{t.label, SurfaceKindStyle::of(t.server, info.mode).icon,
                                          panel.active() && *panel.active() == info.uri,
                                          [this, uri = info.uri] { emit message(surface::panel::msg::Select{uri}); }, close});
     }
-    tabs_->addWidget(kit::widgets::tab_strip(tabs), 1);
+    auto* strip = kit::widgets::tab_strip(tabs);
+    // Tabs keep their natural width; past the panel's width the strip scrolls.
+    strip->setMinimumWidth(strip->sizeHint().width());
+    tabs_->addWidget(strip, 1);
+    tabs_scroll_->setFixedHeight(strip->sizeHint().height() + tabs_scroll_->horizontalScrollBar()->sizeHint().height());
     kit::qt::style_button(*launcher_button_, ButtonKind::tab(panel.active() == nullptr));
 
     const State* state = panel.active() ? panel.surface(*panel.active()) : nullptr;

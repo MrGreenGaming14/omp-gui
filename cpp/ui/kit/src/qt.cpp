@@ -158,6 +158,9 @@ std::string app_qss(const TokenSet& t) {
     q += std::format("QComboBox::drop-down {{ border: none; width: {}px; }}\n", px(t.spacing(theme::SpaceRole::L)));
     q += std::format("QComboBox::down-arrow {{ image: url({}); }}\n", icon_png(loa::view::theme::Icon::ChevronDown, t.color(ColorRole::Text), mark));
     q += std::format("QScrollBar {{ background: transparent; border: none; width: {0}px; height: {0}px; }}\n", px(t.spacing(theme::SpaceRole::S)));
+    // Rust's thin bars (`Scrollbar::width(Xs / 2)`): set the `loaThin` property on the scroll bar.
+    q += std::format("QScrollBar[loaThin=\"true\"] {{ width: {0}px; height: {0}px; }}\n",
+                     std::max(1, px(t.spacing(theme::SpaceRole::Xs) / 2.0F)));
     q += std::format("QScrollBar::handle {{ background: {}; border-radius: 4px; }}\n", strong);
     q += std::format("QScrollBar::handle:hover, QScrollBar::handle:pressed {{ background: {}; }}\n", faint);
     q += "QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: none; border: none; }\n";

@@ -132,6 +132,7 @@ class PanelView : public QWidget {
     QWidget* build_launcher();
     void render_launcher(const Panel& panel);
 
+    QScrollArea* tabs_scroll_ = nullptr;
     QHBoxLayout* tabs_ = nullptr;
     QPushButton* launcher_button_ = nullptr;
     QStackedWidget* body_ = nullptr;
