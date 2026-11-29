@@ -81,7 +81,10 @@ using MdCtx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
 Result<Downloaded> download(const Http& client, const std::string& url, const Path& dest, std::uint64_t limit, bool sha512) {
     FILE* raw = std::fopen(dest.c_str(), "wb");
     if (!raw) return std::unexpected(Error::io(dest, last_error()));
-    std::unique_ptr<FILE, decltype(&std::fclose)> file(raw, &std::fclose);
+    struct CloseFile {
+        void operator()(FILE* f) const noexcept { std::fclose(f); }
+    };
+    std::unique_ptr<FILE, CloseFile> file(raw);
     MdCtx h256(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
     MdCtx h512(sha512 ? EVP_MD_CTX_new() : nullptr, &EVP_MD_CTX_free);
     if (!h256 || (sha512 && !h512)) return std::unexpected(Error::archive("cannot create hash context"));

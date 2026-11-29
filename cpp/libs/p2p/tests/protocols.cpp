@@ -208,23 +208,6 @@ void eventually(const char* what, F check) {
     FAIL("timed out waiting for " << what);
 }
 
-std::optional<std::string> text_of(const core::Dom& dom, std::string_view role) {
-    for (const auto& n : dom.iter())
-        if (n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == role) return n.text;
-    return std::nullopt;
-}
-
-core::NodeId first_message(const core::Dom& dom) {
-    for (const auto& n : dom.iter())
-        if (n.kind == ElementKind::Message) return n.id;
-    FAIL("no message");
-    return {};
-}
-
-std::optional<std::string> view_text(const RemoteView& view, std::string_view role) {
-    return view.writer()->with_dom([&](const core::Dom& dom) { return text_of(dom, role); });
-}
-
 } // namespace
 
 TEST_CASE("hello validation") {

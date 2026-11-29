@@ -211,7 +211,9 @@ TEST_CASE("signing_out_of_omp_removes_one_stored_credential_at_a_time") {
     CHECK((credentials[0].id == 7 && credentials[0].label == "me@example.com" && credentials[0].active));
     CHECK((credentials[1].id == 9 && credentials[1].label == "work@example.com" && !credentials[1].active));
 
-    CHECK(run(f.backend.sign_out(anthropic, 7)) == std::optional<std::string>{});
+    const auto first = run(f.backend.sign_out(anthropic, 7));
+    REQUIRE(first);
+    CHECK_FALSE(first->has_value());
     // Another credential still signs in.
     CHECK(signed_in() == Auth(auth::Login{true, std::nullopt}));
     const auto gone = run(f.backend.sign_out(anthropic, 7));
@@ -220,7 +222,9 @@ TEST_CASE("signing_out_of_omp_removes_one_stored_credential_at_a_time") {
     // omp removes credentials by id only.
     CHECK(run(f.backend.sign_out(anthropic, std::nullopt)).error() == "anthropic has no such stored sign in");
 
-    CHECK(run(f.backend.sign_out(anthropic, 9)) == std::optional<std::string>{});
+    const auto last = run(f.backend.sign_out(anthropic, 9));
+    REQUIRE(last);
+    CHECK_FALSE(last->has_value());
     CHECK(signed_in() == Auth(auth::Login{false, std::nullopt}));
     CHECK(run(f.backend.credentials(anthropic)).value().empty());
     CHECK(run(f.backend.credentials(ProviderKey{"codex", "codex"})).error() == "unknown harness codex");

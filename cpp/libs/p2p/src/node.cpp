@@ -118,8 +118,6 @@ Result<> create_dir(const std::filesystem::path& dir) {
     return {};
 }
 
-bool is_listening(const Endpoint& endpoint) { return std::holds_alternative<endpoint::Listening>(endpoint); }
-
 } // namespace
 
 // ---- events ----

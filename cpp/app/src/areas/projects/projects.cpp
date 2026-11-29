@@ -63,11 +63,6 @@ bool is_dir(const std::filesystem::path& path) {
     return std::filesystem::is_directory(path, ec);
 }
 
-bool exists(const std::filesystem::path& path) {
-    std::error_code ec;
-    return std::filesystem::exists(path, ec);
-}
-
 loa::runtime::Task poll_outcomes(std::shared_ptr<lp::Outcomes> outcomes, Task::Emit send, std::stop_token stop) {
     asio::steady_timer timer(co_await asio::this_coro::executor);
     while (!stop.stop_requested()) {

@@ -29,11 +29,13 @@ std::string read_file(const fs::path& path) {
     return ss.str();
 }
 
+#ifdef LOA_SANDBOX_OVNFS
 void sh(const fs::path& dir, const std::string& command) {
     const auto line = std::format("cd '{}' && {} >/dev/null 2>&1", dir.string(), command);
     REQUIRE_MESSAGE(std::system(line.c_str()) == 0, command);
 }
 
+// A committed Git repository to check out (only the ovnfs-on tests use it).
 loa::runtime::TempDir repository() {
     auto dir = loa::runtime::TempDir::create().value();
     sh(dir.path(), "git init -q");
@@ -41,6 +43,7 @@ loa::runtime::TempDir repository() {
     sh(dir.path(), "git add . && git -c user.name=Test -c user.email=t@example.org commit -qm baseline");
     return dir;
 }
+#endif
 
 // Puts a scripted `ovnfs` first on PATH for its lifetime. It logs each call to `calls.log` and
 // keeps its checkouts under `store/`; `--no-dir` makes `new` print a directory it never made.

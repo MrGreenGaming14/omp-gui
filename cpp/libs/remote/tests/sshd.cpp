@@ -85,17 +85,6 @@ std::uint16_t free_port() {
     return ntohs(addr.sin_port);
 }
 
-bool accepts(std::uint16_t port) {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(port);
-    const bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0;
-    ::close(fd);
-    return ok;
-}
-
 template <typename F>
 void wait_until(F ready, const char* what) {
     for (int i = 0; i < 500; ++i) {

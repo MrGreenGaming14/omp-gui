@@ -25,8 +25,6 @@ std::vector<std::size_t> boundaries(std::string_view s) {
     return out;
 }
 
-std::size_t char_count(std::string_view s) { return boundaries(s).size(); }
-
 // Decodes `s` into code points (invalid bytes map to U+FFFD).
 template <typename F> void for_each_char(std::string_view s, F&& f) {
     std::size_t i = 0;

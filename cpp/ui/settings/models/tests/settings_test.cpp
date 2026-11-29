@@ -131,7 +131,7 @@ TEST_CASE("baseline and errors follow saves and reverts") {
     CHECK(s.is_dirty());
     run(s, {l::ModelToggled{0, true}});
     CHECK_FALSE(s.is_dirty());
-    for (const Local clear : {Local{l::Save{}}, Local{l::Revert{}}}) {
+    for (const Local& clear : {Local{l::Save{}}, Local{l::Revert{}}}) {
         s.set_errors({error});
         run(s, {l::ProviderToggled{2, true}});
         CHECK_MESSAGE(s.errors().size() == 1, "edits keep the app's errors");
