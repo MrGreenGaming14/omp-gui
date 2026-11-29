@@ -19,6 +19,7 @@
 #include "wire.hpp"
 
 namespace loa::harness::acp {
+using loa::contracts::Result;
 
 namespace {
 

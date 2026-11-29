@@ -18,6 +18,7 @@
 #include "loa/runtime/text.hpp"
 
 namespace loa::harness::claude {
+using loa::contracts::Result;
 namespace {
 using namespace loa::contracts;
 using Json = kit::Json;

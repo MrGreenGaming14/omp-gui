@@ -37,6 +37,7 @@ namespace attr = core::attr;
 namespace stdfs = std::filesystem;
 
 namespace {
+using loa::p2p::Result;
 
 struct Discard final : bus::Persist {
     std::expected<void, bus::PersistError> append(const core::Patch&) override { return {}; }

@@ -11,6 +11,7 @@
 #include "../kit/try.hpp"
 
 namespace loa::harness::omp {
+using loa::contracts::Result;
 namespace {
 using namespace loa::core;
 using namespace loa::contracts;

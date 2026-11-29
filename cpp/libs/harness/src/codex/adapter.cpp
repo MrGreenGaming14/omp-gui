@@ -15,6 +15,7 @@
 #include "../kit/try.hpp"
 
 namespace loa::harness::codex {
+using loa::contracts::Result;
 namespace {
 using namespace loa::contracts;
 

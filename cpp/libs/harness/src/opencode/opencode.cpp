@@ -16,6 +16,7 @@
 #include "../kit/try.hpp"
 
 namespace loa::harness::opencode {
+using loa::contracts::Result;
 namespace {
 using namespace loa::contracts;
 using loa::runtime::json::Value;

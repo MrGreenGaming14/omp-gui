@@ -28,6 +28,7 @@
 #include "../kit/try.hpp"
 
 namespace loa::harness::omp {
+using loa::contracts::Result;
 namespace {
 using namespace loa::contracts;
 using loa::core::DomWriter;
