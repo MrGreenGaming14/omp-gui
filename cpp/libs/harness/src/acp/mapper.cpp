@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "loa/core/schema.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::acp {
 
@@ -40,11 +41,6 @@ reply::Respond cancelled_reply(Json id) {
     return reply::Respond{std::move(id), Json(Object{{"outcome", Object{{"outcome", "cancelled"}}}})};
 }
 
-#define LOA_OUT(expr)                                         \
-    do {                                                      \
-        if (auto r_ = (expr); !r_) return std::unexpected(std::move(r_).error()); \
-    } while (0)
-
 // Writes the `<result>` of a finished call; content without a text form (diffs, terminals,
 // resources) goes to `<ext>` children.
 std::expected<void, CommitError> finish_call(const DomWriter& w, NodeId node, CallStatus status, std::vector<Json> content,
@@ -71,10 +67,10 @@ std::expected<void, CommitError> finish_call(const DomWriter& w, NodeId node, Ca
             text = json::dump(*raw_output);
         }
     }
-    LOA_OUT(w.insert(node, ElementKind::Result, std::move(attrs), std::move(text)));
+    LOA_CHECK(w.insert(node, ElementKind::Result, std::move(attrs), std::move(text)));
     for (auto& item : other) {
         sort_all_objects(item);
-        LOA_OUT(w.ext(node, HARNESS, "tool_call_content", json::dump(item)));
+        LOA_CHECK(w.ext(node, HARNESS, "tool_call_content", json::dump(item)));
     }
     return w.close(node, status);
 }
@@ -175,8 +171,7 @@ contracts::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter
         else return std::vector<Reply>{};
     };
     if (auto* prompt = std::get_if<input::Prompt>(&in)) {
-        auto turn = ledger_.begin(w, prompt->prompt);
-        if (!turn) return std::unexpected(commit_error(std::move(turn).error()));
+        LOA_COMMIT(turn, ledger_.begin(w, prompt->prompt));
         if (auto r = w.set(*turn, attr::STARTED, Value(w.now())); !r) return std::unexpected(commit_error(std::move(r).error()));
         turn_ = Turn{};
         turn_.prompt = std::move(prompt->id);
@@ -202,14 +197,12 @@ contracts::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter
     if (std::holds_alternative<input::Interrupt>(in)) {
         if (!ledger_.turn()) return std::vector<Reply>{};
         turn_.interrupted = true;
-        auto replies = cancel_decisions(w);
-        if (!replies) return std::unexpected(commit_error(std::move(replies).error()));
+        LOA_COMMIT(replies, cancel_decisions(w));
         replies->emplace_back(reply::Cancel{});
         return std::move(*replies);
     }
     if (auto* closed = std::get_if<input::Closed>(&in)) {
-        auto replies = end_turn(w, Gone{closed->shutdown});
-        if (!replies) return std::unexpected(commit_error(std::move(replies).error()));
+        LOA_COMMIT(replies, end_turn(w, Gone{closed->shutdown}));
         ledger_.close();
         return std::move(*replies);
     }
@@ -231,8 +224,7 @@ contracts::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter
         if (pending.rpc_id == answered.request) { node = id; break; }
     if (!node)
         return std::unexpected(AdapterError(AdapterError::Protocol{"no permission request " + json::dump(answered.request)}));
-    auto reply = answer(*node, answered.answer, w);
-    if (!reply) return std::unexpected(std::move(reply).error());
+    LOA_BIND(reply, answer(*node, answered.answer, w));
     std::vector<Reply> out;
     if (*reply) out.push_back(std::move(**reply));
     return out;
@@ -253,14 +245,14 @@ contracts::Result<std::optional<Reply>> AcpMapper::answer(NodeId decision, const
     if (option.kind == wire::PermissionOptionKind::AllowOnce) canonical = answer::ALLOW_ONCE;
     else if (option.kind == wire::PermissionOptionKind::AllowAlways) canonical = answer::ALLOW_SESSION;
     auto write = [&]() -> std::expected<void, CommitError> {
-        LOA_OUT(w.set(decision, attr::ANSWER, Value(std::vector<std::string>{std::string(canonical)})));
-        LOA_OUT(w.set(decision, X_OPTION, Value(option.option_id)));
-        if (!answer.by.empty()) LOA_OUT(w.set(decision, attr::BY, Value(answer.by)));
-        if (answer.reason) LOA_OUT(w.set(decision, attr::REASON, Value(*answer.reason)));
-        LOA_OUT(w.close(decision, Value(DecisionStatus::Answered)));
+        LOA_CHECK(w.set(decision, attr::ANSWER, Value(std::vector<std::string>{std::string(canonical)})));
+        LOA_CHECK(w.set(decision, X_OPTION, Value(option.option_id)));
+        if (!answer.by.empty()) LOA_CHECK(w.set(decision, attr::BY, Value(answer.by)));
+        if (answer.reason) LOA_CHECK(w.set(decision, attr::REASON, Value(*answer.reason)));
+        LOA_CHECK(w.close(decision, Value(DecisionStatus::Answered)));
         ledger_.answered(decision);
         if (const auto* turn = ledger_.turn(); turn && decisions_.empty())
-            LOA_OUT(w.set(turn->node, attr::STATUS, Value(TurnStatus::Running)));
+            LOA_CHECK(w.set(turn->node, attr::STATUS, Value(TurnStatus::Running)));
         return {};
     };
     if (auto r = write(); !r) return std::unexpected(commit_error(std::move(r).error()));
@@ -297,7 +289,7 @@ std::expected<void, CommitError> AcpMapper::model_changed(const DomWriter& w, st
 std::expected<void, CommitError> AcpMapper::mode_changed(const DomWriter& w, std::string_view mode_id) {
     if (mode_id_ == mode_id) return {};
     mode_id_ = std::string(mode_id);
-    LOA_OUT(w.set(root(), X_MODE, Value(mode_id)));
+    LOA_CHECK(w.set(root(), X_MODE, Value(mode_id)));
     return w.set(root(), attr::MODE, Value(mode_id == "plan" ? SessionMode::Plan : SessionMode::Normal));
 }
 
@@ -324,20 +316,20 @@ std::expected<std::vector<Reply>, CommitError> AcpMapper::end_turn(const DomWrit
         turn_status = TurnStatus::Error;
         message_status = MessageStatus::Error;
     }
-    if (turn.message) LOA_OUT(w.set(std::get<0>(*turn.message), attr::STATUS, Value(message_status)));
+    if (turn.message) LOA_CHECK(w.set(std::get<0>(*turn.message), attr::STATUS, Value(message_status)));
     for (const auto& [id, call] : turn.calls)
         if (call.status == CallStatus::Pending || call.status == CallStatus::Running)
-            LOA_OUT(w.close(call.node, Value(CallStatus::Cancelled)));
+            LOA_CHECK(w.close(call.node, Value(CallStatus::Cancelled)));
     auto replies = cancel_decisions(w);
     if (!replies) return replies;
     if (stop && stop->reason != wire::StopReason::EndTurn) {
-        LOA_OUT(w.set(*node, X_STOP_REASON, Value(wire::as_str(stop->reason))));
+        LOA_CHECK(w.set(*node, X_STOP_REASON, Value(wire::as_str(stop->reason))));
     } else if (const auto* failed = std::get_if<Failed>(&end)) {
-        LOA_OUT(w.ext(*node, HARNESS, "error", failed->message));
+        LOA_CHECK(w.ext(*node, HARNESS, "error", failed->message));
     } else if (gone && !gone->shutdown) {
-        LOA_OUT(w.ext(*node, HARNESS, "error", "the agent exited"));
+        LOA_CHECK(w.ext(*node, HARNESS, "error", "the agent exited"));
     }
-    LOA_OUT(ledger_.end_turn(w, turn_status));
+    LOA_CHECK(ledger_.end_turn(w, turn_status));
     return replies;
 }
 
@@ -346,17 +338,17 @@ std::expected<std::vector<Reply>, CommitError> AcpMapper::cancel_decisions(const
     replies.reserve(decisions_.size());
     auto drained = std::exchange(decisions_, {});
     for (auto& [node, pending] : drained) {
-        LOA_OUT(w.close(node, Value(DecisionStatus::Cancelled)));
+        LOA_CHECK(w.close(node, Value(DecisionStatus::Cancelled)));
         ledger_.answered(node);
         replies.emplace_back(cancelled_reply(std::move(pending.rpc_id)));
     }
     if (const auto* turn = ledger_.turn(); turn && !replies.empty())
-        LOA_OUT(w.set(turn->node, attr::STATUS, Value(TurnStatus::Running)));
+        LOA_CHECK(w.set(turn->node, attr::STATUS, Value(TurnStatus::Running)));
     return replies;
 }
 
 std::expected<void, CommitError> AcpMapper::ext_here(const DomWriter& w, std::string_view kind, std::string raw) const {
-    LOA_OUT(w.ext(turn_node().value_or(root()), HARNESS, kind, std::move(raw)));
+    LOA_CHECK(w.ext(turn_node().value_or(root()), HARNESS, kind, std::move(raw)));
     return {};
 }
 
@@ -371,8 +363,7 @@ std::expected<void, CommitError> AcpMapper::update(const DomWriter& w, Json upda
         auto fields = wire::decode_tool_call(update);
         // Malformed, or outside any turn: keep it raw.
         if (fields && turn_node()) {
-            auto r = tool_call(w, std::move(*fields));
-            if (!r) return std::unexpected(std::move(r).error());
+            LOA_BIND(r, tool_call(w, std::move(*fields)));
             return {};
         }
         return ext_here(w, kind, json::dump(update));
@@ -406,7 +397,7 @@ std::expected<void, CommitError> AcpMapper::chunk(const DomWriter& w, MessageKin
     if (!text) return ext_here(w, update_kind, json::dump(update));
     auto turn = turn_node();
     if (!turn) {
-        LOA_OUT(w.ext(root(), HARNESS, update_kind, *text));
+        LOA_CHECK(w.ext(root(), HARNESS, update_kind, *text));
         return {};
     }
     if (turn_.message) {
@@ -414,15 +405,14 @@ std::expected<void, CommitError> AcpMapper::chunk(const DomWriter& w, MessageKin
         if (open_kind == kind && (!message_id || !open_id || *open_id == *message_id)) return w.append(node, *text);
     }
     if (turn_.message) {
-        LOA_OUT(w.set(std::get<0>(*turn_.message), attr::STATUS, Value(MessageStatus::Done)));
+        LOA_CHECK(w.set(std::get<0>(*turn_.message), attr::STATUS, Value(MessageStatus::Done)));
         turn_.message.reset();
     }
     Attrs attrs{{std::string(attr::ROLE), Value(Role::Assistant)}, {std::string(attr::STATUS), Value(MessageStatus::Streaming)}};
     if (kind == MessageKind::Thinking) attrs.insert_or_assign(std::string(attr::KIND), Value(kind));
     if (model_) attrs.insert_or_assign(std::string(attr::MODEL), Value(*model_));
     if (message_id) attrs.insert_or_assign(std::string(attr::ID), Value(*message_id));
-    auto node = w.insert(*turn, ElementKind::Message, std::move(attrs), *text);
-    if (!node) return std::unexpected(std::move(node).error());
+    LOA_BIND(node, w.insert(*turn, ElementKind::Message, std::move(attrs), *text));
     turn_.message.emplace(*node, kind, std::move(message_id));
     return {};
 }
@@ -435,11 +425,11 @@ std::expected<std::optional<NodeId>, CommitError> AcpMapper::tool_call(const Dom
     NodeId node;
     if (Call* call = turn_.call(id)) {
         node = call->node;
-        if (fields.title) LOA_OUT(w.set(node, attr::TITLE, Value(*fields.title)));
-        if (tool) LOA_OUT(w.set(node, attr::TOOL, Value(*tool)));
+        if (fields.title) LOA_CHECK(w.set(node, attr::TITLE, Value(*fields.title)));
+        if (tool) LOA_CHECK(w.set(node, attr::TOOL, Value(*tool)));
     } else {
         if (turn_.message) {
-            LOA_OUT(w.set(std::get<0>(*turn_.message), attr::STATUS, Value(MessageStatus::Done)));
+            LOA_CHECK(w.set(std::get<0>(*turn_.message), attr::STATUS, Value(MessageStatus::Done)));
             turn_.message.reset();
         }
         const std::string& title = fields.title ? *fields.title : id;
@@ -448,8 +438,7 @@ std::expected<std::optional<NodeId>, CommitError> AcpMapper::tool_call(const Dom
                     {std::string(attr::TITLE), Value(title)},
                     {std::string(attr::STATUS), Value(CallStatus::Pending)},
                     {std::string(attr::STARTED), Value(w.now())}};
-        auto inserted = w.insert(*turn, ElementKind::Call, std::move(attrs), "");
-        if (!inserted) return std::unexpected(std::move(inserted).error());
+        LOA_BIND(inserted, w.insert(*turn, ElementKind::Call, std::move(attrs), ""));
         node = *inserted;
         turn_.calls.emplace_back(id, Call{node, std::nullopt, CallStatus::Pending, {}, std::nullopt});
     }
@@ -457,10 +446,9 @@ std::expected<std::optional<NodeId>, CommitError> AcpMapper::tool_call(const Dom
     if (fields.raw_input && !fields.raw_input->is_null()) {
         std::string input = json::dump(*fields.raw_input);
         if (call.input) {
-            LOA_OUT(w.set_text(*call.input, std::move(input)));
+            LOA_CHECK(w.set_text(*call.input, std::move(input)));
         } else {
-            auto inserted = w.insert(node, ElementKind::Input, Attrs{{std::string(attr::FORMAT), Value("json")}}, std::move(input));
-            if (!inserted) return std::unexpected(std::move(inserted).error());
+            LOA_BIND(inserted, w.insert(node, ElementKind::Input, Attrs{{std::string(attr::FORMAT), Value("json")}}, std::move(input)));
             call.input = *inserted;
         }
     }
@@ -476,11 +464,11 @@ std::expected<std::optional<NodeId>, CommitError> AcpMapper::tool_call(const Dom
     if (call.status == status || call.status == CallStatus::Done || call.status == CallStatus::Error) return node;
     call.status = status;
     if (status == CallStatus::Running) {
-        LOA_OUT(w.set(node, attr::STATUS, Value(status)));
+        LOA_CHECK(w.set(node, attr::STATUS, Value(status)));
     } else {
         auto content = std::exchange(call.content, {});
         auto raw_output = std::exchange(call.raw_output, std::nullopt);
-        LOA_OUT(finish_call(w, node, status, std::move(content), std::move(raw_output)));
+        LOA_CHECK(finish_call(w, node, status, std::move(content), std::move(raw_output)));
     }
     return node;
 }
@@ -495,22 +483,21 @@ std::expected<void, CommitError> AcpMapper::plan(const DomWriter& w, wire::Plan 
         if (index >= todos_.size()) {
             Attrs attrs{{std::string(attr::STATE), Value(state)}};
             if (entry.priority) attrs.insert_or_assign(std::string(X_PRIORITY), Value(*entry.priority));
-            auto node = w.insert(root(), ElementKind::Todo, std::move(attrs), entry.content);
-            if (!node) return std::unexpected(std::move(node).error());
+            LOA_BIND(node, w.insert(root(), ElementKind::Todo, std::move(attrs), entry.content));
             todos_.push_back({*node, std::move(entry.content), state, std::move(entry.priority)});
             continue;
         }
         Todo& todo = todos_[index];
-        if (todo.text != entry.content) LOA_OUT(w.set_text(todo.node, entry.content));
-        if (todo.state != state) LOA_OUT(w.set(todo.node, attr::STATE, Value(state)));
+        if (todo.text != entry.content) LOA_CHECK(w.set_text(todo.node, entry.content));
+        if (todo.state != state) LOA_CHECK(w.set(todo.node, attr::STATE, Value(state)));
         if (todo.priority != entry.priority) {
-            if (entry.priority) LOA_OUT(w.set(todo.node, X_PRIORITY, Value(*entry.priority)));
-            else LOA_OUT(w.clear(todo.node, X_PRIORITY));
+            if (entry.priority) LOA_CHECK(w.set(todo.node, X_PRIORITY, Value(*entry.priority)));
+            else LOA_CHECK(w.clear(todo.node, X_PRIORITY));
         }
         todo = Todo{todo.node, std::move(entry.content), state, std::move(entry.priority)};
     }
     const std::size_t keep = std::min(kept, todos_.size());
-    for (std::size_t i = keep; i < todos_.size(); ++i) LOA_OUT(w.remove(todos_[i].node));
+    for (std::size_t i = keep; i < todos_.size(); ++i) LOA_CHECK(w.remove(todos_[i].node));
     todos_.erase(todos_.begin() + static_cast<std::ptrdiff_t>(keep), todos_.end());
     return {};
 }
@@ -525,8 +512,7 @@ std::expected<void, CommitError> AcpMapper::permission(const DomWriter& w, Json 
     if (Call* known = turn_.call(request.tool_call.tool_call_id)) {
         call = known->node;
     } else {
-        auto inserted = tool_call(w, std::move(request.tool_call));
-        if (!inserted) return std::unexpected(std::move(inserted).error());
+        LOA_BIND(inserted, tool_call(w, std::move(request.tool_call)));
         call = *inserted;
     }
     const NodeId parent = call ? *call : turn_node().value_or(root());
@@ -545,13 +531,12 @@ std::expected<void, CommitError> AcpMapper::permission(const DomWriter& w, Json 
                 {std::string(attr::CREATED), Value(w.now())}};
     if (call) attrs.insert_or_assign(std::string(attr::CALL), Value(*call));
     if (title) attrs.insert_or_assign(std::string(attr::TITLE), Value(*title));
-    auto node = w.insert(parent, ElementKind::Decision, std::move(attrs), input.value_or(""));
-    if (!node) return std::unexpected(std::move(node).error());
+    LOA_BIND(node, w.insert(parent, ElementKind::Decision, std::move(attrs), input.value_or("")));
     for (auto& item : content) {
         sort_all_objects(item);
-        LOA_OUT(w.ext(*node, HARNESS, "tool_call_content", json::dump(item)));
+        LOA_CHECK(w.ext(*node, HARNESS, "tool_call_content", json::dump(item)));
     }
-    if (auto turn = turn_node()) LOA_OUT(w.set(*turn, attr::STATUS, Value(TurnStatus::Waiting)));
+    if (auto turn = turn_node()) LOA_CHECK(w.set(*turn, attr::STATUS, Value(TurnStatus::Waiting)));
     ledger_.wait(*node);
     decisions_.insert_or_assign(*node, Pending{std::move(rpc_id), std::move(request.options)});
     return {};

@@ -16,6 +16,7 @@
 #include "loa/harness/registry/registry.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/text.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp2 {
 
@@ -78,8 +79,7 @@ struct Shared final : kit::Inbound, kit::MappedState<Omp2Mapper> {
             Attrs attrs{{std::string(attr::HARNESS), std::string(HARNESS)},
                         {std::string(attr::TYPE), std::string(kind)},
                         {"x-error", std::string(detail)}};
-            auto id = w.insert(m.ledger().session, ElementKind::Ext, std::move(attrs), loa::runtime::json::dump(msg));
-            if (!id) return std::unexpected(commit_error(std::move(id).error()));
+            LOA_COMMIT(id, w.insert(m.ledger().session, ElementKind::Ext, std::move(attrs), loa::runtime::json::dump(msg)));
             return {};
         });
     }
@@ -93,8 +93,7 @@ struct Shared final : kit::Inbound, kit::MappedState<Omp2Mapper> {
         if (!input) result = keep(msg, "unparsed", input.error());
         else {
             result = with<void>([&](Omp2Mapper& m, const DomWriter& w) -> Result<> {
-                auto replies = m.apply(std::move(*input), w);
-                if (!replies) return std::unexpected(std::move(replies).error());
+                LOA_BIND(replies, m.apply(std::move(*input), w));
                 return {};
             });
             if (!result && result.error().get<AdapterError::Protocol>())
@@ -135,8 +134,7 @@ Awaitable<Result<Value>> Omp2Session::call(std::string method, Value params) con
 
 Result<> Omp2Session::set_root(std::string_view name, std::string_view value) const {
     return impl_->shared->with<void>([&](Omp2Mapper& m, const DomWriter& w) -> Result<> {
-        auto result = w.set(m.ledger().session, name, std::string(value));
-        if (!result) return std::unexpected(commit_error(std::move(result).error()));
+        LOA_COMMIT(result, w.set(m.ledger().session, name, std::string(value)));
         return {};
     });
 }

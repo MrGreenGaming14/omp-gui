@@ -25,6 +25,7 @@
 #include "loa/harness/omp/rpc/typed.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/log.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp {
 namespace {
@@ -155,8 +156,7 @@ struct SessionShared : std::enable_shared_from_this<SessionShared> {
     }
     Result<> write(std::string_view attr, loa::core::Value value) {
         std::scoped_lock lock(mapper_mutex);
-        auto result = DomWriter(*sink).set(mapper.session(), attr, std::move(value));
-        if (!result) return std::unexpected(commit_error(std::move(result.error())));
+        LOA_COMMIT(result, DomWriter(*sink).set(mapper.session(), attr, std::move(value)));
         return {};
     }
 };
@@ -268,8 +268,7 @@ Awaitable<Result<SubagentTranscript>> OmpSession::subagent_transcript(std::strin
         if (!child->dom) {
             loa::core::MemorySink sink;
             if (!child->records.empty()) {
-                auto imported = native::import_str(child->records, sink, "");
-                if (!imported) return std::unexpected(imported.error());
+                LOA_BIND(imported, native::import_str(child->records, sink, ""));
             }
             child->dom = sink.dom();
         }
@@ -363,8 +362,7 @@ Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::launch(SessionConfig 
     if (!current) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(current.error())); }
     DomWriter writer(*sink);
     auto set = [&](std::string_view name, loa::core::Value value) -> Result<> {
-        auto result = writer.set(root, name, std::move(value));
-        if (!result) return std::unexpected(commit_error(std::move(result.error())));
+        LOA_COMMIT(result, writer.set(root, name, std::move(value)));
         return {};
     };
     if (!current->session_id.empty()) if (auto r = set(loa::core::attr::NATIVE_ID, current->session_id); !r) co_return std::unexpected(r.error());
@@ -431,13 +429,11 @@ Awaitable<Result<SessionPtr>> OmpAdapter::fork(SessionConfig config, const loa::
 Result<> OmpAdapter::import(const std::filesystem::path& path, loa::core::PatchSink& sink) const {
     auto result = native::import(path, sink, config.node);
     if (!result) return result;
-    auto set = DomWriter(sink).set(NodeId{1}, native::X_SESSION_FILE, path.string());
-    if (!set) return std::unexpected(commit_error(std::move(set.error())));
+    LOA_COMMIT(set, DomWriter(sink).set(NodeId{1}, native::X_SESSION_FILE, path.string()));
     return {};
 }
 Result<> OmpAdapter::export_(const loa::core::Dom& dom, const std::filesystem::path& out) const {
-    auto text = native::export_string(dom);
-    if (!text) return std::unexpected(text.error());
+    LOA_BIND(text, native::export_string(dom));
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
     if (!file || !(file << *text)) return std::unexpected(AdapterError::io("writing " + out.string()));
     return {};

@@ -31,6 +31,7 @@
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/text_utf8.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::acp {
 
@@ -169,8 +170,7 @@ struct Host::Terminal {
 };
 
 std::expected<std::shared_ptr<Host>, loa::Error> Host::create(const fs::path& cwd) {
-    auto root = loa::runtime::fs::canonicalize(cwd);
-    if (!root) return std::unexpected(std::move(root).error());
+    LOA_BIND(root, loa::runtime::fs::canonicalize(cwd));
     return std::shared_ptr<Host>(new Host(std::move(*root)));
 }
 
@@ -274,8 +274,7 @@ kit::Awaitable<RpcResult<Json>> Host::serve(std::string method, Json request) co
 }
 
 RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request) const {
-    auto ref = params(wire::decode_terminal_ref(request));
-    if (!ref) return std::unexpected(std::move(ref).error());
+    LOA_BIND(ref, params(wire::decode_terminal_ref(request)));
     std::scoped_lock lock(mutex_);
     auto it = terminals_.find(ref->terminal_id);
     if (it == terminals_.end()) return std::unexpected(unknown(ref->terminal_id));
@@ -292,8 +291,7 @@ void Host::release_all() const {
 }
 
 RpcResult<Json> Host::create_terminal(const Json& raw) const {
-    auto req = params(wire::decode_create_terminal(raw));
-    if (!req) return std::unexpected(std::move(req).error());
+    LOA_BIND(req, params(wire::decode_create_terminal(raw)));
     fs::path cwd = root_;
     if (req->cwd) {
         auto resolved = resolve(*req->cwd);

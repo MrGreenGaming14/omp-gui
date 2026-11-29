@@ -14,6 +14,7 @@
 #include "loa/core/value.hpp"
 #include "loa/harness/omp/native.hpp"
 #include "loa/runtime/time.hpp"
+#include "../../kit/try.hpp"
 
 namespace loa::harness::omp::native {
 
@@ -211,14 +212,12 @@ class Importer {
     Importer(loa::core::PatchSink& sink, NodeId session) : sink_(sink), session_(session) {}
 
     Result<NodeId> insert(NodeId parent, ElementKind kind, Attrs attrs, std::string text, std::int64_t ts) {
-        auto patch = sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts);
-        if (!patch) return std::unexpected(commit_error(std::move(patch.error())));
+        LOA_COMMIT(patch, sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts));
         return patch->node;
     }
 
     Result<> set(NodeId node, std::string_view name, Value value, std::int64_t ts) {
-        auto patch = sink_.commit_at(Draft::set(node, std::string(name), std::move(value)), ts);
-        if (!patch) return std::unexpected(commit_error(std::move(patch.error())));
+        LOA_COMMIT(patch, sink_.commit_at(Draft::set(node, std::string(name), std::move(value)), ts));
         return {};
     }
 
@@ -260,8 +259,7 @@ class Importer {
             turn_->last_ts = entry.ts;
             parent = turn_->node;
         }
-        auto node = insert(parent, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts);
-        if (!node) return std::unexpected(std::move(node.error()));
+        LOA_BIND(node, insert(parent, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts));
         return {};
     }
 
@@ -299,8 +297,7 @@ class Importer {
         if (id) put(turn_attrs, attr::ID, *id);
         put(turn_attrs, attr::STATUS, TurnStatus::Running);
         put(turn_attrs, attr::STARTED, ts);
-        auto turn = insert(session_, ElementKind::Turn, std::move(turn_attrs), "", ts);
-        if (!turn) return std::unexpected(std::move(turn.error()));
+        LOA_BIND(turn, insert(session_, ElementKind::Turn, std::move(turn_attrs), "", ts));
         turns_.push_back(*turn);
         turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}};
 
@@ -309,15 +306,13 @@ class Importer {
         put(attrs, attr::STATUS, MessageStatus::Done);
         if (id) put(attrs, attr::ID, *id);
         mark(attrs, entry);
-        auto node = insert(*turn, ElementKind::Message, std::move(attrs), content_text(get(message, "content")), ts);
-        if (!node) return std::unexpected(std::move(node.error()));
+        LOA_BIND(node, insert(*turn, ElementKind::Message, std::move(attrs), content_text(get(message, "content")), ts));
         return {};
     }
 
     Result<> assistant(const Line& entry, const json::Object& message) {
         const std::int64_t ts = entry.ts;
-        auto opened = open_turn(ts);
-        if (!opened) return std::unexpected(std::move(opened.error()));
+        LOA_BIND(opened, open_turn(ts));
         const NodeId turn = *opened;
         std::optional<std::string> model;
         const auto provider_field = str_field(message, "provider");
@@ -347,8 +342,7 @@ class Importer {
                     marked = true;
                 }
                 const std::string text(str_field(*block, thinking ? "thinking" : "text").value_or(""));
-                auto node = insert(turn, ElementKind::Message, std::move(attrs), text, ts);
-                if (!node) return std::unexpected(std::move(node.error()));
+                LOA_BIND(node, insert(turn, ElementKind::Message, std::move(attrs), text, ts));
                 last_message = *node;
             } else if (kind == "toolCall") {
                 const auto call_id = str_field(*block, "id");
@@ -362,8 +356,7 @@ class Importer {
                     mark(attrs, entry);
                     marked = true;
                 }
-                auto call = insert(turn, ElementKind::Call, std::move(attrs), "", ts);
-                if (!call) return std::unexpected(std::move(call.error()));
+                LOA_BIND(call, insert(turn, ElementKind::Call, std::move(attrs), "", ts));
                 const json::Value* arguments = get(*block, "arguments");
                 std::string input = arguments ? detail::to_line(*arguments) : "{}";
                 Attrs input_attrs;
@@ -434,8 +427,7 @@ class Importer {
         put(attrs, attr::CREATED, entry.ts);
         mark(attrs, entry);
         const std::string summary(str_field(entry.json, "summary").value_or(""));
-        auto node = insert(session_, ElementKind::Compaction, std::move(attrs), summary, entry.ts);
-        if (!node) return std::unexpected(std::move(node.error()));
+        LOA_BIND(node, insert(session_, ElementKind::Compaction, std::move(attrs), summary, entry.ts));
         return {};
     }
 
@@ -529,8 +521,7 @@ Result<> run_import(std::string_view text, loa::core::PatchSink& sink, std::stri
     if (title) put(attrs, attr::TITLE, *title);
     put(attrs, X_ENTRY, header.raw);
     put(attrs, X_LINE, header.line);
-    auto root = sink.commit_at(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), ""), header.ts);
-    if (!root) return std::unexpected(commit_error(std::move(root.error())));
+    LOA_COMMIT(root, sink.commit_at(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), ""), header.ts));
     const NodeId session = root->node;
 
     Importer importer(sink, session);

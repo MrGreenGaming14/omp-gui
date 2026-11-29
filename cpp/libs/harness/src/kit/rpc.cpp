@@ -13,6 +13,7 @@
 #include "loa/harness/kit/proc.hpp"
 #include "loa/runtime/log.hpp"
 #include "sync.hpp"
+#include "try.hpp"
 
 namespace loa::harness::kit {
 
@@ -447,8 +448,7 @@ RpcResult<std::shared_ptr<detail::RpcCore>> StdioRpcBase::spawn_core(const asio:
                                                                      std::shared_ptr<const Framing> framing,
                                                                      std::shared_ptr<const Inbound> inbound) {
     ignore_sigpipe();
-    auto piped = spawn_piped(cmd);
-    if (!piped) return std::unexpected(std::move(piped).error());
+    LOA_BIND(piped, spawn_piped(cmd));
     auto core = std::make_shared<RpcCore>(executor, std::move(framing), piped->child.pid());
     asio::co_spawn(executor, write_loop(core, std::move(piped->stdin_fd)), asio::detached);
     asio::co_spawn(executor,

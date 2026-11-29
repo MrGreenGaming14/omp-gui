@@ -10,6 +10,7 @@
 #include "loa/settings/models/config.hpp"
 #include "loa/settings/models/selector.hpp"
 #include "loa/settings/models/rpc_channel.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp {
 namespace m = settings::models;
@@ -225,39 +226,31 @@ contracts::Result<std::unique_ptr<contracts::LoginStrategy>> OmpAccount::login(c
 std::span<const std::string_view> OmpAccount::efforts() const { return m::selector::THINKING_LEVELS; }
 std::optional<std::filesystem::path> OmpAccount::config_path() const { auto path = config_path_result(); return path ? std::optional(*path) : std::nullopt; }
 contracts::Result<contracts::ModelSettings> OmpAccount::read_model() const {
-    auto path = config_path_result();
-    if (!path) return std::unexpected(path.error());
+    LOA_BIND(path, config_path_result());
     auto config = m::config::OmpConfig::load(*path);
     if (!config) return std::unexpected(config_error(config.error()));
-    auto role = config->model_role("default");
-    if (!role) return std::unexpected(config_error(role.error()));
+    LOA_BIND_AS(role, config_error, config->model_role("default"));
     if (!*role || (*role)->candidates.empty()) return contracts::ModelSettings{};
     const auto& selector = (*role)->candidates.front();
     return contracts::ModelSettings{selector.is_role() ? "@" + selector.name() : selector.name(), selector.thinking()};
 }
 contracts::Result<> OmpAccount::write_model(const contracts::ModelSettings& settings) const {
-    auto path = config_path_result();
-    if (!path) return std::unexpected(path.error());
+    LOA_BIND(path, config_path_result());
     auto config = m::config::OmpConfig::load(*path);
     if (!config) return std::unexpected(config_error(config.error()));
     if (settings.model) {
-        auto selector = m::selector::Selector::parse(*settings.model);
-        if (!selector) return std::unexpected(config_error(selector.error()));
-        auto role = config->model_role("default");
-        if (!role) return std::unexpected(config_error(role.error()));
+        LOA_BIND_AS(selector, config_error, m::selector::Selector::parse(*settings.model));
+        LOA_BIND_AS(role, config_error, config->model_role("default"));
         auto candidates = *role ? std::move((*role)->candidates) : std::vector<m::selector::Selector>{};
         auto choice = selector->is_role() ? m::selector::Selector::role(selector->name(), settings.effort)
                                           : m::selector::Selector::model(selector->name(), settings.effort);
         if (candidates.empty()) candidates.push_back(std::move(choice));
         else candidates.front() = std::move(choice);
-        auto set = config->set_model_role("default", candidates);
-        if (!set) return std::unexpected(config_error(set.error()));
+        LOA_BIND_AS(set, config_error, config->set_model_role("default", candidates));
     } else {
-        auto clear = config->clear_model_role("default");
-        if (!clear) return std::unexpected(config_error(clear.error()));
+        LOA_BIND_AS(clear, config_error, config->clear_model_role("default"));
     }
-    auto saved = config->save();
-    if (!saved) return std::unexpected(config_error(saved.error()));
+    LOA_BIND_AS(saved, config_error, config->save());
     return {};
 }
 contracts::Result<std::unique_ptr<contracts::LoginStrategy>> OmpAccount::login_provider(sr::LoginProvider provider) const {

@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "loa/harness/kit/rpc.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp2 {
 namespace {
@@ -12,8 +13,6 @@ using namespace core;
 using namespace contracts;
 using Json = wire::Json;
 
-AdapterError to_adapter(AdapterError e) { return e; }
-AdapterError to_adapter(CommitError e) { return AdapterError::Commit{std::move(e)}; }
 AdapterError bad(std::string_view what) { return AdapterError::Protocol{"malformed omp2 event: " + std::string(what)}; }
 AdapterError unknown(wire::Handle h) {
     return AdapterError::Protocol{"omp2 named node " + std::to_string(h.value) + ", which it never inserted"};
@@ -38,7 +37,6 @@ std::string_view stop_status(std::string_view reason) {
 }
 } // namespace
 
-#define OMP_TRY(expr) do { auto omp_result = (expr); if (!omp_result) return std::unexpected(to_adapter(std::move(omp_result).error())); } while (false)
 
 Omp2Mapper::Node::Node(wire::NodeSpec spec, std::optional<Handle> p)
     : tag(std::move(spec.tag)), parent(p), kids(std::move(spec.kids)), content(std::move(spec.content)) {
@@ -199,11 +197,9 @@ Omp2Mapper Omp2Mapper::from_dom(const Dom& dom) {
 }
 contracts::Result<Omp2Mapper::Id> Omp2Mapper::begin(const DomWriter& w, const contracts::Prompt& prompt) {
     Attrs attrs{{std::string(attr::STATUS), "running"}, {std::string(attr::STARTED), w.now()}};
-    auto turn = w.commit(Draft{Draft::Insert{ledger_.session, turn_index(), ElementKind::Turn, std::move(attrs), {}}});
-    if (!turn) return std::unexpected(to_adapter(std::move(turn).error()));
+    LOA_COMMIT(turn, w.commit(Draft{Draft::Insert{ledger_.session, turn_index(), ElementKind::Turn, std::move(attrs), {}}}));
     Attrs user{{std::string(attr::ROLE), "user"}, {std::string(attr::STATUS), "done"}, {std::string(attr::BY), prompt.by}};
-    auto message = w.insert(*turn, ElementKind::Message, std::move(user), prompt.text);
-    if (!message) return std::unexpected(to_adapter(std::move(message).error()));
+    LOA_COMMIT(message, w.insert(*turn, ElementKind::Message, std::move(user), prompt.text));
     pending_ = std::pair{*turn, std::optional<Id>{*message}};
     turn_ = *turn;
     ledger_.adopt(*turn);
@@ -217,10 +213,10 @@ Omp2Mapper::Result Omp2Mapper::finish(const DomWriter& w, TurnStatus status) {
     auto open = std::move(open_);
     open_.clear();
     for (auto [id, is_call] : open) {
-        if (is_call) OMP_TRY(w.close(id, call));
-        else OMP_TRY(w.set(id, attr::STATUS, message));
+        if (is_call) LOA_CHECK_COMMIT(w.close(id, call));
+        else LOA_CHECK_COMMIT(w.set(id, attr::STATUS, message));
     }
-    OMP_TRY(ledger_.end_turn(w, status));
+    LOA_CHECK_COMMIT(ledger_.end_turn(w, status));
     return {};
 }
 std::optional<Omp2Mapper::Id> Omp2Mapper::running_turn() {
@@ -236,10 +232,10 @@ Omp2Mapper::Result Omp2Mapper::frame(const DomWriter& w, wire::Frame frame) {
         auto decisions = std::move(decisions_);
         decisions_.clear();
         for (const auto& [decision, ignored] : decisions) {
-            OMP_TRY(w.close(decision, DecisionStatus::Cancelled));
+            LOA_CHECK_COMMIT(w.close(decision, DecisionStatus::Cancelled));
             ledger_.answered(decision);
         }
-        if (end->error && turn_) OMP_TRY(w.ext(*turn_, "omp2", "error", *end->error));
+        if (end->error && turn_) LOA_CHECK_COMMIT(w.ext(*turn_, "omp2", "error", *end->error));
         return finish(w, end->error ? TurnStatus::Error : end->cancelled ? TurnStatus::Cancelled : TurnStatus::Done);
     }
     if (auto* req = std::get_if<wire::frame::ToolApprovalRequest>(&frame)) {
@@ -271,11 +267,10 @@ Omp2Mapper::Result Omp2Mapper::decide(const DomWriter& w, std::optional<Id> call
     auto turn = running_turn();
     attrs.emplace(attr::STATUS, DecisionStatus::Waiting);
     attrs.emplace(attr::CREATED, w.now());
-    auto decision = w.insert(call.value_or(turn.value_or(ledger_.session)), ElementKind::Decision, std::move(attrs), std::move(text));
-    if (!decision) return std::unexpected(to_adapter(std::move(decision).error()));
+    LOA_COMMIT(decision, w.insert(call.value_or(turn.value_or(ledger_.session)), ElementKind::Decision, std::move(attrs), std::move(text)));
     decisions_.emplace(*decision, std::move(pending));
     if (turn) {
-        OMP_TRY(w.set(*turn, attr::STATUS, TurnStatus::Waiting));
+        LOA_CHECK_COMMIT(w.set(*turn, attr::STATUS, TurnStatus::Waiting));
         ledger_.wait(*decision);
     }
     return {};
@@ -292,16 +287,16 @@ Omp2Mapper::Result Omp2Mapper::dom(const DomWriter& w, wire::DomEvent event) {
             if (h == 1) spec.kids = {Handle{2}, Handle{3}, Handle{4}};
             snapshot.nodes.push_back({Handle{h}, h == 1 ? std::nullopt : std::optional<Handle>{wire::ROOT}, std::move(spec)});
         }
-        OMP_TRY(reset(w, std::move(snapshot)));
+        LOA_CHECK_COMMIT(reset(w, std::move(snapshot)));
     }
     if (auto* patch = std::get_if<wire::dom_event::Patch>(&event)) {
-        for (auto& operation : patch->data.ops) OMP_TRY(op(w, std::move(operation)));
+        for (auto& operation : patch->data.ops) LOA_CHECK_COMMIT(op(w, std::move(operation)));
     } else if (auto* s = std::get_if<wire::dom_event::Stream>(&event)) {
         std::optional<std::pair<Handle, std::string>> bound;
         if (s->node && s->prop) bound.emplace(*s->node, *s->prop);
-        OMP_TRY(stream(w, s->sid, s->op, std::move(bound), std::move(s->text)));
+        LOA_CHECK_COMMIT(stream(w, s->sid, s->op, std::move(bound), std::move(s->text)));
     } else {
-        OMP_TRY(reset(w, std::move(std::get<wire::dom_event::Snapshot>(event).data)));
+        LOA_CHECK_COMMIT(reset(w, std::move(std::get<wire::dom_event::Snapshot>(event).data)));
     }
     return {};
 }
@@ -331,8 +326,7 @@ void Omp2Mapper::bind(Handle h, Id id, Id parent) {
 }
 contracts::Result<std::pair<Omp2Mapper::Id, std::optional<ElementKind>>> Omp2Mapper::app_parent_of(Handle at) const {
     while (true) {
-        auto n = node(at);
-        if (!n) return std::unexpected(n.error());
+        LOA_BIND(n, node(at));
         switch ((*n)->target.kind) {
         case TargetKind::Root: return std::pair{ledger_.session, std::optional<ElementKind>{ElementKind::Session}};
         case TargetKind::Node:
@@ -416,7 +410,7 @@ void Omp2Mapper::forget(const std::unordered_set<Id>& gone) {
 Omp2Mapper::Result Omp2Mapper::detach(const DomWriter& w, Handle h) {
     std::vector<Id> doomed;
     app_nodes(h, doomed);
-    for (auto id : doomed) OMP_TRY(w.remove(id));
+    for (auto id : doomed) LOA_CHECK_COMMIT(w.remove(id));
     std::vector<Handle> stack{h};
     std::unordered_set<Id> gone;
     while (!stack.empty()) {
@@ -434,8 +428,7 @@ Omp2Mapper::Result Omp2Mapper::detach(const DomWriter& w, Handle h) {
         }
     }
     forget(gone);
-    auto n = node(h);
-    if (!n) return std::unexpected(n.error());
+    LOA_BIND(n, node(h));
     if ((*n)->parent) if (auto p = tree_.find(*(*n)->parent); p != tree_.end())
         std::erase(p->second.kids, h);
     return {};
@@ -450,15 +443,15 @@ Omp2Mapper::Result Omp2Mapper::link(Handle h, Handle parent, std::optional<Handl
 }
 Omp2Mapper::Result Omp2Mapper::op(const DomWriter& w, wire::Op operation) {
     if (auto* insert = std::get_if<wire::op::Ins>(&operation)) {
-        OMP_TRY(node(insert->parent));
+        LOA_CHECK_COMMIT(node(insert->parent));
         Handle h{++high_water_};
         tree_.emplace(h, Node(std::move(insert->node), insert->parent));
-        OMP_TRY(link(h, insert->parent, insert->after));
+        LOA_CHECK_COMMIT(link(h, insert->parent, insert->after));
         return materialize(w, h, true);
     }
     if (auto* rm = std::get_if<wire::op::Rm>(&operation)) {
-        OMP_TRY(node(rm->node));
-        OMP_TRY(detach(w, rm->node));
+        LOA_CHECK_COMMIT(node(rm->node));
+        LOA_CHECK_COMMIT(detach(w, rm->node));
         std::vector<Handle> stack{rm->node};
         while (!stack.empty()) {
             auto at = stack.back();
@@ -473,11 +466,11 @@ Omp2Mapper::Result Omp2Mapper::op(const DomWriter& w, wire::Op operation) {
     if (auto* set = std::get_if<wire::op::Set>(&operation))
         return set_prop(w, set->node, std::move(set->prop), std::move(set->value));
     auto mv = std::get<wire::op::Mv>(operation);
-    OMP_TRY(node(mv.node));
-    OMP_TRY(node(mv.parent));
-    OMP_TRY(detach(w, mv.node));
+    LOA_CHECK_COMMIT(node(mv.node));
+    LOA_CHECK_COMMIT(node(mv.parent));
+    LOA_CHECK_COMMIT(detach(w, mv.node));
     tree_.at(mv.node).parent = mv.parent;
-    OMP_TRY(link(mv.node, mv.parent, mv.after));
+    LOA_CHECK_COMMIT(link(mv.node, mv.parent, mv.after));
     return materialize(w, mv.node, false);
 }
 Omp2Mapper::Result Omp2Mapper::set_prop(const DomWriter& w, Handle h, std::string prop, Json value) {
@@ -491,16 +484,13 @@ Omp2Mapper::Result Omp2Mapper::set_prop(const DomWriter& w, Handle h, std::strin
     return on_set(w, h, prop, value);
 }
 contracts::Result<Omp2Mapper::ResolvedRule> Omp2Mapper::rule_of(Handle h) const {
-    auto n = node(h);
-    if (!n) return std::unexpected(n.error());
+    LOA_BIND(n, node(h));
     if (!(*n)->parent) {
         if (h == wire::ROOT) return ResolvedRule{Rule::Root, {}};
         return std::unexpected(bad("a node without a parent"));
     }
-    auto app = app_parent_of(*(*n)->parent);
-    if (!app) return std::unexpected(app.error());
-    auto p = node(*(*n)->parent);
-    if (!p) return std::unexpected(p.error());
+    LOA_BIND(app, app_parent_of(*(*n)->parent));
+    LOA_BIND(p, node(*(*n)->parent));
     auto r = rule((*n)->tag, (*p)->tag, app->second);
     if (r.rule == Rule::Root) return ResolvedRule{Rule::Ext, {}};
     if (r.rule == Rule::Element && r.element) {
@@ -511,30 +501,27 @@ contracts::Result<Omp2Mapper::ResolvedRule> Omp2Mapper::rule_of(Handle h) const 
 }
 
 Omp2Mapper::Result Omp2Mapper::materialize(const DomWriter& w, Handle h, bool live) {
-    auto resolved = rule_of(h);
-    if (!resolved) return std::unexpected(resolved.error());
+    LOA_BIND(resolved, rule_of(h));
     switch (resolved->rule) {
     case Rule::Root: case Rule::Flatten: {
         set_target(h, {resolved->rule == Rule::Root ? TargetKind::Root : TargetKind::Flat, {}, {}});
         auto props = tree_.at(h).props;
-        for (const auto& [prop, value] : props) OMP_TRY(on_set(w, h, prop, value));
+        for (const auto& [prop, value] : props) LOA_CHECK_COMMIT(on_set(w, h, prop, value));
         break;
     }
     case Rule::Assistant: set_target(h, {TargetKind::Assistant, {}, {}}); break;
-    case Rule::Element: OMP_TRY(insert_element(w, h, *resolved->element, live)); break;
-    case Rule::Ext: OMP_TRY(insert_ext(w, h)); break;
+    case Rule::Element: LOA_CHECK_COMMIT(insert_element(w, h, *resolved->element, live)); break;
+    case Rule::Ext: LOA_CHECK_COMMIT(insert_ext(w, h)); break;
     }
     auto children = tree_.at(h).kids;
-    for (auto child : children) OMP_TRY(reconcile(w, child));
+    for (auto child : children) LOA_CHECK_COMMIT(reconcile(w, child));
     return {};
 }
 Omp2Mapper::Result Omp2Mapper::insert_element(const DomWriter& w, Handle h, Element e, bool live) {
     const auto& node = tree_.at(h);
     if (!node.parent) return std::unexpected(bad("an element without a parent"));
-    auto app = app_parent_of(*node.parent);
-    if (!app) return std::unexpected(app.error());
-    auto bound = bind_pending(w, h, e, app->first);
-    if (!bound) return std::unexpected(bound.error());
+    LOA_BIND(app, app_parent_of(*node.parent));
+    LOA_BIND(bound, bind_pending(w, h, e, app->first));
     if (*bound) {
         set_target(h, {TargetKind::Node, **bound, e});
         return {};
@@ -569,8 +556,7 @@ Omp2Mapper::Result Omp2Mapper::insert_element(const DomWriter& w, Handle h, Elem
     std::optional<std::string> call_id;
     if (auto it = attrs.find(attr::CALL_ID); it != attrs.end())
         if (auto s = it->second.as_str()) call_id = *s;
-    auto id = w.commit(Draft{Draft::Insert{app->first, app_index(h), kind(e), std::move(attrs), std::move(text)}});
-    if (!id) return std::unexpected(to_adapter(std::move(id).error()));
+    LOA_COMMIT(id, w.commit(Draft{Draft::Insert{app->first, app_index(h), kind(e), std::move(attrs), std::move(text)}}));
     bind(h, *id, app->first);
     set_target(h, {TargetKind::Node, *id, e});
     if (e == Element::Turn) turn_seen(*id);
@@ -591,24 +577,22 @@ contracts::Result<std::optional<Omp2Mapper::Id>> Omp2Mapper::bind_pending(const 
     } else return std::optional<Id>{};
     if (back_.contains(id)) return std::optional<Id>{};
     bind(h, id, parent);
-    OMP_TRY(w.set(id, HANDLE_ATTR, handle_value(h)));
+    LOA_CHECK_COMMIT(w.set(id, HANDLE_ATTR, handle_value(h)));
     auto props = tree_.at(h).props;
     for (const auto& [prop, value] : props) {
         auto mapped = dest(e, prop);
-        if (mapped != TEXT && mapped != attr::BY && mapped != attr::STATUS) OMP_TRY(write(w, id, e, prop, value));
+        if (mapped != TEXT && mapped != attr::BY && mapped != attr::STATUS) LOA_CHECK_COMMIT(write(w, id, e, prop, value));
     }
     return std::optional<Id>{id};
 }
 Omp2Mapper::Result Omp2Mapper::insert_ext(const DomWriter& w, Handle h) {
     const auto& n = tree_.at(h);
     if (!n.parent) return std::unexpected(bad("an element without a parent"));
-    auto app = app_parent_of(*n.parent);
-    if (!app) return std::unexpected(app.error());
+    LOA_BIND(app, app_parent_of(*n.parent));
     Attrs attrs{{std::string(attr::HARNESS), "omp2"}, {std::string(attr::TYPE), n.tag.name},
                 {std::string(HANDLE_ATTR), handle_value(h)}};
     for (const auto& [prop, value] : n.props) if (auto converted = to_value(value)) attrs.insert_or_assign(x(prop), *converted);
-    auto id = w.commit(Draft{Draft::Insert{app->first, app_index(h), ElementKind::Ext, std::move(attrs), n.content.value_or("")}});
-    if (!id) return std::unexpected(to_adapter(std::move(id).error()));
+    LOA_COMMIT(id, w.commit(Draft{Draft::Insert{app->first, app_index(h), ElementKind::Ext, std::move(attrs), n.content.value_or("")}}));
     bind(h, *id, app->first);
     set_target(h, {TargetKind::Node, *id, {}});
     return {};
@@ -619,16 +603,16 @@ Omp2Mapper::Result Omp2Mapper::write(const DomWriter& w, Id id, Element e, std::
         name = x(prop);
         value = to_value(v);
     }
-    OMP_TRY(w.commit(Draft{Draft::Set{id, name, value}}));
+    LOA_CHECK_COMMIT(w.commit(Draft{Draft::Set{id, name, value}}));
     if (name != attr::STATUS || !value || !value->as_str()) return {};
     const auto status = *value->as_str();
     const bool terminal = status == "done" || status == "error" || status == "cancelled";
     if (e == Element::Call && terminal) {
         open_.erase(id);
-        OMP_TRY(w.set(id, attr::ENDED, w.now()));
-        if (status == "error") if (auto result = result_of(id)) OMP_TRY(w.set(*result, attr::IS_ERROR, true));
+        LOA_CHECK_COMMIT(w.set(id, attr::ENDED, w.now()));
+        if (status == "error") if (auto result = result_of(id)) LOA_CHECK_COMMIT(w.set(*result, attr::IS_ERROR, true));
     } else if (e == Element::Call) open_.insert_or_assign(id, true);
-    else if ((e == Element::Job || e == Element::Subagent) && terminal) OMP_TRY(w.set(id, attr::ENDED, w.now()));
+    else if ((e == Element::Job || e == Element::Subagent) && terminal) LOA_CHECK_COMMIT(w.set(id, attr::ENDED, w.now()));
     return {};
 }
 std::optional<Omp2Mapper::Id> Omp2Mapper::result_of(Id call) const {
@@ -641,8 +625,7 @@ std::optional<Omp2Mapper::Id> Omp2Mapper::result_of(Id call) const {
     return {};
 }
 Omp2Mapper::Result Omp2Mapper::on_set(const DomWriter& w, Handle h, std::string_view prop, const Json& value) {
-    auto n = node(h);
-    if (!n) return std::unexpected(n.error());
+    LOA_BIND(n, node(h));
     Id id;
     std::string name;
     switch ((*n)->target.kind) {
@@ -653,8 +636,7 @@ Omp2Mapper::Result Omp2Mapper::on_set(const DomWriter& w, Handle h, std::string_
         break;
     case TargetKind::Flat: {
         if (!(*n)->parent) return std::unexpected(bad("a container without a parent"));
-        auto app = app_parent_of(*(*n)->parent);
-        if (!app) return std::unexpected(app.error());
+        LOA_BIND(app, app_parent_of(*(*n)->parent));
         id = app->first;
         name = x((*n)->tag.name + "-" + std::string(prop));
         break;
@@ -666,7 +648,7 @@ Omp2Mapper::Result Omp2Mapper::on_set(const DomWriter& w, Handle h, std::string_
         name = x(prop);
         break;
     }
-    OMP_TRY(w.commit(Draft{Draft::Set{id, std::move(name), to_value(value)}}));
+    LOA_CHECK_COMMIT(w.commit(Draft{Draft::Set{id, std::move(name), to_value(value)}}));
     return {};
 }
 Omp2Mapper::Result Omp2Mapper::assistant_set(const DomWriter& w, Handle h, std::string_view prop, const Json& value) {
@@ -679,8 +661,8 @@ Omp2Mapper::Result Omp2Mapper::assistant_set(const DomWriter& w, Handle h, std::
     auto name = prop == "model" ? std::string(attr::MODEL) : x(prop);
     auto status = value.as_string() ? stop_status(*value.as_string()) : "done";
     for (auto id : blocks) {
-        if (prop == "stop-reason" && (open_.erase(id) != 0 || status != "done")) OMP_TRY(w.set(id, attr::STATUS, status));
-        OMP_TRY(w.commit(Draft{Draft::Set{id, name, to_value(value)}}));
+        if (prop == "stop-reason" && (open_.erase(id) != 0 || status != "done")) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, status));
+        LOA_CHECK_COMMIT(w.commit(Draft{Draft::Set{id, name, to_value(value)}}));
     }
     return {};
 }
@@ -693,14 +675,13 @@ Omp2Mapper::Result Omp2Mapper::stream(const DomWriter& w, std::uint32_t sid, wir
     };
     if (operation == wire::StreamOp::Open) {
         if (!bound) return std::unexpected(bad("stream open without node and prop"));
-        auto result = stream_target(bound->first, bound->second, {});
-        if (!result) return std::unexpected(result.error());
+        LOA_BIND(result, stream_target(bound->first, bound->second, {}));
         streams_.insert_or_assign(sid, std::move(*result));
     } else if (operation == wire::StreamOp::Append) {
         auto it = streams_.find(sid);
         if (it == streams_.end()) return std::unexpected(missing());
         if (!text) return std::unexpected(bad("stream append without text"));
-        if (auto* s = std::get_if<TextStream>(&it->second)) OMP_TRY(w.append(s->id, std::move(*text)));
+        if (auto* s = std::get_if<TextStream>(&it->second)) LOA_CHECK_COMMIT(w.append(s->id, std::move(*text)));
         else if (auto* s = std::get_if<PropStream>(&it->second)) s->text += *text;
     } else {
         auto it = streams_.find(sid);
@@ -708,17 +689,16 @@ Omp2Mapper::Result Omp2Mapper::stream(const DomWriter& w, std::uint32_t sid, wir
         auto stream = std::move(it->second);
         streams_.erase(it);
         if (auto* s = std::get_if<TextStream>(&stream)) {
-            if (open_.erase(s->id)) OMP_TRY(w.set(s->id, attr::STATUS, "done"));
+            if (open_.erase(s->id)) LOA_CHECK_COMMIT(w.set(s->id, attr::STATUS, "done"));
         } else if (auto* s = std::get_if<PropStream>(&stream)) {
-            if (tree_.contains(s->handle)) OMP_TRY(set_prop(w, s->handle, std::move(s->prop), Json(std::move(s->text))));
+            if (tree_.contains(s->handle)) LOA_CHECK_COMMIT(set_prop(w, s->handle, std::move(s->prop), Json(std::move(s->text))));
         }
     }
     return {};
 }
 contracts::Result<Omp2Mapper::Stream> Omp2Mapper::stream_target(Handle h, std::string_view prop,
                                                                  std::optional<std::string_view> text) const {
-    auto n = node(h);
-    if (!n) return std::unexpected(n.error());
+    LOA_BIND(n, node(h));
     const auto& target = (*n)->target;
     if (target.kind == TargetKind::Unset) return std::unexpected(unknown(h));
     if (target.kind != TargetKind::Node) return Stream{IgnoredStream{}};
@@ -743,7 +723,7 @@ Omp2Mapper::Result Omp2Mapper::reset(const DomWriter& w, wire::Snapshot snapshot
     for (auto [h, id] : ids_) if (!tree_.contains(h)) stale.insert(id);
     for (auto id : stale) {
         auto it = back_.find(id);
-        if (it == back_.end() || !under(it->second.second, stale)) OMP_TRY(w.remove(id));
+        if (it == back_.end() || !under(it->second.second, stale)) LOA_CHECK_COMMIT(w.remove(id));
     }
     std::unordered_set<Id> gone;
     for (auto [id, pair] : back_) if (under(id, stale)) gone.insert(id);
@@ -755,10 +735,9 @@ Omp2Mapper::Result Omp2Mapper::reset(const DomWriter& w, wire::Snapshot snapshot
         }
     }
     forget(gone);
-    OMP_TRY(reconcile(w, wire::ROOT));
+    LOA_CHECK_COMMIT(reconcile(w, wire::ROOT));
     for (const auto& s : snapshot.streams) {
-        auto t = stream_target(s.node, s.prop, s.text);
-        if (!t) return std::unexpected(t.error());
+        LOA_BIND(t, stream_target(s.node, s.prop, s.text));
         if (auto* text = std::get_if<TextStream>(&*t)) {
             auto target = this->target(s.node);
             if (target && target->kind == TargetKind::Node && target->element == Element::Block)
@@ -775,8 +754,7 @@ Omp2Mapper::Result Omp2Mapper::reconcile(const DomWriter& w, Handle h) {
         if (h != wire::ROOT) return materialize(w, h, false);
         target = {TargetKind::Root, {}, {}};
     } else {
-        auto resolved = rule_of(h);
-        if (!resolved) return std::unexpected(resolved.error());
+        LOA_BIND(resolved, rule_of(h));
         if (resolved->rule == Rule::Element) target = {TargetKind::Node, it->second, resolved->element};
         else if (resolved->rule == Rule::Assistant) target = {TargetKind::Assistant, {}, {}};
         else target = {TargetKind::Node, it->second, {}};
@@ -784,23 +762,23 @@ Omp2Mapper::Result Omp2Mapper::reconcile(const DomWriter& w, Handle h) {
     set_target(h, target);
     auto props = tree_.at(h).props;
     auto children = tree_.at(h).kids;
-    for (const auto& [prop, value] : props) OMP_TRY(on_set(w, h, prop, value));
+    for (const auto& [prop, value] : props) LOA_CHECK_COMMIT(on_set(w, h, prop, value));
     if (target.kind == TargetKind::Node && target.element) {
         auto e = *target.element;
         if (e == Element::Turn) turn_seen(target.id);
         for (const auto& [prop, value] : props) {
             if (dest(e, prop) == TEXT) {
-                if (auto it = seed_.find({h, prop}); it != seed_.end()) OMP_TRY(w.set_text(target.id, it->second));
+                if (auto it = seed_.find({h, prop}); it != seed_.end()) LOA_CHECK_COMMIT(w.set_text(target.id, it->second));
             } else if (dest(e, prop) == attr::CALL_ID && value.as_string())
                 calls_.insert_or_assign(*value.as_string(), target.id);
         }
     }
-    for (auto child : children) OMP_TRY(reconcile(w, child));
+    for (auto child : children) LOA_CHECK_COMMIT(reconcile(w, child));
     return {};
 }
 contracts::Result<std::vector<wire::Reply>> Omp2Mapper::apply(wire::Input input, const DomWriter& w) {
-    if (auto* event = std::get_if<wire::DomEvent>(&input)) OMP_TRY(dom(w, std::move(*event)));
-    else OMP_TRY(frame(w, std::move(std::get<wire::Frame>(input))));
+    if (auto* event = std::get_if<wire::DomEvent>(&input)) LOA_CHECK_COMMIT(dom(w, std::move(*event)));
+    else LOA_CHECK_COMMIT(frame(w, std::move(std::get<wire::Frame>(input))));
     return std::vector<wire::Reply>{};
 }
 contracts::Result<std::optional<wire::Reply>> Omp2Mapper::answer(Id decision, const contracts::Answer& answer,
@@ -829,12 +807,12 @@ contracts::Result<std::optional<wire::Reply>> Omp2Mapper::answer(Id decision, co
         }
         reply = wire::reply::ExtensionUiResponse{std::move(select.id), std::move(values), std::move(custom)};
     }
-    OMP_TRY(w.set(decision, attr::ANSWER, answer.values));
-    OMP_TRY(w.set(decision, attr::BY, answer.by));
-    if (answer.reason) OMP_TRY(w.set(decision, attr::REASON, *answer.reason));
-    OMP_TRY(w.close(decision, DecisionStatus::Answered));
+    LOA_CHECK_COMMIT(w.set(decision, attr::ANSWER, answer.values));
+    LOA_CHECK_COMMIT(w.set(decision, attr::BY, answer.by));
+    if (answer.reason) LOA_CHECK_COMMIT(w.set(decision, attr::REASON, *answer.reason));
+    LOA_CHECK_COMMIT(w.close(decision, DecisionStatus::Answered));
     ledger_.answered(decision);
-    if (decisions_.empty() && turn_) OMP_TRY(w.set(*turn_, attr::STATUS, TurnStatus::Running));
+    if (decisions_.empty() && turn_) LOA_CHECK_COMMIT(w.set(*turn_, attr::STATUS, TurnStatus::Running));
     return std::optional<wire::Reply>{std::move(reply)};
 }
 

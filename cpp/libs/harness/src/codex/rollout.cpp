@@ -17,6 +17,7 @@
 #include "loa/harness/kit/residual.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/time.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::codex::rollout {
 namespace {
@@ -121,8 +122,7 @@ void restore_parts(Obj& obj, std::initializer_list<std::string_view> keys, std::
         set(*slots[i], "text", pieces ? J((*pieces)[i]) : J(i == 0 ? text : std::string_view{}));
 }
 Result<NodeId> insert(core::DomWriter& writer, NodeId parent, ElementKind kind, Attrs attrs, std::string text = {}) {
-    auto result = writer.insert(parent, kind, std::move(attrs), std::move(text));
-    if (!result) return std::unexpected(commit_error(result.error()));
+    LOA_COMMIT(result, writer.insert(parent, kind, std::move(attrs), std::move(text)));
     return *result;
 }
 Result<> set_attr(core::DomWriter& writer, NodeId node, std::string_view name, core::Value value) {
@@ -179,8 +179,7 @@ class Importer {
                         {std::string(attr::NODE), std::string(node_)}, {std::string(attr::CREATED), created_ms},
                         {std::string(attr::SCHEMA), core::SCHEMA_VERSION}, {std::string(attr::NATIVE_ID), *id}};
             if (cwd) attrs.emplace(attr::CWD, std::move(*cwd));
-            auto result = put(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), {}, {at, std::move(p), std::move(rest)});
-            if (!result) return std::unexpected(result.error());
+            LOA_BIND(result, put(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), {}, {at, std::move(p), std::move(rest)}));
             session_ = *result;
             return {};
         }
@@ -210,9 +209,8 @@ class Importer {
         const auto parent = turn_ ? turn_->node : *session_;
         const std::string ty = sub ? kind + ":" + *sub : kind;
         auto writer = w();
-        auto ext = insert(writer, parent, ElementKind::Ext,
-                          {{std::string(attr::HARNESS), std::string(harness)}, {std::string(attr::TYPE), ty}, {std::string(x_line), at}}, std::string(raw));
-        if (!ext) return std::unexpected(ext.error());
+        LOA_BIND(ext, insert(writer, parent, ElementKind::Ext,
+                          {{std::string(attr::HARNESS), std::string(harness)}, {std::string(attr::TYPE), ty}, {std::string(x_line), at}}, std::string(raw)));
         return {};
     }
   private:
@@ -261,13 +259,11 @@ class Importer {
         if (thinking || str(find(l.payload, "role")) == "assistant") role = core::Role::Assistant;
         else if (str(find(l.payload, "role")) == "user" && !injected) role = core::Role::User;
         auto id = take_str(l.payload, "id");
-        auto parent = turn_for(role == core::Role::User, role == core::Role::Assistant);
-        if (!parent) return std::unexpected(parent.error());
+        LOA_BIND(parent, turn_for(role == core::Role::User, role == core::Role::Assistant));
         Attrs attrs{{std::string(attr::ROLE), role}, {std::string(attr::STATUS), core::MessageStatus::Done}, {std::string(x_parts), core::Value(std::move(lengths))}};
         if (thinking) attrs.emplace(attr::KIND, core::MessageKind::Thinking);
         if (id) attrs.emplace(attr::ID, std::move(*id));
-        auto result = put(*parent, ElementKind::Message, std::move(attrs), std::move(text), std::move(l));
-        if (!result) return std::unexpected(result.error());
+        LOA_BIND(result, put(*parent, ElementKind::Message, std::move(attrs), std::move(text), std::move(l)));
         return true;
     }
     Result<bool> call(Line l, CallLine kind) {
@@ -296,19 +292,16 @@ class Importer {
         auto call_id = take_str(l.payload, "call_id");
         auto key = call_id ? call_id : std::optional<std::string>(str(find(l.payload, "id")).value_or(""));
         if (key && key->empty()) key.reset();
-        auto parent = turn_for(false, true);
-        if (!parent) return std::unexpected(parent.error());
+        LOA_BIND(parent, turn_for(false, true));
         Attrs attrs{{std::string(attr::TOOL), std::move(tool)}, {std::string(attr::STATUS), core::CallStatus::Running}};
         if (call_id) attrs.emplace(attr::CALL_ID, std::move(*call_id));
         if (title) attrs.emplace("title", std::move(*title));
-        auto node = put(*parent, ElementKind::Call, std::move(attrs), {}, std::move(l));
-        if (!node) return std::unexpected(node.error());
+        LOA_BIND(node, put(*parent, ElementKind::Call, std::move(attrs), {}, std::move(l)));
         if (input) {
             Attrs args;
             if (kind == CallLine::Custom) args.emplace(attr::FORMAT, "text");
             auto writer = w();
-            auto result = insert(writer, *node, ElementKind::Input, std::move(args), std::move(*input));
-            if (!result) return std::unexpected(result.error());
+            LOA_BIND(result, insert(writer, *node, ElementKind::Input, std::move(args), std::move(*input)));
         }
         if (key) calls_.insert_or_assign(std::move(*key), *node);
         turn_->open_calls.push_back(*node);
@@ -334,11 +327,9 @@ class Importer {
         const auto* extension = find(l.rest, "x-loa");
         bool failed = extension && extension->find("is_error") && extension->find("is_error")->as_bool() && *extension->find("is_error")->as_bool();
         if (failed) attrs.emplace(attr::IS_ERROR, true);
-        auto node = put(call, ElementKind::Result, std::move(attrs), std::move(text), std::move(l));
-        if (!node) return std::unexpected(node.error());
+        LOA_BIND(node, put(call, ElementKind::Result, std::move(attrs), std::move(text), std::move(l)));
         auto writer = w();
-        auto closed = writer.close(call, failed ? core::CallStatus::Error : core::CallStatus::Done);
-        if (!closed) return std::unexpected(commit_error(closed.error()));
+        LOA_COMMIT(closed, writer.close(call, failed ? core::CallStatus::Error : core::CallStatus::Done));
         if (turn_) std::erase(turn_->open_calls, call);
         return true;
     }
@@ -347,10 +338,9 @@ class Importer {
         core::Value::List covers;
         for (auto i = covered_; i < turns_.size(); ++i) covers.emplace_back(turns_[i]);
         covered_ = turns_.size();
-        auto result = put(*session_, ElementKind::Compaction,
+        LOA_BIND(result, put(*session_, ElementKind::Compaction,
                           {{std::string(attr::COVERS), core::Value(std::move(covers))}, {std::string(attr::CREATED), ts_}},
-                          std::move(summary), std::move(l));
-        if (!result) return std::unexpected(result.error());
+                          std::move(summary), std::move(l)));
         return true;
     }
     Result<> turn_context(const J* p) {
@@ -373,12 +363,10 @@ class Importer {
     }
     Result<bool> task_started(Line l) {
         auto id = take_str(l.payload, "turn_id");
-        auto close = close_turn(core::TurnStatus::Cancelled);
-        if (!close) return std::unexpected(close.error());
+        LOA_BIND(close, close_turn(core::TurnStatus::Cancelled));
         Attrs attrs{{std::string(attr::STATUS), core::TurnStatus::Running}, {std::string(attr::STARTED), ts_}};
         if (id) attrs.emplace(attr::ID, *id);
-        auto node = put(*session_, ElementKind::Turn, std::move(attrs), {}, std::move(l));
-        if (!node) return std::unexpected(node.error());
+        LOA_BIND(node, put(*session_, ElementKind::Turn, std::move(attrs), {}, std::move(l)));
         turns_.push_back(*node);
         turn_ = Turn{*node, std::move(id), false, false, {}};
         return true;
@@ -390,8 +378,7 @@ class Importer {
             take(l.payload, "turn_id");
         }
         auto writer = w();
-        auto raw_result = set_attr(writer, turn_->node, x_raw_end, raw_);
-        if (!raw_result) return std::unexpected(raw_result.error());
+        LOA_BIND(raw_result, set_attr(writer, turn_->node, x_raw_end, raw_));
         auto r = set_attr(writer, turn_->node, x_codex_end, std::move(l).residual()); if (!r) return std::unexpected(r.error());
         r = set_attr(writer, turn_->node, x_line_end, l.at); if (!r) return std::unexpected(r.error());
         r = set_attr(writer, turn_->node, attr::ENDED, ts_); if (!r) return std::unexpected(r.error());
@@ -407,8 +394,7 @@ class Importer {
                                    {"cached_input_tokens", attr::CACHE_READ_TOKENS}, {"cache_write_input_tokens", attr::CACHE_WRITE_TOKENS}}) {
             if (auto* count = usage->find(field)) if (auto n = count->as_i64()) attrs.emplace(name, *n);
         }
-        auto node = put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l));
-        if (!node) return std::unexpected(node.error());
+        LOA_BIND(node, put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l)));
         return true;
     }
     core::PatchSink& sink_;

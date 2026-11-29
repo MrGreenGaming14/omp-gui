@@ -4,6 +4,7 @@
 #include <type_traits>
 
 #include "de.hpp"
+#include "../../kit/try.hpp"
 
 namespace loa::harness::omp::rpc {
 
@@ -128,8 +129,7 @@ template <> RpcResult<ModelList> decode_as<ModelList>(const Json& data) {
     if (const auto* models = data.find("models")) {
         if (!models->as_array()) return std::unexpected(detail::json_error("model list"));
         for (const auto& model : *models->as_array()) {
-            auto parsed = decode_as<ModelInfo>(model);
-            if (!parsed) return std::unexpected(parsed.error());
+            LOA_BIND(parsed, decode_as<ModelInfo>(model));
             out.models.push_back(std::move(*parsed));
         }
     }
@@ -175,8 +175,7 @@ template <> RpcResult<SessionState> decode_as<SessionState>(const Json& data) {
         !detail::default_string(data, "sessionId", out.session_id))
         return std::unexpected(detail::json_error("session state"));
     if (const auto* model = data.find("model"); model && !model->is_null()) {
-        auto parsed = decode_as<ModelInfo>(*model);
-        if (!parsed) return std::unexpected(parsed.error());
+        LOA_BIND(parsed, decode_as<ModelInfo>(*model));
         out.model = std::move(*parsed);
     }
     out.extra = detail::extra(data, {"model", "thinkingLevel", "isStreaming", "sessionFile", "sessionId"});

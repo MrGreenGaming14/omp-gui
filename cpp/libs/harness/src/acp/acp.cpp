@@ -17,6 +17,7 @@
 #include "loa/harness/registry/registry.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/log.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::acp {
 
@@ -76,8 +77,7 @@ struct Shared final : kit::Inbound, kit::MappedState<AcpMapper> {
     }
 
     Result<> feed(Input in) const {
-        auto replies = with<std::vector<Reply>>([&](AcpMapper& m, const DomWriter& w) { return m.apply(std::move(in), w); });
-        if (!replies) return std::unexpected(std::move(replies).error());
+        LOA_BIND(replies, with<std::vector<Reply>>([&](AcpMapper& m, const DomWriter& w) { return m.apply(std::move(in), w); }));
         for (auto& r : *replies)
             if (auto sent = reply(std::move(r)); !sent) return sent;
         return {};

@@ -8,6 +8,7 @@
 #include "../../kit/os_error.hpp"
 #include "internal.hpp"
 #include "loa/harness/native.hpp"
+#include "../../kit/try.hpp"
 
 namespace loa::harness::omp::native {
 
@@ -41,8 +42,7 @@ Result<> OmpNative::import(const fs::path& path, loa::core::PatchSink& sink) con
 }
 
 Result<> OmpNative::export_(const loa::core::Dom& dom, const fs::path& out) const {
-    auto text = export_string(dom);
-    if (!text) return std::unexpected(std::move(text.error()));
+    LOA_BIND(text, export_string(dom));
     errno = 0;
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
     if (!file) return std::unexpected(io_error(errno ? errno : EIO));

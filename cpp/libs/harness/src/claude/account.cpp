@@ -11,6 +11,7 @@
 #include "loa/harness/account_support/cli.hpp"
 #include "loa/harness/claude/driver.hpp"
 #include "loa/runtime/json.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::claude {
 namespace {
@@ -82,10 +83,8 @@ std::optional<ClaudeEffort> parse_effort(std::string_view value) noexcept {
 std::string_view effort_name(ClaudeEffort effort) noexcept { return EFFORTS[static_cast<std::size_t>(effort)]; }
 
 account_support::Result<ClaudeModelSettings> ClaudeCode::read_model_settings() const {
-    auto text = loa::settings::models::read_optional(settings_path_);
-    if (!text) return std::unexpected(std::move(text.error()));
-    auto doc = JsonDoc::parse(text->has_value() ? std::string_view(**text) : std::string_view{}, settings_path_.string());
-    if (!doc) return std::unexpected(std::move(doc.error()));
+    LOA_BIND(text, loa::settings::models::read_optional(settings_path_));
+    LOA_BIND(doc, JsonDoc::parse(text->has_value() ? std::string_view(**text) : std::string_view{}, settings_path_.string()));
     ClaudeModelSettings settings;
     settings.model = doc->get({MODEL_KEY});
     if (settings.model == "default") settings.model.reset();
@@ -102,8 +101,7 @@ account_support::Result<ClaudeModelSettings> ClaudeCode::read_model_settings() c
 account_support::Result<> ClaudeCode::set_model(std::optional<std::string_view> model) const {
     if (model == "default") model.reset();
     if (model) {
-        auto valid = account_support::validate_model_name(MODEL_KEY, *model);
-        if (!valid) return std::unexpected(std::move(valid.error()));
+        LOA_BIND(valid, account_support::validate_model_name(MODEL_KEY, *model));
     }
     return account_support::edit_path<JsonDoc>(settings_path_, [model](JsonDoc& doc) { return doc.set({MODEL_KEY}, model); });
 }
@@ -115,8 +113,7 @@ account_support::Result<> ClaudeCode::set_effort(std::optional<ClaudeEffort> eff
 }
 
 account_support::Result<> ClaudeCode::set_model_effort(std::string_view model, std::optional<ClaudeEffort> effort) const {
-    auto valid = account_support::validate_model_name("modelSettings model", model);
-    if (!valid) return std::unexpected(std::move(valid.error()));
+    LOA_BIND(valid, account_support::validate_model_name("modelSettings model", model));
     return account_support::edit_path<JsonDoc>(settings_path_, [model, effort](JsonDoc& doc) -> Result<> {
         if (!effort) {
             const auto* models = find(doc.root(), MODEL_SETTINGS_KEY);
@@ -162,8 +159,7 @@ std::optional<loa::contracts::CommandSpec> ClaudeCode::logout_command() const { 
 std::span<const std::string_view> ClaudeCode::efforts() const { return EFFORTS; }
 
 loa::contracts::Result<loa::contracts::ModelSettings> ClaudeCode::read_model() const {
-    auto settings = read_model_settings();
-    if (!settings) return std::unexpected(account_error(settings.error()));
+    LOA_BIND_AS(settings, account_error, read_model_settings());
     return loa::contracts::ModelSettings{std::move(settings->model),
                                          settings->effort ? std::optional<std::string>{effort_name(*settings->effort)} : std::nullopt};
 }
@@ -176,15 +172,12 @@ loa::contracts::Result<> ClaudeCode::write_model(const loa::contracts::ModelSett
             return std::unexpected(account_error(Error::invalid("effortLevel",
                 std::format("\"{}\" is not one of low, medium, high, xhigh", *settings.effort))));
     }
-    auto before = read_model_settings();
-    if (!before) return std::unexpected(account_error(before.error()));
+    LOA_BIND_AS(before, account_error, read_model_settings());
     if (before->model != settings.model) {
-        auto result = set_model(settings.model ? std::optional<std::string_view>{*settings.model} : std::nullopt);
-        if (!result) return std::unexpected(account_error(result.error()));
+        LOA_BIND_AS(result, account_error, set_model(settings.model ? std::optional<std::string_view>{*settings.model} : std::nullopt));
     }
     if (before->effort != effort) {
-        auto result = set_effort(effort);
-        if (!result) return std::unexpected(account_error(result.error()));
+        LOA_BIND_AS(result, account_error, set_effort(effort));
     }
     return {};
 }

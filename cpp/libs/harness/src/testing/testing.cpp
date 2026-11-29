@@ -8,6 +8,7 @@
 #include "loa/core/xml.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/tempfile.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::testing {
 
@@ -112,8 +113,7 @@ std::expected<void, std::string> golden(const std::filesystem::path& path, std::
     if (std::getenv("LOA_BLESS") != nullptr) {
         if (auto written = write_text(path, actual); !written) return std::unexpected(written.error().message());
     }
-    auto expected = read_text(path);
-    if (!expected) return std::unexpected(expected.error());
+    LOA_BIND(expected, read_text(path));
     if (*expected != actual) return std::unexpected(path.string() + " differs (LOA_BLESS=1 rewrites it)");
     return {};
 }
@@ -147,15 +147,13 @@ std::expected<void, std::string> round_trip(const loa::harness::kit::NativeCodec
         if (auto r = codec.import(path, sink); !r) return std::unexpected("importing " + path.string() + ": " + r.error().message());
         return sink.dom();
     };
-    auto first = import(native);
-    if (!first) return std::unexpected(first.error());
+    LOA_BIND(first, import(native));
     auto dir = loa::runtime::TempDir::create();
     if (!dir) return std::unexpected(dir.error().to_string());
     const auto name = native.filename().empty() ? std::filesystem::path("session") : native.filename();
     const auto out = dir->path() / name;
     if (auto r = codec.export_(*first, out); !r) return std::unexpected("exporting " + native.string() + ": " + r.error().message());
-    auto second = import(out);
-    if (!second) return std::unexpected(second.error());
+    LOA_BIND(second, import(out));
     if (loa::core::xml::to_string(*second) != loa::core::xml::to_string(*first)) return std::unexpected(native.string());
     return {};
 }

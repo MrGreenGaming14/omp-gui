@@ -10,6 +10,7 @@
 
 #include "loa/harness/omp/oneshot.hpp"
 #include "loa/runtime/fs.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp {
 
@@ -79,8 +80,7 @@ loa::contracts::Result<rpc::SpawnOptions> spawn_options(const OmpAdapterConfig& 
     opts.env.assign(session.env.begin(), session.env.end());
 
     if (adapter.memory == MemoryMode::AppDigests) {
-        auto overlay = write_state_file(adapter.state_dir, "memory-off.yml", MEMORY_OFF);
-        if (!overlay) return std::unexpected(overlay.error());
+        LOA_BIND(overlay, write_state_file(adapter.state_dir, "memory-off.yml", MEMORY_OFF));
         opts.arg("--config").arg(overlay->string());
     }
 
@@ -93,8 +93,7 @@ loa::contracts::Result<rpc::SpawnOptions> spawn_options(const OmpAdapterConfig& 
         if (context) prompt = *context;
         if (context && instructions) prompt += "\n\n";
         if (instructions) prompt += *instructions;
-        auto file = write_state_file(adapter.state_dir, "context-" + file_safe(session.session_id) + ".md", prompt);
-        if (!file) return std::unexpected(file.error());
+        LOA_BIND(file, write_state_file(adapter.state_dir, "context-" + file_safe(session.session_id) + ".md", prompt));
         opts.arg("--append-system-prompt").arg(file->string());
     }
     if (adapter.session_dir) opts.arg("--session-dir").arg(adapter.session_dir->string());

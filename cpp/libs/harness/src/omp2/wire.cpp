@@ -5,6 +5,7 @@
 #include <format>
 #include <type_traits>
 #include <limits>
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp2::wire {
 
@@ -54,23 +55,20 @@ Decoded<std::uint32_t> as_u32(const Json& v) {
 }
 
 Decoded<Handle> as_handle(const Json& v) {
-    auto u = as_u64(v);
-    if (!u) return std::unexpected(u.error());
+    LOA_BIND(u, as_u64(v));
     return Handle{*u};
 }
 
 Decoded<std::optional<Handle>> as_opt_handle(const Json* v) {
     if (v == nullptr || v->is_null()) return std::optional<Handle>{};
-    auto h = as_handle(*v);
-    if (!h) return std::unexpected(h.error());
+    LOA_BIND(h, as_handle(*v));
     return std::optional<Handle>{*h};
 }
 
 Decoded<std::optional<std::string>> opt_string(const Json& obj, std::string_view key) {
     const Json* v = obj.find(key);
     if (v == nullptr || v->is_null()) return std::optional<std::string>{};
-    auto s = as_string(*v);
-    if (!s) return std::unexpected(s.error());
+    LOA_BIND(s, as_string(*v));
     return std::optional<std::string>{std::move(*s)};
 }
 
@@ -92,8 +90,7 @@ Decoded<std::vector<std::string>> strings(const Json& v) {
     if (arr == nullptr) return std::unexpected(invalid(v, "a sequence"));
     std::vector<std::string> out;
     for (const Json& item : *arr) {
-        auto s = as_string(item);
-        if (!s) return std::unexpected(s.error());
+        LOA_BIND(s, as_string(item));
         out.push_back(std::move(*s));
     }
     return out;
@@ -108,8 +105,7 @@ Decoded<std::vector<std::string>> default_strings(const Json& obj, std::string_v
 Decoded<NodeSpec> node_spec(const Json& v) {
     if (!v.is_object()) return std::unexpected(invalid(v, "struct NodeSpec"));
     NodeSpec spec;
-    auto tag = req_string(v, "tag");
-    if (!tag) return std::unexpected(tag.error());
+    LOA_BIND(tag, req_string(v, "tag"));
     spec.tag = Tag::from_wire(*tag);
     if (const Json* props = v.find("props")) {
         const Array* arr = props->as_array();
@@ -118,8 +114,7 @@ Decoded<NodeSpec> node_spec(const Json& v) {
             const Array* kv = pair.as_array();
             if (kv == nullptr) return std::unexpected(invalid(pair, "a tuple of size 2"));
             if (kv->size() != 2) return std::unexpected(std::format("invalid length {}, expected a tuple of size 2", kv->size()));
-            auto name = as_string((*kv)[0]);
-            if (!name) return std::unexpected(name.error());
+            LOA_BIND(name, as_string((*kv)[0]));
             spec.props.emplace_back(prop_from_wire(*name), (*kv)[1]);
         }
     }
@@ -127,13 +122,11 @@ Decoded<NodeSpec> node_spec(const Json& v) {
         const Array* arr = kids->as_array();
         if (arr == nullptr) return std::unexpected(invalid(*kids, "a sequence"));
         for (const Json& kid : *arr) {
-            auto h = as_handle(kid);
-            if (!h) return std::unexpected(h.error());
+            LOA_BIND(h, as_handle(kid));
             spec.kids.push_back(*h);
         }
     }
-    auto content = opt_string(v, "content");
-    if (!content) return std::unexpected(content.error());
+    LOA_BIND(content, opt_string(v, "content"));
     spec.content = std::move(*content);
     return spec;
 }
@@ -171,8 +164,7 @@ Decoded<Snapshot> snapshot(const Json& v) {
     Snapshot out;
     const Json* hw = v.find("high_water");
     if (hw == nullptr) return std::unexpected(missing("high_water"));
-    auto high = as_u64(*hw);
-    if (!high) return std::unexpected(high.error());
+    LOA_BIND(high, as_u64(*hw));
     out.high_water = *high;
     if (const Json* nodes = v.find("nodes")) {
         const Array* arr = nodes->as_array();
@@ -181,14 +173,11 @@ Decoded<Snapshot> snapshot(const Json& v) {
             if (!n.is_object()) return std::unexpected(invalid(n, "struct SnapshotNode"));
             const Json* handle = n.find("handle");
             if (handle == nullptr) return std::unexpected(missing("handle"));
-            auto h = as_handle(*handle);
-            if (!h) return std::unexpected(h.error());
-            auto parent = as_opt_handle(n.find("parent"));
-            if (!parent) return std::unexpected(parent.error());
+            LOA_BIND(h, as_handle(*handle));
+            LOA_BIND(parent, as_opt_handle(n.find("parent")));
             const Json* node = n.find("node");
             if (node == nullptr) return std::unexpected(missing("node"));
-            auto spec = node_spec(*node);
-            if (!spec) return std::unexpected(spec.error());
+            LOA_BIND(spec, node_spec(*node));
             out.nodes.push_back(SnapshotNode{*h, *parent, std::move(*spec)});
         }
     }
@@ -199,16 +188,12 @@ Decoded<Snapshot> snapshot(const Json& v) {
             if (!s.is_object()) return std::unexpected(invalid(s, "struct SnapshotStream"));
             const Json* sid = s.find("sid");
             if (sid == nullptr) return std::unexpected(missing("sid"));
-            auto id = as_u32(*sid);
-            if (!id) return std::unexpected(id.error());
+            LOA_BIND(id, as_u32(*sid));
             const Json* node = s.find("node");
             if (node == nullptr) return std::unexpected(missing("node"));
-            auto h = as_handle(*node);
-            if (!h) return std::unexpected(h.error());
-            auto prop = req_string(s, "prop");
-            if (!prop) return std::unexpected(prop.error());
-            auto text = req_string(s, "text");
-            if (!text) return std::unexpected(text.error());
+            LOA_BIND(h, as_handle(*node));
+            LOA_BIND(prop, req_string(s, "prop"));
+            LOA_BIND(text, req_string(s, "text"));
             out.streams.push_back(SnapshotStream{*id, *h, prop_from_wire(*prop), std::move(*text)});
         }
     }
@@ -243,8 +228,7 @@ Decoded<DomEvent> decode_dom_event(const Json& msg) {
         if (arr == nullptr) return std::unexpected(invalid(*ops, "a sequence"));
         dom_event::Patch out;
         for (const Json& o : *arr) {
-            auto decoded = decode_op(o);
-            if (!decoded) return std::unexpected(decoded.error());
+            LOA_BIND(decoded, decode_op(o));
             out.data.ops.push_back(std::move(*decoded));
         }
         return out;
@@ -253,31 +237,25 @@ Decoded<DomEvent> decode_dom_event(const Json& msg) {
         dom_event::Stream out;
         const Json* sid = msg.find("sid");
         if (sid == nullptr) return std::unexpected(missing("sid"));
-        auto id = as_u32(*sid);
-        if (!id) return std::unexpected(id.error());
+        LOA_BIND(id, as_u32(*sid));
         out.sid = *id;
-        auto op = req_string(msg, "op");
-        if (!op) return std::unexpected(op.error());
+        LOA_BIND(op, req_string(msg, "op"));
         if (*op == "open") out.op = StreamOp::Open;
         else if (*op == "append") out.op = StreamOp::Append;
         else if (*op == "close") out.op = StreamOp::Close;
         else return std::unexpected(std::format("unknown variant `{}`, expected one of `open`, `append`, `close`", *op));
-        auto node = as_opt_handle(msg.find("node"));
-        if (!node) return std::unexpected(node.error());
+        LOA_BIND(node, as_opt_handle(msg.find("node")));
         out.node = *node;
-        auto prop = opt_string(msg, "prop");
-        if (!prop) return std::unexpected(prop.error());
+        LOA_BIND(prop, opt_string(msg, "prop"));
         if (*prop) out.prop = prop_from_wire(**prop);
-        auto text = opt_string(msg, "text");
-        if (!text) return std::unexpected(text.error());
+        LOA_BIND(text, opt_string(msg, "text"));
         out.text = std::move(*text);
         return out;
     }
     if (*k == "snapshot@1") {
         const Json* data = msg.find("data");
         if (data == nullptr) return std::unexpected(missing("data"));
-        auto snap = snapshot(*data);
-        if (!snap) return std::unexpected(snap.error());
+        LOA_BIND(snap, snapshot(*data));
         return dom_event::Snapshot{std::move(*snap)};
     }
     return std::unexpected(std::format("unknown variant `{}`, expected one of `patch@1`, `stream@1`, `snapshot@1`", *k));
@@ -291,27 +269,22 @@ Decoded<Frame> decode_frame(const Json& msg) {
     if (t == nullptr) return std::unexpected(invalid(*type, "variant identifier"));
     if (*t == "agent_end") {
         frame::AgentEnd out;
-        auto cancelled = opt_bool(msg, "cancelled");
-        if (!cancelled) return std::unexpected(cancelled.error());
-        auto error = opt_string(msg, "error");
-        if (!error) return std::unexpected(error.error());
+        LOA_BIND(cancelled, opt_bool(msg, "cancelled"));
+        LOA_BIND(error, opt_string(msg, "error"));
         out.cancelled = *cancelled;
         out.error = std::move(*error);
         return out;
     }
     if (*t == "tool_approval_request") {
         frame::ToolApprovalRequest out;
-        auto prompt = req_string(msg, "promptId");
-        if (!prompt) return std::unexpected(prompt.error());
+        LOA_BIND(prompt, req_string(msg, "promptId"));
         out.prompt_id = std::move(*prompt);
         for (auto [key, slot] : {std::pair{"toolCallId", &out.tool_call_id}, std::pair{"title", &out.title}, std::pair{"body", &out.body}}) {
-            auto value = opt_string(msg, key);
-            if (!value) return std::unexpected(value.error());
+            LOA_BIND(value, opt_string(msg, key));
             *slot = std::move(*value);
         }
         if (const Json* scopes = msg.find("scopes"); scopes != nullptr && !scopes->is_null()) {
-            auto list = strings(*scopes);
-            if (!list) return std::unexpected(list.error());
+            LOA_BIND(list, strings(*scopes));
             out.scopes = std::move(*list);
         }
         if (const Json* timeout = msg.find("timeoutMs"); timeout != nullptr && !timeout->is_null()) {
@@ -326,17 +299,13 @@ Decoded<Frame> decode_frame(const Json& msg) {
         const Json* id = msg.find("id");
         if (id == nullptr) return std::unexpected(missing("id"));
         out.id = *id;
-        auto method = req_string(msg, "method");
-        if (!method) return std::unexpected(method.error());
+        LOA_BIND(method, req_string(msg, "method"));
         out.method = std::move(*method);
-        auto title = opt_string(msg, "title");
-        if (!title) return std::unexpected(title.error());
+        LOA_BIND(title, opt_string(msg, "title"));
         out.title = std::move(*title);
-        auto options = default_strings(msg, "options");
-        if (!options) return std::unexpected(options.error());
+        LOA_BIND(options, default_strings(msg, "options"));
         out.options = std::move(*options);
-        auto multi = opt_bool(msg, "multi");
-        if (!multi) return std::unexpected(multi.error());
+        LOA_BIND(multi, opt_bool(msg, "multi"));
         out.multi = *multi;
         return out;
     }
@@ -380,18 +349,15 @@ Decoded<std::vector<ModelEntry>> decode_models(const Json& models) {
     for (const Json& m : *arr) {
         if (!m.is_object()) return std::unexpected(invalid(m, "struct ModelEntry"));
         ModelEntry entry;
-        auto id = req_string(m, "id");
-        if (!id) return std::unexpected(id.error());
+        LOA_BIND(id, req_string(m, "id"));
         entry.id = std::move(*id);
         for (auto [key, slot] : {std::pair{"name", &entry.name}, std::pair{"provider", &entry.provider}}) {
             if (const Json* v = m.find(key)) {
-                auto s = as_string(*v);
-                if (!s) return std::unexpected(s.error());
+                LOA_BIND(s, as_string(*v));
                 *slot = std::move(*s);
             }
         }
-        auto reasoning = opt_bool(m, "reasoning");
-        if (!reasoning) return std::unexpected(reasoning.error());
+        LOA_BIND(reasoning, opt_bool(m, "reasoning"));
         entry.reasoning = *reasoning;
         out.push_back(std::move(entry));
     }

@@ -13,6 +13,7 @@
 #include "loa/harness/opencode/mapper.hpp"
 #include "loa/harness/opencode/native.hpp"
 #include "loa/harness/registry/registry.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::opencode {
 namespace {
@@ -42,8 +43,7 @@ Result<> check_supported(const SessionConfig& config) {
 }
 
 Result<Mapper> resumed(const loa::core::Dom& dom) {
-    auto mapper = Mapper::from_dom(dom);
-    if (!mapper) return std::unexpected(mapper.error());
+    LOA_BIND(mapper, Mapper::from_dom(dom));
     if (mapper->native_id().empty()) return std::unexpected(AdapterError::Format{"session has no OpenCode native_id"});
     return mapper;
 }

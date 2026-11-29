@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include "../kit/try.hpp"
 
 namespace loa::harness::testing {
 
@@ -232,8 +233,7 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
         auto [tool, title] = split_once(spec);
         Pairs pairs{{attr::TOOL, tool}, {attr::CALL_ID, "work"}, {attr::STATUS, CallStatus::Running}, {attr::STARTED, now_ms()}};
         if (title && !title->empty()) pairs.emplace_back(attr::TITLE, *title);
-        auto call = sink_->commit(Draft::insert(turn, ElementKind::Call, attrs(std::move(pairs))));
-        if (!call) return std::unexpected(commit_error(call.error()));
+        LOA_COMMIT(call, sink_->commit(Draft::insert(turn, ElementKind::Call, attrs(std::move(pairs)))));
         std::scoped_lock lock(mutex_);
         working_ = std::pair{turn, call->node};
         return {};
@@ -255,16 +255,13 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
             if (const Node* r = entry.dom.root()) {
                 root = r->id;
             } else {
-                auto inserted = entry.dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
+                LOA_BIND_AS(inserted, fail, entry.dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
                                                                attrs({{attr::ID, id}, {attr::HARNESS, adapter_.harness()}, {attr::NODE, config_.node}, {attr::CREATED, ts}})),
-                                                 ts);
-                if (!inserted) return std::unexpected(fail(inserted.error()));
+                                                 ts));
                 root = inserted->node;
             }
-            auto turn = entry.dom.commit(Draft::insert(root, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Done}})), ts);
-            if (!turn) return std::unexpected(fail(turn.error()));
-            auto msg = entry.dom.commit(Draft::insert(turn->node, ElementKind::Message, attrs({{attr::ROLE, Role::User}, {attr::BY, config_.node}}), text), ts);
-            if (!msg) return std::unexpected(fail(msg.error()));
+            LOA_BIND_AS(turn, fail, entry.dom.commit(Draft::insert(root, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Done}})), ts));
+            LOA_BIND_AS(msg, fail, entry.dom.commit(Draft::insert(turn->node, ElementKind::Message, attrs({{attr::ROLE, Role::User}, {attr::BY, config_.node}}), text), ts));
             adapter_.shared_->seen.subagent_messages.emplace_back(std::move(id), std::move(text));
         }
         return {};
@@ -403,17 +400,15 @@ Result<> ScriptedAdapter::import(const std::filesystem::path& native, PatchSink&
     std::ifstream in(native, std::ios::binary);
     if (!in) return std::unexpected(AdapterError(AdapterError::Format{"No such file or directory (os error 2)"}));
     const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto root = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
-                                          attrs({{attr::ID, "scripted-import"}, {attr::NODE, "testhost"}, {attr::HARNESS, id_}, {attr::CREATED, now_ms()}, {attr::TITLE, "Imported"}})));
-    if (!root) return std::unexpected(commit_error(root.error()));
+    LOA_COMMIT(root, sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
+                                          attrs({{attr::ID, "scripted-import"}, {attr::NODE, "testhost"}, {attr::HARNESS, id_}, {attr::CREATED, now_ms()}, {attr::TITLE, "Imported"}}))));
     std::string_view rest = text;
     while (!rest.empty()) {
         const auto nl = rest.find('\n');
         std::string_view line = rest.substr(0, nl);
         if (line.ends_with('\r')) line.remove_suffix(1);
         rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
-        auto turn = sink.commit(Draft::insert(root->node, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Done}})));
-        if (!turn) return std::unexpected(commit_error(turn.error()));
+        LOA_COMMIT(turn, sink.commit(Draft::insert(root->node, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Done}}))));
         if (auto m = sink.commit(Draft::insert(turn->node, ElementKind::Message, attrs({{attr::ROLE, Role::User}}), std::string(line))); !m)
             return std::unexpected(commit_error(m.error()));
     }

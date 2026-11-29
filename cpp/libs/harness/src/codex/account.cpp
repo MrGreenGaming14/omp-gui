@@ -11,6 +11,7 @@
 #include "loa/harness/account_support/configdoc.hpp"
 #include "loa/harness/codex/adapter.hpp"
 #include "loa/harness/registry/registry.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::codex {
 namespace {
@@ -88,10 +89,8 @@ std::span<const std::string_view> Codex::efforts() const { return effort_names; 
 std::optional<std::filesystem::path> Codex::config_path() const { return config_path_; }
 
 Result<CodexModelSettings> Codex::read_model_settings() const {
-    auto loaded = loa::settings::models::load_snapshot(config_path_);
-    if (!loaded) return std::unexpected(std::move(loaded.error()));
-    auto doc = account_support::TomlDoc::parse(loaded->second ? std::string_view(*loaded->second) : std::string_view{}, config_path_.string());
-    if (!doc) return std::unexpected(std::move(doc.error()));
+    LOA_BIND(loaded, loa::settings::models::load_snapshot(config_path_));
+    LOA_BIND(doc, account_support::TomlDoc::parse(loaded->second ? std::string_view(*loaded->second) : std::string_view{}, config_path_.string()));
     return CodexModelSettings{doc->get({"model"}),
                               doc->get({"model_reasoning_effort"}).and_then(parse_reasoning_effort)};
 }
@@ -114,8 +113,7 @@ Result<> Codex::set_reasoning_effort(std::optional<ReasoningEffort> effort) cons
 }
 
 loa::contracts::Result<loa::contracts::ModelSettings> Codex::read_model() const {
-    auto settings = read_model_settings();
-    if (!settings) return std::unexpected(account_error(settings.error()));
+    LOA_BIND_AS(settings, account_error, read_model_settings());
     return loa::contracts::ModelSettings{std::move(settings->model),
                                          settings->reasoning_effort.transform([](ReasoningEffort value) {
                                              return std::string(reasoning_effort_name(value));
@@ -129,8 +127,7 @@ loa::contracts::Result<> Codex::write_model(const loa::contracts::ModelSettings&
         if (!effort)
             return std::unexpected(account_error(Error::invalid("model_reasoning_effort", "unknown effort")));
     }
-    auto before = read_model_settings();
-    if (!before) return std::unexpected(account_error(before.error()));
+    LOA_BIND_AS(before, account_error, read_model_settings());
     if (before->model != settings.model) {
         const std::optional<std::string_view> model = settings.model ? std::optional<std::string_view>(*settings.model) : std::nullopt;
         if (auto result = set_model(model); !result) return std::unexpected(account_error(result.error()));

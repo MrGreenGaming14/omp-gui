@@ -17,6 +17,7 @@
 #include "../kit/utf8.hpp"
 #include "loa/harness/kit/proc.hpp"
 #include "loa/runtime/exec.hpp"
+#include "../kit/try.hpp"
 
 extern char** environ;
 
@@ -111,17 +112,14 @@ std::expected<Spawned, std::error_code> start(const CommandSpec& spec, bool pipe
     Fd null_in;
     std::pair<Fd, Fd> in;
     if (pipe_stdin) {
-        auto p = make_pipe();
-        if (!p) return std::unexpected(p.error());
+        LOA_BIND(p, make_pipe());
         in = std::move(*p);
     } else {
         null_in = Fd(::open("/dev/null", O_RDONLY | O_CLOEXEC));
         if (null_in.get() < 0) return std::unexpected(std::error_code(errno, std::system_category()));
     }
-    auto out = make_pipe();
-    if (!out) return std::unexpected(out.error());
-    auto err = make_pipe();
-    if (!err) return std::unexpected(err.error());
+    LOA_BIND(out, make_pipe());
+    LOA_BIND(err, make_pipe());
 
     const std::string program = cmd.program.string();
     std::vector<std::string> args{program};
