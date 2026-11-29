@@ -249,11 +249,14 @@ QWidget* State::view_screen(const Ctx&, const Emit& send) const {
     auto* center = new QWidget;
     auto* row = new QHBoxLayout(center);
     row->setContentsMargins(gap(SpaceRole::Xl), gap(SpaceRole::Xl), gap(SpaceRole::Xl), gap(SpaceRole::Xl));
-    row->addStretch(1);
-    row->addWidget(body, 100);
-    row->addStretch(1);
+    // Rust centres a column capped at ContentWidth: the column takes the width first, the
+    // stretches only what is left beyond its cap.
+    row->addStretch(0);
+    row->addWidget(body, 1);
+    row->addStretch(0);
     auto* scroll = new QScrollArea;
     scroll->setAccessibleName(QStringLiteral("unattended prompts"));
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     scroll->setWidget(center);
     return scroll;

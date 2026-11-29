@@ -580,7 +580,8 @@ TranscriptView::TranscriptView(QWidget* parent) : QWidget(parent) {
     jump_ = new QPushButton(QStringLiteral("Jump to latest \u2193"), this);
     jump_->setAccessibleName(QStringLiteral("Jump to latest \u2193"));
     jump_->setFont(kit::qt::font(TextRole::Label));
-    kit::qt::style_button(*jump_, ButtonKind::primary());
+    // Rust pads it [S, L].
+    kit::qt::style_button(*jump_, ButtonKind::primary(), SpaceRole::S, SpaceRole::L);
     jump_->hide();
     connect(jump_, &QPushButton::clicked, this, [this] { send(msg::JumpToLatest{}); });
     auto* bar = scroll_->verticalScrollBar();

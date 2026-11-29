@@ -19,6 +19,7 @@ add_library(loa_ui_kit STATIC
   src/theme/builtin.cpp
   src/theme/theme.cpp
   src/theme/tokens.cpp
+  src/toggler.cpp
   src/virtual_list.cpp
   src/widgets.cpp)
 add_library(loa::ui_kit ALIAS loa_ui_kit)

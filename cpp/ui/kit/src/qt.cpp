@@ -112,14 +112,20 @@ QPalette palette(const TokenSet& t) {
     return p;
 }
 
-std::string button_qss(ButtonKind k, const std::string& sel, const TokenSet& t) {
-    const auto pad = std::format("padding: {}px {}px; ", px(t.spacing(theme::SpaceRole::Xs)), px(t.spacing(theme::SpaceRole::S)));
+namespace {
+std::string padded_button_qss(ButtonKind k, const std::string& sel, const TokenSet& t, theme::SpaceRole y, theme::SpaceRole x) {
+    const auto pad = std::format("padding: {}px {}px; ", px(t.spacing(y)), px(t.spacing(x)));
     auto at = [&](ButtonStatus s, const std::string& suffix, const std::string& extra) {
         const auto b = button(k, s, t);
         return rule(sel + suffix, b.background, b.text_color, b.border, extra);
     };
     return at(ButtonStatus::Active, "", pad) + at(ButtonStatus::Hovered, ":hover", {}) +
            at(ButtonStatus::Pressed, ":pressed", {}) + at(ButtonStatus::Disabled, ":disabled", {});
+}
+} // namespace
+
+std::string button_qss(ButtonKind k, const std::string& sel, const TokenSet& t) {
+    return padded_button_qss(k, sel, t, theme::SpaceRole::Xs, theme::SpaceRole::S);
 }
 
 std::string container_qss(Surface s, const std::string& sel, const TokenSet& t) {
@@ -176,6 +182,11 @@ std::string app_qss(const TokenSet& t) {
 void style_button(QWidget& w, ButtonKind k) {
     w.setAttribute(Qt::WA_Hover);
     w.setStyleSheet(QString::fromStdString(button_qss(k, scoped(w), *theme::tokens())));
+}
+
+void style_button(QWidget& w, ButtonKind k, theme::SpaceRole y, theme::SpaceRole x) {
+    w.setAttribute(Qt::WA_Hover);
+    w.setStyleSheet(QString::fromStdString(padded_button_qss(k, scoped(w), *theme::tokens(), y, x)));
 }
 
 void style_container(QWidget& w, Surface s) {

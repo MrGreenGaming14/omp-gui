@@ -47,6 +47,12 @@ namespace {
 
 // The dynamic property naming a picker chip's `PickerId`.
 constexpr const char* PICKER_PROPERTY = "loa_picker";
+// iced's default text_input: radius 2, padding 5, `LineHeight::Relative(1.3)`; QLineEdit adds
+// its own 2px side margin inside the padding.
+constexpr int ICED_INPUT_RADIUS = 2;
+constexpr int ICED_INPUT_PADDING = 5;
+constexpr float ICED_LINE_HEIGHT = 1.3f;
+constexpr int QLINEEDIT_SIDE_MARGIN = 2;
 
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
@@ -476,6 +482,20 @@ QWidget* ComposerView::build_queue(const State& state) {
         input->setPlaceholderText(QStringLiteral("Empty message is skipped"));
         input->setAccessibleName(QStringLiteral("Queued message"));
         input->setFont(kit::qt::font(TextRole::Label));
+        // Rust leaves this field on iced's default text_input look: base background, strong
+        // border (text on hover, accent when focused), radius 2, padding 5, line height 1.3.
+        {
+            const auto t = theme::tokens();
+            const auto c = [&](theme::ColorRole r) { return qs(kit::qt::css(t->color(r))); };
+            input->setStyleSheet(QStringLiteral("QLineEdit { background: %1; border: 1px solid %2; border-radius: %3px; padding: 0px %4px; }"
+                                                "QLineEdit:hover { border-color: %5; } QLineEdit:focus { border-color: %6; }")
+                                     .arg(c(theme::ColorRole::Ground), c(theme::ColorRole::LineStrong))
+                                     .arg(ICED_INPUT_RADIUS)
+                                     .arg(ICED_INPUT_PADDING - QLINEEDIT_SIDE_MARGIN)
+                                     .arg(c(theme::ColorRole::Text), c(theme::ColorRole::Accent)));
+            const int pad = 2 * ICED_INPUT_PADDING;
+            input->setFixedHeight(pad + px(theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
+        }
         const auto id = item.id;
         connect(input, &QLineEdit::textEdited, this, [this, id](const QString& t) { send(msg::Queue{id, t.toStdString()}); });
         l->addWidget(input, 1);
