@@ -11,12 +11,17 @@
 namespace loa::remote {
 
 namespace s = loa::contracts::schema;
+namespace a = loa::contracts::args;
 using loa::contracts::Awaitable;
 using loa::contracts::CallCtx;
 using loa::contracts::Json;
 using loa::contracts::ToolAnnotations;
 using loa::contracts::ToolOutput;
 using loa::contracts::ToolResult;
+
+#define TRY_ARG(dst, expr)                                                                                                                 \
+    if (auto arg_ = (expr); !arg_) return std::unexpected(std::move(arg_).error());                                                        \
+    else dst = std::move(*arg_)
 
 namespace {
 
@@ -75,8 +80,6 @@ ToolResult output(const Result<Json>& result, bool failed) {
     return failed ? ToolOutput::error(std::move(text)) : ToolOutput::text(std::move(text));
 }
 
-constexpr ToolAnnotations hints() { return ToolAnnotations{std::nullopt, false, true}; }
-
 } // namespace
 
 std::string BashArgs::schema() {
@@ -91,18 +94,13 @@ std::string BashArgs::schema() {
 }
 
 std::expected<BashArgs, std::string> BashArgs::from_json(const Json& json) {
-    namespace a = loa::contracts::args;
     if (auto ok = a::object(json, "struct BashArgs"); !ok) return std::unexpected(ok.error());
     BashArgs out;
-    auto host = a::string(json, "host");
-    if (!host) return std::unexpected(host.error());
-    auto command = a::string(json, "command");
-    if (!command) return std::unexpected(command.error());
-    auto cwd = a::optional_string(json, "cwd");
-    if (!cwd) return std::unexpected(cwd.error());
-    auto timeout = a::optional_u64(json, "timeout_secs");
-    if (!timeout) return std::unexpected(timeout.error());
-    return BashArgs{std::move(*host), std::move(*command), std::move(*cwd), *timeout};
+    TRY_ARG(out.host, a::string(json, "host"));
+    TRY_ARG(out.command, a::string(json, "command"));
+    TRY_ARG(out.cwd, a::optional_string(json, "cwd"));
+    TRY_ARG(out.timeout_secs, a::optional_u64(json, "timeout_secs"));
+    return out;
 }
 
 std::string FileArgs::schema() {
@@ -123,33 +121,20 @@ std::string FileArgs::schema() {
 }
 
 std::expected<FileArgs, std::string> FileArgs::from_json(const Json& json) {
-    namespace a = loa::contracts::args;
     if (auto ok = a::object(json, "struct FileArgs"); !ok) return std::unexpected(ok.error());
     FileArgs out;
-    auto host = a::string(json, "host");
-    if (!host) return std::unexpected(host.error());
-    out.host = std::move(*host);
-    auto op = enum_field<FileOpName>(json, "op", "FileOpName",
-                                     {{"read", FileOpName::read}, {"write", FileOpName::write}, {"list", FileOpName::list}, {"edit", FileOpName::edit}},
-                                     false);
-    if (!op) return std::unexpected(op.error());
-    if (!*op) return std::unexpected(std::string("missing field `op`"));
-    out.op = **op;
-    auto path = a::string(json, "path");
-    if (!path) return std::unexpected(path.error());
-    out.path = std::move(*path);
-    auto content = a::optional_string(json, "content");
-    if (!content) return std::unexpected(content.error());
-    out.content = std::move(*content);
-    auto encoding = enum_field<Encoding>(json, "encoding", "Encoding", {{"utf8", Encoding::utf8}, {"base64", Encoding::base64}}, true);
-    if (!encoding) return std::unexpected(encoding.error());
-    out.encoding = *encoding;
-    auto old_text = a::optional_string(json, "old");
-    if (!old_text) return std::unexpected(old_text.error());
-    out.old_text = std::move(*old_text);
-    auto new_text = a::optional_string(json, "new");
-    if (!new_text) return std::unexpected(new_text.error());
-    out.new_text = std::move(*new_text);
+    TRY_ARG(out.host, a::string(json, "host"));
+    std::optional<FileOpName> op;
+    TRY_ARG(op, enum_field<FileOpName>(json, "op", "FileOpName",
+                                       {{"read", FileOpName::read}, {"write", FileOpName::write}, {"list", FileOpName::list}, {"edit", FileOpName::edit}},
+                                       false));
+    if (!op) return std::unexpected(std::string("missing field `op`"));
+    out.op = *op;
+    TRY_ARG(out.path, a::string(json, "path"));
+    TRY_ARG(out.content, a::optional_string(json, "content"));
+    TRY_ARG(out.encoding, enum_field<Encoding>(json, "encoding", "Encoding", {{"utf8", Encoding::utf8}, {"base64", Encoding::base64}}, true));
+    TRY_ARG(out.old_text, a::optional_string(json, "old"));
+    TRY_ARG(out.new_text, a::optional_string(json, "new"));
     return out;
 }
 
@@ -182,48 +167,59 @@ std::expected<FileRequest, std::string> FileArgs::into_request() && {
     return FileRequest{std::move(host), std::move(path), std::move(op)};
 }
 
-std::string_view RemoteBash::description() const {
-    return "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's limits and the "
-           "user's approval.";
-}
+namespace {
 
-ToolAnnotations RemoteBash::annotations() const { return hints(); }
+// A tool whose `run` is a plain function over the service.
+template <typename A>
+class ServiceTool final : public loa::contracts::Tool<A> {
+  public:
+    using Run = Awaitable<ToolResult> (*)(std::shared_ptr<RemoteService>, std::string session, A args);
+    ServiceTool(std::shared_ptr<RemoteService> service, std::string_view name, std::string_view description, Run run)
+        : service_(std::move(service)), name_(name), description_(description), run_(run) {}
+    std::string_view name() const override { return name_; }
+    std::string_view description() const override { return description_; }
+    ToolAnnotations annotations() const override { return ToolAnnotations{std::nullopt, false, true}; }
+    Awaitable<ToolResult> run(const CallCtx& ctx, A args) const override { return run_(service_, ctx.session_id, std::move(args)); }
 
-Awaitable<ToolResult> RemoteBash::run(const CallCtx& ctx, BashArgs a) const {
-    auto service = service_;
-    auto session = ctx.session_id;
-    BashRequest request{std::move(a.host), std::move(a.command), std::move(a.cwd), a.timeout_secs};
+  private:
+    std::shared_ptr<RemoteService> service_;
+    std::string_view name_, description_;
+    Run run_;
+};
+
+Awaitable<ToolResult> run_bash(std::shared_ptr<RemoteService> service, std::string session, BashArgs args) {
+    BashRequest request{std::move(args.host), std::move(args.command), std::move(args.cwd), args.timeout_secs};
     auto result = co_await detached<Result<ExecOutput>>(
         [service, session, request](const CancelToken& cancel) { return service->bash(session, request, cancel); });
     if (!result) co_return output(std::unexpected(result.error()), true);
     co_return output(result->to_json(), result->exit_status != std::optional<std::uint32_t>(0));
 }
 
-std::string_view RemoteFile::description() const {
-    return "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` with `new`. "
-           "Writes are atomic where the server allows.";
-}
-
-ToolAnnotations RemoteFile::annotations() const { return hints(); }
-
-Awaitable<ToolResult> RemoteFile::run(const CallCtx& ctx, FileArgs args) const {
+Awaitable<ToolResult> run_file(std::shared_ptr<RemoteService> service, std::string session, FileArgs args) {
     auto request = std::move(args).into_request();
     if (!request) co_return std::unexpected(request.error());
-    auto service = service_;
-    auto session = ctx.session_id;
     auto result = co_await detached<Result<FileOutput>>(
         [service, session, request = std::move(*request)](const CancelToken& cancel) { return service->file(session, request, cancel); });
     if (!result) co_return output(std::unexpected(result.error()), false);
     co_return output(to_json(*result), false);
 }
 
+} // namespace
+
 loa::contracts::ToolSet tool_set(std::shared_ptr<RemoteService> service) {
     loa::contracts::ToolSet set;
-    set.add(std::make_shared<RemoteBash>(service)).add(std::make_shared<RemoteFile>(std::move(service)));
+    set.add(std::make_shared<ServiceTool<BashArgs>>(
+        service, REMOTE_BASH,
+        "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's limits and the "
+        "user's approval.",
+        run_bash));
+    set.add(std::make_shared<ServiceTool<FileArgs>>(
+        std::move(service), REMOTE_FILE,
+        "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` with `new`. "
+        "Writes are atomic where the server allows.",
+        run_file));
     return set;
 }
 
 } // namespace loa::remote
 
-template class loa::contracts::Tool<loa::remote::BashArgs>;
-template class loa::contracts::Tool<loa::remote::FileArgs>;
