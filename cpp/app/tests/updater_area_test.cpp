@@ -13,8 +13,7 @@
 #include <doctest/doctest.h>
 
 #include "loa/runtime/json.hpp"
-#include "loa/updater/stage.hpp"
-#include "loa/updater/swap.hpp"
+#include "loa/updater/updater.hpp"
 #include "support/test_app.hpp"
 
 using namespace loa::app;

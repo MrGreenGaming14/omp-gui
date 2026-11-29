@@ -27,10 +27,8 @@ using contracts::ToolOutput;
 
 namespace {
 
-// Time between screenshots while a viewer watches.
 constexpr std::chrono::milliseconds POLL{500};
 
-// Tokio's `Notify` for the poll loop: one stored wake-up, waited for on a strand.
 struct Waker : std::enable_shared_from_this<Waker> {
     explicit Waker(const asio::any_io_executor& executor) : strand(asio::make_strand(executor)), signal(strand, 1), timer(strand) {}
 
@@ -38,7 +36,6 @@ struct Waker : std::enable_shared_from_this<Waker> {
         asio::post(strand, [self = shared_from_this()] { self->signal.try_send(asio::error_code{}); });
     }
 
-    // Until woken or `timeout` passes. Runs on `strand`.
     asio::awaitable<void> wait(std::chrono::milliseconds timeout) {
         using namespace asio::experimental::awaitable_operators;
         timer.expires_after(timeout);
@@ -51,16 +48,7 @@ struct Waker : std::enable_shared_from_this<Waker> {
     std::atomic<bool> stopped{false};
 };
 
-const char* button_name(cs::MouseButton button) {
-    switch (button) {
-        case cs::MouseButton::Left: return "left";
-        case cs::MouseButton::Middle: return "middle";
-        case cs::MouseButton::Right: return "right";
-        case cs::MouseButton::Back:
-        case cs::MouseButton::Forward: break;
-    }
-    return nullptr;
-}
+constexpr const char* BUTTONS[] = {"left", "middle", "right"};
 
 json::Array modifier_names(const cs::Modifiers& m) {
     json::Array out;
@@ -84,10 +72,8 @@ struct McpSurface::Shared {
     std::string server;
     mutable std::mutex mutex;
     cs::SurfaceInfo info;
-    // Left button press waiting for its release to become a click.
     std::optional<cs::MouseButton> press;
     FrameFeed feed;
-    // Highest input whose tool call returned.
     std::atomic<std::uint64_t> input_done{0};
     std::shared_ptr<Waker> waker;
 
@@ -110,7 +96,6 @@ struct McpSurface::Shared {
         co_return output;
     }
 
-    // The first image block of `output`.
     static std::optional<cs::Bytes> first_image(const ToolOutput& output) {
         for (const auto& block : output.blocks) {
             if (const auto* image = std::get_if<ImageBlock>(&block)) {
@@ -130,7 +115,6 @@ struct McpSurface::Shared {
         co_return std::move(*image);
     }
 
-    // Takes a screenshot and publishes it as a PNG keyframe.
     static Awaitable<cs::Result<void>> publish(std::shared_ptr<Shared> self) {
         const auto input_seq = self->input_done.load(std::memory_order_acquire);
         auto png = co_await screenshot(self);
@@ -158,39 +142,44 @@ struct McpSurface::Shared {
 
     static Awaitable<cs::Result<void>> input(std::shared_ptr<Shared> self, cs::InputEvent event) {
         const std::string uri = self->uri();
+        std::string_view tool;
+        json::Object args{{"uri", uri}};
         if (const auto* button = std::get_if<cs::input::MouseButton>(&event.input)) {
-            if (button->pressed) {
-                std::lock_guard lock(self->mutex);
-                self->press = button->button;
-                co_return cs::Result<void>{};
-            }
             std::optional<cs::MouseButton> pressed;
             {
                 std::lock_guard lock(self->mutex);
+                if (button->pressed) {
+                    self->press = button->button;
+                    co_return cs::Result<void>{};
+                }
                 pressed = std::exchange(self->press, std::nullopt);
             }
             if (pressed != button->button) co_return cs::Result<void>{};
-            const char* name = button_name(button->button);
-            if (!name) co_return std::unexpected(cs::SurfaceError::backend(std::string(CLICK) + " takes left, middle and right clicks"));
-            json::Object args{{"uri", uri},
-                              {"x", number(button->x)},
-                              {"y", number(button->y)},
-                              {"button", name},
-                              {"modifiers", modifier_names(button->modifiers)}};
-            if (auto done = co_await call(self, CLICK, std::move(args)); !done) co_return std::unexpected(std::move(done.error()));
+            if (button->button > cs::MouseButton::Right) {
+                co_return std::unexpected(cs::SurfaceError::backend(std::string(CLICK) + " takes left, middle and right clicks"));
+            }
+            tool = CLICK;
+            args.emplace_back("x", number(button->x));
+            args.emplace_back("y", number(button->y));
+            args.emplace_back("button", BUTTONS[static_cast<std::size_t>(button->button)]);
+            args.emplace_back("modifiers", modifier_names(button->modifiers));
         } else if (const auto* scroll = std::get_if<cs::input::Scroll>(&event.input)) {
-            json::Object args{{"uri", uri}, {"x", number(scroll->x)}, {"y", number(scroll->y)}, {"dx", number(scroll->dx)}, {"dy", number(scroll->dy)}};
-            if (auto done = co_await call(self, SCROLL, std::move(args)); !done) co_return std::unexpected(std::move(done.error()));
+            tool = SCROLL;
+            args.emplace_back("x", number(scroll->x));
+            args.emplace_back("y", number(scroll->y));
+            args.emplace_back("dx", number(scroll->dx));
+            args.emplace_back("dy", number(scroll->dy));
         } else if (const auto* text = std::get_if<cs::input::Text>(&event.input)) {
-            json::Object args{{"uri", uri}, {"text", text->text}};
-            if (auto done = co_await call(self, TYPE, std::move(args)); !done) co_return std::unexpected(std::move(done.error()));
+            tool = TYPE;
+            args.emplace_back("text", text->text);
         } else if (const auto* key = std::get_if<cs::input::Key>(&event.input); key && key->pressed && key->key == "Enter") {
-            json::Object args{{"uri", uri}, {"text", ""}, {"submit", true}};
-            if (auto done = co_await call(self, TYPE, std::move(args)); !done) co_return std::unexpected(std::move(done.error()));
+            tool = TYPE;
+            args.emplace_back("text", "");
+            args.emplace_back("submit", true);
         } else {
-            // Other keys, mouse moves and resizes have no tool.
             co_return cs::Result<void>{};
         }
+        if (auto done = co_await call(self, tool, std::move(args)); !done) co_return std::unexpected(std::move(done.error()));
         auto done = self->input_done.load(std::memory_order_acquire);
         while (done < event.seq && !self->input_done.compare_exchange_weak(done, event.seq, std::memory_order_acq_rel)) {
         }
@@ -201,7 +190,6 @@ struct McpSurface::Shared {
 
 namespace {
 
-// Publishes screenshots while someone watches: right away when woken, else every `POLL`.
 asio::awaitable<void> poll(std::weak_ptr<McpSurface::Shared> weak, std::shared_ptr<Waker> waker) {
     for (;;) {
         if (waker->stopped.load()) co_return;

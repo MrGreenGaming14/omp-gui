@@ -10,7 +10,6 @@ namespace json = loa::runtime::json;
 
 namespace {
 
-// A `u32` field as serde reads it; none when missing or not a fitting integer.
 std::optional<std::uint32_t> u32_field(const json::Value& object, std::string_view key) {
     const auto* value = object.find(key);
     if (!value) return std::nullopt;

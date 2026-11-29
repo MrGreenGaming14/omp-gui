@@ -1,4 +1,4 @@
-#include "httpd.hpp"
+#include "loa/mcp/httpd.hpp"
 
 #include <httplib.h>
 
@@ -8,46 +8,34 @@
 
 namespace loa::mcp::detail {
 
-namespace {
-
-bool iequals(std::string_view a, std::string_view b) {
-    return std::ranges::equal(a, b, [](char x, char y) {
-        return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-    });
-}
-
-} // namespace
-
 const std::string* HttpRequest::header(std::string_view name) const {
-    for (const auto& [key, value] : headers) {
-        if (iequals(key, name)) return &value;
-    }
+    for (const auto& [key, value] : headers)
+        if (std::ranges::equal(key, name, [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); }))
+            return &value;
     return nullptr;
 }
 
-struct HttpServer::Impl {
+namespace {
+
+struct Server final : HttpServer {
     httplib::Server server;
-    std::uint16_t port = 0;
+    std::uint16_t bound = 0;
     std::thread thread;
+
+    ~Server() override { stop(); }
+    std::uint16_t port() const noexcept override { return bound; }
+    void stop() override {
+        server.stop();
+        if (thread.joinable()) thread.join();
+    }
 };
 
-HttpServer::HttpServer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+} // namespace
 
-HttpServer::~HttpServer() { stop(); }
-
-std::uint16_t HttpServer::port() const noexcept { return impl_->port; }
-
-void HttpServer::stop() {
-    impl_->server.stop();
-    if (impl_->thread.joinable()) impl_->thread.join();
-}
-
-std::expected<std::unique_ptr<HttpServer>, std::string> HttpServer::start(const std::string& host, std::uint16_t port,
-                                                                          HttpHandler handler) {
-    auto impl = std::make_unique<Impl>();
+std::expected<std::unique_ptr<HttpServer>, std::string> HttpServer::start(const std::string& host, std::uint16_t port, Handler handler) {
+    auto s = std::make_unique<Server>();
     auto serve = [handler = std::move(handler)](const httplib::Request& req, httplib::Response& res) {
-        HttpRequest request{req.method, req.path, {}, req.body};
-        for (const auto& [key, value] : req.headers) request.headers.emplace_back(key, value);
+        HttpRequest request{req.method, req.path, {req.headers.begin(), req.headers.end()}, req.body};
         auto response = handler(request);
         res.status = response.status;
         for (auto& [key, value] : response.headers) res.set_header(key, value);
@@ -55,14 +43,13 @@ std::expected<std::unique_ptr<HttpServer>, std::string> HttpServer::start(const 
     };
     // Catch-all routes (a pre-routing handler would run before the body is read).
     const std::string any = ".*";
-    impl->server.Get(any, serve).Post(any, serve).Put(any, serve).Delete(any, serve).Patch(any, serve).Options(any, serve);
-    const int bound = port == 0 ? impl->server.bind_to_any_port(host) : (impl->server.bind_to_port(host, port) ? port : -1);
+    s->server.Get(any, serve).Post(any, serve).Put(any, serve).Delete(any, serve).Patch(any, serve).Options(any, serve);
+    const int bound = port == 0 ? s->server.bind_to_any_port(host) : (s->server.bind_to_port(host, port) ? port : -1);
     if (bound <= 0) return std::unexpected("cannot bind " + host + ":" + std::to_string(port));
-    impl->port = static_cast<std::uint16_t>(bound);
-    auto* server = &impl->server;
-    impl->thread = std::thread([server] { server->listen_after_bind(); });
-    impl->server.wait_until_ready();
-    return std::unique_ptr<HttpServer>(new HttpServer(std::move(impl)));
+    s->bound = static_cast<std::uint16_t>(bound);
+    s->thread = std::thread([server = &s->server] { server->listen_after_bind(); });
+    s->server.wait_until_ready();
+    return s;
 }
 
 } // namespace loa::mcp::detail

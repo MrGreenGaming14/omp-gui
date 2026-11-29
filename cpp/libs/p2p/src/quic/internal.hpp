@@ -1,13 +1,9 @@
 #pragma once
 
-// The native QUIC endpoint behind `loa::p2p::Quic`: one UDP socket and an
-// optional relay path, driven by an Asio io_context on its own thread;
-// connections are ngtcp2 + GnuTLS (`tls.hpp`). Every ngtcp2 call on a
-// connection holds that connection's mutex; packets, timers and the
-// connection-id map live on the I/O thread only, and user threads post work there.
-
+#include <gnutls/gnutls.h>
 #include <netinet/in.h>
 #include <ngtcp2/ngtcp2.h>
+#include <ngtcp2/ngtcp2_crypto.h>
 #include <sys/socket.h>
 
 #include <asio/executor_work_guard.hpp>
@@ -17,7 +13,6 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
@@ -33,7 +28,6 @@
 
 #include "loa/p2p/quic.hpp"
 #include "quic/relay.hpp"
-#include "quic/tls.hpp"
 
 namespace loa::p2p::quic {
 
@@ -50,8 +44,9 @@ struct Address {
     sockaddr_storage storage{};
     socklen_t len = 0;
 
-    static Address of(const asio::ip::udp::endpoint& ep);
-    static Address of(const ngtcp2_addr& addr);
+    static Address of(const void* addr, std::size_t len);
+    static Address of(const asio::ip::udp::endpoint& ep) { return of(ep.data(), ep.size()); }
+    static Address of(const ngtcp2_addr& addr) { return of(addr.addr, addr.addrlen); }
     // `fd15:7e1a:7b0e::<index>` port 1: the relay path to peer `index` (0 = this node).
     static Address relay(std::uint32_t index);
     [[nodiscard]] std::optional<std::uint32_t> relay_index() const;
@@ -65,8 +60,7 @@ struct StreamState {
     // Received, in order; `rx_read` of it consumed.
     std::string rx;
     std::size_t rx_read = 0;
-    bool rx_fin = false;
-    bool rx_stopped = false;
+    bool rx_fin = false, rx_stopped = false;
     std::optional<std::uint64_t> rx_reset;
     // Written and not yet acknowledged, in stable chunks (ngtcp2 keeps pointers until the ACK).
     std::deque<std::vector<std::uint8_t>> tx;
@@ -75,6 +69,19 @@ struct StreamState {
     std::optional<std::uint64_t> tx_stopped;
     bool closed = false;
 };
+
+struct SessionRef {
+    ngtcp2_crypto_conn_ref ref{};
+    // The dialer's expectation: the server key must equal it byte for byte.
+    std::optional<Key> expected, proved;
+};
+
+struct FreeCredentials {
+    void operator()(gnutls_certificate_credentials_t c) const { gnutls_certificate_free_credentials(c); }
+};
+using Credentials = std::unique_ptr<std::remove_pointer_t<gnutls_certificate_credentials_t>, FreeCredentials>;
+// The endpoint's raw-public-key credentials, shared by its sessions.
+[[nodiscard]] Result<Credentials> make_credentials(const Key& seed, const Key& public_key);
 
 class Engine;
 
@@ -91,12 +98,10 @@ class Conn : public std::enable_shared_from_this<Conn> {
     // I/O thread.
     Result<> init_client(const Key& expected, const std::string& alpn);
     Result<> init_server(const ngtcp2_pkt_hd& hd, const std::vector<std::string>& alpns);
-    // Processes one packet; `settle` then sends what a batch of them produced.
     void on_packet(const Address& local, const Address& remote, std::span<const std::uint8_t> data);
+    // Sends what a batch of packets produced (or a client's first flight) and reports the handshake.
     void settle();
     void on_timer();
-    // Sends the first flight (a client's Initial).
-    void start();
     void close_now(std::uint64_t code, std::string_view reason);
     // Frees ngtcp2, TLS and the timer; the connection stays readable as closed.
     void release();
@@ -135,14 +140,17 @@ class Conn : public std::enable_shared_from_this<Conn> {
     bool reported = false;
 
   private:
+    [[nodiscard]] bool live() const { return conn && state != State::closed; }
     void flush_locked();
     void arm_timer_locked();
     void read_failed_locked(int rv);
+    void abort_locked(int rv);
     void send_close_locked(const ngtcp2_ccerr& error);
     void terminate_locked(std::string reason);
     void request_flush_locked();
     void report(std::unique_lock<std::mutex>& lock);
-    Result<> init_common(const ngtcp2_cid& dcid, const ngtcp2_cid& scid, std::uint32_t version, const ngtcp2_pkt_hd* hd);
+    Result<> init(const std::vector<std::string>& alpns, const ngtcp2_cid& dcid, const ngtcp2_cid& scid, std::uint32_t version,
+                  const ngtcp2_pkt_hd* hd);
     [[nodiscard]] std::unexpected<NodeError> lost_locked() const;
 
     std::weak_ptr<Engine> weak_;
@@ -166,7 +174,7 @@ class Engine : public std::enable_shared_from_this<Engine> {
     };
 
     static Result<std::shared_ptr<Engine>> start(Config config);
-    explicit Engine(Config config, TlsCredentials tls, Key public_key);
+    Engine(Config config, Credentials creds);
     ~Engine();
 
     // Any thread.
@@ -174,27 +182,26 @@ class Engine : public std::enable_shared_from_this<Engine> {
     [[nodiscard]] std::vector<std::string> local_addrs() const;
     void shutdown();
     void post(std::function<void()> work);
-    [[nodiscard]] bool closing() const { return closing_.load(); }
 
     // I/O thread.
     void send_packet(const Address& to, std::span<const std::uint8_t> data);
     // `data` is packets of `segment` bytes (the last may be shorter): one GSO send when possible.
     void send_batch(const Address& to, std::span<const std::uint8_t> data, std::size_t segment);
     void add_cid(const ngtcp2_cid& cid, const std::shared_ptr<Conn>& conn);
-    void remove_cid(const ngtcp2_cid& cid);
+    void remove_cid(const ngtcp2_cid& cid) { by_cid_.erase(cid_key(cid)); }
     void retire(const std::shared_ptr<Conn>& conn);
 
     const Config config;
-    const TlsCredentials tls;
-    const Key public_key;
+    const Credentials creds;
     asio::io_context io;
 
   private:
     void receive();
+    // One datagram into `rx_buffer_` (GRO: several of `segment` bytes); -1 when none is waiting.
+    ssize_t receive_one(Address& from, std::size_t& segment);
     // The connection the datagram reached, if any.
     std::shared_ptr<Conn> on_datagram(const Address& local, const Address& remote, std::span<const std::uint8_t> data);
     std::shared_ptr<Conn> accept(const Address& local, const Address& remote, std::span<const std::uint8_t> data);
-    void close_all();
     Address relay_address(const Key& peer);
     std::shared_ptr<Conn> launch(const Key& peer, const Address& to, const std::string& alpn, const Conn::Notify& notify);
 
@@ -211,12 +218,7 @@ class Engine : public std::enable_shared_from_this<Engine> {
     std::vector<Key> relay_peers_;
     std::map<Key, std::uint32_t> relay_index_;
     std::vector<std::uint8_t> rx_buffer_ = std::vector<std::uint8_t>(65536);
-    // One datagram into `rx_buffer_` (GRO: several of `segment` bytes); -1 when none is waiting.
-    ssize_t receive_one(Address& from, std::size_t& segment);
     bool gso_ = true;
 };
-
-// The ngtcp2 callbacks of a client or server connection.
-[[nodiscard]] ngtcp2_callbacks make_callbacks(bool server);
 
 } // namespace loa::p2p::quic

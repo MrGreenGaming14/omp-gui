@@ -17,7 +17,7 @@ TEST_CASE("the listing of include/loa/view matches api.txt at VERSION") {
     std::ifstream in(LOA_VIEW_API_TXT, std::ios::binary);
     REQUIRE(in);
     const std::string saved{std::istreambuf_iterator<char>(in), {}};
-    CHECK(saved.starts_with("version = 5.0.0\n"));
+    CHECK(saved.starts_with("version = 6.0.0\n"));
     const auto result = api::gate(saved, api::render(LOA_VIEW_INCLUDE_DIR), VERSION, false);
     INFO(result.message);
     CHECK(result.ok);
@@ -46,9 +46,9 @@ TEST_CASE("composer model options and the unattended policy by decision kind") {
     CHECK(ModelOption{"m", "Sonnet", "Anthropic", {}}.to_string() == "Sonnet (Anthropic)");
 
     session::decisions::UnattendedView policy;
-    policy.for_kind(loa::core::DecisionKind::Plan) = session::decisions::DecisionDefaultView{30, "approve", {}};
+    session::decisions::for_kind(policy, loa::core::DecisionKind::Plan) = session::decisions::DecisionDefaultView{30, "approve", {}};
     CHECK(policy.plan->answer == "approve");
-    CHECK_FALSE(std::as_const(policy).for_kind(loa::core::DecisionKind::Form));
+    CHECK_FALSE(session::decisions::for_kind(std::as_const(policy), loa::core::DecisionKind::Form));
 }
 
 TEST_CASE("names and ids follow omp's rules") {

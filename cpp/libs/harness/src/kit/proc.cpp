@@ -149,7 +149,7 @@ RpcResult<Piped> spawn_piped(const exec::Command& cmd) {
     in->first.reset();
     out->second.reset();
     err->second.reset();
-    auto tail = exec::StderrTail::spawn(err->first.release(), STDERR_LINES);
+    auto tail = exec::StderrTail::spawn(err->first.release(), 64);
     return Piped{std::move(child), std::move(in->second), std::move(out->first), std::move(tail)};
 }
 

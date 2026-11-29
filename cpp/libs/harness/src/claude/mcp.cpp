@@ -14,25 +14,14 @@ constexpr std::string_view PROTOCOL_VERSION = "2025-06-18";
 // Cargo workspace package version of loa-harness.
 constexpr std::string_view SERVER_VERSION = "0.1.0";
 
-const kit::Json* member(const kit::Json& value, std::string_view key) { return value.find(key); }
-
 const kit::Json* param(const kit::Json& message, std::string_view key) {
-    const kit::Json* params = member(message, "params");
-    return params ? member(*params, key) : nullptr;
+    const kit::Json* params = message.find("params");
+    return params ? params->find(key) : nullptr;
 }
-
 std::string_view string_or_empty(const kit::Json* value) {
-    if (value) {
-        if (const auto* text = value->as_string()) return *text;
-    }
-    return {};
+    return value && value->as_string() ? std::string_view(*value->as_string()) : std::string_view{};
 }
-
-kit::Json id_of(const kit::Json& message) {
-    if (const kit::Json* id = member(message, "id")) return *id;
-    return {};
-}
-
+kit::Json id_of(const kit::Json& message) { return message.find("id") ? *message.find("id") : kit::Json{}; }
 kit::Json response(const kit::Json& message, kit::Json result) {
     return json::Object{{"jsonrpc", "2.0"}, {"id", id_of(message)}, {"result", std::move(result)}};
 }
@@ -40,15 +29,14 @@ kit::Json response(const kit::Json& message, kit::Json result) {
 } // namespace
 
 kit::Json error(const kit::Json& message, std::string text) {
-    return json::Object{{"jsonrpc", "2.0"},
-                        {"id", id_of(message)},
+    return json::Object{{"jsonrpc", "2.0"}, {"id", id_of(message)},
                         {"error", json::Object{{"code", -32601}, {"message", std::move(text)}}}};
 }
 
 loa::contracts::Awaitable<kit::Json> handle(const std::vector<loa::contracts::HostToolSpec>& tools,
                                             const std::shared_ptr<const loa::contracts::HostTools>& handler,
                                             std::string_view session_id, const kit::Json& message) {
-    const std::string_view method = string_or_empty(member(message, "method"));
+    const std::string_view method = string_or_empty(message.find("method"));
     if (method == "initialize") {
         const kit::Json* requested = param(message, "protocolVersion");
         const auto* requested_string = requested ? requested->as_string() : nullptr;

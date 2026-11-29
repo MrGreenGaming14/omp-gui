@@ -1,5 +1,3 @@
-// The mDNS adapter: announces this node and browses for others on the LAN
-// (Rust `loa_p2p::discovery::mdns`, on mjansson/mdns instead of mdns-sd).
 
 #include "loa/p2p/discovery.hpp"
 
@@ -33,14 +31,12 @@ namespace {
 constexpr std::string_view KEY = "node";
 constexpr std::string_view TCP = "tcp";
 constexpr std::string_view NAME = "name";
-// DNS labels hold 63 bytes: labels carry a key prefix, TXT the whole key.
 constexpr std::size_t LABEL_KEY_CHARS = 16;
 constexpr std::uint32_t TTL = 120;
 constexpr auto BROWSE_EVERY = std::chrono::seconds(10);
 constexpr int POLL_MS = 200;
 constexpr std::size_t BUFFER_WORDS = 2048; // 8 KiB, 32-bit aligned as mdns.h requires
 
-// An IP ordered like Rust `IpAddr`: every V4 before every V6, then by octets.
 struct Ip {
     bool v6 = false;
     std::array<std::uint8_t, 16> bytes{};
@@ -88,7 +84,6 @@ std::string lowered(std::string text) {
 
 mdns_string_t view(const std::string& text) { return {text.data(), text.size()}; }
 
-// The non-loopback addresses of this machine's interfaces that are up.
 void local_addresses(std::vector<sockaddr_in>& v4, std::vector<sockaddr_in6>& v6) {
     v4.clear();
     v6.clear();
@@ -109,7 +104,6 @@ void local_addresses(std::vector<sockaddr_in>& v4, std::vector<sockaddr_in6>& v6
     freeifaddrs(list);
 }
 
-// What a browse has heard about one instance so far.
 struct Heard {
     std::optional<std::uint16_t> port;
     std::string target;
@@ -117,8 +111,6 @@ struct Heard {
 };
 
 } // namespace
-
-// ---- record and parsing ----
 
 const std::string* ServiceRecord::property(std::string_view key) const {
     for (const auto& [k, v] : txt)
@@ -166,18 +158,14 @@ std::optional<NearbyPeer> parse_service(const ServiceRecord& service) {
     return NearbyPeer::make(*node, NearbySource::mdns, std::move(name), std::move(addresses));
 }
 
-// ---- the socket thread ----
-
 struct Mdns::Impl {
     ServiceRecord own;
     NodeId own_node;
     std::vector<int> sockets;
 
-    // Our addresses; the records' `mdns_string_t`s point into `own`.
     std::vector<sockaddr_in> local_v4;
     std::vector<sockaddr_in6> local_v6;
 
-    // Browse state, touched only by the thread.
     std::map<std::string, Heard> heard;                         // fullname (lowered) -> what's known
     std::map<std::string, std::set<std::string>> host_ips;      // hostname (lowered) -> IPs
     std::map<std::string, NearbyPeer> sent;                     // fullname -> last pushed
@@ -195,75 +183,54 @@ struct Mdns::Impl {
         for (int sock : sockets) mdns_socket_close(sock);
     }
 
-    // PTR answer plus SRV, TXT and address records as additionals.
+    // The PTR answer and its SRV, TXT, A and AAAA records with `ttl`.
     void records(std::uint32_t ttl, mdns_record_t& answer, std::vector<mdns_record_t>& extra) {
         local_addresses(local_v4, local_v6);
-        answer = {};
-        answer.name = view(own.ty_domain);
-        answer.type = MDNS_RECORDTYPE_PTR;
+        const auto record = [&](const std::string& name, mdns_record_type_t type, std::uint16_t rclass) {
+            mdns_record_t r{};
+            r.name = view(name);
+            r.type = type;
+            r.rclass = rclass;
+            r.ttl = ttl;
+            return r;
+        };
+        answer = record(own.ty_domain, MDNS_RECORDTYPE_PTR, 0);
         answer.data.ptr.name = view(own.fullname);
-        answer.rclass = 0;
-        answer.ttl = ttl;
-
         extra.clear();
-        mdns_record_t srv{};
-        srv.name = view(own.fullname);
-        srv.type = MDNS_RECORDTYPE_SRV;
-        srv.data.srv.priority = 0;
-        srv.data.srv.weight = 0;
+        auto& srv = extra.emplace_back(record(own.fullname, MDNS_RECORDTYPE_SRV, MDNS_CACHE_FLUSH));
         srv.data.srv.port = own.port;
         srv.data.srv.name = view(own.hostname);
-        srv.rclass = MDNS_CACHE_FLUSH;
-        srv.ttl = ttl;
-        extra.push_back(srv);
         for (const auto& [k, v] : own.txt) {
-            mdns_record_t txt{};
-            txt.name = view(own.fullname);
-            txt.type = MDNS_RECORDTYPE_TXT;
+            auto& txt = extra.emplace_back(record(own.fullname, MDNS_RECORDTYPE_TXT, MDNS_CACHE_FLUSH));
             txt.data.txt.key = view(k);
             txt.data.txt.value = view(v);
-            txt.rclass = MDNS_CACHE_FLUSH;
-            txt.ttl = ttl;
-            extra.push_back(txt);
         }
-        for (const auto& addr : local_v4) {
-            mdns_record_t a{};
-            a.name = view(own.hostname);
-            a.type = MDNS_RECORDTYPE_A;
-            a.data.a.addr = addr;
-            a.rclass = MDNS_CACHE_FLUSH;
-            a.ttl = ttl;
-            extra.push_back(a);
-        }
-        for (const auto& addr : local_v6) {
-            mdns_record_t aaaa{};
-            aaaa.name = view(own.hostname);
-            aaaa.type = MDNS_RECORDTYPE_AAAA;
-            aaaa.data.aaaa.addr = addr;
-            aaaa.rclass = MDNS_CACHE_FLUSH;
-            aaaa.ttl = ttl;
-            extra.push_back(aaaa);
-        }
+        for (const auto& addr : local_v4)
+            extra.emplace_back(record(own.hostname, MDNS_RECORDTYPE_A, MDNS_CACHE_FLUSH)).data.a.addr = addr;
+        for (const auto& addr : local_v6)
+            extra.emplace_back(record(own.hostname, MDNS_RECORDTYPE_AAAA, MDNS_CACHE_FLUSH)).data.aaaa.addr = addr;
+    }
+
+    // Calls `send(sock, buffer, size, answer, extra, count)` on every socket with records of `ttl`.
+    template <class Send>
+    void each_socket(std::uint32_t ttl, Send send) {
+        std::vector<std::uint32_t> buffer(BUFFER_WORDS);
+        mdns_record_t answer;
+        std::vector<mdns_record_t> extra;
+        records(ttl, answer, extra);
+        for (int sock : sockets) send(sock, buffer.data(), buffer.size() * 4, answer, extra.data(), extra.size());
     }
 
     void announce() {
-        std::vector<std::uint32_t> buffer(BUFFER_WORDS);
-        mdns_record_t answer;
-        std::vector<mdns_record_t> extra;
-        records(TTL, answer, extra);
-        for (int sock : sockets)
-            mdns_announce_multicast(sock, buffer.data(), buffer.size() * 4, answer, nullptr, 0, extra.data(),
-                                    extra.size());
+        each_socket(TTL, [](int sock, void* buf, std::size_t size, mdns_record_t answer, mdns_record_t* extra, std::size_t n) {
+            mdns_announce_multicast(sock, buf, size, answer, nullptr, 0, extra, n);
+        });
     }
 
     void goodbye() {
-        std::vector<std::uint32_t> buffer(BUFFER_WORDS);
-        mdns_record_t answer;
-        std::vector<mdns_record_t> extra;
-        records(0, answer, extra);
-        for (int sock : sockets)
-            mdns_goodbye_multicast(sock, buffer.data(), buffer.size() * 4, answer, nullptr, 0, extra.data(),
-                                   extra.size());
+        each_socket(0, [](int sock, void* buf, std::size_t size, mdns_record_t answer, mdns_record_t* extra, std::size_t n) {
+            mdns_goodbye_multicast(sock, buf, size, answer, nullptr, 0, extra, n);
+        });
     }
 
     void browse() {
@@ -365,7 +332,6 @@ struct Mdns::Impl {
             if (entry.target == host) update(fullname);
     }
 
-    // Pushes the instance once it has a port, TXT and an address, unless unchanged.
     void update(const std::string& fullname) {
         auto it = heard.find(fullname);
         if (it == heard.end() || !it->second.port || !it->second.txt) return;
@@ -482,10 +448,6 @@ std::optional<NearbyPeer> Mdns::next() {
     auto peer = std::move(impl_->queue.front());
     impl_->queue.pop_front();
     return peer;
-}
-
-Availability Mdns::availability() const {
-    return {Availability::State::active, "announcing and browsing on the LAN"};
 }
 
 void Mdns::stop() { impl_->thread.request_stop(); }

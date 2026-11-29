@@ -1,8 +1,5 @@
 #pragma once
 
-// PDF pages rendered and read with QtPdf (`QPdfDocument`). Port of
-// `loa-surfaces/src/docs/pdf.rs`. Qt stays in `src/docs/pdf.cpp`.
-
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -15,11 +12,9 @@ namespace loa::surfaces::docs {
 
 class PdfDoc final : public Paged {
   public:
-    // Parses a PDF file. Encrypted files that need a password are rejected.
     [[nodiscard]] static Result<std::unique_ptr<PdfDoc>> parse(std::span<const std::uint8_t> bytes);
     ~PdfDoc() override;
 
-    // Text of every page, one entry per page.
     [[nodiscard]] std::vector<std::string> text() const;
 
     [[nodiscard]] std::size_t page_count() const override;

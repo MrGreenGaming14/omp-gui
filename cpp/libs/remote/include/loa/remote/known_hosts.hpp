@@ -16,9 +16,8 @@
 
 namespace loa::remote {
 
-// An SSH public key or certificate in wire (blob) form.
+// An SSH public key or certificate in wire (blob) form; `type` is the blob's type string.
 struct PublicKey {
-    // The blob's type string, e.g. `ssh-ed25519` or `ssh-ed25519-cert-v01@openssh.com`.
     std::string type;
     std::string blob;
 
@@ -26,8 +25,7 @@ struct PublicKey {
     [[nodiscard]] static std::optional<PublicKey> from_openssh(std::string_view line);
     [[nodiscard]] static std::optional<PublicKey> from_blob(std::string blob);
     [[nodiscard]] bool is_certificate() const noexcept;
-    // `type base64`, no comment.
-    [[nodiscard]] std::string to_openssh() const;
+    [[nodiscard]] std::string to_openssh() const; // `type base64`
     // The key algorithm (`ssh-ed25519` for an ed25519 certificate too).
     [[nodiscard]] std::string algorithm() const;
     // The plain key: the certified key of a certificate, else this key.
@@ -49,28 +47,20 @@ struct KnownKey {
     friend bool operator==(const KnownKey&, const KnownKey&) = default;
 };
 
-// Outcome of checking a presented host key.
+// Outcome of checking a presented host key. `changed`: keys are on file for the host but none
+// matches (`previous`); `revoked`: listed under `@revoked` (`entry`), never connect or prompt.
 struct HostKeyStatus {
-    enum class Kind {
-        trusted,
-        // Listed under `@revoked`: never connect, never prompt.
-        revoked,
-        unknown,
-        // Keys are on file for this host but none matches.
-        changed,
-    };
+    enum class Kind { trusted, revoked, unknown, changed };
     Kind kind = Kind::unknown;
-    // The `@revoked` entry, for `revoked`.
     std::optional<KnownKey> entry;
-    // The keys on file, for `changed`.
     std::vector<KnownKey> previous;
     friend bool operator==(const HostKeyStatus&, const HostKeyStatus&) = default;
 };
 
-// The `known_hosts` files a connection is checked against.
+// The `known_hosts` files (read in order) a connection is checked against; accepted keys are
+// appended to `write_to`.
 class KnownHosts {
   public:
-    // `files` are read in order; accepted keys are appended to `write_to`.
     KnownHosts(std::vector<std::filesystem::path> files, std::filesystem::path write_to)
         : files_(std::move(files)), write_to_(std::move(write_to)) {}
 

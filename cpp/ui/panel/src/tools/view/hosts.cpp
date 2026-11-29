@@ -79,15 +79,15 @@ QWidget* prompt_card(const RemotePrompt& p, const Emit& send) {
 // Alias and address, the limits in a line and the actions; the limits editor and audit log open under it.
 QWidget* host_view(const State& s, const RemoteHost& host, bool wide, const Emit& send) {
     const std::string& alias = host.alias;
-    const std::string target = std::format("{}{}{}{}", host.user ? *host.user + "@" : std::string(), host.hostname,
-                                           host.port ? std::format(":{}", *host.port) : std::string(),
-                                           host.proxy_jump ? " via " + *host.proxy_jump : std::string());
-    const auto& l = host.limits;
+    const auto& l = host.entry;
+    const std::string target = std::format("{}{}{}{}", l.user ? *l.user + "@" : std::string(), l.host,
+                                           l.port ? std::format(":{}", *l.port) : std::string(),
+                                           l.proxy_jump ? " via " + *l.proxy_jump : std::string());
     std::string paths;
     for (const auto& p : l.allowed_paths) paths += (paths.empty() ? "" : ", ") + p;
     if (paths.empty()) paths = "no paths";
     const auto summary_text = std::format("{} \u00b7 {} \u00b7 {} \u00b7 {}", l.read_only ? "read only" : "read write",
-                                          l.commands_allowed ? "commands allowed" : "no commands",
+                                          l.commands ? "commands allowed" : "no commands",
                                           l.auto_approve ? "runs without asking" : "asks first", paths);
     auto* summary = kw::label(summary_text, TextRole::Caption, Tone::Faint);
     clip(summary);
@@ -107,7 +107,7 @@ QWidget* host_view(const State& s, const RemoteHost& host, bool wide, const Emit
     head->layout()->setContentsMargins(spi(SpaceRole::M), spi(SpaceRole::Xs), spi(SpaceRole::Xs), spi(SpaceRole::Xs));
     auto* col = vcol({head});
     if (const auto& d = s.limits(); d && d->host == host.alias) {
-        auto* flags = hrow({check(d->limits.read_only, "Read only", Limit::ReadOnly, send), check(d->limits.commands_allowed, "Commands allowed", Limit::Commands, send)},
+        auto* flags = hrow({check(d->limits.read_only, "Read only", Limit::ReadOnly, send), check(d->limits.commands, "Commands allowed", Limit::Commands, send)},
                            spi(SpaceRole::L));
         stretch(flags);
         auto* list = kw::list_editor(

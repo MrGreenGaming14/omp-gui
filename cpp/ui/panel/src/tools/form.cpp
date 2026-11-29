@@ -232,10 +232,9 @@ std::expected<RemoteHost, Errors> AddHostForm::validate(std::span<const std::str
                         std::pair{FieldId{"user"}, user.empty() ? std::nullopt : word(user)}, std::pair{FieldId{"port"}, port_error}})
         if (e) errors.emplace(k, *e);
     if (!errors.empty()) return std::unexpected(std::move(errors));
-    HostLimits limits;
-    limits.read_only = true;
-    return RemoteHost{std::string(alias), std::string(hostname), user.empty() ? std::nullopt : std::optional(std::string(user)),
-                      port_value, std::nullopt, std::move(limits)};
+    return RemoteHost{std::string(alias), {.host = std::string(hostname),
+                                           .user = user.empty() ? std::nullopt : std::optional(std::string(user)),
+                                           .port = port_value}};
 }
 
 void LimitsDraft::add_path() {

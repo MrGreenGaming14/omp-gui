@@ -212,11 +212,11 @@ class AddHostForm : public kit::widgets::Form {
 // Edits to one host's limits before they are saved; `new_path` is the add-path input.
 struct LimitsDraft {
     std::string host;
-    HostLimits limits;
+    loa::settings::app::RemoteHost limits;
     std::string new_path;
     std::optional<std::string_view> path_error;
 
-    [[nodiscard]] static LimitsDraft of(const RemoteHost& host) { return {host.alias, host.limits, {}, std::nullopt}; }
+    [[nodiscard]] static LimitsDraft of(const RemoteHost& host) { return {host.alias, host.entry, {}, std::nullopt}; }
     // Moves `new_path` into the allowed paths, or records why it can't.
     void add_path();
     friend bool operator==(const LimitsDraft&, const LimitsDraft&) = default;

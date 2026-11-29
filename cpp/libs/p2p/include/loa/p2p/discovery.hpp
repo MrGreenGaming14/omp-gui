@@ -1,11 +1,9 @@
 #pragma once
 
-// Finding nodes: the `Discoverer` port with mDNS and tailnet adapters (Rust
-// `loa_p2p::discovery`). A discovery is a hint; the transport proves the key
-// on every connection.
-
 #include <cstdint>
+#include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -54,16 +52,9 @@ struct NearbyPeer {
 [[nodiscard]] std::vector<SocketAddr> merge_addresses(std::span<const SocketAddr> old, std::vector<SocketAddr> found,
                                                       bool replace);
 
-// Port: a source of nearby nodes.
-class Discoverer {
-  public:
-    virtual ~Discoverer() = default;
-    // Blocks for the next node found; `nullopt` once the source is done.
-    virtual std::optional<NearbyPeer> next() = 0;
-    [[nodiscard]] virtual Availability availability() const = 0;
-};
-
-// ---- mDNS ----
+// Resolves `host` to distinct `ip:port` texts; the error is the resolver's message.
+[[nodiscard]] std::expected<std::vector<SocketAddr>, std::string> lookup_host(const std::string& host,
+                                                                            std::uint16_t port);
 
 inline constexpr std::string_view MDNS_SERVICE_TYPE = "_loa._udp.local.";
 
@@ -95,15 +86,14 @@ struct Announce {
 // A resolved announcement as a nearby node; `nullopt` when incomplete.
 [[nodiscard]] std::optional<NearbyPeer> parse_service(const ServiceRecord& service);
 
-// Announces this node and browses for others on the LAN (mjansson/mdns).
-// Destruction unregisters (goodbye) and stops the socket thread.
-class Mdns final : public Discoverer {
+// Announces this node and browses the LAN.
+class Mdns {
   public:
     static Result<std::unique_ptr<Mdns>> start(const Announce& announce);
-    ~Mdns() override;
+    ~Mdns();
 
-    std::optional<NearbyPeer> next() override;
-    [[nodiscard]] Availability availability() const override;
+    // Blocks for the next node found; `nullopt` once stopped.
+    std::optional<NearbyPeer> next();
     // Stops browsing: a blocked `next` returns `nullopt` soon after. The goodbye goes out on destruction.
     void stop();
 
@@ -114,37 +104,18 @@ class Mdns final : public Discoverer {
     std::unique_ptr<Impl> impl_;
 };
 
-// ---- tailnet ----
-
-// Port: proves which node answers at an address; a bare TCP connect never does.
-class NodeProbe {
-  public:
-    virtual ~NodeProbe() = default;
-    virtual std::optional<NodeId> probe(const SocketAddr& address) = 0;
-};
+// Proves which node answers at an address; a bare TCP connect never does.
+using NodeProbe = std::function<std::optional<NodeId>(const SocketAddr& address)>;
 
 // The DNS names of the peers not known to be offline; malformed names are skipped.
 [[nodiscard]] Result<std::vector<std::string>> parse_tailscale_status(std::string_view json);
 
 // The first address of each candidate that the probe proves, as a nearby node.
 [[nodiscard]] std::vector<NearbyPeer>
-admit_candidates(const std::vector<std::pair<std::string, std::vector<SocketAddr>>>& candidates, NodeProbe& probe);
+admit_candidates(const std::vector<std::pair<std::string, std::vector<SocketAddr>>>& candidates, const NodeProbe& probe);
 
-// One scan of the tailnet (`tailscale status --json`), yielding the machines that answered.
-class Tailnet final : public Discoverer {
-  public:
-    Tailnet(std::filesystem::path executable, std::uint16_t port, std::shared_ptr<NodeProbe> probe);
-
-    std::optional<NearbyPeer> next() override;
-    [[nodiscard]] Availability availability() const override;
-
-  private:
-    Result<std::vector<NearbyPeer>> scan() const;
-
-    std::filesystem::path executable_;
-    std::uint16_t port_;
-    std::shared_ptr<NodeProbe> probe_;
-    std::optional<Result<std::vector<NearbyPeer>>> found_;
-};
+// One scan of the tailnet (`tailscale status --json`): the machines that answered on `port`.
+[[nodiscard]] Result<std::vector<NearbyPeer>> scan_tailnet(const std::filesystem::path& executable, std::uint16_t port,
+                                                           const NodeProbe& probe);
 
 } // namespace loa::p2p

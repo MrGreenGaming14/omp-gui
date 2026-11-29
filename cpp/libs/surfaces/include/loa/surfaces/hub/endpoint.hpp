@@ -1,10 +1,9 @@
 #pragma once
 
 // The built-in surface servers as streamable HTTP MCP servers on loopback
-// (`http://127.0.0.1:<port>/<server>`), for harnesses that connect to MCP
-// servers themselves. Each declares its surfaces as `surface://` resources and
-// serves the surface tools; requests must carry the bearer token. Port of
-// `loa-surfaces/src/hub/endpoint.rs`.
+// (`http://127.0.0.1:<port>/<server>`), for harnesses that connect to MCP servers themselves. Each
+// declares its surfaces as `surface://` resources and serves the surface tools; requests must carry
+// the bearer token.
 
 #include <expected>
 #include <memory>

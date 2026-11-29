@@ -4,7 +4,17 @@
 // `char::is_whitespace` and `char::is_control`. Internal to `loa_settings`.
 
 #include <cstdint>
+#include <expected>
+#include <utility>
+#include <string>
 #include <string_view>
+
+// `auto var = expr;` returning its error early; `LOA_SETTINGS_OK` does the same for a value it drops.
+#define LOA_SETTINGS_TRY(var, expr)                                                                                    \
+    auto var = (expr);                                                                                                 \
+    if (!var) return std::unexpected(std::move(var.error()))
+#define LOA_SETTINGS_OK(expr)                                                                                          \
+    if (auto loa_ok_ = (expr); !loa_ok_) return std::unexpected(std::move(loa_ok_.error()))
 
 namespace loa::settings::models::detail {
 
@@ -64,5 +74,21 @@ inline std::string_view trim_end(std::string_view s) noexcept {
 
 // Rust `str::trim`.
 inline std::string_view trim(std::string_view s) noexcept { return trim_end(trim_start(s)); }
+
+inline std::string replace_all(std::string_view s, std::string_view from, std::string_view to) {
+    std::string out;
+    out.reserve(s.size());
+    std::size_t pos = 0;
+    while (true) {
+        const auto hit = s.find(from, pos);
+        if (hit == std::string_view::npos) {
+            out.append(s.substr(pos));
+            return out;
+        }
+        out.append(s.substr(pos, hit - pos));
+        out.append(to);
+        pos = hit + from.size();
+    }
+}
 
 } // namespace loa::settings::models::detail

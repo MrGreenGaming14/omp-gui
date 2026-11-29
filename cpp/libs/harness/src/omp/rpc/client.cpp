@@ -134,22 +134,16 @@ exec::Command SpawnOptions::command() const {
     return cmd;
 }
 
+static void stop(const std::shared_ptr<detail::EventQueue>& queue) {
+    if (!queue) return;
+    queue->listening = false;
+    queue->channel.close();
+}
 Events& Events::operator=(Events&& other) noexcept {
-    if (this != &other) {
-        if (queue_) {
-            queue_->listening = false;
-            queue_->channel.close();
-        }
-        queue_ = std::move(other.queue_);
-    }
+    if (this != &other) stop(std::exchange(queue_, std::move(other.queue_)));
     return *this;
 }
-Events::~Events() {
-    if (queue_) {
-        queue_->listening = false;
-        queue_->channel.close();
-    }
-}
+Events::~Events() { stop(queue_); }
 Awaitable<std::optional<Incoming>> Events::recv() {
     if (!queue_) co_return std::nullopt;
     auto [ec, frame] = co_await queue_->channel.async_receive(asio::as_tuple(asio::use_awaitable));

@@ -1,6 +1,6 @@
 #pragma once
 
-// The host side of the stub protocol (Rust `loa_sandbox::client`).
+// The host side of the stub protocol.
 
 #include <atomic>
 #include <memory>
@@ -12,7 +12,6 @@
 
 namespace loa::sandbox {
 
-// Everything a command printed and how it ended.
 struct ExecOutput {
     proto::Bytes stdout_data;
     proto::Bytes stderr_data;
@@ -20,32 +19,27 @@ struct ExecOutput {
     friend bool operator==(const ExecOutput&, const ExecOutput&) = default;
 };
 
-// A connection to one stub. Requests may run concurrently; answers are routed back by request
-// id on a reader thread. The `_blocking` calls block the calling thread; the coroutine calls
-// run them off the executor.
+// A connection to one stub. Requests may run concurrently; a reader thread routes answers by
+// request id. `_blocking` calls block the caller; the coroutines run them off the executor.
 class StubClient {
   public:
     struct State;
 
-    // Waits for the stub's hello on `channel`, skipping anything printed before it, and starts
-    // routing its answers.
+    // Waits for the stub's hello (skipping output before it) and starts routing answers.
     [[nodiscard]] static Result<std::shared_ptr<StubClient>> connect_blocking(Channel channel);
     [[nodiscard]] static contracts::Awaitable<Result<std::shared_ptr<StubClient>>> connect(Channel channel);
 
-    // Runs a command to the end, collecting its output.
     [[nodiscard]] Result<ExecOutput> exec_blocking(proto::ExecRequest exec) const;
     [[nodiscard]] contracts::Awaitable<Result<ExecOutput>> exec(proto::ExecRequest exec) const;
-
-    // Runs a command that must succeed and returns its stdout; a failure carries its stderr.
+    // A command that must succeed: its stdout; a failure carries its stderr.
     [[nodiscard]] Result<proto::Bytes> run_blocking(proto::ExecRequest exec) const;
     [[nodiscard]] contracts::Awaitable<Result<proto::Bytes>> run(proto::ExecRequest exec) const;
-
     // Asks the stub to kill its commands and exit.
     [[nodiscard]] Result<> shutdown_blocking() const;
     [[nodiscard]] contracts::Awaitable<Result<>> shutdown() const;
 
-    StubClient(std::unique_ptr<ByteWriter> writer, std::shared_ptr<State> state);
-    ~StubClient();
+    StubClient(std::unique_ptr<ByteWriter> writer, std::shared_ptr<State> state)
+        : writer_(std::move(writer)), state_(std::move(state)) {}
 
   private:
     [[nodiscard]] Result<> send(const proto::Request& request) const;

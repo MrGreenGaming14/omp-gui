@@ -18,21 +18,13 @@ using loa::runtime::json::Object;
 using loa::runtime::json::Value;
 
 std::string_view to_string(EntryKind kind) noexcept {
-    switch (kind) {
-    case EntryKind::file: return "file";
-    case EntryKind::dir: return "dir";
-    case EntryKind::symlink: return "symlink";
-    case EntryKind::other: return "other";
-    }
-    return "other";
+    constexpr std::string_view NAMES[] = {"file", "dir", "symlink", "other"};
+    return NAMES[static_cast<std::size_t>(kind)];
 }
 
 std::string_view to_string(WriteMode mode) noexcept { return mode == WriteMode::atomic ? "atomic" : "in_place"; }
 
 namespace {
-
-// The `Debug` name serde's snake_case `WriteMode` has in Rust (`Atomic`, `InPlace`).
-std::string_view debug_name(WriteMode mode) noexcept { return mode == WriteMode::atomic ? "Atomic" : "InPlace"; }
 
 template <typename T>
 Value opt(const std::optional<T>& v) {
@@ -74,7 +66,7 @@ std::pair<Outcome, std::string> summary(const FileOutput& out) {
             using T = std::decay_t<decltype(v)>;
             if constexpr (std::is_same_v<T, ReadOutput>) return {Outcome::ok, std::to_string(v.size) + " bytes"};
             else if constexpr (std::is_same_v<T, ListOutput>) return {Outcome::ok, std::to_string(v.entries.size()) + " entries"};
-            else return {Outcome::ok, std::to_string(v.bytes) + " bytes, " + std::string(debug_name(v.mode))};
+            else return {Outcome::ok, std::to_string(v.bytes) + " bytes, " + (v.mode == WriteMode::atomic ? "Atomic" : "InPlace")};
         },
         out);
 }
@@ -273,38 +265,35 @@ Result<void> RemoteService::approve(std::string_view session_id, const Host& hos
 
 Result<ExecOutput> RemoteService::bash(std::string_view session_id, const BashRequest& request, const CancelToken& cancel) {
     const auto command = request.cwd ? "cd " + loa::runtime::exec::shell_quote(*request.cwd) + " && " + request.command : request.command;
-    auto result = bash_inner(session_id, request, command, cancel);
+    auto result = [&]() -> Result<ExecOutput> {
+        auto host = this->host(request.host);
+        if (!host) return std::unexpected(host.error());
+        const auto& limits = host->limits;
+        if (auto ok = limits.check_action(Action::command); !ok) return std::unexpected(refused(ok.error()));
+        if (std::ranges::all_of(request.command, [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; })) {
+            return std::unexpected(Error::invalid_request("command is empty"));
+        }
+        if (request.cwd) {
+            auto normalized = normalize(*request.cwd);
+            if (!normalized) return std::unexpected(refused(normalized.error()));
+            if (auto ok = limits.check_path(*normalized); !ok) return std::unexpected(refused(ok.error()));
+        }
+        const auto secs = std::max<std::uint64_t>(std::min(request.timeout_secs.value_or(limits.default_timeout_secs), limits.max_timeout_secs), 1);
+        auto detail = request.cwd ? "in " + *request.cwd + ", timeout " + std::to_string(secs) + "s" : "timeout " + std::to_string(secs) + "s";
+        if (cancel.cancelled()) return std::unexpected(Error::cancelled());
+        if (auto ok = approve(session_id, *host, Action::command, request.command, std::move(detail), cancel); !ok) return std::unexpected(ok.error());
+        auto session = connector_->session(*host, cancel);
+        if (cancel.cancelled()) return std::unexpected(Error::cancelled());
+        if (!session) return std::unexpected(session.error());
+        if (request.cwd && !limits.allows_every_path()) {
+            auto sftp = (*session)->sftp();
+            if (!sftp) return std::unexpected(sftp.error());
+            std::string ignored;
+            if (auto real = real_target(*host, **sftp, *request.cwd, false, ignored); !real) return std::unexpected(real.error());
+        }
+        return detail::run(*(*session)->link, host->name, command, limits.max_output_bytes, std::chrono::seconds(secs), cancel);
+    }();
     return audited(session_id, request.host, Action::command, command, std::move(result));
-}
-
-Result<ExecOutput> RemoteService::bash_inner(std::string_view session_id, const BashRequest& request, const std::string& command,
-                                             const CancelToken& cancel) {
-    auto host = this->host(request.host);
-    if (!host) return std::unexpected(host.error());
-    const auto& limits = host->limits;
-    if (auto ok = limits.check_action(Action::command); !ok) return std::unexpected(refused(ok.error()));
-    if (std::ranges::all_of(request.command, [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; })) {
-        return std::unexpected(Error::invalid_request("command is empty"));
-    }
-    if (request.cwd) {
-        auto normalized = normalize(*request.cwd);
-        if (!normalized) return std::unexpected(refused(normalized.error()));
-        if (auto ok = limits.check_path(*normalized); !ok) return std::unexpected(refused(ok.error()));
-    }
-    const auto secs = std::max<std::uint64_t>(std::min(request.timeout_secs.value_or(limits.default_timeout_secs), limits.max_timeout_secs), 1);
-    auto detail = request.cwd ? "in " + *request.cwd + ", timeout " + std::to_string(secs) + "s" : "timeout " + std::to_string(secs) + "s";
-    if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-    if (auto ok = approve(session_id, *host, Action::command, request.command, std::move(detail), cancel); !ok) return std::unexpected(ok.error());
-    auto session = connector_->session(*host, cancel);
-    if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-    if (!session) return std::unexpected(session.error());
-    if (request.cwd && !limits.allows_every_path()) {
-        auto sftp = (*session)->sftp();
-        if (!sftp) return std::unexpected(sftp.error());
-        std::string ignored;
-        if (auto real = real_target(*host, **sftp, *request.cwd, false, ignored); !real) return std::unexpected(real.error());
-    }
-    return detail::run(*(*session)->link, host->name, command, limits.max_output_bytes, std::chrono::seconds(secs), cancel);
 }
 
 Result<Shell> RemoteService::open_shell(const std::string& host_name, std::uint16_t cols, std::uint16_t rows) {
@@ -323,90 +312,80 @@ Result<Shell> RemoteService::open_shell(const std::string& host_name, std::uint1
 }
 
 Result<FileOutput> RemoteService::file(std::string_view session_id, const FileRequest& request, const CancelToken& cancel) {
-    const auto action = std::visit(
-        [](const auto& op) {
-            using T = std::decay_t<decltype(op)>;
-            if constexpr (std::is_same_v<T, ReadOp>) return Action::read;
-            else if constexpr (std::is_same_v<T, ListOp>) return Action::list;
-            else if constexpr (std::is_same_v<T, WriteOp>) return Action::write;
-            else return Action::edit;
-        },
-        request.op);
+    // `FileOp` alternatives in order: read, list, write, edit.
+    constexpr Action ACTIONS[] = {Action::read, Action::list, Action::write, Action::edit};
+    const auto action = ACTIONS[request.op.index()];
     std::string target = request.path;
-    auto result = file_inner(session_id, request, action, target, cancel);
-    if (!result && cancel.cancelled()) result = std::unexpected(Error::cancelled());
-    return audited(session_id, request.host, action, target, std::move(result));
-}
-
-Result<FileOutput> RemoteService::file_inner(std::string_view session_id, const FileRequest& request, Action action, std::string& target,
-                                             const CancelToken& cancel) {
-    auto host = this->host(request.host);
-    if (!host) return std::unexpected(host.error());
-    if (auto ok = host->limits.check_action(action); !ok) return std::unexpected(refused(ok.error()));
-    auto normalized = normalize(request.path);
-    if (!normalized) return std::unexpected(refused(normalized.error()));
-    const auto path = std::move(*normalized);
-    target = path;
-    if (auto ok = host->limits.check_path(path); !ok) return std::unexpected(refused(ok.error()));
-    const auto max = host->limits.max_file_bytes;
-    if (const auto* w = std::get_if<WriteOp>(&request.op); w && w->content.size() > max) {
-        return std::unexpected(Error::too_large(path, w->content.size(), max));
-    }
-    if (const auto* e = std::get_if<EditOp>(&request.op); e && e->old_text.empty()) {
-        return std::unexpected(Error::invalid_request("edit needs a non-empty `old` string"));
-    }
-    if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-    auto session = connector_->session(*host, cancel);
-    if (!session) return std::unexpected(session.error());
-
     auto result = [&]() -> Result<FileOutput> {
-        auto opened = (*session)->sftp();
-        if (!opened) return std::unexpected(opened.error());
-        auto& sftp = **opened;
-        const bool creating = std::holds_alternative<WriteOp>(request.op);
-        auto real = real_target(*host, sftp, path, creating, target);
-        if (!real) return std::unexpected(real.error());
-        const auto& p = *real;
-        if (std::holds_alternative<ReadOp>(request.op)) {
+        auto host = this->host(request.host);
+        if (!host) return std::unexpected(host.error());
+        if (auto ok = host->limits.check_action(action); !ok) return std::unexpected(refused(ok.error()));
+        auto normalized = normalize(request.path);
+        if (!normalized) return std::unexpected(refused(normalized.error()));
+        const auto path = std::move(*normalized);
+        target = path;
+        if (auto ok = host->limits.check_path(path); !ok) return std::unexpected(refused(ok.error()));
+        const auto max = host->limits.max_file_bytes;
+        if (const auto* w = std::get_if<WriteOp>(&request.op); w && w->content.size() > max) {
+            return std::unexpected(Error::too_large(path, w->content.size(), max));
+        }
+        if (const auto* e = std::get_if<EditOp>(&request.op); e && e->old_text.empty()) {
+            return std::unexpected(Error::invalid_request("edit needs a non-empty `old` string"));
+        }
+        if (cancel.cancelled()) return std::unexpected(Error::cancelled());
+        auto session = connector_->session(*host, cancel);
+        if (!session) return std::unexpected(session.error());
+
+        auto done = [&]() -> Result<FileOutput> {
+            auto opened = (*session)->sftp();
+            if (!opened) return std::unexpected(opened.error());
+            auto& sftp = **opened;
+            const bool creating = std::holds_alternative<WriteOp>(request.op);
+            auto real = real_target(*host, sftp, path, creating, target);
+            if (!real) return std::unexpected(real.error());
+            const auto& p = *real;
+            if (std::holds_alternative<ReadOp>(request.op)) {
+                auto bytes = sftp.read(p, max);
+                if (!bytes) return std::unexpected(bytes.error());
+                const auto size = static_cast<std::uint64_t>(bytes->size());
+                if (text::valid_utf8(*bytes)) return ReadOutput{p, "utf8", std::move(*bytes), size};
+                return ReadOutput{p, "base64", wire::base64_encode(*bytes), size};
+            }
+            if (std::holds_alternative<ListOp>(request.op)) {
+                auto listed = sftp.list(p);
+                if (!listed) return std::unexpected(listed.error());
+                ListOutput out{p, {}};
+                for (auto& [name, attrs] : *listed) out.entries.push_back(dir_entry(std::move(name), attrs));
+                return out;
+            }
+            if (const auto* w = std::get_if<WriteOp>(&request.op)) {
+                if (auto ok = approve(session_id, *host, Action::write, p, std::to_string(w->content.size()) + " bytes", cancel); !ok) {
+                    return std::unexpected(ok.error());
+                }
+                auto mode = sftp.write(p, w->content);
+                if (!mode) return std::unexpected(mode.error());
+                return WriteOutput{p, w->content.size(), *mode};
+            }
+            const auto& e = std::get<EditOp>(request.op);
             auto bytes = sftp.read(p, max);
             if (!bytes) return std::unexpected(bytes.error());
-            const auto size = static_cast<std::uint64_t>(bytes->size());
-            if (text::valid_utf8(*bytes)) return ReadOutput{p, "utf8", std::move(*bytes), size};
-            return ReadOutput{p, "base64", wire::base64_encode(*bytes), size};
-        }
-        if (std::holds_alternative<ListOp>(request.op)) {
-            auto listed = sftp.list(p);
-            if (!listed) return std::unexpected(listed.error());
-            ListOutput out{p, {}};
-            for (auto& [name, attrs] : *listed) out.entries.push_back(dir_entry(std::move(name), attrs));
-            return out;
-        }
-        if (const auto* w = std::get_if<WriteOp>(&request.op)) {
-            if (auto ok = approve(session_id, *host, Action::write, p, std::to_string(w->content.size()) + " bytes", cancel); !ok) {
-                return std::unexpected(ok.error());
-            }
-            auto mode = sftp.write(p, w->content);
+            if (!text::valid_utf8(*bytes)) return std::unexpected(Error::edit(p, "file is not UTF-8 text"));
+            auto edited = apply_edit(*bytes, e.old_text, e.new_text);
+            if (!edited) return std::unexpected(Error::edit(p, edited.error()));
+            if (edited->size() > max) return std::unexpected(Error::too_large(p, edited->size(), max));
+            auto preview = "replace " + debug_str(text::prefix_chars(e.old_text, 200)) + " with " + debug_str(text::prefix_chars(e.new_text, 200));
+            if (auto ok = approve(session_id, *host, Action::edit, p, std::move(preview), cancel); !ok) return std::unexpected(ok.error());
+            auto mode = sftp.write(p, *edited);
             if (!mode) return std::unexpected(mode.error());
-            return WriteOutput{p, w->content.size(), *mode};
+            return EditOutput{{p, edited->size(), *mode}};
+        }();
+        if (!done && done.error().kind() == ErrorKind::sftp && !detail::is_server_status(done.error())) {
+            (*session)->reset_sftp(); // the channel itself failed; open a fresh one next time
         }
-        const auto& e = std::get<EditOp>(request.op);
-        auto bytes = sftp.read(p, max);
-        if (!bytes) return std::unexpected(bytes.error());
-        if (!text::valid_utf8(*bytes)) return std::unexpected(Error::edit(p, "file is not UTF-8 text"));
-        auto edited = apply_edit(*bytes, e.old_text, e.new_text);
-        if (!edited) return std::unexpected(Error::edit(p, edited.error()));
-        if (edited->size() > max) return std::unexpected(Error::too_large(p, edited->size(), max));
-        auto preview = "replace " + debug_str(text::prefix_chars(e.old_text, 200)) + " with " + debug_str(text::prefix_chars(e.new_text, 200));
-        if (auto ok = approve(session_id, *host, Action::edit, p, std::move(preview), cancel); !ok) return std::unexpected(ok.error());
-        auto mode = sftp.write(p, *edited);
-        if (!mode) return std::unexpected(mode.error());
-        return EditOutput{p, edited->size(), *mode};
+        return done;
     }();
-    if (!result && result.error().kind() == ErrorKind::sftp && !detail::is_server_status(result.error())) {
-        // The channel itself failed; open a fresh one next time.
-        (*session)->reset_sftp();
-    }
-    return result;
+    if (!result && cancel.cancelled()) result = std::unexpected(Error::cancelled());
+    return audited(session_id, request.host, action, target, std::move(result));
 }
 
 } // namespace loa::remote

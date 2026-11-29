@@ -40,17 +40,17 @@ const char* app_name(App app) {
 } // namespace
 
 TEST_CASE("the five import sources read what the Rust readers read") {
-    std::vector<std::pair<std::string, std::unique_ptr<ImportSource>>> files;
-    files.emplace_back("home/.claude.json", std::make_unique<JsonServers>(App::Claude, GOLDEN / "home/.claude.json", Path("/work/app")));
-    files.emplace_back("project/.mcp.json", std::make_unique<JsonServers>(App::Claude, GOLDEN / "project/.mcp.json"));
-    files.emplace_back("home/.cursor/mcp.json", std::make_unique<JsonServers>(App::Cursor, GOLDEN / "home/.cursor/mcp.json"));
-    files.emplace_back("project/.cursor/mcp.json", std::make_unique<JsonServers>(App::Cursor, GOLDEN / "project/.cursor/mcp.json"));
-    files.emplace_back("home/.codex/config.toml", std::make_unique<CodexToml>(GOLDEN / "home/.codex/config.toml"));
+    std::vector<std::pair<std::string, ImportSource>> files;
+    files.emplace_back("home/.claude.json", JsonServers(App::Claude, GOLDEN / "home/.claude.json", Path("/work/app")));
+    files.emplace_back("project/.mcp.json", JsonServers(App::Claude, GOLDEN / "project/.mcp.json"));
+    files.emplace_back("home/.cursor/mcp.json", JsonServers(App::Cursor, GOLDEN / "home/.cursor/mcp.json"));
+    files.emplace_back("project/.cursor/mcp.json", JsonServers(App::Cursor, GOLDEN / "project/.cursor/mcp.json"));
+    files.emplace_back("home/.codex/config.toml", CodexToml(GOLDEN / "home/.codex/config.toml"));
 
     json::Array sources;
     std::vector<Found> all;
     for (const auto& [rel, file] : files) {
-        auto found = file->read();
+        auto found = file.read();
         REQUIRE_MESSAGE(found, found.error());
         json::Array entries;
         for (const auto& f : *found) {
@@ -58,7 +58,7 @@ TEST_CASE("the five import sources read what the Rust readers read") {
             else entries.push_back(json::Object{{"name", f.name}, {"error", f.spec.error()}});
             all.push_back(f);
         }
-        sources.push_back(json::Object{{"file", rel}, {"app", app_name(file->app())}, {"entries", std::move(entries)}});
+        sources.push_back(json::Object{{"file", rel}, {"app", app_name(file.app)}, {"entries", std::move(entries)}});
     }
     json::Array plan;
     for (const auto& entry : plan_found({}, all).entries) {
@@ -77,16 +77,16 @@ TEST_CASE("the five import sources read what the Rust readers read") {
 TEST_CASE("defaults lists the usual config locations") {
     auto without = defaults("/h");
     REQUIRE(without.size() == 3);
-    CHECK(without[0]->path() == Path("/h/.claude.json"));
-    CHECK(without[1]->path() == Path("/h/.cursor/mcp.json"));
-    CHECK(without[2]->path() == Path("/h/.codex/config.toml"));
-    CHECK(without[2]->app() == App::Codex);
+    CHECK(without[0].path == Path("/h/.claude.json"));
+    CHECK(without[1].path == Path("/h/.cursor/mcp.json"));
+    CHECK(without[2].path == Path("/h/.codex/config.toml"));
+    CHECK(without[2].app == App::Codex);
     auto with = defaults("/h", Path("/p"));
     REQUIRE(with.size() == 5);
-    CHECK(with[1]->path() == Path("/p/.mcp.json"));
-    CHECK(with[1]->app() == App::Claude);
-    CHECK(with[3]->path() == Path("/p/.cursor/mcp.json"));
-    CHECK(with[3]->app() == App::Cursor);
+    CHECK(with[1].path == Path("/p/.mcp.json"));
+    CHECK(with[1].app == App::Claude);
+    CHECK(with[3].path == Path("/p/.cursor/mcp.json"));
+    CHECK(with[3].app == App::Cursor);
 }
 
 TEST_CASE("import fixture table") {
@@ -103,11 +103,11 @@ TEST_CASE("import fixture table") {
     spit(d / "c.toml",
          "[mcp_servers.g]\nurl = \"https://y.test\"\nbearer_token = \"t\"\nenabled = false\n[mcp_servers.h]\ncommand = \"x\"\nbearer_token_env_var = \"T\"\n");
     spit(d / "bad.json", "{");
-    std::vector<std::unique_ptr<ImportSource>> files;
-    files.push_back(std::make_unique<JsonServers>(App::Claude, d / "c.json", Path("/p")));
-    files.push_back(std::make_unique<CodexToml>(d / "c.toml"));
-    files.push_back(std::make_unique<JsonServers>(App::Cursor, d / "bad.json"));
-    files.push_back(std::make_unique<CodexToml>(d / "missing.toml"));
+    std::vector<ImportSource> files;
+    files.push_back(JsonServers(App::Claude, d / "c.json", Path("/p")));
+    files.push_back(CodexToml(d / "c.toml"));
+    files.push_back(JsonServers(App::Cursor, d / "bad.json"));
+    files.push_back(CodexToml(d / "missing.toml"));
     auto [found, errors] = scan(files);
     CHECK(errors.size() == 1);
     std::vector<std::pair<std::string, bool>> names;

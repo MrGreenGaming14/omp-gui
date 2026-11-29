@@ -12,13 +12,12 @@
 
 #include <cerrno>
 #include <cstring>
-#include <map>
+#include <algorithm>
 #include <thread>
 
+#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fd.hpp"
 #include "loa/runtime/log.hpp"
-
-extern char** environ;
 
 namespace loa::surfaces::browser::detail {
 
@@ -53,26 +52,13 @@ Result<Process> Process::spawn(const std::filesystem::path& program, const std::
     }
     posix_spawn_file_actions_adddup2(&actions, err[1], 2);
 
-    std::map<std::string, std::string> vars;
-    for (char** e = environ; e && *e; ++e) {
-        std::string_view entry(*e);
-        const auto eq = entry.find('=');
-        if (eq != std::string_view::npos) vars.insert_or_assign(std::string(entry.substr(0, eq)), std::string(entry.substr(eq + 1)));
-    }
-    for (const auto& [k, v] : env) vars.insert_or_assign(k, v);
-    std::vector<std::string> env_strings;
-    env_strings.reserve(vars.size());
-    for (const auto& [k, v] : vars) env_strings.push_back(k + "=" + v);
-    std::vector<char*> envp;
-    for (auto& s : env_strings) envp.push_back(s.data());
-    envp.push_back(nullptr);
-
+    auto env_strings = loa::runtime::exec::child_env(
+        [&](std::string_view name) { return std::ranges::any_of(env, [&](const auto& kv) { return kv.first == name; }); }, env);
+    auto envp = loa::runtime::exec::c_strings(env_strings);
     const auto program_str = program.string();
     std::vector<std::string> argv_strings{program_str};
     argv_strings.insert(argv_strings.end(), args.begin(), args.end());
-    std::vector<char*> argv;
-    for (auto& s : argv_strings) argv.push_back(s.data());
-    argv.push_back(nullptr);
+    auto argv = loa::runtime::exec::c_strings(argv_strings);
 
     pid_t pid = -1;
     const int rc = ::posix_spawn(&pid, program_str.c_str(), &actions, nullptr, argv.data(), envp.data());
@@ -90,17 +76,6 @@ Result<Process> Process::spawn(const std::filesystem::path& program, const std::
 Process::Process(Process&& other) noexcept
     : pid_(std::exchange(other.pid_, -1)), reaped_(other.reaped_), out_(std::exchange(other.out_, -1)),
       err_(std::exchange(other.err_, -1)) {}
-
-Process& Process::operator=(Process&& other) noexcept {
-    if (this != &other) {
-        reset();
-        pid_ = std::exchange(other.pid_, -1);
-        reaped_ = other.reaped_;
-        out_ = std::exchange(other.out_, -1);
-        err_ = std::exchange(other.err_, -1);
-    }
-    return *this;
-}
 
 Process::~Process() { reset(); }
 

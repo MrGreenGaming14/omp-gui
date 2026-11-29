@@ -7,7 +7,6 @@
 #include <QObject>
 
 #include "loa/app/perform.hpp"
-#include "loa/app/view/settings/agents.hpp"
 #include "loa/mcp/bridge.hpp"
 #include "loa/models/service.hpp"
 #include "loa/settings/models/selector.hpp"
@@ -21,9 +20,14 @@ namespace fs = std::filesystem;
 namespace am = settings::models::agents;
 namespace vs = loa::view::settings::agents;
 using settings::models::Error;
-using view::settings::entry_to_view;
-using view::settings::field_error_to_view;
-using view::settings::fields_from_view;
+
+// The form's field names; `FieldError::field` borrows them.
+constexpr std::array<std::string_view, 7> FIELDS{"name", "description", "model", "thinkingLevel", "tools", "spawns", "form"};
+
+vs::FieldError field_error(am::FieldError error) {
+    const auto* field = std::ranges::find(FIELDS, std::string_view(error.field));
+    return {.field = field == FIELDS.end() ? FIELDS.back() : *field, .message = std::move(error.message)};
+}
 
 constexpr std::string_view OMP = "omp";
 constexpr std::string_view SECTION = "Agents";
@@ -37,9 +41,37 @@ using Tools = std::variant<mcp::bridge::OmpBridgeConfig, std::vector<std::string
 std::vector<vs::AgentEntry> entries(const std::vector<am::AgentFile>& files) {
     std::vector<vs::AgentEntry> out;
     out.reserve(files.size());
-    for (const auto& file : files) out.push_back(entry_to_view(file));
+    for (const auto& file : files)
+        out.push_back({.path = file.path, .source = file.source, .enabled = file.enabled, .fields = fields_of(file.definition)});
     return out;
 }
+
+} // namespace
+
+vs::AgentFields fields_of(const am::AgentDefinition& def) {
+    std::optional<std::string> thinking_level;
+    if (auto level = def.thinking_level()) thinking_level = std::string(*level);
+    return {.name = std::string(def.name()), .description = std::string(def.description()), .model = def.model(),
+            .thinking_level = std::move(thinking_level), .tools = def.tools(), .spawns = def.spawns(), .body = def.body()};
+}
+
+settings::models::Result<am::AgentDefinition> apply_fields(const am::AgentDefinition& base, vs::AgentFields fields) {
+    const vs::AgentFields before = fields_of(base);
+    am::AgentDefinition def = base;
+    settings::models::Result<> r;
+    if (r && fields.name != before.name) r = def.set_name(fields.name);
+    if (r && fields.description != before.description) r = def.set_description(fields.description);
+    if (r && fields.model != before.model) r = def.set_model(std::move(fields.model));
+    if (r && fields.thinking_level != before.thinking_level)
+        r = def.set_thinking_level(fields.thinking_level ? std::optional<std::string_view>(*fields.thinking_level) : std::nullopt);
+    if (r && fields.tools != before.tools) r = def.set_tools(std::move(fields.tools));
+    if (r && fields.spawns != before.spawns) r = def.set_spawns(std::move(fields.spawns));
+    if (!r) return std::unexpected(std::move(r.error()));
+    if (fields.body != before.body) def.set_body(std::move(fields.body));
+    return def;
+}
+
+namespace {
 
 std::vector<std::string> default_tools() { return {mcp::bridge::DEFAULT_TOOLS.begin(), mcp::bridge::DEFAULT_TOOLS.end()}; }
 
@@ -254,10 +286,10 @@ State::Result<am::AgentDefinition> State::definition(const Draft& draft) const {
         auto found = std::ranges::find_if(files_, [&](const am::AgentFile& file) { return file.path == *draft.base; });
         if (found != files_.end()) base = &*found;
     }
-    if (base) return fields_from_view(base->definition, draft.fields);
+    if (base) return apply_fields(base->definition, draft.fields);
     auto blank = am::AgentDefinition::create("", "");
     if (!blank) return std::unexpected(std::move(blank.error()));
-    return fields_from_view(*blank, draft.fields);
+    return apply_fields(*blank, draft.fields);
 }
 
 std::vector<vs::FieldError> State::check(const Draft& draft) const {
@@ -269,7 +301,7 @@ std::vector<vs::FieldError> State::check(const Draft& draft) const {
         out.push_back(vs::FieldError{"form", def.error().to_string()});
         return out;
     }
-    for (auto& error : am::validate(*def, tools_, known_agents)) out.push_back(field_error_to_view(std::move(error)));
+    for (auto& error : am::validate(*def, tools_, known_agents)) out.push_back(field_error(std::move(error)));
     return out;
 }
 

@@ -26,7 +26,6 @@ inline constexpr std::string_view ALPN = "omp/surface/1";
 // URI scheme of surface resources.
 inline constexpr std::string_view SCHEME = "surface";
 
-// Owned bytes (Rust `bytes::Bytes`).
 using Bytes = std::vector<std::uint8_t>;
 
 // `surface://<server>/<name>`.
@@ -47,7 +46,6 @@ class SurfaceError {
     [[nodiscard]] const std::string& detail() const noexcept { return detail_; }
     // Set for `Mode` only.
     [[nodiscard]] std::optional<SurfaceMode> surface_mode() const noexcept { return mode_; }
-    // The Rust `Display` text.
     [[nodiscard]] std::string message() const;
     [[nodiscard]] loa::Error to_error() const;
 

@@ -10,7 +10,7 @@ std::string protocol_label(std::string_view name, std::uint32_t version) { retur
 
 namespace {
 
-// Stream halves that hold their connection open while they live.
+// Stream halves that keep their connection open.
 class HeldSend final : public SendHalf {
   public:
     HeldSend(std::unique_ptr<SendHalf> half, Connection conn) : half_(std::move(half)), conn_(std::move(conn)) {}
@@ -37,29 +37,31 @@ class HeldRecv final : public RecvHalf {
 namespace extra {
 
 Result<> serve(NodeHost& host, const Connection& conn, Stream stream, const AddedProtocol& protocol) {
-    const auto peer = conn->remote();
-    // The requester's opening frame makes the stream visible here.
-    if (auto opening = wire::expect<wire::Frame>(*stream.recv); !opening) return std::unexpected(opening.error());
-    if (auto r = host.grants().challenge(peer, stream); !r) return r;
-    const auto& [resource, action] = protocol.required;
-    std::optional<std::string> error;
-    if (!host.grants().covers(peer, resource, action)) error = std::format("no grant for {} on this node", protocol.name);
-    if (auto r = wire::ack<wire::Frame>(*stream.send, error); !r) return r;
-    if (error) return fail(NodeError::Kind::refused, *error);
-    protocol.handler->serve(peer, std::move(stream));
-    return {};
+    return guard([&] {
+        const auto peer = conn->remote();
+        must(wire::expect<wire::Frame>(*stream.recv));
+        must(host.grants().challenge(peer, stream));
+        const auto& [resource, action] = protocol.required;
+        if (host.grants().covers(peer, resource, action)) {
+            must(wire::ack<wire::Frame>(*stream.send, std::nullopt));
+            return protocol.handler->serve(peer, std::move(stream));
+        }
+        const auto error = std::format("no grant for {} on this node", protocol.name);
+        must(wire::ack<wire::Frame>(*stream.send, error));
+        raise(NodeError::Kind::refused, error);
+    });
 }
 
 Result<Stream> open(NodeHost& host, const NodeId& peer, std::string_view name, std::uint32_t version) {
-    auto conn = host.dial(peer, protocol_label(name, version));
-    if (!conn) return std::unexpected(conn.error());
-    auto stream = (*conn)->open_stream();
-    if (!stream) return std::unexpected(stream.error());
-    if (auto r = wire::send(*stream->send, wire::Frame{wire::Body(wire::Ack{})}); !r) return std::unexpected(r.error());
-    if (auto r = host.grants().present(peer, *stream); !r) return std::unexpected(r.error());
-    if (auto r = wire::expect<wire::Frame>(*stream->recv); !r) return std::unexpected(r.error());
-    return Stream{std::make_unique<HeldSend>(std::move(stream->send), *conn),
-                  std::make_unique<HeldRecv>(std::move(stream->recv), *conn)};
+    return guard([&] {
+        auto conn = must(host.dial(peer, protocol_label(name, version)));
+        auto stream = must(conn->open_stream());
+        must(wire::send(*stream.send, wire::Frame{wire::Body(wire::Ack{})}));
+        must(host.grants().present(peer, stream));
+        must(wire::expect<wire::Frame>(*stream.recv));
+        return Stream{std::make_unique<HeldSend>(std::move(stream.send), conn),
+                      std::make_unique<HeldRecv>(std::move(stream.recv), conn)};
+    });
 }
 
 } // namespace extra

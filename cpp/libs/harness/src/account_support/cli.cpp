@@ -11,13 +11,62 @@
 #include "../kit/utf8.hpp"
 #include "loa/harness/account_support/account_support.hpp"
 #include "loa/contracts/login_channels.hpp"
-#include "unicode.hpp"
 
 namespace loa::harness::account_support {
 
 namespace login = loa::contracts::login;
 using loa::contracts::LoginChannels;
 using loa::contracts::LoginUpdate;
+
+namespace {
+
+// Decodes the code point at `i` and advances `i`; invalid bytes decode as themselves.
+char32_t next_char(std::string_view s, std::size_t& i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    std::size_t len = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    if (i + len > s.size()) len = 1;
+    char32_t cp = len == 1 ? c : len == 2 ? (c & 0x1F) : len == 3 ? (c & 0x0F) : (c & 0x07);
+    for (std::size_t k = 1; k < len; ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    i += len;
+    return cp;
+}
+
+// Rust `char::is_whitespace` / `char::is_control`.
+bool is_whitespace(char32_t c) {
+    return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+bool is_control(char32_t c) { return c < 0x20 || (c >= 0x7F && c <= 0x9F); }
+
+// `str::trim`.
+std::string_view trim(std::string_view s) {
+    std::size_t start = 0, end = 0;
+    for (std::size_t i = 0; i < s.size();) {
+        const std::size_t at = i;
+        if (!is_whitespace(next_char(s, i))) {
+            if (end == 0) start = at;
+            end = i;
+        }
+    }
+    return s.substr(start, end - start);
+}
+
+} // namespace
+
+loa::settings::models::Result<> validate_model_name(std::string_view field, std::string_view name) {
+    using loa::settings::models::Error;
+    if (name.empty()) return std::unexpected(Error::invalid(std::string(field), "model name is empty"));
+    for (std::size_t i = 0; i < name.size();) {
+        const char32_t c = next_char(name, i);
+        if (is_whitespace(c) || is_control(c))
+            return std::unexpected(Error::invalid(std::string(field), "model name contains whitespace or control characters"));
+    }
+    return {};
+}
+
+loa::contracts::AdapterError account_error(const loa::settings::models::Error& error) {
+    return loa::contracts::AdapterError::Protocol{error.to_string()};
+}
 
 namespace cli {
 
@@ -29,8 +78,8 @@ std::optional<std::string_view> first_url(std::string_view text) {
     std::size_t end = rest.size();
     for (std::size_t i = 0; i < rest.size();) {
         const std::size_t at = i;
-        const char32_t c = detail::next_char(rest, i);
-        if (detail::is_whitespace(c) || c == '"' || c == '\'' || c == '<' || c == '>' || c == ')' || c == ']') {
+        const char32_t c = next_char(rest, i);
+        if (is_whitespace(c) || c == '"' || c == '\'' || c == '<' || c == '>' || c == ')' || c == ']') {
             end = at;
             break;
         }
@@ -46,20 +95,20 @@ std::string clean(std::string_view text) {
     std::size_t i = 0;
     while (i < text.size()) {
         const std::size_t at = i;
-        const char32_t c = detail::next_char(text, i);
+        const char32_t c = next_char(text, i);
         if (c == 0x1B) {
             if (i >= text.size()) continue;
             if (text[i] == '[') {
                 ++i;
                 while (i < text.size()) {
-                    const char32_t d = detail::next_char(text, i);
+                    const char32_t d = next_char(text, i);
                     if ((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || d == '~') break;
                 }
             } else if (text[i] == ']') {
                 // Operating system command: ends at BEL or ESC \.
                 ++i;
                 while (i < text.size()) {
-                    const char32_t d = detail::next_char(text, i);
+                    const char32_t d = next_char(text, i);
                     if (d == 0x07) break;
                     if (d == 0x1B) {
                         if (i < text.size() && text[i] == '\\') ++i;
@@ -69,15 +118,15 @@ std::string clean(std::string_view text) {
                     }
                 }
             } else {
-                (void)detail::next_char(text, i);
+                (void)next_char(text, i);
             }
             continue;
         }
         if (c == '\r') continue;
-        if (detail::is_control(c) && c != '\t' && c != '\n') continue;
+        if (is_control(c) && c != '\t' && c != '\n') continue;
         out.append(text.substr(at, i - at));
     }
-    return std::string(detail::trim(out));
+    return std::string(trim(out));
 }
 
 std::vector<Line> LineSplitter::push(std::string_view chunk) {

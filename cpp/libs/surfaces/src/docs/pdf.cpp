@@ -1,4 +1,3 @@
-// The only TU of loa::surfaces that includes Qt.
 #include "loa/surfaces/docs/pdf.hpp"
 
 #include <QBuffer>
@@ -22,31 +21,24 @@ struct PdfDoc::Impl {
     QByteArray bytes;
     QBuffer buffer;
     QPdfDocument document;
-    // Text per page, extracted once: Qt 6.4's getAllText leaks the pdfium page
-    // when a page has no characters, so each page is asked at most once.
     mutable std::vector<std::optional<std::string>> texts;
-    // QPdfDocument is not reentrant; one call at a time per document.
     mutable std::mutex mutex;
 };
 
 namespace {
 
-// Fraction of the text height two segments' centers may differ by and still share a line.
 constexpr double LINE_TOLERANCE = 0.4;
 
 struct Point {
     double x = 0, y = 0;
 };
 
-// A run of text pdfium lays out on one line, with its box in reading space
-// (`x` along the line, `y` down the page).
 struct Segment {
     QString chars; // UTF-16 while collecting, so surrogate pairs stay whole
     std::string text;
     QRectF rect;
     Point center;
     double x0 = 0;
-    // Extent across the baseline.
     double size = 0;
 };
 
@@ -59,10 +51,6 @@ std::string trimmed(std::string s) {
     return s.substr(a, b - a);
 }
 
-// The page's text in reading order: lines top to bottom joined with `\n`,
-// words separated by a space. Invisible text (OCR layers) is included.
-// pdfium splits the page into line segments (with its own word spacing); the
-// segments are then ordered as hayro's glyph layout in `pdf.rs` orders glyphs.
 std::string extract_text(QPdfDocument& doc, int page) {
     const QString all = doc.getAllText(page).text();
     std::vector<Segment> segments(1);
@@ -80,8 +68,6 @@ std::string extract_text(QPdfDocument& doc, int page) {
         if (rect.isEmpty()) continue;
         auto& seg = segments.back();
         seg.rect = seg.rect.isEmpty() ? rect : seg.rect.united(rect);
-        // Each step to the next character votes for the reading direction, in
-        // quarter turns clockwise from left to right.
         if (last) {
             const QPointF d = rect.center() - *last;
             if (std::abs(d.x()) >= std::abs(d.y())) ++votes[d.x() >= 0 ? 0 : 2];
@@ -95,7 +81,6 @@ std::string extract_text(QPdfDocument& doc, int page) {
     });
     if (segments.empty()) return {};
 
-    // Read along the direction most characters run in, so rotated text still comes out line by line.
     std::size_t quadrant = 0;
     for (std::size_t q = 1; q < 4; ++q)
         if (votes[q] > votes[quadrant]) quadrant = q;
@@ -144,7 +129,6 @@ json::Value strings(const std::vector<std::string>& texts) {
 
 } // namespace
 
-// Text of `page`, extracted on first use. Callers hold `impl.mutex`.
 template <class Impl>
 const std::string& cached_text(Impl& impl, int page) {
     auto& slot = impl.texts.at(static_cast<std::size_t>(page));
@@ -152,10 +136,6 @@ const std::string& cached_text(Impl& impl, int page) {
     return *slot;
 }
 
-// pdfium looks for the `%PDF-` header in the first 1024 bytes. Qt 6.4 leaks
-// the pdfium availability context when a load fails (`close()` returns early
-// without a document), so input without the header is turned away before it
-// reaches QPdfDocument.
 static bool has_pdf_header(std::span<const std::uint8_t> bytes) {
     const std::string_view head(reinterpret_cast<const char*>(bytes.data()), std::min<std::size_t>(bytes.size(), 1024));
     return head.find("%PDF-") != std::string_view::npos;
@@ -200,7 +180,6 @@ Result<PageSize> PdfDoc::page_size(std::size_t index) const {
     std::lock_guard lock(impl_->mutex);
     const auto count = static_cast<std::size_t>(std::max(impl_->document.pageCount(), 0));
     if (index >= count) return std::unexpected(DocsError::page_range(index, count));
-    // The size with the page's /Rotate applied, as hayro's `render_dimensions`.
     const QSizeF size = impl_->document.pagePointSize(static_cast<int>(index));
     return PageSize{static_cast<float>(size.width()), static_cast<float>(size.height())};
 }
@@ -238,7 +217,6 @@ Result<Rgba> PdfDoc::render(std::size_t index, float scale, const Fonts&, const 
         const uchar* row = image.constScanLine(static_cast<int>(y));
         std::uint8_t* dst = out.data.data() + static_cast<std::size_t>(y) * width * 4;
         for (std::uint32_t x = 0; x < width * 4; x += 4) {
-            // Composited onto a white page, as hayro's `TargetInit::Clear(WHITE)`.
             const unsigned a = row[x + 3];
             for (int c = 0; c < 3; ++c) dst[x + c] = static_cast<std::uint8_t>((row[x + c] * a + 255U * (255U - a) + 127U) / 255U);
             dst[x + 3] = 255;

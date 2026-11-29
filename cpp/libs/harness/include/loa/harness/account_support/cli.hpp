@@ -1,6 +1,6 @@
 #pragma once
 
-// Driving a harness CLI login without a terminal (port of `account_support/cli.rs`).
+// Driving a harness CLI login without a terminal.
 
 #include <filesystem>
 #include <memory>
@@ -16,12 +16,11 @@
 
 namespace loa::harness::account_support {
 
-// Starts a CLI login when its strategy is run.
+// Spawns `command` and runs it as a `CliLogin`.
 class CliLoginCommand final : public loa::contracts::LoginStrategy {
   public:
     CliLoginCommand(std::shared_ptr<const ProcessRunner> runner, CommandSpec command)
         : runner_(std::move(runner)), command_(std::move(command)) {}
-
     [[nodiscard]] Awaitable<void> run(std::shared_ptr<loa::contracts::LoginChannels> channels) override;
 
   private:
@@ -35,20 +34,17 @@ struct CliLoginArgs {
     std::string_view args;
 };
 
-// A `CliLoginCommand` running `program` with `kind`'s arguments from `table`; an invalid
-// "login kind" error saying `refusal` when the table lacks `kind`.
+// A `CliLoginCommand` for `kind`'s row of `table`; an invalid "login kind" error saying
+// `refusal` when there is none.
 [[nodiscard]] loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>> cli_login(
     std::shared_ptr<const ProcessRunner> runner, const std::filesystem::path& program, std::span<const CliLoginArgs> table,
     loa::contracts::LoginKind kind, std::string_view refusal);
 
-// A started CLI login process. Lines it prints become `Progress` updates after escape
-// sequences and carriage returns are removed; the first web URL becomes a `Url` update and
-// an unterminated line ending in `:`, `?` or `>` a `Prompt`. Asio channels aren't
-// thread-safe: run it on a strand (or single-threaded executor) shared with the channels.
+// A started CLI login: cleaned output lines become `Progress`, the first web URL a `Url` and an
+// unterminated line ending in `:`, `?` or `>` a `Prompt`. Run it on a strand shared with the channels.
 class CliLogin final : public loa::contracts::LoginStrategy {
   public:
     explicit CliLogin(std::unique_ptr<RunningProcess> process) : process_(std::move(process)) {}
-
     [[nodiscard]] Awaitable<void> run(std::shared_ptr<loa::contracts::LoginChannels> channels) override;
 
   private:
@@ -59,8 +55,7 @@ namespace cli {
 
 // The first `http://` or `https://` URL in `text`, without trailing `.`, `,` or `;`.
 [[nodiscard]] std::optional<std::string_view> first_url(std::string_view text);
-
-// Removes ANSI escape sequences, carriage returns and control characters, then trims.
+// Without ANSI escapes, carriage returns and control characters, trimmed.
 [[nodiscard]] std::string clean(std::string_view text);
 
 struct Text {
@@ -73,8 +68,7 @@ struct Prompt {
 };
 using Line = std::variant<Text, Prompt>;
 
-// Splits output into cleaned lines and reports an unterminated last line that ends like a
-// question as a prompt.
+// Cleaned output lines; an unterminated last line that ends like a question is a prompt.
 class LineSplitter {
   public:
     [[nodiscard]] std::vector<Line> push(std::string_view chunk);

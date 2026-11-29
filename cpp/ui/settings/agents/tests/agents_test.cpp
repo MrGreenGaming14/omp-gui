@@ -25,7 +25,7 @@ void app() {
 }
 
 AgentEntry file(const std::string& name, AgentSource source) {
-    AgentFields fields{name, name + " agent", ModelSpec{std::string("anthropic/claude-sonnet")}, std::string("high"),
+    AgentFields fields{name, name + " agent", ModelSpec::one(std::string("anthropic/claude-sonnet")), std::string("high"),
                        Strings{"read", "grep"}, Strings{"worker"}, "You review code.\n"};
     return AgentEntry{name + ".md", source, true, fields};
 }
@@ -62,7 +62,7 @@ TEST_CASE("agents: copy template fills every field and suffixes the name") {
     const auto f = s.fields();
     CHECK(f.name == "reviewer-copy");
     CHECK(f.description == "reviewer agent");
-    CHECK(f.model == std::optional(ModelSpec{std::string("anthropic/claude-sonnet")}));
+    CHECK(f.model == std::optional(ModelSpec::one(std::string("anthropic/claude-sonnet"))));
     CHECK(f.thinking_level == std::optional<std::string>("high"));
     CHECK(f.tools == std::optional(Strings{"read", "grep"}));
     CHECK(f.spawns == std::optional(Strings{"worker"}));
@@ -114,7 +114,7 @@ TEST_CASE("agents: model and thinking pickers set and clear their keys") {
     local(s, local::Model{"@slow"});
     local(s, local::Thinking{"low"});
     auto f = s.fields();
-    CHECK(f.model == std::optional(ModelSpec{std::string("@slow")}));
+    CHECK(f.model == std::optional(ModelSpec::one(std::string("@slow"))));
     CHECK(f.thinking_level == std::optional<std::string>("low"));
     local(s, local::Model{std::string(MODEL_DEFAULT)});
     local(s, local::Thinking{std::string(THINKING_DEFAULT)});

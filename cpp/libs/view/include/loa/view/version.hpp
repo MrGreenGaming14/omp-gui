@@ -1,16 +1,19 @@
 #pragma once
 
-// Stable presentation API between the app and the UI modules. UI modules read
-// the plain view models of `loa::view` and emit each screen's `Intent`; the app
-// projects domain state into views and maps intents back. The public surface is
-// versioned by `VERSION` and snapshotted in `cpp/libs/view/api.txt`.
+// Presentation API between the app and the UI modules, versioned by `VERSION` and
+// snapshotted in `cpp/libs/view/api.txt` (major bump for removals and changes, minor for additions).
 
 #include <string_view>
 
 namespace loa::view {
 
-// Semver version of this presentation API. Bump it whenever `api.txt` changes:
-// major for removals and changes, minor for additions.
-inline constexpr std::string_view VERSION = "5.0.0";
+inline constexpr std::string_view VERSION = "6.0.0";
 
 } // namespace loa::view
+
+// A plain value with member-wise equality: `LOA_VIEW_RECORD(Name, std::string a; int b = 0)`.
+#define LOA_VIEW_RECORD(Name, ...)                                                                                    \
+    struct Name {                                                                                                     \
+        __VA_OPT__(__VA_ARGS__;)                                                                                      \
+        friend bool operator==(const Name&, const Name&) = default;                                                   \
+    }

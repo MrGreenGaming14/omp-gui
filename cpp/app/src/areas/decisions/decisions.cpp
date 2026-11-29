@@ -12,7 +12,7 @@
 #include "areas/tools/tools.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/app/perform.hpp"
-#include "loa/app/view/session.hpp"
+#include "loa/view/session.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/session/plan.hpp"
@@ -99,7 +99,7 @@ State::~State() = default;
 
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     auto config = ctx.read_config("unattended prompt settings");
-    auto policy = loa::app::view::unattended_to_view(config ? config->unattended : settings::app::UnattendedSettings{});
+    auto policy = config ? config->unattended : settings::app::UnattendedSettings{};
     auto state = std::make_unique<State>(ctx.services.node.key, std::move(policy),
                                          std::make_shared<ui::app::DesktopNotifier>("loa"));
     state->desk_.set_local_name(ctx.services.node.label);
@@ -192,7 +192,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                                    },
                                    [&](di::PolicyChanged& p) {
                                        (void)ctx.edit_config("unattended prompt settings", [&](settings::app::Config& config) {
-                                           config.unattended = loa::app::view::unattended_from_view(std::move(p.policy));
+                                           config.unattended = std::move(p.policy);
                                        });
                                    },
                                    [&](di::NotifyFailed& f) {

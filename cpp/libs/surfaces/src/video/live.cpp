@@ -1,5 +1,3 @@
-// Port of `loa-surfaces/src/proto/video/mod.rs`.
-
 #include "loa/surfaces/video/live.hpp"
 
 #include <asio/co_spawn.hpp>
@@ -88,11 +86,9 @@ cs::StreamInfo stream_info(const EncoderInfo& info) {
 }
 
 struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
-    // Where a warming encoder lands (Rust `mpsc` channel of one value).
     struct Slot {
         std::mutex mutex;
         std::optional<Result<LiveEncoder>> value;
-        // The receiving side is gone: nobody waits.
         bool abandoned = false;
     };
     struct Warming {
@@ -102,14 +98,11 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
     };
 
     std::shared_ptr<const LiveVideo> live;
-    // Keyframe requests to it run on `executor`.
     std::weak_ptr<cs::Surface> source;
     asio::any_io_executor executor;
     std::mutex mutex;
-    // The negotiated encoder; `std::nullopt` passes source frames on.
     std::optional<EncoderInfo> wanted;
     std::optional<cs::StreamInfo> stream;
-    // What the last viewer to negotiate decodes.
     std::vector<Encoding> accepted;
     std::atomic<bool> keyframe{true};
     std::atomic<bool> enabled{false};
@@ -130,14 +123,11 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
         return std::ranges::contains(accepted, Encoding::H264);
     }
 
-    // Asks the source for its current picture.
     void source_keyframe() {
         if (stop.load(std::memory_order_acquire)) return;
         if (auto s = source.lock()) asio::co_spawn(executor, ask_keyframe(std::move(s)), asio::detached);
     }
 
-    // Starts `info` for `size` on its own thread (one size at a time), then
-    // asks the source for its picture so the encoder takes over at once.
     void warm(const EncoderInfo& info, std::pair<std::uint32_t, std::uint32_t> size) {
         std::lock_guard lock(warming_mutex);
         if (warming && warming->info == info && warming->size == size) return;
@@ -146,7 +136,6 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
             std::thread([self = shared_from_this(), slot, info, size] {
                 std::optional<Result<LiveEncoder>> primed;
                 try {
-                    // Device setup happens on the first picture (~100 ms with VA-API): code a blank one.
                     auto encoder = self->live->open(info, size);
                     if (encoder) {
                         std::vector<std::uint8_t> blank(static_cast<std::size_t>(size.first) * size.second * 4);
@@ -162,7 +151,6 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
                 } catch (...) {
                     primed.emplace(std::unexpected(video_error("the encoder opening thread died")));
                 }
-                // The worker may have moved on to another size; then nobody waits.
                 bool delivered = false;
                 {
                     std::lock_guard slot_lock(slot->mutex);
@@ -186,7 +174,6 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
         w.ready->abandoned = true;
     }
 
-    // The encoder `warm` started for `info` at `size`, once it is up (or failed).
     std::optional<Result<LiveEncoder>> warmed(const EncoderInfo& info, std::pair<std::uint32_t, std::uint32_t> size) {
         std::lock_guard lock(warming_mutex);
         if (!warming || warming->info != info || warming->size != size) return std::nullopt;
@@ -230,7 +217,6 @@ class Worker {
             if (!first) return; // closed
             if (source->take_lagged() > 0) shared_->source_keyframe();
             if (stopped()) return;
-            // Everything already queued goes into this one picture.
             std::vector<std::shared_ptr<const Frame>> batch{std::move(*first)};
             while (auto frame = source->try_recv()) batch.push_back(std::move(frame));
             if (source->take_lagged() > 0) shared_->source_keyframe();
@@ -244,12 +230,10 @@ class Worker {
     void handle(const std::vector<std::shared_ptr<const Frame>>& batch) {
         if (batch.empty()) return;
         const Frame& last = *batch.back();
-        // Nobody watches: no encoder runs. A new subscriber asks for a keyframe.
         if (out_->receiver_count() == 0) {
             encoder_.reset();
             return;
         }
-        // 4:2:0 video needs an even size; odd surfaces go as they come.
         const bool even = last.width % 2 == 0 && last.height % 2 == 0 && last.width > 0;
         auto wanted = shared_->wanted_now();
         if (!wanted || !even) {
@@ -257,7 +241,6 @@ class Worker {
             for (const auto& frame : batch) pass_on(*frame);
             return;
         }
-        // Video codes the whole picture: rebuild it from the source frames.
         for (const auto& frame : batch) {
             if (auto applied = decoder_.apply(*frame, canvas_); !applied) {
                 log::debug(TARGET, "source frame: " + applied.error().message());
@@ -283,7 +266,6 @@ class Worker {
             auto switched = switch_to(wanted, size);
             if (!switched) return fall_back(wanted, switched.error().message(), last);
             if (!*switched) {
-                // No encoder this viewer decodes is up yet.
                 encoder_.reset();
                 return pass_on(last);
             }
@@ -299,9 +281,6 @@ class Worker {
         if (*coded) send(std::move(**coded));
     }
 
-    // Puts `wanted` in place for `size` once up, bridging with software
-    // H.264 meanwhile. `false` when the viewer decodes no H.264 and `wanted`
-    // isn't up yet.
     Result<bool> switch_to(const EncoderInfo& wanted, std::pair<std::uint32_t, std::uint32_t> size) {
         std::optional<LiveEncoder> opened;
         if (auto warmed = shared_->warmed(wanted, size)) {
@@ -331,7 +310,6 @@ class Worker {
         encoder_.emplace(std::move(info), std::move(encoder));
     }
 
-    // `failed` can't code: hardware falls back to software H.264, software to the source frames.
     void fall_back(const EncoderInfo& failed, const std::string& error, const Frame& last) {
         log::warn(TARGET, std::format("live video encoder failed: encoder={} error={}", failed.name, error));
         std::optional<EncoderInfo> next;
@@ -342,7 +320,6 @@ class Worker {
         }
         shared_->keyframe.store(true, std::memory_order_release);
         if (next) return encode(*next, last);
-        // The viewer needs a whole picture in the new encoding.
         shared_->source_keyframe();
         pass_on(last);
     }
@@ -350,7 +327,6 @@ class Worker {
     std::shared_ptr<VideoSurface::Shared> shared_;
     std::shared_ptr<cs::FrameSender> out_;
     FrameDecoder decoder_;
-    // The source picture, rebuilt from its frames.
     RgbaImage canvas_;
     std::optional<std::pair<EncoderInfo, LiveEncoder>> encoder_;
     std::uint64_t seq_ = 0;
@@ -414,7 +390,6 @@ cs::Result<std::shared_ptr<cs::FrameReceiver>> VideoSurface::frames() {
 
 contracts::Awaitable<cs::Result<void>> VideoSurface::request_keyframe() {
     shared_->keyframe.store(true, std::memory_order_release);
-    // The worker codes on source frames: the source must resend its picture.
     co_return co_await inner_->request_keyframe();
 }
 

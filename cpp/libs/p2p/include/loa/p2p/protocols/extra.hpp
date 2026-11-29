@@ -1,10 +1,5 @@
 #pragma once
 
-// Protocols the app adds to the node (e.g. `loa-sandbox/1`, Rust
-// `protocols::extra`): each stream passes the grant handshake, and only a
-// requester whose grants cover the required resource and action reaches the
-// app's handler with the raw stream.
-
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -40,8 +35,6 @@ struct AddedProtocol {
     [[nodiscard]] std::string label() const { return protocol_label(name, version); }
 };
 
-// The node the app runs now plus the protocols areas added; every node set
-// here serves them from its next start. `N` has `void add(AddedProtocol)`.
 template <class N>
 class NodeSlot {
   public:

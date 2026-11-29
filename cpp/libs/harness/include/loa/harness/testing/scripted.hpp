@@ -1,8 +1,7 @@
 #pragma once
 
-// A harness without a process for app tests: every prompt is answered at once, and the hooks
-// the app drives (host tools, models, effort, modes, decisions, import/export) are switched on
-// with builder calls (port of `testing/scripted.rs`).
+// A harness without a process for app tests: prompts are answered at once; the hooks the app
+// drives (host tools, models, effort, modes, decisions, import/export) are builder switches.
 
 #include <cstddef>
 #include <map>
@@ -19,7 +18,6 @@
 
 namespace loa::harness::testing {
 
-// The fields of the `ask form` decision.
 inline constexpr std::string_view FORM =
     R"({"type":"object","properties":{"name":{"type":"string","description":"Release name"},"channel":{"enum":["beta","stable"]}},"required":["name","channel"]})";
 
@@ -27,18 +25,14 @@ inline constexpr std::string_view FORM =
 struct Seen {
     // Without their host tool handlers.
     std::vector<loa::contracts::SessionConfig> configs;
-    std::vector<std::string> prompts;
-    std::vector<std::string> models;
-    std::vector<std::string> efforts;
+    std::vector<std::string> prompts, models, efforts;
     std::vector<loa::core::SessionMode> modes;
     std::vector<std::optional<std::string>> compacts;
-    std::size_t interrupts = 0;
-    std::size_t resumes = 0;
+    std::size_t interrupts = 0, resumes = 0;
     std::vector<std::string> subagent_transcripts;
     std::vector<std::pair<std::string, std::string>> subagent_messages;
 };
 
-// A model a `ScriptedAdapter` lists: id and accepted efforts.
 struct ScriptedModel {
     std::string_view id;
     std::vector<std::string_view> efforts;
@@ -54,26 +48,19 @@ class ScriptedAdapter final : public loa::contracts::Adapter {
     explicit ScriptedAdapter(std::string id);
 
     [[nodiscard]] ScriptedAdapter with_capabilities(loa::contracts::Capabilities capabilities) &&;
-    // Advertises `Feature::SubagentMessages`.
     [[nodiscard]] ScriptedAdapter subagent_messages() &&;
-    // Registers a scripted subagent transcript DOM and addressability.
     [[nodiscard]] ScriptedAdapter subagent_transcript(std::string id, loa::core::Dom dom, bool addressable) &&;
     // What `availability` reports; ready with version 1.0 by default.
     [[nodiscard]] ScriptedAdapter with_availability(loa::contracts::Availability availability) &&;
-    // `start` fails as if the harness executable were missing.
+    // `start` fails as if the executable were missing; `resume` as unsupported.
     [[nodiscard]] ScriptedAdapter no_start() &&;
-    // `resume` fails as unsupported.
     [[nodiscard]] ScriptedAdapter no_resume() &&;
-    // Sessions list these models and switch to any of them.
     [[nodiscard]] ScriptedAdapter with_models(std::span<const ScriptedModel> models) &&;
     // Sessions change their effort mid-session.
     [[nodiscard]] ScriptedAdapter with_effort() &&;
 
-    // Updates or inserts a scripted subagent transcript DOM and addressability.
     void set_subagent_transcript(std::string id, loa::core::Dom dom, bool addressable) const;
-    // Configures scripted errors for `subagent_transcript` or `message_subagent`.
     void set_subagent_error(std::string id, std::optional<std::string> transcript_error, std::optional<std::string> message_error) const;
-    // The current scripted DOM of subagent `id`, if any.
     [[nodiscard]] std::optional<loa::core::Dom> subagent_dom(std::string_view id) const;
     [[nodiscard]] Seen seen() const;
 
@@ -98,9 +85,7 @@ class ScriptedAdapter final : public loa::contracts::Adapter {
     std::string id_;
     loa::contracts::Capabilities capabilities_;
     std::optional<loa::contracts::Availability> availability_;
-    bool starts_ = true;
-    bool resumes_ = true;
-    bool effort_ = false;
+    bool starts_ = true, resumes_ = true, effort_ = false;
     std::vector<loa::contracts::HarnessModel> models_;
     std::shared_ptr<Shared> shared_;
 };

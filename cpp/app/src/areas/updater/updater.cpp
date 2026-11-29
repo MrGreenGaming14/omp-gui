@@ -13,14 +13,13 @@
 
 #include "loa/app/adapters/update_gates.hpp"
 #include "loa/app/perform.hpp"
-#include "loa/app/view/settings/updates.hpp"
+#include "loa/view/settings_updates.hpp"
 #include "loa/harness/claude/driver.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/ui/kit/theme.hpp"
 #include "loa/ui/kit/widgets.hpp"
 #include "loa/ui/settings/updates/view.hpp"
-#include "loa/updater/peers.hpp"
-#include "loa/updater/signature.hpp"
+#include "loa/updater/updater.hpp"
 
 namespace loa::app::areas::updater {
 
@@ -33,9 +32,6 @@ struct overloaded : F... {
 
 namespace vu = loa::view::settings::updates;
 namespace theme = loa::ui::kit::theme;
-using loa::app::view::settings::hold_choice_from_view;
-using loa::app::view::settings::peer_to_view;
-using loa::app::view::settings::product_to_view;
 
 using loa::ui::kit::qt::px;
 
@@ -136,8 +132,8 @@ void State::refresh(Ctx& ctx) {
     if (auto node = ctx.node.get()) known = node->peers();
     vu::Data data;
     if (overview.github_rate_limit) data.github_requests_left = overview.github_rate_limit->remaining;
-    for (const auto& product : overview.products) data.products.push_back(product_to_view(product));
-    for (const auto& peer : standings(version_, known)) data.peers.push_back(peer_to_view(peer));
+    data.products = overview.products;
+    data.peers = standings(version_, known);
     data.turn_running = running_ > 0;
     data.now_unix = loa::runtime::time::now_secs();
     screen_.set_data(std::move(data));
@@ -201,7 +197,7 @@ Task State::run(screen::Intent intent, Ctx& ctx) {
             },
             [&](vu::intent::Choose& c) {
                 std::optional<std::string> note;
-                if (auto chosen = updater.choose(id, hold_choice_from_view(c.choice)); chosen && *chosen)
+                if (auto chosen = updater.choose(id, c.choice); chosen && *chosen)
                     note = swap_note(updater, id, updater.swap(id, *turns));
                 save_pins(updater, ctx);
                 return Task::done(done(id, std::move(note)));

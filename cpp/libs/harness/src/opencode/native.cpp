@@ -16,6 +16,7 @@
 #include "loa/harness/opencode/ids.hpp"
 #include "loa/harness/opencode/json.hpp"
 #include "loa/harness/opencode/mapper.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::opencode {
 namespace {
@@ -65,8 +66,7 @@ class Context {
         const auto started = turn.int_attr(attr::STARTED).value_or(0);
         const std::string user_id = turn.str_attr(attr::ID).transform([](std::string_view s) { return std::string(s); })
                                         .value_or(ids::ascending("msg", started));
-        auto user = oc(turn);
-        if (!user) return std::unexpected(std::move(user.error()));
+        LOA_BIND(user, oc(turn));
         put(*user, "/id", user_id);
         put(*user, "/sessionID", session_id);
         put(*user, "/role", "user");
@@ -83,8 +83,7 @@ class Context {
             const auto owner_id = node->str_attr("x-message");
             if (node->kind == ElementKind::Ext && node->str_attr(attr::TYPE) == "message") {
                 if (!owner_id) return std::unexpected(AdapterError::Format{"message ext " + std::to_string(node->id.value) + " has no x-message"});
-                auto info = object(node->text, *node, "ext");
-                if (!info) return std::unexpected(std::move(info.error()));
+                LOA_BIND(info, object(node->text, *node, "ext"));
                 put(*info, "/id", *owner_id);
                 put(*info, "/sessionID", session_id);
                 out.push_back(Out{std::string(*owner_id), std::move(*info), {}});
@@ -95,16 +94,14 @@ class Context {
             if (node->kind == ElementKind::Ext && node->str_attr(attr::TYPE) == "part" &&
                 node->str_attr(attr::HARNESS) == "opencode") {
                 message = owner(out, synthetic, owner_id, user_id, started, node->id);
-                auto parsed = object(node->text, *node, "ext");
-                if (!parsed) return std::unexpected(std::move(parsed.error()));
+                LOA_BIND(parsed, object(node->text, *node, "ext"));
                 part = std::move(*parsed);
                 put(part, "/id", str(*node, "x-part"));
             } else if (node->kind == ElementKind::Message) {
                 message = node->str_attr(attr::ROLE) == "user" && !owner_id ? 0
                     : owner(out, synthetic, owner_id, user_id, started, node->id);
                 const bool thinking = node->str_attr(attr::KIND) == "thinking";
-                auto parsed = oc(*node);
-                if (!parsed) return std::unexpected(std::move(parsed.error()));
+                LOA_BIND(parsed, oc(*node));
                 part = std::move(*parsed);
                 const std::string id = node->str_attr(attr::ID).transform([](std::string_view s) { return std::string(s); })
                                            .value_or(ids::ascending("prt", started));
@@ -114,8 +111,7 @@ class Context {
                 if (thinking && !node->attr("x-oc")) put(part, "/time/start", started);
             } else if (node->kind == ElementKind::Call) {
                 message = owner(out, synthetic, owner_id, user_id, started, node->id);
-                auto tool = call(dom, *node);
-                if (!tool) return std::unexpected(std::move(tool.error()));
+                LOA_BIND(tool, call(dom, *node));
                 part = std::move(*tool);
             } else {
                 continue;
@@ -153,8 +149,7 @@ class Context {
     }
 
     static Result<Value> call(const Dom& dom, const Node& node) {
-        auto parsed = oc(node);
-        if (!parsed) return std::unexpected(std::move(parsed.error()));
+        LOA_BIND(parsed, oc(node));
         Value part = std::move(*parsed);
         const auto started = node.int_attr(attr::STARTED);
         const std::string id = node.str_attr("x-part").transform([](std::string_view s) { return std::string(s); })
@@ -207,8 +202,7 @@ Result<Value> export_value(const Dom& dom) {
     const auto created = root->int_attr(attr::CREATED).value_or(0);
     const std::string session_id = root->str_attr(attr::NATIVE_ID).transform([](std::string_view s) { return std::string(s); })
                                        .value_or(ids::ascending("ses", created));
-    auto info = oc(*root);
-    if (!info) return std::unexpected(std::move(info.error()));
+    LOA_BIND(info, oc(*root));
     put(*info, "/id", session_id);
     if (auto title = root->str_attr(attr::TITLE)) put(*info, "/title", *title);
     if (auto cwd = root->str_attr(attr::CWD)) put(*info, "/directory", *cwd);
@@ -249,8 +243,7 @@ Result<> OpenCodeNative::import(const std::filesystem::path& path, loa::core::Pa
     RootInfo root;
     root.session_id = *id;
     root.native = *info;
-    auto mapper = Mapper::start(writer.at(*created), std::move(root));
-    if (!mapper) return std::unexpected(std::move(mapper.error()));
+    LOA_BIND(mapper, Mapper::start(writer.at(*created), std::move(root)));
     auto last = *created;
     for (const auto& message : *messages->as_array()) {
         const auto* message_info = message.find("info");
@@ -272,8 +265,7 @@ Result<> OpenCodeNative::import(const std::filesystem::path& path, loa::core::Pa
 }
 
 Result<> OpenCodeNative::export_(const Dom& dom, const std::filesystem::path& out) const {
-    auto doc = export_value(dom);
-    if (!doc) return std::unexpected(std::move(doc.error()));
+    LOA_BIND(doc, export_value(dom));
     auto text = json::dump_pretty(*doc);
     errno = 0;
     std::ofstream file(out, std::ios::binary | std::ios::trunc);

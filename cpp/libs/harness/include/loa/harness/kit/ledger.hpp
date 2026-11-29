@@ -1,8 +1,7 @@
 #pragma once
 
-// `TurnLedger`: the open turn of a session and what is open inside it (messages and calls
-// by harness key, waiting decisions), so every mapper derives its state and closes turns
-// the same way.
+// `TurnLedger`: a session's open turn and what is open inside it (messages and calls by
+// harness key, waiting decisions), so every mapper derives its state and closes turns alike.
 
 #include <algorithm>
 #include <expected>
@@ -21,33 +20,23 @@
 
 namespace loa::harness::kit {
 
-// The turn being run.
 template <typename K>
 struct OpenTurn {
     loa::core::NodeId node;
-    // Streaming messages and running calls, by the harness's id for them.
     std::unordered_map<K, loa::core::NodeId> open;
-    // Decisions waiting for an answer.
     std::vector<loa::core::NodeId> waiting;
 };
 
-// What `TurnLedger::end_turn` reports to the harness policy, in order: each child it
-// cancels, then the turn itself.
+// What `TurnLedger::end_turn` reports, in order: each child it cancels, then the turn.
 namespace end_event {
-// An open message or call, closed as cancelled (or as the turn's error).
 template <typename K>
 struct Child { const K* key; loa::core::NodeId node; };
-// A waiting decision, cancelled.
 struct Decision { loa::core::NodeId node; };
-// The turn, closed with `status`. Policies hook here to drain after an interrupt (claude),
-// adopt self-started turns (codex), start the next queued follow-up (omp) or skip replayed
-// history (acp).
 struct Turn { loa::core::NodeId node; loa::core::TurnStatus status; };
 } // namespace end_event
 template <typename K>
 using EndEvent = std::variant<end_event::Child<K>, end_event::Decision, end_event::Turn>;
 
-// Per-session turn bookkeeping. `K` is the harness's key for messages and calls.
 template <typename K>
 class TurnLedger {
   public:
@@ -56,8 +45,8 @@ class TurnLedger {
 
     explicit TurnLedger(NodeId session) : session(session) {}
 
-    // Rebuilds the ledger of a resumed session: the root, and its last turn when that is
-    // still open (its children can't be keyed again, so they are cancelled when the turn ends).
+    // The ledger of a resumed session: its last turn when still open (children can't be keyed
+    // again, so they are cancelled when the turn ends).
     [[nodiscard]] static TurnLedger from_dom(const loa::core::Dom& dom) {
         using namespace loa::core;
         const Node* root = dom.root();
@@ -68,12 +57,10 @@ class TurnLedger {
         auto status = last->str_attr(attr::STATUS);
         auto parsed = status ? parse<TurnStatus>(*status) : std::nullopt;
         if (!parsed || (*parsed != TurnStatus::Running && *parsed != TurnStatus::Waiting)) return ledger;
-        OpenTurn<K> turn{last->id, {}, {}};
-        for (const Node& n : dom.descendants(last->id)) {
+        ledger.turn_ = OpenTurn<K>{last->id, {}, {}};
+        for (const Node& n : dom.descendants(last->id))
             if (n.kind == ElementKind::Decision && n.str_attr(attr::STATUS) == as_str(DecisionStatus::Waiting))
-                turn.waiting.push_back(n.id);
-        }
-        ledger.turn_ = std::move(turn);
+                ledger.turn_->waiting.push_back(n.id);
         return ledger;
     }
 
@@ -86,14 +73,12 @@ class TurnLedger {
 
     [[nodiscard]] const OpenTurn<K>* turn() const { return turn_ ? &*turn_ : nullptr; }
 
-    // Opens a turn with the user's message.
     std::expected<NodeId, loa::core::CommitError> begin(const loa::core::DomWriter& w, const loa::contracts::Prompt& p) {
         return begin_with(w, &p);
     }
 
     // Opens a turn, with the user's message when there is one (harness-started turns have none).
-    std::expected<NodeId, loa::core::CommitError> begin_with(const loa::core::DomWriter& w,
-                                                             const loa::contracts::Prompt* prompt) {
+    std::expected<NodeId, loa::core::CommitError> begin_with(const loa::core::DomWriter& w, const loa::contracts::Prompt* prompt) {
         using namespace loa::core;
         auto node = w.insert(session, ElementKind::Turn, Attrs{{std::string(attr::STATUS), TurnStatus::Running}});
         if (!node) return node;
@@ -111,7 +96,6 @@ class TurnLedger {
     // Opens `node`, a turn the mapper inserted itself.
     void adopt(NodeId node) { turn_ = OpenTurn<K>{node, {}, {}}; }
 
-    // Tracks an open message or call under the harness's `key`.
     void open(K key, NodeId node) {
         if (turn_) turn_->open.insert_or_assign(std::move(key), node);
     }
@@ -119,17 +103,13 @@ class TurnLedger {
     [[nodiscard]] std::optional<NodeId> get(const K& key) const {
         if (!turn_) return std::nullopt;
         auto it = turn_->open.find(key);
-        if (it == turn_->open.end()) return std::nullopt;
-        return it->second;
+        return it == turn_->open.end() ? std::nullopt : std::optional(it->second);
     }
 
     // Stops tracking `key`; the caller closes the node.
     std::optional<NodeId> take(const K& key) {
-        if (!turn_) return std::nullopt;
-        auto it = turn_->open.find(key);
-        if (it == turn_->open.end()) return std::nullopt;
-        NodeId node = it->second;
-        turn_->open.erase(it);
+        auto node = get(key);
+        if (node) turn_->open.erase(key);
         return node;
     }
 
@@ -141,18 +121,17 @@ class TurnLedger {
         if (turn_) std::erase(turn_->waiting, decision);
     }
 
-    // Ends the open turn: cancels what is still open inside it (as `error` when the turn
-    // failed), closes the turn and reports each step to `hook(const EndEvent<K>&)`.
+    // Cancels what is still open in the turn (as `error` when it failed), closes it and reports
+    // each step to `hook(const EndEvent<K>&)`.
     template <typename Hook>
     CommitResult end_turn(const loa::core::DomWriter& w, loa::core::TurnStatus status, Hook&& hook) {
         using namespace loa::core;
         if (!turn_) return {};
-        OpenTurn<K> turn = std::move(*turn_);
-        turn_.reset();
-        const bool failed = status == TurnStatus::Error;
+        OpenTurn<K> turn = std::move(*std::exchange(turn_, std::nullopt));
         for (const auto& [key, node] : turn.open) {
             // Calls and messages share the `error` and `cancelled` names.
-            if (auto r = w.set(node, attr::STATUS, failed ? CallStatus::Error : CallStatus::Cancelled); !r) return r;
+            if (auto r = w.set(node, attr::STATUS, status == TurnStatus::Error ? CallStatus::Error : CallStatus::Cancelled); !r)
+                return r;
             hook(EndEvent<K>{end_event::Child<K>{&key, node}});
         }
         for (NodeId decision : turn.waiting) {

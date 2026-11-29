@@ -12,11 +12,13 @@ namespace loa::harness::codex::rollout {
 // Export a session DOM as Codex JSONL, preserving imported lines and extensions.
 [[nodiscard]] loa::contracts::Result<> export_(const loa::core::Dom& dom, std::ostream& output);
 
-// Native codec entry points used by the adapter.
 struct CodexNative {
-    [[nodiscard]] static loa::contracts::Result<> import(std::istream& input, loa::core::PatchSink& sink,
-                                                          std::string_view node);
-    [[nodiscard]] static loa::contracts::Result<> export_(const loa::core::Dom& dom, std::ostream& output);
+    [[nodiscard]] static loa::contracts::Result<> import(std::istream& input, loa::core::PatchSink& sink, std::string_view node) {
+        return rollout::import(input, sink, node);
+    }
+    [[nodiscard]] static loa::contracts::Result<> export_(const loa::core::Dom& dom, std::ostream& output) {
+        return rollout::export_(dom, output);
+    }
 };
 
 } // namespace loa::harness::codex::rollout

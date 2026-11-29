@@ -1,8 +1,5 @@
 #pragma once
 
-// `omp/session/1` (Rust `protocols::session`): peers list, view, drive and
-// prompt the sessions their grants reach; this node stays their single writer.
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -59,16 +56,26 @@ using DriveOutcome = std::variant<drive_outcome::Applied, drive_outcome::Conflic
 [[nodiscard]] runtime::json::Value draft_to_json(const core::Draft& draft);
 [[nodiscard]] Result<core::Draft> draft_from_json(const runtime::json::Value& value);
 
-// Action names to actions, skipping unknown ones (Rust `wire::actions`).
-[[nodiscard]] std::vector<trust::Action> wire_actions(const std::vector<std::string>& names);
+class RemoteView;
 
-// A live, read-only mirror of a peer's session. Changes go to the owner as
-// drive requests; this node never writes the session itself. Destroying it
-// closes the connection.
+namespace session {
+// The owner's side of one session stream.
+Result<> serve(NodeHost& host, const Connection& conn, Stream stream);
+// The requester side.
+Result<std::vector<RemoteSession>> list(NodeHost& host, const NodeId& peer);
+Result<> prompt(NodeHost& host, const NodeId& peer, std::string_view session, std::string_view text);
+// Subscribes to a peer's session: its seed, then a pump following the owner.
+Result<std::unique_ptr<RemoteView>> open(NodeHost& host, const NodeId& peer, std::string_view session);
+} // namespace session
+
 class RemoteView {
   public:
     struct Shared;
 
+    RemoteView(NodeId peer, std::string session, std::vector<trust::Action> actions,
+               std::shared_ptr<bus::SessionWriter> writer, std::shared_ptr<Shared> shared, Connection conn)
+        : peer_(peer), session_(std::move(session)), actions_(std::move(actions)), writer_(std::move(writer)),
+          shared_(std::move(shared)), conn_(std::move(conn)) {}
     RemoteView(const RemoteView&) = delete;
     RemoteView& operator=(const RemoteView&) = delete;
     ~RemoteView();
@@ -88,7 +95,7 @@ class RemoteView {
     [[nodiscard]] std::vector<core::Patch> patches() const;
 
     // Asks the owner to apply `draft`, written against this view, on the owner state it has seen.
-    Result<DriveOutcome> drive(core::Draft draft);
+    Result<DriveOutcome> drive(core::Draft draft) { return drive_at(source_seq(), std::move(draft)); }
     // `drive` on an explicit owner sequence.
     Result<DriveOutcome> drive_at(std::uint64_t base_seq, core::Draft draft);
     // Asks the owner's harness to run `text` in this session.
@@ -97,10 +104,7 @@ class RemoteView {
     Result<> answer(core::NodeId decision, std::vector<std::string> values, std::optional<std::string> reason);
 
   private:
-    friend Result<std::unique_ptr<RemoteView>> open_remote_view(NodeHost&, const NodeId&, std::string_view);
-    RemoteView(NodeId peer, std::string session, std::vector<trust::Action> actions,
-               std::shared_ptr<bus::SessionWriter> writer, std::shared_ptr<Shared> shared, Connection conn);
-    Result<wire::Body> call(wire::Body body);
+    wire::Body call(wire::Body body);
 
     NodeId peer_;
     std::string session_;
@@ -110,23 +114,4 @@ class RemoteView {
     Connection conn_;
 };
 
-// Subscribes to a peer's session: its seed, then a pump following the owner.
-Result<std::unique_ptr<RemoteView>> open_remote_view(NodeHost& host, const NodeId& peer, std::string_view session);
-
 } // namespace loa::p2p
-
-namespace loa::p2p::session {
-
-// The owner's side of one session stream.
-Result<> serve(NodeHost& host, const Connection& conn, Stream stream);
-// The entries `peer`'s live grants reach, with partial ones for turn grants.
-[[nodiscard]] std::vector<wire::SessionEntry> visible(NodeHost& host, const NodeId& peer);
-
-// The requester side.
-Result<std::vector<RemoteSession>> list(NodeHost& host, const NodeId& peer);
-Result<> prompt(NodeHost& host, const NodeId& peer, std::string_view session, std::string_view text);
-inline Result<std::unique_ptr<RemoteView>> open(NodeHost& host, const NodeId& peer, std::string_view session) {
-    return open_remote_view(host, peer, session);
-}
-
-} // namespace loa::p2p::session

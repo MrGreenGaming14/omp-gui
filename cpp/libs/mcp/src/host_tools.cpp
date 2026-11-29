@@ -1,11 +1,9 @@
 #include "loa/mcp/host_tools.hpp"
 
-#include <array>
 #include <cctype>
 
-#include "loa/runtime/asio/offload.hpp"
-
 #include "loa/mcp/toolkit.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/log.hpp"
 
 namespace loa::mcp::host_tools {
@@ -18,19 +16,18 @@ using contracts::ToolOutput;
 
 namespace {
 
-std::string field(const json::Value& object, std::string_view key) {
-    const auto* value = object.find(key);
+std::string field(const json::Value* object, std::string_view key) {
+    const auto* value = object ? object->find(key) : nullptr;
     return value && value->as_string() ? *value->as_string() : std::string();
 }
 
 } // namespace
 
 std::string host_tool_name(std::string_view server, std::string_view tool) {
-    const std::string name = std::string(server) + "__" + std::string(tool);
     std::string out;
-    for (const char c : name) {
+    for (const char c : std::string(server) + "__" + std::string(tool)) {
         const auto u = static_cast<unsigned char>(c);
-        // A UTF-8 continuation byte belongs to a character already replaced by one `_`, as Rust's `chars()` maps it.
+        // A continuation byte belongs to a character already replaced by one `_`, as Rust's `chars()` maps it.
         if ((u & 0xC0) == 0x80) continue;
         out.push_back((u < 128 && (std::isalnum(u) || c == '_' || c == '-')) ? c : '_');
     }
@@ -39,52 +36,40 @@ std::string host_tool_name(std::string_view server, std::string_view tool) {
 
 ToolOutput to_output(const model::CallToolResult& result) {
     ToolOutput output;
+    auto text = [&](std::string s) { output.blocks.emplace_back(TextBlock{std::move(s)}); };
     for (const auto& block : result.content) {
-        const auto kind = field(block, "type");
-        if (kind == "text") {
-            output.blocks.emplace_back(TextBlock{field(block, "text")});
-        } else if (kind == "image") {
-            const auto mime = field(block, "mimeType");
-            if (auto decoded = image(field(block, "data"), mime)) output.blocks.push_back(std::move(*decoded));
-            else output.blocks.emplace_back(TextBlock{"[undecodable " + mime + " image]"});
+        const auto kind = field(&block, "type");
+        const auto* resource = block.find("resource");
+        if (kind == "text") text(field(&block, "text"));
+        else if (kind == "image") {
+            const auto mime = field(&block, "mimeType");
+            if (auto decoded = image(field(&block, "data"), mime)) output.blocks.push_back(std::move(*decoded));
+            else text("[undecodable " + mime + " image]");
         } else if (kind == "resource") {
-            const auto* resource = block.find("resource");
-            if (resource && resource->find("text") && resource->find("text")->as_string())
-                output.blocks.emplace_back(TextBlock{*resource->find("text")->as_string()});
-            else if (resource && resource->find("blob"))
-                output.blocks.emplace_back(TextBlock{"[binary resource " + field(*resource, "uri") + "]"});
-            else output.blocks.emplace_back(TextBlock{"[resource]"});
-        } else if (kind == "resource_link") {
-            output.blocks.emplace_back(TextBlock{"[resource " + field(block, "uri") + "]"});
-        } else if (kind == "audio") {
-            output.blocks.emplace_back(TextBlock{"[" + field(block, "mimeType") + " audio]"});
-        } else {
-            output.blocks.emplace_back(TextBlock{"[unsupported content]"});
-        }
+            if (resource && resource->find("text") && resource->find("text")->as_string()) text(*resource->find("text")->as_string());
+            else if (resource && resource->find("blob")) text("[binary resource " + field(resource, "uri") + "]");
+            else text("[resource]");
+        } else if (kind == "resource_link") text("[resource " + field(&block, "uri") + "]");
+        else if (kind == "audio") text("[" + field(&block, "mimeType") + " audio]");
+        else text("[unsupported content]");
     }
-    if (output.blocks.empty() && result.structured_content) output.blocks.emplace_back(TextBlock{json::dump(*result.structured_content)});
+    if (output.blocks.empty() && result.structured_content) text(json::dump(*result.structured_content));
     output.is_error = result.is_error == true;
     return output;
 }
 
 std::string text(const ToolOutput& output) {
     std::string out;
-    bool first = true;
     for (const auto& block : output.blocks) {
-        if (!first) out.push_back('\n');
-        first = false;
+        if (&block != &output.blocks.front()) out.push_back('\n');
         if (const auto* t = std::get_if<TextBlock>(&block)) out += t->text;
-        else {
-            const auto& image = std::get<ImageBlock>(block);
-            out += "[" + image.mime + " image, " + std::to_string(image.data.size()) + " bytes]";
-        }
+        else out += "[" + std::get<ImageBlock>(block).mime + " image, " + std::to_string(std::get<ImageBlock>(block).data.size()) + " bytes]";
     }
     return out;
 }
 
-McpHostTools::McpHostTools(Manager manager, std::shared_ptr<const ToolFilter> filter)
-    : manager_(std::move(manager)), filter_(std::move(filter)) {
-    for (auto& server : manager_.view(*filter_)) {
+McpHostTools::McpHostTools(Manager manager, ToolFilter filter) : manager_(std::move(manager)), filter_(std::move(filter)) {
+    for (auto& server : manager_.view(filter_)) {
         if (server.status != Status::running()) continue;
         const auto& server_name = server.spec.name;
         for (auto& view : server.tools) {
@@ -112,7 +97,7 @@ std::expected<ToolOutput, std::string> McpHostTools::run(std::string_view tool, 
     std::optional<model::JsonObject> arguments;
     if (const auto* object = parsed->as_object()) arguments = *object;
     else if (!parsed->is_null()) return std::unexpected("arguments must be a JSON object, got " + json::dump(*parsed));
-    auto result = manager_.call_tool(route->second.first, route->second.second, std::move(arguments), *filter_);
+    auto result = manager_.call_tool(route->second.first, route->second.second, std::move(arguments), filter_);
     if (!result) return std::unexpected(result.error().to_string());
     auto output = to_output(*result);
     if (output.is_error) return std::unexpected(text(output));
@@ -120,24 +105,16 @@ std::expected<ToolOutput, std::string> McpHostTools::run(std::string_view tool, 
 }
 
 contracts::Awaitable<std::expected<std::string, std::string>> McpHostTools::call(std::string, std::string tool, std::string args) const {
-    auto self = *this;
-    co_return co_await loa::runtime::offload(
-        [self = std::move(self), tool = std::move(tool), args = std::move(args)]() -> std::expected<std::string, std::string> {
-            auto output = self.run(tool, args);
-            if (!output) return std::unexpected(std::move(output.error()));
-            return text(*output);
-        });
+    co_return co_await loa::runtime::offload([self = *this, tool = std::move(tool), args = std::move(args)] {
+        return self.run(tool, args).transform([](const ToolOutput& output) { return text(output); });
+    });
 }
 
 contracts::Awaitable<std::expected<std::vector<OutputBlock>, std::string>> McpHostTools::call_content(std::string, std::string tool,
                                                                                                      std::string args) const {
-    auto self = *this;
-    co_return co_await loa::runtime::offload(
-        [self = std::move(self), tool = std::move(tool), args = std::move(args)]() -> std::expected<std::vector<OutputBlock>, std::string> {
-            auto output = self.run(tool, args);
-            if (!output) return std::unexpected(std::move(output.error()));
-            return std::move(output->blocks);
-        });
+    co_return co_await loa::runtime::offload([self = *this, tool = std::move(tool), args = std::move(args)] {
+        return self.run(tool, args).transform([](ToolOutput&& output) { return std::move(output.blocks); });
+    });
 }
 
 } // namespace loa::mcp::host_tools

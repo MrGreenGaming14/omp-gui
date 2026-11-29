@@ -2,6 +2,7 @@
 // The MCP server both sides of the interop suite serve: one `echo` tool, as `loa-interop`'s
 // `mcp-serve-*` (`cpp/tests/interop/rust/src/mcp.rs`) offers it.
 
+#include <asio/awaitable.hpp>
 #include <memory>
 #include <string>
 

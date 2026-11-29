@@ -8,7 +8,6 @@
 #include <iterator>
 #include <system_error>
 
-// The one TU with the stb_truetype implementation, private to this file.
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #include <stb/stb_truetype.h>
@@ -28,7 +27,6 @@ class Font {
         return font;
     }
 
-    // ab_glyph `PxScale::from(size)`: `size` is the ascent to descent height.
     [[nodiscard]] float scale(float size) const { return stbtt_ScaleForPixelHeight(&info_, size); }
     [[nodiscard]] float ascent(float size) const {
         int ascent = 0, descent = 0, gap = 0;
@@ -54,7 +52,6 @@ class Font {
 
 namespace {
 
-// Font files known by name, most preferred first.
 constexpr std::string_view REGULAR_NAMES[] = {
     "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "FreeSans.ttf", "Ubuntu-R.ttf",
     "Arial.ttf",      "arial.ttf",                  "SFNS.ttf",             "segoeui.ttf",
@@ -63,12 +60,9 @@ constexpr std::string_view BOLD_NAMES[] = {
     "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "FreeSansBold.ttf",
     "Ubuntu-B.ttf",        "Arial Bold.ttf",          "arialbd.ttf",       "segoeuib.ttf",
 };
-// System wide font directories on Linux, macOS and Windows.
 constexpr std::string_view SYSTEM_FONT_DIRS[] = {"/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts",
                                                  "/Library/Fonts", "C:\\Windows\\Fonts"};
-// How deep font directories are searched.
 constexpr std::size_t MAX_DEPTH = 4;
-// Advance of a box drawn for a character without a font, in ems.
 constexpr float BOX_ADVANCE = 0.6F;
 
 bool ieq(std::string_view a, std::string_view b) {
@@ -84,7 +78,6 @@ void collect_font_files(const std::filesystem::path& dir, std::size_t depth, std
     for (; it != std::filesystem::directory_iterator(); it.increment(ec)) {
         if (ec) return;
         const auto& entry = *it;
-        // `DirEntry::file_type` does not follow symlinks.
         const auto status = entry.symlink_status(ec);
         if (ec) continue;
         const bool is_dir = std::filesystem::is_directory(status);
@@ -98,7 +91,6 @@ void collect_font_files(const std::filesystem::path& dir, std::size_t depth, std
     }
 }
 
-// Decodes the next UTF-8 scalar at `i`, advancing it; invalid bytes become U+FFFD.
 char32_t next_char(std::string_view s, std::size_t& i) {
     const auto b = static_cast<unsigned char>(s[i]);
     int len = 1;
@@ -124,7 +116,6 @@ bool is_whitespace(char32_t c) {
            c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
 }
 
-// Lays `text` out with kerning, calling `f(char, glyph, caret, advance)` per character; returns the advance.
 template <typename F>
 float glyphs(const Font& font, float size, std::string_view text, F&& f) {
     float caret = 0;
@@ -149,8 +140,6 @@ std::string_view trim_end(std::string_view s) {
 }
 
 } // namespace
-
-// --- Fonts ---
 
 Fonts Fonts::system() {
     std::vector<std::filesystem::path> files;
@@ -190,7 +179,6 @@ std::vector<std::string_view> Fonts::wrap(std::string_view text, float size, boo
         const std::size_t nl = text.find('\n', from);
         const std::string_view paragraph = text.substr(from, nl == std::string_view::npos ? std::string_view::npos : nl - from);
         std::size_t start = 0, end = 0, offset = 0;
-        // Words with their byte offsets, each with its leading spaces.
         while (offset < paragraph.size()) {
             const std::size_t index = offset;
             const std::string_view rest = paragraph.substr(offset);
@@ -212,8 +200,6 @@ std::vector<std::string_view> Fonts::wrap(std::string_view text, float size, boo
     return lines;
 }
 
-// --- Canvas ---
-
 Canvas::Canvas(std::uint32_t width, std::uint32_t height, Color background)
     : image_(Rgba::filled(width, height, background.rgba)) {}
 
@@ -232,7 +218,6 @@ void Canvas::blend(std::int64_t x, std::int64_t y, Color color, float coverage) 
 }
 
 namespace {
-// Clamps a float span to pixel indexes inside `0..limit`.
 std::pair<std::int64_t, std::int64_t> span(float start, float len, std::uint32_t limit) {
     return {static_cast<std::int64_t>(std::max(std::round(start), 0.0F)),
             std::min(static_cast<std::int64_t>(std::round(start + len)), std::int64_t{limit})};
@@ -277,7 +262,6 @@ float Canvas::draw_text(const Fonts& fonts, TextStyle style, float x, float y, s
     const Color color = style.color;
     const Font* font = fonts.pick(style.bold);
     if (font == nullptr) {
-        // One box per character.
         const float advance = size * BOX_ADVANCE, h = size * 0.7F;
         std::size_t n = 0;
         for (std::size_t i = 0; i < text.size(); ++n) {

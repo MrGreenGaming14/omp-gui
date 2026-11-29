@@ -1,9 +1,5 @@
 #pragma once
 
-// In-house yamux, wire-compatible with Rust `yamux` 0.14 under its default
-// `Config`: 12-byte big-endian frame headers, per-stream credit windows of
-// 256 KiB, ping answers and go-away. Every call blocks and is thread-safe.
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +24,6 @@ inline constexpr std::uint32_t DEFAULT_CREDIT = 256 * 1024;
 // The largest data body a peer may send in one frame.
 inline constexpr std::uint32_t MAX_FRAME_BODY = 1024 * 1024;
 
-// Go-away codes.
 inline constexpr std::uint32_t GO_AWAY_NORMAL = 0;
 inline constexpr std::uint32_t GO_AWAY_PROTOCOL_ERROR = 1;
 inline constexpr std::uint32_t GO_AWAY_INTERNAL_ERROR = 2;
@@ -57,13 +52,11 @@ struct Header {
 
 enum class Mode { client, server };
 
-// Rust `yamux::Config::default()`.
 struct Config {
     std::size_t max_num_streams = 512;
     std::size_t split_send_size = 16 * 1024;
 };
 
-// The byte stream the mux runs over.
 class Socket {
   public:
     virtual ~Socket() = default;

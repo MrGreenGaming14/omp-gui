@@ -54,6 +54,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 enable_testing()
 include(LoaTest)
+include(LoaProto)
 
 # Auto-discovery of libs/*, ui/*, tests/* in sorted order.
 set(LOA_DISCOVERED "")

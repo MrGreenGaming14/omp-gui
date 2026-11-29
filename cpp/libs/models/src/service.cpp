@@ -3,9 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <chrono>
 #include <deque>
-#include <expected>
 #include <mutex>
 #include <span>
 #include <unordered_map>
@@ -33,46 +31,34 @@ namespace cfg = settings::models::config;
 namespace keys = settings::models::keys;
 namespace st = settings::models::settings;
 using contracts::CommandSpec;
-using contracts::LoginControl;
-using contracts::LoginKind;
 using contracts::SignInMethod;
-using contracts::SignInState;
+using Account = std::shared_ptr<HarnessAccount>;
+using ControlChannel = contracts::LoginControlChannel;
 
 template <typename T>
 using Awaitable = contracts::Awaitable<T>;
 
 constexpr auto tuple_awaitable = asio::as_tuple(asio::use_awaitable);
 
-// Decodes one UTF-8 scalar at `i`, advancing it; invalid bytes decode as U+FFFD.
-char32_t next_char(std::string_view s, std::size_t& i) {
-    const auto b = static_cast<unsigned char>(s[i++]);
-    if (b < 0x80) return b;
-    int extra = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : -1;
-    if (extra < 0) return 0xFFFD;
-    char32_t c = b & (0x3F >> extra);
-    for (int k = 0; k < extra; ++k) {
-        if (i >= s.size() || (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) return 0xFFFD;
-        c = (c << 6) | (static_cast<unsigned char>(s[i++]) & 0x3F);
+// Rust's `char::is_whitespace || char::is_control` over each UTF-8 scalar; invalid bytes read as U+FFFD.
+bool has_blank_or_control(std::string_view s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const auto b = static_cast<unsigned char>(s[i++]);
+        char32_t c = b;
+        if (b >= 0x80) {
+            const int extra = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : -1;
+            c = extra < 0 ? 0xFFFD : b & (0x3F >> extra);
+            for (int k = 0; k < extra && c != 0xFFFD; ++k) {
+                if (i >= s.size() || (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) c = 0xFFFD;
+                else c = (c << 6) | (static_cast<unsigned char>(s[i++]) & 0x3F);
+            }
+        }
+        const bool control = c <= 0x1F || (c >= 0x7F && c <= 0x9F);
+        const bool space = (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+                           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+        if (control || space) return true;
     }
-    return c;
-}
-
-// Rust `char::is_whitespace` (Unicode White_Space).
-bool is_whitespace(char32_t c) {
-    return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
-           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
-}
-
-// Rust `char::is_control` (general category Cc).
-bool is_control(char32_t c) { return c <= 0x1F || (c >= 0x7F && c <= 0x9F); }
-
-std::string join(std::span<const std::string_view> items, std::string_view sep) {
-    std::string out;
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        if (i) out += sep;
-        out += items[i];
-    }
-    return out;
+    return false;
 }
 
 std::string lowercase(std::string s) {
@@ -80,51 +66,37 @@ std::string lowercase(std::string s) {
     return s;
 }
 
-// A harness account exposed on the sign-in and settings screens.
-struct Harness {
-    std::shared_ptr<HarnessAccount> account;
+std::expected<HarnessModel, std::string> model_settings(const HarnessAccount& account) {
+    auto settings = account.read_model();
+    if (!settings) return std::unexpected(settings.error().message());
+    HarnessModel m;
+    m.harness = std::string(account.id());
+    m.name = std::string(account.name());
+    if (auto path = account.config_path()) m.config_path = path->string();
+    m.model = settings->model.value_or("");
+    m.effort = settings->effort.value_or("");
+    for (auto e : account.efforts()) m.efforts.emplace_back(e);
+    return m;
+}
 
-    [[nodiscard]] std::string_view key() const { return account->id(); }
-    [[nodiscard]] std::string_view name() const { return account->name(); }
+std::expected<void, std::string> check_model(const HarnessAccount& account, const HarnessModel& after) {
+    if (has_blank_or_control(after.model)) return std::unexpected("model `" + after.model + "` must have no spaces");
+    const auto efforts = account.efforts();
+    if (after.effort.empty() || std::ranges::find(efforts, std::string_view(after.effort)) != efforts.end()) return {};
+    std::string listed;
+    for (auto e : efforts) listed += (listed.empty() ? "" : ", ") + std::string(e);
+    return std::unexpected("effort `" + after.effort + "` is not one of " + listed);
+}
 
-    [[nodiscard]] std::expected<HarnessModel, std::string> model_settings() const {
-        auto settings = account->read_model();
-        if (!settings) return std::unexpected(settings.error().message());
-        HarnessModel m;
-        m.harness = std::string(key());
-        m.name = std::string(name());
-        if (auto path = account->config_path()) m.config_path = path->string();
-        m.model = settings->model.value_or("");
-        m.effort = settings->effort.value_or("");
-        for (auto e : account->efforts()) m.efforts.emplace_back(e);
-        return m;
-    }
-
-    [[nodiscard]] std::expected<void, std::string> check(const HarnessModel& after) const {
-        for (std::size_t i = 0; i < after.model.size();) {
-            const char32_t c = next_char(after.model, i);
-            if (is_whitespace(c) || is_control(c)) return std::unexpected("model `" + after.model + "` must have no spaces");
-        }
-        const auto efforts = account->efforts();
-        if (!after.effort.empty() && std::ranges::find(efforts, std::string_view(after.effort)) == efforts.end()) {
-            return std::unexpected("effort `" + after.effort + "` is not one of " + join(efforts, ", "));
-        }
-        return {};
-    }
-
-    [[nodiscard]] std::expected<void, std::string> write(const HarnessModel& before, const HarnessModel& after) const {
-        auto settings = account->read_model();
-        if (!settings) return std::unexpected(settings.error().message());
-        if (before.model != after.model) {
-            settings->model = after.model.empty() ? std::nullopt : std::optional(after.model);
-        }
-        if (before.effort != after.effort) {
-            settings->effort = after.effort.empty() ? std::nullopt : std::optional(after.effort);
-        }
-        if (auto written = account->write_model(*settings); !written) return std::unexpected(written.error().message());
-        return {};
-    }
-};
+std::expected<void, std::string> write_model(const HarnessAccount& account, const HarnessModel& before, const HarnessModel& after) {
+    auto settings = account.read_model();
+    if (!settings) return std::unexpected(settings.error().message());
+    const auto unless_empty = [](const std::string& s) { return s.empty() ? std::nullopt : std::optional(s); };
+    if (before.model != after.model) settings->model = unless_empty(after.model);
+    if (before.effort != after.effort) settings->effort = unless_empty(after.effort);
+    if (auto written = account.write_model(*settings); !written) return std::unexpected(written.error().message());
+    return {};
+}
 
 // An async mutex (tokio `Mutex`): held across awaits, waiters woken one at a time.
 class AsyncLock {
@@ -135,10 +107,7 @@ class AsyncLock {
             std::shared_ptr<asio::steady_timer> timer;
             {
                 std::lock_guard guard(mutex_);
-                if (!held_) {
-                    held_ = true;
-                    co_return;
-                }
+                if (!std::exchange(held_, true)) co_return;
                 timer = std::make_shared<asio::steady_timer>(executor, asio::steady_timer::time_point::max());
                 waiters_.push_back(timer);
             }
@@ -149,11 +118,10 @@ class AsyncLock {
     void unlock() {
         std::lock_guard guard(mutex_);
         held_ = false;
-        if (!waiters_.empty()) {
-            // Expiring (rather than cancelling) also wakes a waiter that has not started waiting yet.
-            waiters_.front()->expires_at(asio::steady_timer::time_point::min());
-            waiters_.pop_front();
-        }
+        if (waiters_.empty()) return;
+        // Expiring (rather than cancelling) also wakes a waiter that has not started waiting yet.
+        waiters_.front()->expires_at(asio::steady_timer::time_point::min());
+        waiters_.pop_front();
     }
 
   private:
@@ -167,16 +135,13 @@ struct Unlock {
     ~Unlock() { lock->unlock(); }
 };
 
-// The settings shown by the screen and the files they were read from, kept so a save
-// edits exactly what was shown and notices outside changes.
+// The settings the screen showed and the files they came from, so a save edits exactly what was shown.
 struct Loaded {
     cfg::OmpConfig config;
     ModelsYml models;
     ModelSettings settings;
     std::vector<rpc::ModelInfo> available;
 };
-
-using ControlChannel = contracts::LoginControlChannel;
 
 // A command as the user would type it: the program's name and its arguments.
 std::string command_line(const CommandSpec& command) {
@@ -209,7 +174,7 @@ std::optional<ModelRef> resolve_role(std::string_view role, const Roles& roles, 
         if (!candidate.is_role()) {
             const auto& model = candidate.name();
             auto m = std::ranges::find_if(available, [&](const rpc::ModelInfo& m) { return m.selector() == model; });
-            if (m == available.end()) m = std::ranges::find_if(available, [&](const rpc::ModelInfo& m) { return m.id == model; });
+            if (m == available.end()) m = std::ranges::find(available, model, &rpc::ModelInfo::id);
             if (m != available.end()) found = ModelRef{m->provider, m->id};
         } else if (depth < 4) {
             found = resolve_role(candidate.name(), roles, available, depth + 1);
@@ -230,9 +195,8 @@ std::expected<Catalog, std::string> make_catalog(std::span<const rpc::ModelInfo>
         const auto name = names.find(m.provider);
         catalog.models.push_back({ModelRef{m.provider, m.id}, m.name, name == names.end() ? std::string() : name->second});
     }
-    for (const auto& a : *assignments) {
+    for (const auto& a : *assignments)
         if (auto model = resolve_role(a.role, roles, available, 0)) catalog.roles.push_back({a.role, std::move(*model)});
-    }
     return catalog;
 }
 
@@ -240,24 +204,19 @@ std::vector<ValidationError> fail(std::string_view location, std::string message
     return {ValidationError{std::string(location), std::move(message)}};
 }
 
+Auth login_auth(bool signed_in) { return Auth(auth::Login{signed_in, std::nullopt}); }
+
 } // namespace
 
-struct Backend::Inner {
-    std::shared_ptr<OmpRpc> rpc;
-    FilesSource files;
+struct Backend::Inner : Parts {
     // The resolved files of a resolver source.
     std::mutex resolved_mutex;
     std::optional<OmpFiles> resolved;
-    std::shared_ptr<SettingsValidator> validator;
-    std::shared_ptr<UrlOpener> opener;
-    std::shared_ptr<OmpProviderAccount> omp_account;
-    std::vector<Harness> harnesses;
-    std::shared_ptr<EnvironmentPresence> environment;
     // omp's login providers from the last listing, for display names and to start logins.
     std::mutex providers_mutex;
     std::vector<rpc::LoginProvider> login_providers;
-    // Controls of the running logins, tagged with the login that registered them so a
-    // finished login never removes its replacement's controls.
+    // Controls of the running logins, tagged with the login that registered them so a finished login never
+    // removes its replacement's controls.
     std::mutex logins_mutex;
     std::map<ProviderKey, std::pair<std::uint64_t, std::shared_ptr<ControlChannel>>> logins;
     std::atomic<std::uint64_t> next_login{0};
@@ -271,54 +230,42 @@ struct Backend::Inner {
 
     std::unordered_map<std::string, std::string> provider_names() {
         std::unordered_map<std::string, std::string> names;
-        std::lock_guard guard(providers_mutex);
-        for (const auto& p : login_providers) names.insert_or_assign(p.id, p.name);
+        for (const auto& p : providers_now()) names.insert_or_assign(p.id, p.name);
         return names;
     }
 
     Awaitable<std::expected<std::vector<rpc::LoginProvider>, std::string>> refresh_login_providers() {
         auto providers = co_await rpc->get_login_providers();
         if (!providers) co_return std::unexpected(providers.error().to_string());
-        {
-            std::lock_guard guard(providers_mutex);
-            login_providers = *providers;
-        }
+        std::lock_guard guard(providers_mutex);
+        login_providers = *providers;
         co_return std::move(*providers);
     }
 
-    const Harness* harness(std::string_view key) const {
-        const auto it = std::ranges::find_if(harnesses, [&](const Harness& h) { return h.key() == key; });
-        return it == harnesses.end() ? nullptr : &*it;
+    Account harness(std::string_view key) const {
+        const auto it = std::ranges::find_if(harnesses, [&](const Account& h) { return h->id() == key; });
+        return it == harnesses.end() ? nullptr : *it;
     }
 
     // The account and logout command of a harness other than omp.
-    std::expected<std::pair<const Harness*, CommandSpec>, std::string> logout_command(const ProviderKey& key) const {
-        const auto* h = harness(key.harness);
+    std::expected<std::pair<Account, CommandSpec>, std::string> logout_command(const ProviderKey& key) const {
+        auto h = harness(key.harness);
         if (!h) return std::unexpected("unknown harness " + key.harness);
-        auto command = h->account->logout_command();
+        auto command = h->logout_command();
         if (!command) return std::unexpected(std::string(h->name()) + " has no sign out");
         return std::pair{h, std::move(*command)};
     }
 
-    // The other harnesses' model settings; a harness whose config cannot be read is left out.
+    // A harness whose config cannot be read is left out.
     std::vector<HarnessModel> harness_models() const {
         std::vector<HarnessModel> out;
-        for (const auto& h : harnesses) {
-            if (auto m = h.model_settings()) out.push_back(std::move(*m));
-        }
+        for (const auto& h : harnesses)
+            if (auto m = model_settings(*h)) out.push_back(std::move(*m));
         return out;
     }
 };
 
-Backend::Backend(Parts parts) : inner_(std::make_shared<Inner>()) {
-    inner_->rpc = std::move(parts.rpc);
-    inner_->files = std::move(parts.files);
-    inner_->validator = std::move(parts.validator);
-    inner_->opener = std::move(parts.opener);
-    inner_->omp_account = std::move(parts.omp_account);
-    for (auto& h : parts.harnesses) inner_->harnesses.push_back(Harness{std::move(h)});
-    inner_->environment = std::move(parts.environment);
-}
+Backend::Backend(Parts parts) : inner_(std::make_shared<Inner>(std::move(parts))) {}
 
 std::shared_ptr<OmpRpc> Backend::rpc() const { return inner_->rpc; }
 
@@ -348,17 +295,51 @@ Awaitable<sm::Result<>> Backend::save_workflow(const sm::workflows::Workflow& wo
     auto inner = inner_;
     auto files = co_await this->files();
     if (!files) co_return std::unexpected(sm::Error::invalid("files", files.error()));
-    const auto workflow_files = sm::workflows::WorkflowFiles::from(*files);
-    co_return co_await workflow_files.save(workflow, previous_role, snapshot, *inner->validator);
+    co_return co_await sm::workflows::WorkflowFiles::from(*files).save(workflow, previous_role, snapshot, *inner->validator);
 }
 
 Awaitable<sm::Result<>> Backend::delete_workflow(std::string_view role, const sm::workflows::WorkflowSnapshot& snapshot) const {
     auto inner = inner_;
     auto files = co_await this->files();
     if (!files) co_return std::unexpected(sm::Error::invalid("files", files.error()));
-    const auto workflow_files = sm::workflows::WorkflowFiles::from(*files);
-    co_return co_await workflow_files.remove(role, snapshot, *inner->validator);
+    co_return co_await sm::workflows::WorkflowFiles::from(*files).remove(role, snapshot, *inner->validator);
 }
+
+namespace {
+
+// API key providers: the custom providers of `models.yml` and the built in providers whose key variable is
+// set, except omp's login providers. Names only, never key values.
+void add_key_providers(const ModelsYml& models, const EnvironmentPresence& env, const std::vector<rpc::LoginProvider>& logins,
+                       std::vector<ProviderEntry>& entries) {
+    const auto add = [&](std::string_view provider, const KeySource& source) {
+        std::optional<std::string> configured_via;
+        switch (source.kind) {
+        case KeySource::Kind::ConfigEnvironment: configured_via = source.name + " (models.yml)"; break;
+        case KeySource::Kind::SecretCommand: configured_via = "a secret command (models.yml)"; break;
+        case KeySource::Kind::ConfigEntry: configured_via = "models.yml"; break;
+        case KeySource::Kind::Environment: configured_via = source.name; break;
+        case KeySource::Kind::NotConfigured: break;
+        }
+        entries.push_back({ProviderKey{std::string(OMP), std::string(provider)}, std::string(provider), "omp API keys",
+                           auth::ApiKey{std::move(configured_via), keys::key_instructions(provider, source, keys::builtin_environment_names(provider))}});
+    };
+    const auto source = [&](std::string_view provider) {
+        return keys::credential_source(models, provider, keys::builtin_environment_names(provider), env);
+    };
+    for (const auto& entry : models.providers()) {
+        if ((!entry.api_key && !entry.base_url) || std::ranges::find(logins, entry.id, &rpc::LoginProvider::id) != logins.end()) continue;
+        add(entry.id, source(entry.id));
+    }
+    static constexpr std::string_view BUILTIN[] = {
+        "anthropic", "openai",   "google",    "groq",     "openrouter", "mistral",        "xai",
+        "deepseek",  "together", "fireworks", "cerebras", "azure",      "amazon-bedrock", "google-vertex",
+    };
+    for (const auto provider : BUILTIN)
+        if (!models.provider(provider))
+            if (auto s = source(provider); s.kind == KeySource::Kind::Environment) add(provider, s);
+}
+
+} // namespace
 
 Awaitable<std::vector<ProviderEntry>> Backend::providers() const {
     auto inner = inner_;
@@ -368,62 +349,23 @@ Awaitable<std::vector<ProviderEntry>> Backend::providers() const {
         auto providers = std::move(*listed);
         const auto rank = [](const rpc::LoginProvider& p) { return p.authenticated ? 0 : p.available ? 1 : 2; };
         std::ranges::stable_sort(providers, [&](const rpc::LoginProvider& a, const rpc::LoginProvider& b) {
-            if (rank(a) != rank(b)) return rank(a) < rank(b);
-            return lowercase(a.name) < lowercase(b.name);
+            return rank(a) != rank(b) ? rank(a) < rank(b) : lowercase(a.name) < lowercase(b.name);
         });
         for (auto& p : providers) {
-            Auth auth = p.authenticated ? Auth(auth::Login{true, std::nullopt})
-                        : p.available   ? Auth(auth::Login{false, std::nullopt})
-                                        : Auth(auth::Unavailable{"omp offers no sign in for this provider now"});
+            Auth auth = p.authenticated || p.available ? login_auth(p.authenticated)
+                                                       : Auth(auth::Unavailable{"omp offers no sign in for this provider now"});
             entries.push_back({ProviderKey{std::string(OMP), p.id}, std::move(p.name), std::string(OMP), std::move(auth)});
         }
     } else {
         entries.push_back({ProviderKey{std::string(OMP), std::string(OMP)}, "omp", std::string(OMP), auth::Unavailable{listed.error()}});
     }
-
-    // API key providers: the custom providers of `models.yml` and the built in providers
-    // whose key variable is set. Names only, never key values.
-    if (auto files = co_await this->files()) {
-        if (auto models = ModelsYml::load(files->models())) {
-            const auto& env = *inner->environment;
-            std::vector<std::string> oauth;
-            for (const auto& p : inner->providers_now()) oauth.push_back(p.id);
-            const auto add = [&](std::string_view provider, const KeySource& source) {
-                const auto names = keys::builtin_environment_names(provider);
-                std::optional<std::string> configured_via;
-                switch (source.kind) {
-                case KeySource::Kind::ConfigEnvironment: configured_via = source.name + " (models.yml)"; break;
-                case KeySource::Kind::SecretCommand: configured_via = "a secret command (models.yml)"; break;
-                case KeySource::Kind::ConfigEntry: configured_via = "models.yml"; break;
-                case KeySource::Kind::Environment: configured_via = source.name; break;
-                case KeySource::Kind::NotConfigured: break;
-                }
-                entries.push_back({ProviderKey{std::string(OMP), std::string(provider)}, std::string(provider), "omp API keys",
-                                   auth::ApiKey{std::move(configured_via), keys::key_instructions(provider, source, names)}});
-            };
-            for (const auto& entry : models->providers()) {
-                if (!entry.api_key && !entry.base_url) continue;
-                if (std::ranges::find(oauth, entry.id) != oauth.end()) continue;
-                add(entry.id, keys::credential_source(*models, entry.id, keys::builtin_environment_names(entry.id), env));
-            }
-            static constexpr std::string_view BUILTIN[] = {
-                "anthropic", "openai",   "google",   "groq",     "openrouter", "mistral",        "xai",
-                "deepseek",  "together", "fireworks", "cerebras", "azure",      "amazon-bedrock", "google-vertex",
-            };
-            for (const auto provider : BUILTIN) {
-                if (models->provider(provider)) continue;
-                const auto source = keys::credential_source(*models, provider, keys::builtin_environment_names(provider), env);
-                if (source.kind == KeySource::Kind::Environment) add(provider, source);
-            }
-        }
-    }
-
+    if (auto files = co_await this->files())
+        if (auto models = ModelsYml::load(files->models())) add_key_providers(*models, *inner->environment, inner->providers_now(), entries);
     for (const auto& h : inner->harnesses) {
-        const auto state = co_await h.account->sign_in_state();
-        Auth auth = std::holds_alternative<contracts::SignedIn>(state)    ? Auth(auth::Login{true, std::nullopt})
-                    : std::holds_alternative<contracts::SignedOut>(state) ? Auth(auth::Login{false, std::nullopt})
-                                                                          : Auth(auth::Unavailable{std::get<contracts::SignInUnknown>(state).reason});
-        entries.push_back({ProviderKey{std::string(h.key()), std::string(h.key())}, std::string(h.name()), std::string(h.name()),
+        const auto state = co_await h->sign_in_state();
+        const auto* unknown = std::get_if<contracts::SignInUnknown>(&state);
+        Auth auth = unknown ? Auth(auth::Unavailable{unknown->reason}) : login_auth(std::holds_alternative<contracts::SignedIn>(state));
+        entries.push_back({ProviderKey{std::string(h->id()), std::string(h->id())}, std::string(h->name()), std::string(h->name()),
                            std::move(auth)});
     }
     co_return entries;
@@ -454,43 +396,35 @@ Awaitable<void> run_strategy(LoginStrategy& strategy, std::shared_ptr<ControlCha
     channels->updates.close();
 }
 
-Awaitable<void> forward_updates(std::shared_ptr<contracts::LoginChannels> channels, std::optional<Harness> harness,
+// `harness` (none for omp) must report a sign in before its login counts as succeeded.
+Awaitable<void> forward_updates(std::shared_ptr<contracts::LoginChannels> channels, Account harness,
                                 std::shared_ptr<LoginUpdates> updates) {
     for (;;) {
         auto [ec, update] = co_await channels->updates.async_receive(tuple_awaitable);
         if (ec) co_return;
-        if (harness && std::holds_alternative<contracts::login::Succeeded>(update)) {
-            const auto state = co_await harness->account->sign_in_state();
-            if (!std::holds_alternative<contracts::SignedIn>(state)) {
+        if (harness && std::holds_alternative<contracts::login::Succeeded>(update))
+            if (!std::holds_alternative<contracts::SignedIn>(co_await harness->sign_in_state()))
                 update = contracts::login::Failed{std::string(harness->name()) + " still reports no sign in"};
-            }
-        }
         co_await send_update(*updates, std::move(update));
     }
 }
 
-struct Picked {
-    std::unique_ptr<LoginStrategy> strategy;
-    std::optional<Harness> harness;
-};
-
-// The login strategy for `key`, or the message to fail the login with.
-std::expected<Picked, std::string> pick_strategy(Backend::Inner& inner, const ProviderKey& key) {
+// The login strategy for `key` and the harness it signs in (none for omp), or the message to fail with.
+std::expected<std::pair<std::unique_ptr<LoginStrategy>, Account>, std::string> pick_strategy(Backend::Inner& inner,
+                                                                                            const ProviderKey& key) {
     if (key.harness == OMP) {
         std::optional<rpc::LoginProvider> provider;
-        for (const auto& p : inner.providers_now()) {
+        for (const auto& p : inner.providers_now())
             if (p.id == key.provider) provider = p;
-        }
-        if (!provider) provider = rpc::LoginProvider{key.provider, key.provider, true, false};
-        auto made = inner.omp_account->login_provider(std::move(*provider));
+        auto made = inner.omp_account->login_provider(provider.value_or(rpc::LoginProvider{key.provider, key.provider, true, false}));
         if (!made) return std::unexpected(made.error().message());
-        return Picked{std::move(*made), std::nullopt};
+        return std::pair{std::move(*made), Account{}};
     }
-    const auto* h = inner.harness(key.harness);
+    auto h = inner.harness(key.harness);
     if (!h) return std::unexpected("unknown harness " + key.harness);
-    auto made = h->account->login(LoginKind::Browser);
+    auto made = h->login(contracts::LoginKind::Browser);
     if (!made) return std::unexpected(made.error().message());
-    return Picked{std::move(*made), *h};
+    return std::pair{std::move(*made), std::move(h)};
 }
 
 Awaitable<void> run_login(std::shared_ptr<Backend::Inner> inner, ProviderKey key, std::shared_ptr<ControlChannel> controls,
@@ -500,8 +434,7 @@ Awaitable<void> run_login(std::shared_ptr<Backend::Inner> inner, ProviderKey key
         co_await send_update(*updates, contracts::login::Failed{std::move(picked).error()});
         co_return;
     }
-    auto strategy = std::move(picked->strategy);
-    auto harness = std::move(picked->harness);
+    auto [strategy, harness] = std::move(*picked);
     using namespace asio::experimental::awaitable_operators;
     auto channels = std::make_shared<contracts::LoginChannels>(co_await asio::this_coro::executor, 16);
     co_await (run_strategy(*strategy, std::move(controls), channels) && forward_updates(channels, std::move(harness), updates));
@@ -529,7 +462,7 @@ std::shared_ptr<LoginUpdates> Backend::login(const asio::any_io_executor& execut
     {
         std::lock_guard guard(inner_->logins_mutex);
         auto& slot = inner_->logins[key];
-        // Replacing the controls ends the previous login (Rust drops its sender).
+        // Replacing the controls ends the previous login.
         if (slot.second) slot.second->close();
         slot = {generation, controls};
     }
@@ -540,16 +473,14 @@ std::shared_ptr<LoginUpdates> Backend::login(const asio::any_io_executor& execut
 
 void Backend::submit_input(const ProviderKey& key, std::string text) const {
     std::lock_guard guard(inner_->logins_mutex);
-    if (const auto it = inner_->logins.find(key); it != inner_->logins.end()) {
+    if (const auto it = inner_->logins.find(key); it != inner_->logins.end())
         (void)it->second.second->try_send(asio::error_code{}, contracts::SubmitInput{std::move(text)});
-    }
 }
 
 void Backend::cancel(const ProviderKey& key) const {
     std::lock_guard guard(inner_->logins_mutex);
-    if (const auto it = inner_->logins.find(key); it != inner_->logins.end()) {
+    if (const auto it = inner_->logins.find(key); it != inner_->logins.end())
         (void)it->second.second->try_send(asio::error_code{}, contracts::CancelLogin{});
-    }
 }
 
 std::expected<void, std::string> Backend::open_url(std::string_view url) const { return inner_->opener->open_url(url); }
@@ -578,19 +509,16 @@ Awaitable<std::expected<std::optional<std::string>, std::string>> Backend::sign_
         if (!remaining) co_return std::unexpected(remaining.error().to_string());
         co_return std::move(*remaining);
     }
-    if (!omp && !credential) {
-        auto found = inner->logout_command(key);
-        if (!found) co_return std::unexpected(found.error());
-        const auto& [harness, command] = *found;
-        const auto process = runtime::exec::command(command.program, command.args, command.env, command.current_dir);
-        if (auto ran = runtime::exec::run_checked(process); !ran) {
-            co_return std::unexpected("`" + command_line(command) + "` failed: " + ran.error());
-        }
-        const auto state = co_await harness->account->sign_in_state();
-        if (const auto* signed_in = std::get_if<contracts::SignedIn>(&state)) co_return method_name(signed_in->method);
-        co_return std::nullopt;
-    }
-    co_return std::unexpected(key.provider + " has no such stored sign in");
+    if (omp || credential) co_return std::unexpected(key.provider + " has no such stored sign in");
+    auto found = inner->logout_command(key);
+    if (!found) co_return std::unexpected(found.error());
+    const auto& [harness, command] = *found;
+    const auto process = runtime::exec::command(command.program, command.args, command.env, command.current_dir);
+    if (auto ran = runtime::exec::run_checked(process); !ran)
+        co_return std::unexpected("`" + command_line(command) + "` failed: " + ran.error());
+    const auto state = co_await harness->sign_in_state();
+    if (const auto* signed_in = std::get_if<contracts::SignedIn>(&state)) co_return method_name(signed_in->method);
+    co_return std::nullopt;
 }
 
 Awaitable<std::expected<Catalog, std::string>> Backend::catalog() const {
@@ -616,9 +544,8 @@ Awaitable<std::expected<void, std::string>> Backend::assign_role(std::string rol
     std::optional<std::string> thinking;
     if (*current && !(*current)->candidates.empty()) thinking = (*current)->candidates.front().thinking();
     const Selector selector = Selector::model(model.selector(), std::move(thinking));
-    if (auto set = config->set_model_role(role, std::span<const Selector>(&selector, 1)); !set) {
+    if (auto set = config->set_model_role(role, std::span<const Selector>(&selector, 1)); !set)
         co_return std::unexpected(set.error().to_string());
-    }
     if (auto saved = co_await config->save_validated(*inner->validator); !saved) co_return std::unexpected(saved.error().to_string());
     co_await inner->loaded_lock.lock();
     Unlock unlock{&inner->loaded_lock};
@@ -665,42 +592,33 @@ Awaitable<std::expected<ModelSettings, std::vector<ValidationError>>> Backend::s
     if (!edited) co_return std::unexpected(std::move(edited.error()));
 
     struct Edit {
-        const Harness* harness;
+        Account harness;
         const HarnessModel* before;
         const HarnessModel* after;
     };
     std::vector<Edit> harness_edits;
-    for (const auto& after : settings.harnesses) {
-        const auto before = std::ranges::find_if(loaded.settings.harnesses, [&](const HarnessModel& b) { return b.harness == after.harness; });
-        if (before == loaded.settings.harnesses.end()) continue;
-        const auto* harness = inner->harness(after.harness);
-        if (!harness || *before == after) continue;
-        harness_edits.push_back({harness, &*before, &after});
-    }
     std::vector<ValidationError> harness_errors;
-    for (const auto& e : harness_edits) {
-        if (auto checked = e.harness->check(*e.after); !checked) {
-            harness_errors.push_back({std::string(e.harness->name()), std::move(checked.error())});
-        }
+    for (const auto& after : settings.harnesses) {
+        const auto before = std::ranges::find(loaded.settings.harnesses, after.harness, &HarnessModel::harness);
+        auto harness = before == loaded.settings.harnesses.end() ? nullptr : inner->harness(after.harness);
+        if (!harness || *before == after) continue;
+        if (auto checked = check_model(*harness, after); !checked) harness_errors.push_back({std::string(harness->name()), std::move(checked.error())});
+        harness_edits.push_back({std::move(harness), &*before, &after});
     }
     if (!harness_errors.empty()) co_return std::unexpected(std::move(harness_errors));
 
+    // omp validates both files before either is written.
     const auto& validator = *inner->validator;
-    if (edited->config) {
+    if (edited->config)
         if (auto ok = co_await config.validate(validator); !ok) co_return std::unexpected(fail("config.yml", ok.error().to_string()));
-    }
-    if (edited->models) {
+    if (edited->models)
         if (auto ok = co_await models.validate(validator); !ok) co_return std::unexpected(fail("models.yml", ok.error().to_string()));
-    }
-    if (edited->config) {
+    if (edited->config)
         if (auto ok = config.save(); !ok) co_return std::unexpected(fail("config.yml", ok.error().to_string()));
-    }
-    if (edited->models) {
+    if (edited->models)
         if (auto ok = models.save(); !ok) co_return std::unexpected(fail("models.yml", ok.error().to_string()));
-    }
-    for (const auto& e : harness_edits) {
-        if (auto ok = e.harness->write(*e.before, *e.after); !ok) co_return std::unexpected(fail(e.harness->name(), std::move(ok.error())));
-    }
+    for (const auto& e : harness_edits)
+        if (auto ok = write_model(*e.harness, *e.before, *e.after); !ok) co_return std::unexpected(fail(e.harness->name(), std::move(ok.error())));
     auto saved = st::settings(config, models, loaded.available, inner->provider_names());
     if (!saved) co_return std::unexpected(fail("Model settings", std::move(saved.error())));
     saved->harnesses = inner->harness_models();

@@ -1,6 +1,6 @@
 #pragma once
 
-// Adding, editing and removing servers, persisted through a port.
+// Adding, editing and removing servers, persisted through a store.
 
 #include <expected>
 #include <functional>
@@ -16,7 +16,7 @@
 
 namespace loa::mcp {
 
-// Where the server list lives; the central config implements it. Calls may block.
+// Where the server list lives (the central config); calls may block.
 class ServerStore {
   public:
     virtual ~ServerStore() = default;
@@ -30,11 +30,16 @@ class MemoryStore final : public ServerStore {
   public:
     MemoryStore() = default;
     explicit MemoryStore(std::vector<ServerSpec> servers) : servers_(std::move(servers)) {}
-
-    [[nodiscard]] std::vector<ServerSpec> servers() const;
-
-    [[nodiscard]] std::expected<std::vector<ServerSpec>, StoreError> load() const override;
-    [[nodiscard]] std::expected<void, StoreError> save(const std::vector<ServerSpec>& servers) const override;
+    [[nodiscard]] std::vector<ServerSpec> servers() const {
+        std::lock_guard lock(mutex_);
+        return servers_;
+    }
+    [[nodiscard]] std::expected<std::vector<ServerSpec>, StoreError> load() const override { return servers(); }
+    [[nodiscard]] std::expected<void, StoreError> save(const std::vector<ServerSpec>& servers) const override {
+        std::lock_guard lock(mutex_);
+        servers_ = servers;
+        return {};
+    }
 
   private:
     mutable std::mutex mutex_;
@@ -48,10 +53,12 @@ class Registry {
     [[nodiscard]] static Result<std::unique_ptr<Registry>> open(std::shared_ptr<const ServerStore> store, Manager manager);
 
     [[nodiscard]] const Manager& manager() const noexcept { return manager_; }
-    [[nodiscard]] std::vector<ServerSpec> specs() const;
+    [[nodiscard]] std::vector<ServerSpec> specs() const {
+        std::lock_guard lock(mutex_);
+        return specs_;
+    }
 
-    // Applies `change` to a copy of the list and saves it; the list only changes when both
-    // succeed, so a failed save rolls back.
+    // Applies `change` to a copy of the list and saves it; the list changes only when both succeed.
     template <typename T>
     [[nodiscard]] Result<T> commit(const std::function<Result<T>(std::vector<ServerSpec>&)>& change) const {
         std::lock_guard lock(mutex_);
@@ -67,11 +74,9 @@ class Registry {
     [[nodiscard]] Result<std::vector<model::Tool>> add(ServerSpec spec) const;
     // Replaces the server `name` with `spec` (which may rename it), after the same check as `add`.
     [[nodiscard]] Result<std::vector<model::Tool>> edit(std::string_view name, ServerSpec spec) const;
-    // Stops the server and deletes it from the store.
     [[nodiscard]] Result<> remove(std::string_view name) const;
-    // Turns a server on or off and saves the choice.
     [[nodiscard]] Result<> set_enabled(std::string_view name, bool enabled) const;
-    // Imports entries an `import::scan` found and the user picked, saving and starting the new ones.
+    // Imports the picked entries, saving and starting the new ones.
     [[nodiscard]] Result<import::ImportReport> import_found(std::vector<import::Found> found) const;
 
   private:

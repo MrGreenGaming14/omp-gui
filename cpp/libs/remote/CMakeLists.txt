@@ -13,7 +13,6 @@ add_library(loa_remote STATIC
   src/cancel.cpp
   src/config.cpp
   src/connection.cpp
-  src/error.cpp
   src/exec.cpp
   src/hosts.cpp
   src/http.cpp

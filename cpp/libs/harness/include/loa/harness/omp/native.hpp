@@ -45,52 +45,40 @@ class OmpNative final : public loa::harness::kit::NativeCodec {
                                                   loa::core::PatchSink& sink) const override;
     [[nodiscard]] loa::contracts::Result<> export_(const loa::core::Dom& dom,
                                                    const std::filesystem::path& out) const override;
-    // `~/.omp/agent/sessions/<project>/<name>.jsonl`, titled by their `title` line.
     [[nodiscard]] std::vector<loa::harness::kit::NativeSession> discover(const std::filesystem::path& home) const override;
 };
 
-// Metadata for one native omp session matching a project folder.
 struct ProjectSession {
     std::string id;
     std::filesystem::path path;
     std::string title;
-    // File modification timestamp in Unix milliseconds.
-    std::int64_t modified = 0;
-
+    std::int64_t modified = 0; // file mtime, Unix milliseconds
     friend bool operator==(const ProjectSession&, const ProjectSession&) = default;
 };
 
-// Lists native omp sessions under `<agent_dir>/sessions/<project>/*.jsonl` whose header `cwd`
-// canonicalizes to `folder`, sorted newest first with deterministic tie-breaking and
-// deduplicated by native session `id`.
+// Sessions under `<agent_dir>/sessions/<project>/*.jsonl` whose header `cwd` canonicalizes to
+// `folder`, newest first (ties by path, then id), deduplicated by native session `id`.
 [[nodiscard]] std::expected<std::vector<ProjectSession>, loa::Error> project_history(const std::filesystem::path& agent_dir,
                                                                                      const std::filesystem::path& folder);
 
-// Inspects a single omp session file at `path` (including copied paths) and returns its metadata
-// if its header is valid and its `cwd` canonicalizes to `folder`.
+// The session file at `path` (copies too) when its header is valid and its `cwd` matches `folder`.
 [[nodiscard]] std::expected<std::optional<ProjectSession>, loa::Error> project_session(const std::filesystem::path& path,
                                                                                        const std::filesystem::path& folder);
 
-// Deletes the native omp session `id` that `project_history` lists for `folder`: for every
-// session file with that id, first its same-stem sidecar directory (artifacts and subagent
-// sessions; a symlink there is left alone), then the file. A sidecar that can't be removed stops
-// the delete before its file goes, so the session stays listed and can be deleted again. Errors
-// name the path that failed; an `id` not listed for `folder` is `ErrorCode::not_found`.
+// Deletes every file of session `id` listed for `folder`: first its same-stem sidecar directory
+// (a symlink there is left alone), then the file. A sidecar that can't be removed stops the
+// delete before its file goes. Errors name the failing path; an unlisted `id` is `not_found`.
 [[nodiscard]] std::expected<void, loa::Error> delete_project_session(const std::filesystem::path& agent_dir,
                                                                      const std::filesystem::path& folder,
                                                                      std::string_view id);
 
 namespace detail {
-
-// Every session under `<agent_dir>/sessions/<project>/*.jsonl` whose header `cwd` canonicalizes to `folder`.
 [[nodiscard]] std::expected<std::vector<ProjectSession>, loa::Error> matching_sessions(const std::filesystem::path& agent_dir,
                                                                                        const std::filesystem::path& folder);
-
-// Removes each session's sidecar directory with `remove_dir`, then its file; tests pass a `remove_dir` that fails.
+// Removes each session's sidecar with `remove_dir` (tests inject failures), then its file.
 [[nodiscard]] std::expected<void, loa::Error> remove_sessions(
     const std::vector<ProjectSession>& sessions,
     const std::function<std::expected<void, loa::Error>(const std::filesystem::path&)>& remove_dir);
-
 } // namespace detail
 
 } // namespace loa::harness::omp::native

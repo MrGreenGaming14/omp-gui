@@ -16,7 +16,7 @@
 #include "areas/result.hpp"
 #include "loa/app/adapters/ssh_terminal.hpp"
 #include "loa/app/perform.hpp"
-#include "loa/app/view/panel.hpp"
+#include "loa/view/panel.hpp"
 #include "loa/app/watch.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/mcp/bridge.hpp"
@@ -333,7 +333,7 @@ void State::reload_hosts(Ctx& ctx) {
     auto [hosts, failed] = remote::load(entries, *ssh_.resolver);
     remote_.service->hosts()->replace_all(std::move(hosts));
     std::vector<vp::RemoteHost> shown;
-    for (const auto& [alias, entry] : entries) shown.push_back(app::view::host_to_view(alias, entry));
+    for (const auto& [alias, entry] : entries) shown.push_back({alias, entry});
     panel_.set_hosts(std::move(shown));
     if (!failed.empty()) {
         std::string list;
@@ -477,7 +477,7 @@ Task State::panel_event(vp::ToolsIntent event, Ctx& ctx) {
                     [](std::expected<std::optional<std::string>, std::string> result) { return wrap(msg::Done{std::move(result)}); });
             },
             [&](ti::ScanImports&) {
-                auto files = std::make_shared<std::vector<std::unique_ptr<mcp::import::ImportSource>>>(
+                auto files = std::make_shared<std::vector<mcp::import::ImportSource>>(
                     mcp::import::defaults(ssh_.home, ctx.runtime.cwd()));
                 return blocking(
                     [files] {
@@ -510,9 +510,8 @@ Task State::panel_event(vp::ToolsIntent event, Ctx& ctx) {
                 return Task::none();
             },
             [&](ti::AddHost& e) {
-                auto [alias, entry] = app::view::host_from_view(std::move(e.host));
                 edit_hosts(ctx, [&](auto& entries) -> std::expected<std::optional<std::string>, std::string> {
-                    entries.insert_or_assign(alias, entry);
+                    entries.insert_or_assign(e.host.alias, e.host.entry);
                     return std::nullopt;
                 });
                 return Task::none();
@@ -532,7 +531,7 @@ Task State::panel_event(vp::ToolsIntent event, Ctx& ctx) {
                     if (it == entries.end()) return std::unexpected(e.host + " isn't a Remote host");
                     it->second.allowed_paths = e.limits.allowed_paths;
                     it->second.read_only = e.limits.read_only;
-                    it->second.commands = e.limits.commands_allowed;
+                    it->second.commands = e.limits.commands;
                     it->second.auto_approve = e.limits.auto_approve;
                     return std::nullopt;
                 });
@@ -732,7 +731,7 @@ std::optional<HostToolSet> State::host_tools(const contracts::SessionConfig& con
     const auto project = config.project.value_or(ctx.runtime.project().value_or(""));
     const auto settings = State::settings(project, ctx);
     auto router = std::make_shared<contracts::HostToolRouter>();
-    auto mcp = std::make_shared<mcp::host_tools::McpHostTools>(*mcp_, std::make_shared<central::ProjectFilter>(settings));
+    auto mcp = std::make_shared<mcp::host_tools::McpHostTools>(*mcp_, central::project_filter(settings));
     for (const auto& spec : mcp->specs()) (void)router->add(spec, mcp);
     for (auto& spec : remote_.tools->specs())
         if (settings.mcp_tool_enabled(remote::SERVER_NAME, spec.name)) (void)router->add(std::move(spec), remote_.tools);

@@ -8,6 +8,7 @@
 
 #include "loa/core/schema.hpp"
 #include "loa/harness/omp/native.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp {
 namespace {
@@ -16,8 +17,6 @@ using namespace loa::contracts;
 using J = rpc::Json;
 using Object = loa::runtime::json::Object;
 using Array = loa::runtime::json::Array;
-#define COMMIT(expr) do { auto result = (expr); if (!result) return std::unexpected(AdapterError::Commit{result.error()}); } while (false)
-#define ADAPT(expr) do { auto result = (expr); if (!result) return std::unexpected(result.error()); } while (false)
 const J* field(const J& j, std::string_view key) { return j.find(key); }
 const std::string* str(const J* j) { return j ? j->as_string() : nullptr; }
 std::string text(const J& j) { return j.as_string() ? *j.as_string() : loa::runtime::json::dump(j); }
@@ -111,14 +110,12 @@ struct Approval {
 };
 constexpr std::string_view OTHER = "Other (type your own)";
 JobStatus job_status(rpc::SubagentStatus s) {
-    switch (s) { case rpc::SubagentStatus::Started: return JobStatus::Running; case rpc::SubagentStatus::Completed: return JobStatus::Done;
-        case rpc::SubagentStatus::Failed: return JobStatus::Error; case rpc::SubagentStatus::Aborted: return JobStatus::Cancelled; }
-    return JobStatus::Error;
+    constexpr JobStatus map[] = {JobStatus::Running, JobStatus::Done, JobStatus::Error, JobStatus::Cancelled};
+    return map[static_cast<int>(s)];
 }
 TodoState todo_state(rpc::TodoStatus s) {
-    switch (s) { case rpc::TodoStatus::Pending: return TodoState::Pending; case rpc::TodoStatus::InProgress: return TodoState::InProgress;
-        case rpc::TodoStatus::Completed: return TodoState::Done; case rpc::TodoStatus::Abandoned: return TodoState::Cancelled; }
-    return TodoState::Cancelled;
+    constexpr TodoState map[] = {TodoState::Pending, TodoState::InProgress, TodoState::Done, TodoState::Cancelled};
+    return map[static_cast<int>(s)];
 }
 } // namespace
 
@@ -134,37 +131,37 @@ bool Mapper::take_rename() {
 void Mapper::rename_failed() { if (rename_ == Rename::Sent) rename_ = Rename::Done; }
 void Mapper::withdraw(std::string_view id) { std::erase_if(queued_, [&](const auto& q) { return q.first == id; }); }
 Result<NodeId> Mapper::open_turn(const Writer& w) {
-    ADAPT(finish(w, TurnStatus::Done));
+    LOA_CHECK(finish(w, TurnStatus::Done));
     std::optional<std::pair<std::string, Prompt>> p;
     if (!queued_.empty()) { p = std::move(queued_.front()); queued_.pop_front(); }
     auto t = ledger_.begin_with(w, p ? &p->second : nullptr);
     if (!t) return std::unexpected(AdapterError::Commit{t.error()});
-    COMMIT(w.set(*t, attr::STARTED, w.now()));
+    LOA_CHECK_COMMIT(w.set(*t, attr::STARTED, w.now()));
     turns_.push_back(*t); open_.echo = p.has_value();
     open_.prompt = p ? std::optional<std::string>(std::move(p->first)) : std::nullopt;
     return *t;
 }
 Result<NodeId> Mapper::ensure_turn(const Writer& w) { return turn() ? loa::contracts::Result<NodeId>(*turn()) : open_turn(w); }
-Mapper::Result Mapper::close(const Writer& w, NodeId node, Value status) { open_.closed.insert(node); COMMIT(w.set(node, attr::STATUS, std::move(status))); return {}; }
+Mapper::Result Mapper::close(const Writer& w, NodeId node, Value status) { open_.closed.insert(node); LOA_CHECK_COMMIT(w.set(node, attr::STATUS, std::move(status))); return {}; }
 Mapper::Result Mapper::finish(const Writer& w, TurnStatus status) {
     if (!turn()) return {};
     auto node = *turn();
     auto m = status == TurnStatus::Cancelled ? MessageStatus::Cancelled : status == TurnStatus::Error ? MessageStatus::Error : MessageStatus::Done;
     Open open = std::move(open_); open_ = {};
-    for (const auto& [_, id] : open.messages) if (!open.closed.contains(id)) COMMIT(w.set(id, attr::STATUS, m));
+    for (const auto& [_, id] : open.messages) if (!open.closed.contains(id)) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, m));
     if (status == TurnStatus::Cancelled) {
-        for (const auto& [_, id] : open.calls) if (!open.closed.contains(id)) COMMIT(w.set(id, attr::STATUS, CallStatus::Cancelled));
+        for (const auto& [_, id] : open.calls) if (!open.closed.contains(id)) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, CallStatus::Cancelled));
         for (const auto* jobs : {&open.jobs, &open.subagents}) for (const auto& [_, id] : *jobs)
-            if (!open.closed.contains(id)) COMMIT(w.set(id, attr::STATUS, JobStatus::Cancelled));
+            if (!open.closed.contains(id)) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, JobStatus::Cancelled));
     }
-    for (const auto& [id, _] : open.requests) COMMIT(w.set(id, attr::STATUS, DecisionStatus::Cancelled));
-    COMMIT(w.close(node, status));
+    for (const auto& [id, _] : open.requests) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, DecisionStatus::Cancelled));
+    LOA_CHECK_COMMIT(w.close(node, status));
     ledger_ = kit::TurnLedger<std::string>(session());
     return {};
 }
 Mapper::Result Mapper::ext(const Writer& w, std::string_view kind, const J& raw) {
     J sorted = raw; sort_json(sorted);
-    COMMIT(w.ext(turn().value_or(session()), "omp", kind, json(sorted))); return {};
+    LOA_CHECK_COMMIT(w.ext(turn().value_or(session()), "omp", kind, json(sorted))); return {};
 }
 Mapper::Result Mapper::unknown(const Writer& w, const J& raw) {
     auto* kind = str(field(raw, "type")); if (!kind) return {};
@@ -173,14 +170,14 @@ Mapper::Result Mapper::unknown(const Writer& w, const J& raw) {
         if (commands_ != cmds) {
             commands_ = std::move(cmds);
             J sorted = raw; sort_json(sorted);
-            COMMIT(w.ext(session(), "omp", COMMANDS, json(sorted)));
+            LOA_CHECK_COMMIT(w.ext(session(), "omp", COMMANDS, json(sorted)));
         }
     } else if (*kind == "command_output") {
         std::string value = str(field(raw, "text")) ? *str(field(raw, "text")) : "";
         auto parent = turn(); if (!parent && !turns_.empty()) parent = turns_.back();
-        if (parent) COMMIT(w.insert(*parent, ElementKind::Message,
+        if (parent) LOA_CHECK_COMMIT(w.insert(*parent, ElementKind::Message,
             Attrs{{std::string(attr::ROLE), Role::Assistant}, {std::string(attr::KIND), MessageKind::Text}, {std::string(attr::STATUS), MessageStatus::Done}}, value));
-        else ADAPT(ext(w, "command_output", raw));
+        else LOA_CHECK(ext(w, "command_output", raw));
     }
     return {};
 }
@@ -188,14 +185,13 @@ Mapper::Result Mapper::todos(const Writer& w, const std::vector<rpc::TodoItem>& 
     for (std::size_t i = 0; i < items.size(); ++i) {
         auto key = std::to_string(i); auto state = todo_state(items[i].status);
         if (auto found = todos_.find(key); found != todos_.end()) {
-            COMMIT(w.set(found->second, attr::STATE, state)); COMMIT(w.set_text(found->second, items[i].content));
+            LOA_CHECK_COMMIT(w.set(found->second, attr::STATE, state)); LOA_CHECK_COMMIT(w.set_text(found->second, items[i].content));
         } else {
-            auto node = w.insert(session(), ElementKind::Todo, Attrs{{std::string(attr::ID), key}, {std::string(attr::STATE), state}}, items[i].content);
-            if (!node) return std::unexpected(AdapterError::Commit{node.error()});
+            LOA_COMMIT(node, w.insert(session(), ElementKind::Todo, Attrs{{std::string(attr::ID), key}, {std::string(attr::STATE), state}}, items[i].content));
             todos_.emplace(std::move(key), *node);
         }
     }
-    for (const auto& [key, node] : todos_) if (std::stoull(key) >= items.size()) COMMIT(w.set(node, attr::STATE, TodoState::Cancelled));
+    for (const auto& [key, node] : todos_) if (std::stoull(key) >= items.size()) LOA_CHECK_COMMIT(w.set(node, attr::STATE, TodoState::Cancelled));
     return {};
 }
 
@@ -208,15 +204,14 @@ Mapper::Result Mapper::assistant(const Writer& w, const rpc::AssistantEvent& ev,
             auto key = prefix + ":" + std::to_string(e.content_index);
             open_.blocks.emplace(e.content_index, key);
             auto t = ensure_turn(w); if (!t) return std::unexpected(t.error());
-            auto node = w.insert(*t, ElementKind::Message, Attrs{{std::string(attr::ROLE), Role::Assistant},
+            LOA_COMMIT(node, w.insert(*t, ElementKind::Message, Attrs{{std::string(attr::ROLE), Role::Assistant},
                 {std::string(attr::KIND), std::is_same_v<T, rpc::assistant::TextStart> ? MessageKind::Text : MessageKind::Thinking},
-                {std::string(attr::STATUS), MessageStatus::Streaming}, {std::string(attr::ID), prefix}});
-            if (!node) return std::unexpected(AdapterError::Commit{node.error()});
+                {std::string(attr::STATUS), MessageStatus::Streaming}, {std::string(attr::ID), prefix}}));
             open_.messages.emplace(std::move(key), *node);
         } else if constexpr (std::is_same_v<T, rpc::assistant::TextDelta> || std::is_same_v<T, rpc::assistant::ThinkingDelta>) {
             if (auto block = open_.blocks.find(e.content_index); block != open_.blocks.end()) {
                 open_.text[block->second] += e.delta;
-                if (auto node = open_.messages.find(block->second); node != open_.messages.end()) COMMIT(w.append(node->second, e.delta));
+                if (auto node = open_.messages.find(block->second); node != open_.messages.end()) LOA_CHECK_COMMIT(w.append(node->second, e.delta));
             }
         } else if constexpr (std::is_same_v<T, rpc::assistant::TextEnd> || std::is_same_v<T, rpc::assistant::ThinkingEnd>) {
             auto block = open_.blocks.find(e.content_index); if (block == open_.blocks.end()) return {};
@@ -224,8 +219,8 @@ Mapper::Result Mapper::assistant(const Writer& w, const rpc::AssistantEvent& ev,
             auto old = open_.text.find(key); bool changed = old == open_.text.end() || old->second != e.content;
             if (old != open_.text.end()) open_.text.erase(old);
             if (auto node = open_.messages.find(key); node != open_.messages.end()) {
-                if (changed) COMMIT(w.set_text(node->second, e.content));
-                ADAPT(close(w, node->second, MessageStatus::Done));
+                if (changed) LOA_CHECK_COMMIT(w.set_text(node->second, e.content));
+                LOA_CHECK(close(w, node->second, MessageStatus::Done));
             }
         } else if constexpr (std::is_same_v<T, rpc::assistant::ToolcallStart>) {
             const J* block = e.block ? &*e.block : nullptr;
@@ -234,15 +229,15 @@ Mapper::Result Mapper::assistant(const Writer& w, const rpc::AssistantEvent& ev,
             if (block) if (auto* key = str(field(*block, "id"))) open_.blocks[e.content_index] = *key;
         } else if constexpr (std::is_same_v<T, rpc::assistant::ToolcallDelta>) {
             if (auto block = open_.blocks.find(e.content_index); block != open_.blocks.end())
-                if (auto node = open_.inputs.find(block->second); node != open_.inputs.end()) COMMIT(w.append(node->second, e.delta));
+                if (auto node = open_.inputs.find(block->second); node != open_.inputs.end()) LOA_CHECK_COMMIT(w.append(node->second, e.delta));
         } else if constexpr (std::is_same_v<T, rpc::assistant::ToolcallEnd>) {
             open_.blocks.erase(e.content_index);
             if (auto* key = str(field(e.tool_call, "id"))) if (auto node = open_.inputs.find(*key); node != open_.inputs.end())
-                COMMIT(w.set_text(node->second, field(e.tool_call, "arguments") ? text(*field(e.tool_call, "arguments")) : ""));
+                LOA_CHECK_COMMIT(w.set_text(node->second, field(e.tool_call, "arguments") ? text(*field(e.tool_call, "arguments")) : ""));
         } else if constexpr (std::is_same_v<T, rpc::assistant::Done> || std::is_same_v<T, rpc::assistant::Error>) {
             open_.blocks.clear();
             for (const auto& [_, node] : open_.messages) if (!open_.closed.contains(node))
-                ADAPT(close(w, node, std::is_same_v<T, rpc::assistant::Error> ? MessageStatus::Error : MessageStatus::Done));
+                LOA_CHECK(close(w, node, std::is_same_v<T, rpc::assistant::Error> ? MessageStatus::Error : MessageStatus::Done));
         }
         return {};
     }, ev);
@@ -267,8 +262,8 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
         using T = std::decay_t<decltype(e)>;
         if constexpr (std::is_same_v<T, rpc::event::AgentStart> || std::is_same_v<T, rpc::event::TurnStart>) {
             auto t = ensure_turn(w); if (!t) return std::unexpected(t.error());
-        } else if constexpr (std::is_same_v<T, rpc::event::SessionSettled>) { ADAPT(finish(w, TurnStatus::Done)); }
-        else if constexpr (std::is_same_v<T, rpc::event::PromptResult>) { ADAPT(prompt_result(w, e)); }
+        } else if constexpr (std::is_same_v<T, rpc::event::SessionSettled>) { LOA_CHECK(finish(w, TurnStatus::Done)); }
+        else if constexpr (std::is_same_v<T, rpc::event::PromptResult>) { LOA_CHECK(prompt_result(w, e)); }
         else if constexpr (std::is_same_v<T, rpc::event::MessageStart>) {
             current_message_ = e.message_id;
             if (str(field(e.message, "role")) && *str(field(e.message, "role")) == "user" &&
@@ -277,7 +272,7 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
                 else if (!queued_.empty()) { auto t = open_turn(w); if (!t) return std::unexpected(t.error()); open_.echo = false; }
             }
         } else if constexpr (std::is_same_v<T, rpc::event::MessageUpdate>) {
-            if (e.role == "assistant") ADAPT(assistant(w, e.event, e.message_id));
+            if (e.role == "assistant") LOA_CHECK(assistant(w, e.event, e.message_id));
         } else if constexpr (std::is_same_v<T, rpc::event::MessageEnd>) {
             auto prefix = e.message_id.value_or(current_message_.value_or("")) + ":";
             MessageStatus status = MessageStatus::Done;
@@ -287,7 +282,7 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
             }
             std::optional<NodeId> last;
             for (const auto& [key, node] : open_.messages) if (key.starts_with(prefix)) {
-                if (!open_.closed.contains(node)) ADAPT(close(w, node, status));
+                if (!open_.closed.contains(node)) LOA_CHECK(close(w, node, status));
                 if (!last || node > *last) last = node;
             }
             if (auto* role = str(field(e.message, "role")); role && *role == "assistant") {
@@ -302,7 +297,7 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
                     auto* provider = str(field(e.message, "provider")); auto* model = str(field(e.message, "model"));
                     if (provider && model) attrs.emplace(attr::MODEL, *provider + "/" + *model);
                     else if (model || provider) attrs.emplace(attr::MODEL, model ? *model : *provider);
-                    if (auto target = last ? last : turn()) COMMIT(w.insert(*target, ElementKind::Usage, std::move(attrs)));
+                    if (auto target = last ? last : turn()) LOA_CHECK_COMMIT(w.insert(*target, ElementKind::Usage, std::move(attrs)));
                 }
             }
         } else if constexpr (std::is_same_v<T, rpc::event::ToolExecutionStart>) {
@@ -310,8 +305,7 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
             Attrs attrs{{std::string(attr::TOOL), e.tool_name}, {std::string(attr::CALL_ID), e.tool_call_id},
                 {std::string(attr::STATUS), CallStatus::Running}};
             if (e.intent) attrs.emplace(attr::TITLE, *e.intent);
-            auto call = w.insert(*t, ElementKind::Call, std::move(attrs));
-            if (!call) return std::unexpected(AdapterError::Commit{call.error()});
+            LOA_COMMIT(call, w.insert(*t, ElementKind::Call, std::move(attrs)));
             open_.calls[e.tool_call_id] = *call;
             if (e.tool_name == "bash" || e.tool_name == "shell" || e.tool_name == "exec" || e.tool_name == "remote_bash") {
                 Attrs job{{std::string(attr::KIND), JobKind::Shell}, {std::string(attr::STATUS), JobStatus::Running},
@@ -320,48 +314,45 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
                     auto* command = field(*e.args, "command"); if (!command) command = field(*e.args, "cmd");
                     if (auto* s = str(command)) job.emplace(attr::COMMAND, *s);
                 }
-                auto j = w.insert(*t, ElementKind::Job, std::move(job));
-                if (!j) return std::unexpected(AdapterError::Commit{j.error()});
+                LOA_COMMIT(j, w.insert(*t, ElementKind::Job, std::move(job)));
                 open_.jobs[e.tool_call_id] = *j;
             }
             if (e.args) {
                 auto value = text(*e.args); open_.input_text[e.tool_call_id] = value;
-                auto input = w.insert(*call, ElementKind::Input, Attrs{{std::string(attr::FORMAT), "json"}}, value);
-                if (!input) return std::unexpected(AdapterError::Commit{input.error()});
+                LOA_COMMIT(input, w.insert(*call, ElementKind::Input, Attrs{{std::string(attr::FORMAT), "json"}}, value));
                 open_.inputs[e.tool_call_id] = *input;
             }
         } else if constexpr (std::is_same_v<T, rpc::event::ToolExecutionUpdate>) {
             if (e.args) if (auto node = open_.inputs.find(e.tool_call_id); node != open_.inputs.end()) {
                 auto value = json(*e.args); auto& old = open_.input_text[e.tool_call_id];
-                if (value.starts_with(old)) { if (value.size() != old.size()) COMMIT(w.append(node->second, value.substr(old.size()))); }
-                else COMMIT(w.set_text(node->second, value));
+                if (value.starts_with(old)) { if (value.size() != old.size()) LOA_CHECK_COMMIT(w.append(node->second, value.substr(old.size()))); }
+                else LOA_CHECK_COMMIT(w.set_text(node->second, value));
                 old = std::move(value);
             }
             if (e.partial_result) if (auto node = open_.jobs.find(e.tool_call_id); node != open_.jobs.end())
-                COMMIT(w.set_text(node->second, result_text(*e.partial_result)));
+                LOA_CHECK_COMMIT(w.set_text(node->second, result_text(*e.partial_result)));
         } else if constexpr (std::is_same_v<T, rpc::event::ToolExecutionEnd>) {
             if (auto call = open_.calls.find(e.tool_call_id); call != open_.calls.end()) {
-                COMMIT(w.insert(call->second, ElementKind::Result, Attrs{{std::string(attr::IS_ERROR), e.is_error}},
+                LOA_CHECK_COMMIT(w.insert(call->second, ElementKind::Result, Attrs{{std::string(attr::IS_ERROR), e.is_error}},
                     e.result ? result_text(*e.result) : ""));
-                ADAPT(close(w, call->second, e.is_error ? CallStatus::Error : CallStatus::Done));
+                LOA_CHECK(close(w, call->second, e.is_error ? CallStatus::Error : CallStatus::Done));
             }
             if (auto job = open_.jobs.find(e.tool_call_id); job != open_.jobs.end())
-                ADAPT(close(w, job->second, e.is_error ? JobStatus::Error : JobStatus::Done));
-        } else if constexpr (std::is_same_v<T, rpc::event::TodoReminder>) { ADAPT(todos(w, e.todos)); }
+                LOA_CHECK(close(w, job->second, e.is_error ? JobStatus::Error : JobStatus::Done));
+        } else if constexpr (std::is_same_v<T, rpc::event::TodoReminder>) { LOA_CHECK(todos(w, e.todos)); }
         else if constexpr (std::is_same_v<T, rpc::event::TodoAutoClear>) {
-            for (const auto& [_, id] : todos_) COMMIT(w.set(id, attr::STATE, TodoState::Cancelled));
+            for (const auto& [_, id] : todos_) LOA_CHECK_COMMIT(w.set(id, attr::STATE, TodoState::Cancelled));
         } else if constexpr (std::is_same_v<T, rpc::SubagentLifecycle>) {
             auto status = job_status(e.status);
             if (auto existing = open_.subagents.find(e.id); existing != open_.subagents.end()) {
-                if (status == JobStatus::Running) COMMIT(w.set(existing->second, attr::STATUS, status));
-                else ADAPT(close(w, existing->second, status));
+                if (status == JobStatus::Running) LOA_CHECK_COMMIT(w.set(existing->second, attr::STATUS, status));
+                else LOA_CHECK(close(w, existing->second, status));
             } else {
                 Attrs attrs{{std::string(attr::KIND), JobKind::Subagent}, {std::string(attr::STATUS), status},
                     {std::string(attr::ID), e.id}, {std::string(attr::AGENT), e.agent}};
                 if (e.description) attrs.emplace(attr::TITLE, *e.description);
                 if (e.session_file && !blank(*e.session_file)) attrs.emplace(attr::SESSION, *e.session_file);
-                auto node = w.insert(turn().value_or(session()), ElementKind::Job, std::move(attrs));
-                if (!node) return std::unexpected(AdapterError::Commit{node.error()});
+                LOA_COMMIT(node, w.insert(turn().value_or(session()), ElementKind::Job, std::move(attrs)));
                 if (status != JobStatus::Running) open_.closed.insert(*node);
                 open_.subagents[e.id] = *node;
             }
@@ -372,25 +363,25 @@ Mapper::Result Mapper::event(const Writer& w, const rpc::Event& ev) {
             } else if (e.parent_tool_call_id && !blank(*e.parent_tool_call_id) && e.index) {
                 if (auto i = open_.subagents.find("agent:" + *e.parent_tool_call_id + ":" + std::to_string(*e.index)); i != open_.subagents.end()) node = &i->second;
             }
-            if (node) COMMIT(w.append(*node, text(e.progress) + "\n"));
+            if (node) LOA_CHECK_COMMIT(w.append(*node, text(e.progress) + "\n"));
         } else if constexpr (std::is_same_v<T, rpc::event::CompactionEnd>) {
             if (e.result && !e.aborted && !e.skipped) {
                 Value::List covers; for (auto id : turns_) covers.emplace_back(id);
                 Attrs attrs{{std::string(attr::COVERS), Value(std::move(covers))}};
                 if (e.result->tokens_before) attrs.emplace(attr::TOKENS_BEFORE, *e.result->tokens_before);
-                COMMIT(w.insert(session(), ElementKind::Compaction, std::move(attrs), e.result->summary));
+                LOA_CHECK_COMMIT(w.insert(session(), ElementKind::Compaction, std::move(attrs), e.result->summary));
             }
         } else if constexpr (std::is_same_v<T, rpc::event::ConfigUpdate>) {
-            if (e.model) COMMIT(w.set(session(), attr::MODEL, e.model->selector()));
-            if (e.thinking_level) COMMIT(w.set(session(), attr::EFFORT, *e.thinking_level));
+            if (e.model) LOA_CHECK_COMMIT(w.set(session(), attr::MODEL, e.model->selector()));
+            if (e.thinking_level) LOA_CHECK_COMMIT(w.set(session(), attr::EFFORT, *e.thinking_level));
         } else if constexpr (std::is_same_v<T, rpc::event::ThinkingLevelChanged>) {
-            if (e.thinking_level) COMMIT(w.set(session(), attr::EFFORT, *e.thinking_level));
+            if (e.thinking_level) LOA_CHECK_COMMIT(w.set(session(), attr::EFFORT, *e.thinking_level));
         } else if constexpr (std::is_same_v<T, rpc::event::SessionInfoUpdate>) {
-            COMMIT(w.set(session(), attr::NATIVE_ID, e.session_id));
-            if (e.title && !blank(*e.title)) { titled_ = true; COMMIT(w.set(session(), attr::TITLE, *e.title)); }
+            LOA_CHECK_COMMIT(w.set(session(), attr::NATIVE_ID, e.session_id));
+            if (e.title && !blank(*e.title)) { titled_ = true; LOA_CHECK_COMMIT(w.set(session(), attr::TITLE, *e.title)); }
         } else if constexpr (std::is_same_v<T, rpc::event::Notice>) {
-            ADAPT(ext(w, "notice", obj({{"level", e.level}, {"message", e.message}, {"source", nullable(e.source)}})));
-        } else if constexpr (std::is_same_v<T, rpc::event::Unknown>) { ADAPT(unknown(w, e.frame)); }
+            LOA_CHECK(ext(w, "notice", obj({{"level", e.level}, {"message", e.message}, {"source", nullable(e.source)}})));
+        } else if constexpr (std::is_same_v<T, rpc::event::Unknown>) { LOA_CHECK(unknown(w, e.frame)); }
         return {};
     }, ev);
 }
@@ -401,14 +392,14 @@ Mapper::Result Mapper::ui(const Writer& w, const rpc::UiRequest& request) {
         if constexpr (std::is_same_v<T, rpc::ui::Cancel>) {
             if (auto d = open_.decisions.find(r.target_id); d != open_.decisions.end()) {
                 open_.requests.erase(d->second); ledger_.answered(d->second);
-                COMMIT(w.set(d->second, attr::STATUS, DecisionStatus::Cancelled));
+                LOA_CHECK_COMMIT(w.set(d->second, attr::STATUS, DecisionStatus::Cancelled));
             }
         } else if constexpr (std::is_same_v<T, rpc::ui::Notify>) {
-            ADAPT(ext(w, "notice", obj({{"level", nullable(r.notify_type)}, {"message", r.message}, {"source", "extension"}})));
+            LOA_CHECK(ext(w, "notice", obj({{"level", nullable(r.notify_type)}, {"message", r.message}, {"source", "extension"}})));
         } else if constexpr (std::is_same_v<T, rpc::ui::SetTitle>) {
-            titled_ = true; COMMIT(w.set(session(), attr::TITLE, r.title));
+            titled_ = true; LOA_CHECK_COMMIT(w.set(session(), attr::TITLE, r.title));
         } else if constexpr (std::is_same_v<T, rpc::ui::OpenUrl>) {
-            ADAPT(ext(w, "open_url", obj({{"url", r.url}, {"launchUrl", nullable(r.launch_url)}, {"instructions", nullable(r.instructions)}})));
+            LOA_CHECK(ext(w, "open_url", obj({{"url", r.url}, {"launchUrl", nullable(r.launch_url)}, {"instructions", nullable(r.instructions)}})));
         }
         return {};
     }, request);
@@ -447,11 +438,10 @@ Mapper::Result Mapper::ui(const Writer& w, const rpc::UiRequest& request) {
         {std::string(attr::OPTIONS), options}, {std::string(attr::MULTI), multi}};
     if (timeout) attrs.emplace(attr::TIMEOUT_MS, static_cast<std::int64_t>(*timeout));
     if (fields) attrs.emplace(attr::FIELDS, json(*fields));
-    auto node = w.insert(*t, ElementKind::Decision, std::move(attrs), std::move(body));
-    if (!node) return std::unexpected(AdapterError::Commit{node.error()});
+    LOA_COMMIT(node, w.insert(*t, ElementKind::Decision, std::move(attrs), std::move(body)));
     open_.decisions[rpc::ui_id(request)] = *node;
     open_.requests.emplace(*node, request); ledger_.wait(*node);
-    COMMIT(w.set(*t, attr::STATUS, TurnStatus::Waiting)); return {};
+    LOA_CHECK_COMMIT(w.set(*t, attr::STATUS, TurnStatus::Waiting)); return {};
 }
 
 Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
@@ -493,12 +483,12 @@ Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
     return Reply{std::move(response), std::move(steer)};
 }
 Mapper::Result Mapper::answered(const Writer& w, NodeId decision, const Answer& answer) {
-    COMMIT(w.set(decision, attr::ANSWER, Value(answer.values)));
-    COMMIT(w.set(decision, attr::BY, answer.by));
-    COMMIT(w.set(decision, attr::STATUS, DecisionStatus::Answered));
-    if (answer.reason) COMMIT(w.set(decision, attr::REASON, *answer.reason));
+    LOA_CHECK_COMMIT(w.set(decision, attr::ANSWER, Value(answer.values)));
+    LOA_CHECK_COMMIT(w.set(decision, attr::BY, answer.by));
+    LOA_CHECK_COMMIT(w.set(decision, attr::STATUS, DecisionStatus::Answered));
+    if (answer.reason) LOA_CHECK_COMMIT(w.set(decision, attr::REASON, *answer.reason));
     ledger_.answered(decision);
-    if (auto t = turn()) COMMIT(w.set(*t, attr::STATUS, TurnStatus::Running));
+    if (auto t = turn()) LOA_CHECK_COMMIT(w.set(*t, attr::STATUS, TurnStatus::Running));
     auto it = open_.requests.find(decision);
     if (it != open_.requests.end()) {
         if (auto* s = std::get_if<rpc::ui::Select>(&it->second); s && !Approval::of(s->options) && !answer.values.empty() &&
@@ -516,7 +506,7 @@ std::optional<rpc::UiResponse> Mapper::auto_reply(const rpc::UiRequest& request)
 }
 Result<std::optional<Reply>> Mapper::answer(NodeId decision, const Answer& answer, const Writer& w) {
     auto r = reply(decision, answer); if (!r) return std::unexpected(r.error());
-    ADAPT(answered(w, decision, answer));
+    LOA_CHECK(answered(w, decision, answer));
     return std::optional<Reply>(std::move(*r));
 }
 Mapper::Result Mapper::prompt_result(const Writer& w, const rpc::event::PromptResult& result) {
@@ -527,17 +517,17 @@ Mapper::Result Mapper::prompt_result(const Writer& w, const rpc::event::PromptRe
         Prompt prompt = std::move(queued->second); queued_.erase(queued);
         auto t = w.insert(session(), ElementKind::Turn, Attrs{{std::string(attr::STATUS), status}});
         if (!t) return std::unexpected(AdapterError::Commit{t.error()});
-        COMMIT(w.set(*t, attr::ENDED, w.now())); turns_.push_back(*t);
-        COMMIT(w.insert(*t, ElementKind::Message, Attrs{{std::string(attr::ROLE), Role::User},
+        LOA_CHECK_COMMIT(w.set(*t, attr::ENDED, w.now())); turns_.push_back(*t);
+        LOA_CHECK_COMMIT(w.insert(*t, ElementKind::Message, Attrs{{std::string(attr::ROLE), Role::User},
             {std::string(attr::STATUS), MessageStatus::Done}, {std::string(attr::BY), prompt.by}}, prompt.text));
     } else if (!result.id || !open_.prompt || *open_.prompt == *result.id) {
         bool ran = open_.prompt.has_value();
-        ADAPT(finish(w, status));
+        LOA_CHECK(finish(w, status));
         if (ran && result.agent_invoked && status == TurnStatus::Done && rename_ == Rename::Idle) rename_ = Rename::Due;
     }
     if (result.error) {
         const auto& e = *result.error;
-        ADAPT(ext(w, "prompt_error", obj({{"message", e.message}, {"provider", nullable(e.provider)},
+        LOA_CHECK(ext(w, "prompt_error", obj({{"message", e.message}, {"provider", nullable(e.provider)},
             {"model", nullable(e.model)}, {"code", nullable(e.code)}, {"retryable", e.retryable}})));
     }
     return {};
@@ -551,16 +541,14 @@ Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
         auto r = answer(it->second, answered_input->answer, w); if (!r) return std::unexpected(r.error());
         if (*r) replies.push_back(std::move(**r));
     } else if (auto* frame = std::get_if<InputFrame>(&input)) {
-        if (auto* ev = std::get_if<rpc::Event>(&frame->frame)) ADAPT(event(w, *ev));
+        if (auto* ev = std::get_if<rpc::Event>(&frame->frame)) LOA_CHECK(event(w, *ev));
         else if (auto* request = std::get_if<rpc::UiRequest>(&frame->frame)) {
             if (auto response = auto_reply(*request)) replies.push_back(Reply{std::move(*response), std::nullopt});
-            else ADAPT(ui(w, *request));
+            else LOA_CHECK(ui(w, *request));
         }
     }
     return replies;
 }
-#undef COMMIT
-#undef ADAPT
 Input input_from_json(rpc::Json raw) {
     auto text = [&](std::string_view key) -> std::optional<std::string> {
         const auto* value = raw.find(key);

@@ -25,6 +25,7 @@
 #include "loa/harness/omp/rpc/typed.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/log.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp {
 namespace {
@@ -93,8 +94,6 @@ std::vector<HarnessModel> harness_models(const rpc::ModelList& list) {
     }
     return result;
 }
-} // namespace
-
 struct SessionShared : std::enable_shared_from_this<SessionShared> {
     SessionShared(std::shared_ptr<loa::core::PatchSink> sink, NodeId root, bool titled, SessionState state,
                   rpc::WeakRpcClient client)
@@ -155,176 +154,174 @@ struct SessionShared : std::enable_shared_from_this<SessionShared> {
     }
     Result<> write(std::string_view attr, loa::core::Value value) {
         std::scoped_lock lock(mapper_mutex);
-        auto result = DomWriter(*sink).set(mapper.session(), attr, std::move(value));
-        if (!result) return std::unexpected(commit_error(std::move(result.error())));
+        LOA_COMMIT(result, DomWriter(*sink).set(mapper.session(), attr, std::move(value)));
         return {};
     }
 };
 
-OmpSession::OmpSession(rpc::RpcClient client, std::shared_ptr<SessionShared> shared, std::chrono::milliseconds grace)
-    : client_(std::move(client)), shared_(std::move(shared)), shutdown_grace_(grace) {}
-OmpSession::~OmpSession() = default;
-Result<> OmpSession::open() const {
-    if (state() == SessionState::Closed) return std::unexpected(shared_->closed());
-    return {};
-}
-SessionState OmpSession::state() const { return shared_->state.get(); }
-Awaitable<Result<>> OmpSession::send(Prompt prompt) const {
-    if (auto ok = open(); !ok) co_return ok;
-    std::vector<rpc::ImageContent> images;
-    for (const auto& attachment : prompt.attachments) {
-        if (!attachment.mime || !attachment.mime->starts_with("image/")) continue;
-        auto encoded = loa::harness::kit::read_base64(attachment.path);
-        if (!encoded) co_return std::unexpected(AdapterError::io("reading " + attachment.path.string()));
-        images.push_back({std::move(*encoded), *attachment.mime});
-    }
-    auto id = client_.reserve_id();
-    if (auto fed = co_await shared_->feed(Sent{id, prompt}); !fed) co_return fed;
-    auto ack = co_await client_.request_as<rpc::PromptAck>(id, rpc::command::Prompt{std::move(prompt.text), std::move(images), rpc::StreamingBehavior::FollowUp});
-    if (!ack) {
-        { std::scoped_lock lock(shared_->mapper_mutex); shared_->mapper.withdraw(id); shared_->sync_state(); }
-        // The withdrawn prompt may have been all that kept a due title waiting.
-        shared_->rename_if_due(co_await asio::this_coro::executor);
-        co_return std::unexpected(rpc_error(ack.error()));
-    }
-    if (ack->agent_invoked == false) {
-        rpc::event::PromptResult settled{id, false, rpc::PromptStatus::Completed, std::nullopt, true};
-        if (auto fed = co_await shared_->feed(InputFrame{rpc::Frame{settled}}); !fed) co_return fed;
-    }
-    co_return Result<>{};
-}
-Awaitable<Result<>> OmpSession::interrupt() const {
-    if (auto ok = open(); !ok) co_return ok;
-    if (state() != SessionState::Idle) {
-        auto result = co_await client_.request(rpc::command::AbortAndRestoreQueue{});
-        if (!result) co_return std::unexpected(rpc_error(result.error()));
-    }
-    co_return Result<>{};
-}
-Awaitable<Result<>> OmpSession::answer(NodeId decision, Answer answer) const {
-    if (auto ok = open(); !ok) co_return ok;
-    Result<std::optional<Reply>> reply;
-    { std::scoped_lock lock(shared_->mapper_mutex); reply = shared_->mapper.answer(decision, answer, DomWriter(*shared_->sink)); shared_->state.set(shared_->mapper.state()); }
-    if (!reply) co_return std::unexpected(reply.error());
-    if (*reply) {
-        auto sent = client_.respond_ui((*reply)->response);
-        if (!sent) co_return std::unexpected(rpc_error(sent.error()));
-        if ((*reply)->steer) { auto steered = co_await client_.request(rpc::command::Steer{*(*reply)->steer});
-            if (!steered) co_return std::unexpected(rpc_error(steered.error())); }
-    }
-    co_return Result<>{};
-}
-Awaitable<Result<>> OmpSession::set_model(ModelSelection selection) const {
-    if (auto ok = open(); !ok) co_return ok;
-    if (selection.role) co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "model role updates over RPC"}));
-    auto parts = split_selector(selection.model);
-    if (!parts) co_return std::unexpected(parts.error());
-    auto result = co_await client_.request<rpc::ModelInfo>(rpc::command::SetModel{std::string(parts->first), std::string(parts->second)});
-    if (!result) co_return std::unexpected(rpc_error(result.error()));
-    co_return shared_->write(loa::core::attr::MODEL, result->selector());
-}
-Awaitable<Result<std::vector<HarnessModel>>> OmpSession::models() const {
-    if (auto ok = open(); !ok) co_return std::unexpected(ok.error());
-    auto result = co_await client_.request<rpc::ModelList>(rpc::command::GetAvailableModels{});
-    if (!result) co_return std::unexpected(rpc_error(result.error()));
-    co_return harness_models(*result);
-}
-Awaitable<Result<>> OmpSession::set_effort(std::string effort) const {
-    if (auto ok = open(); !ok) co_return ok;
-    auto result = co_await client_.request(rpc::command::SetThinkingLevel{effort});
-    if (!result) co_return std::unexpected(rpc_error(result.error()));
-    co_return shared_->write(loa::core::attr::EFFORT, std::move(effort));
-}
-Awaitable<Result<>> OmpSession::compact(std::optional<std::string> instructions) const {
-    if (auto ok = open(); !ok) co_return ok;
-    auto result = co_await client_.request<rpc::CompactionResult>(rpc::command::Compact{std::move(instructions)});
-    if (!result) co_return std::unexpected(rpc_error(result.error()));
-    co_return Result<>{};
-}
-Awaitable<Result<SubagentTranscript>> OmpSession::subagent_transcript(std::string id) const {
-    if (auto ok = open(); !ok) co_return std::unexpected(ok.error());
-    auto agents = co_await client_.request<rpc::SubagentList>(rpc::command::GetSubagents{});
-    if (!agents) co_return std::unexpected(rpc_error(agents.error()));
-    bool addressable = std::ranges::any_of(agents->subagents, [&](const auto& agent) {
-        return agent.id == id && agent.status != "completed" && agent.status != "failed" &&
-            agent.status != "aborted" && agent.status != "cancelled";
-    });
-    std::shared_ptr<ChildTranscript> child;
-    { std::scoped_lock lock(shared_->transcripts_mutex); auto& slot = shared_->transcripts[id]; if (!slot) slot = std::make_shared<ChildTranscript>(); child = slot; }
-    // The lock is never held across the request: the coroutine may resume on another thread.
-    std::uint64_t from = 0;
-    { std::scoped_lock lock(child->mutex); from = child->next_byte; }
-    auto response = co_await client_.request<rpc::SubagentMessages>(rpc::command::GetSubagentMessages{id, from});
-    if (!response) co_return std::unexpected(rpc_error(response.error()));
-    co_return [&]() -> Result<SubagentTranscript> {
-        std::scoped_lock lock(child->mutex);
-        // A concurrent fetch from the same offset already appended these entries.
-        if (child->next_byte == from) {
-            if (response->reset || !response->entries.empty()) child->dom.reset();
-            if (response->reset) child->records.clear();
-            for (const auto& entry : response->entries) { child->records += loa::runtime::json::dump(entry); child->records += '\n'; }
-            child->next_byte = response->next_byte;
-        }
-        if (!child->dom) {
-            loa::core::MemorySink sink;
-            if (!child->records.empty()) {
-                auto imported = native::import_str(child->records, sink, "");
-                if (!imported) return std::unexpected(imported.error());
-            }
-            child->dom = sink.dom();
-        }
-        return SubagentTranscript{*child->dom, addressable};
-    }();
-}
-Awaitable<Result<>> OmpSession::message_subagent(std::string id, std::string text) const {
-    if (auto ok = open(); !ok) co_return ok;
-    if (std::ranges::all_of(text, [](unsigned char c) { return std::isspace(c); }))
-        co_return std::unexpected(AdapterError(AdapterError::Protocol{"empty message"}));
-    auto result = co_await client_.request(rpc::command::SteerSubagent{id, std::move(text)});
-    std::string error;
-    if (result) {
-        auto* success = result->find("success");
-        if (!success || !success->as_bool() || *success->as_bool()) co_return Result<>{};
-        auto* reason = result->find("error");
-        error = reason && reason->as_string() ? *reason->as_string() : "steer_subagent failed";
-    } else {
-        auto mapped = rpc_error(result.error());
-        const auto* protocol = mapped.get<AdapterError::Protocol>();
-        if (!protocol) co_return std::unexpected(std::move(mapped));
-        error = protocol->detail;
-    }
-    if (error.find("Subagent not running: " + id) != std::string::npos)
-        co_return std::unexpected(AdapterError(AdapterError::NotAddressable{id + " has finished, so omp no longer accepts messages for it"}));
-    const auto prefix = error.find("Subagent refused the message: ");
-    if (prefix != std::string::npos)
-        co_return std::unexpected(AdapterError(AdapterError::Rejected{id + " refused the message: " + error.substr(prefix + std::string_view("Subagent refused the message: ").size())}));
-    co_return std::unexpected(AdapterError(AdapterError::Protocol{std::move(error)}));
-}
-Awaitable<Result<>> OmpSession::wait_idle() const {
-    if (co_await shared_->state.wait_settled() == SessionState::Idle) co_return Result<>{};
-    co_return std::unexpected(shared_->closed());
-}
-Awaitable<Result<>> OmpSession::shutdown() const {
-    auto result = co_await client_.shutdown(shutdown_grace_);
-    if (!result) co_return std::unexpected(rpc_error(result.error()));
-    shared_->state.set(SessionState::Closed);
-    co_return Result<>{};
-}
+class OmpSession final : public HarnessSession {
+  public:
+    OmpSession(rpc::RpcClient client, std::shared_ptr<SessionShared> shared, std::chrono::milliseconds grace)
+        : client_(std::move(client)), shared_(std::move(shared)), shutdown_grace_(grace) {}
 
-Awaitable<Availability> OmpAdapter::availability() const { co_return Availability::probe(config.executable); }
-Capabilities OmpAdapter::capabilities() const {
-    constexpr std::array features{Feature::Rewind, Feature::Compaction, Feature::Subagents, Feature::SubagentMessages,
-                                  Feature::OmpTools, Feature::AdvisorRules};
-    constexpr std::array decisions{loa::core::DecisionKind::Approval, loa::core::DecisionKind::Question,
-                                   loa::core::DecisionKind::Plan, loa::core::DecisionKind::Form};
-    constexpr std::array context{ContextDelivery::SystemPrompt};
-    return Capabilities::builder().schema(loa::core::SCHEMA_VERSION).features(features)
-        .model_switch(ModelSwitch::PerCall).decisions(decisions).context(context)
-        .host_tools().queue_mid_turn().effort().import().export_().build();
-}
-Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::launch(SessionConfig session, Target target,
-                                                                    std::shared_ptr<loa::core::PatchSink> sink,
-                                                                    NodeId root, bool titled) const {
+    std::string_view harness() const override { return HARNESS; }
+    SessionState state() const override { return shared_->state.get(); }
+    const rpc::RpcClient& client() const noexcept { return client_; }
+    const std::shared_ptr<SessionShared>& shared() const noexcept { return shared_; }
+
+    Awaitable<Result<>> send(Prompt prompt) const override {
+        if (auto ok = open(); !ok) co_return ok;
+        std::vector<rpc::ImageContent> images;
+        for (const auto& attachment : prompt.attachments) {
+            if (!attachment.mime || !attachment.mime->starts_with("image/")) continue;
+            auto encoded = loa::harness::kit::read_base64(attachment.path);
+            if (!encoded) co_return std::unexpected(AdapterError::io("reading " + attachment.path.string()));
+            images.push_back({std::move(*encoded), *attachment.mime});
+        }
+        auto id = client_.reserve_id();
+        if (auto fed = co_await shared_->feed(Sent{id, prompt}); !fed) co_return fed;
+        auto ack = co_await client_.request_as<rpc::PromptAck>(id, rpc::command::Prompt{std::move(prompt.text), std::move(images), rpc::StreamingBehavior::FollowUp});
+        if (!ack) {
+            { std::scoped_lock lock(shared_->mapper_mutex); shared_->mapper.withdraw(id); shared_->sync_state(); }
+            // The withdrawn prompt may have been all that kept a due title waiting.
+            shared_->rename_if_due(co_await asio::this_coro::executor);
+            co_return std::unexpected(rpc_error(ack.error()));
+        }
+        if (ack->agent_invoked == false) {
+            rpc::event::PromptResult settled{id, false, rpc::PromptStatus::Completed, std::nullopt, true};
+            if (auto fed = co_await shared_->feed(InputFrame{rpc::Frame{settled}}); !fed) co_return fed;
+        }
+        co_return Result<>{};
+    }
+    Awaitable<Result<>> interrupt() const override {
+        if (auto ok = open(); !ok) co_return ok;
+        if (state() != SessionState::Idle) {
+            auto result = co_await client_.request(rpc::command::AbortAndRestoreQueue{});
+            if (!result) co_return std::unexpected(rpc_error(result.error()));
+        }
+        co_return Result<>{};
+    }
+    Awaitable<Result<>> answer(NodeId decision, Answer answer) const override {
+        if (auto ok = open(); !ok) co_return ok;
+        Result<std::optional<Reply>> reply;
+        { std::scoped_lock lock(shared_->mapper_mutex); reply = shared_->mapper.answer(decision, answer, DomWriter(*shared_->sink)); shared_->state.set(shared_->mapper.state()); }
+        if (!reply) co_return std::unexpected(reply.error());
+        if (*reply) {
+            auto sent = client_.respond_ui((*reply)->response);
+            if (!sent) co_return std::unexpected(rpc_error(sent.error()));
+            if ((*reply)->steer) { auto steered = co_await client_.request(rpc::command::Steer{*(*reply)->steer});
+                if (!steered) co_return std::unexpected(rpc_error(steered.error())); }
+        }
+        co_return Result<>{};
+    }
+    Awaitable<Result<>> set_model(ModelSelection selection) const override {
+        if (auto ok = open(); !ok) co_return ok;
+        if (selection.role) co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "model role updates over RPC"}));
+        auto parts = split_selector(selection.model);
+        if (!parts) co_return std::unexpected(parts.error());
+        auto result = co_await client_.request<rpc::ModelInfo>(rpc::command::SetModel{std::string(parts->first), std::string(parts->second)});
+        if (!result) co_return std::unexpected(rpc_error(result.error()));
+        co_return shared_->write(loa::core::attr::MODEL, result->selector());
+    }
+    Awaitable<Result<std::vector<HarnessModel>>> models() const override {
+        if (auto ok = open(); !ok) co_return std::unexpected(ok.error());
+        auto result = co_await client_.request<rpc::ModelList>(rpc::command::GetAvailableModels{});
+        if (!result) co_return std::unexpected(rpc_error(result.error()));
+        co_return harness_models(*result);
+    }
+    Awaitable<Result<>> set_effort(std::string effort) const override {
+        if (auto ok = open(); !ok) co_return ok;
+        auto result = co_await client_.request(rpc::command::SetThinkingLevel{effort});
+        if (!result) co_return std::unexpected(rpc_error(result.error()));
+        co_return shared_->write(loa::core::attr::EFFORT, std::move(effort));
+    }
+    Awaitable<Result<>> compact(std::optional<std::string> instructions) const override {
+        if (auto ok = open(); !ok) co_return ok;
+        auto result = co_await client_.request<rpc::CompactionResult>(rpc::command::Compact{std::move(instructions)});
+        if (!result) co_return std::unexpected(rpc_error(result.error()));
+        co_return Result<>{};
+    }
+    Awaitable<Result<SubagentTranscript>> subagent_transcript(std::string id) const override {
+        if (auto ok = open(); !ok) co_return std::unexpected(ok.error());
+        auto agents = co_await client_.request<rpc::SubagentList>(rpc::command::GetSubagents{});
+        if (!agents) co_return std::unexpected(rpc_error(agents.error()));
+        bool addressable = std::ranges::any_of(agents->subagents, [&](const auto& agent) {
+            return agent.id == id && agent.status != "completed" && agent.status != "failed" &&
+                agent.status != "aborted" && agent.status != "cancelled";
+        });
+        std::shared_ptr<ChildTranscript> child;
+        { std::scoped_lock lock(shared_->transcripts_mutex); auto& slot = shared_->transcripts[id]; if (!slot) slot = std::make_shared<ChildTranscript>(); child = slot; }
+        // The lock is never held across the request: the coroutine may resume on another thread.
+        std::uint64_t from = 0;
+        { std::scoped_lock lock(child->mutex); from = child->next_byte; }
+        auto response = co_await client_.request<rpc::SubagentMessages>(rpc::command::GetSubagentMessages{id, from});
+        if (!response) co_return std::unexpected(rpc_error(response.error()));
+        co_return [&]() -> Result<SubagentTranscript> {
+            std::scoped_lock lock(child->mutex);
+            // A concurrent fetch from the same offset already appended these entries.
+            if (child->next_byte == from) {
+                if (response->reset || !response->entries.empty()) child->dom.reset();
+                if (response->reset) child->records.clear();
+                for (const auto& entry : response->entries) { child->records += loa::runtime::json::dump(entry); child->records += '\n'; }
+                child->next_byte = response->next_byte;
+            }
+            if (!child->dom) {
+                loa::core::MemorySink sink;
+                if (!child->records.empty()) {
+                    LOA_BIND(imported, native::import_str(child->records, sink, ""));
+                }
+                child->dom = sink.dom();
+            }
+            return SubagentTranscript{*child->dom, addressable};
+        }();
+    }
+    Awaitable<Result<>> message_subagent(std::string id, std::string text) const override {
+        if (auto ok = open(); !ok) co_return ok;
+        if (std::ranges::all_of(text, [](unsigned char c) { return std::isspace(c); }))
+            co_return std::unexpected(AdapterError(AdapterError::Protocol{"empty message"}));
+        auto result = co_await client_.request(rpc::command::SteerSubagent{id, std::move(text)});
+        std::string error;
+        if (result) {
+            auto* success = result->find("success");
+            if (!success || !success->as_bool() || *success->as_bool()) co_return Result<>{};
+            auto* reason = result->find("error");
+            error = reason && reason->as_string() ? *reason->as_string() : "steer_subagent failed";
+        } else {
+            auto mapped = rpc_error(result.error());
+            const auto* protocol = mapped.get<AdapterError::Protocol>();
+            if (!protocol) co_return std::unexpected(std::move(mapped));
+            error = protocol->detail;
+        }
+        if (error.find("Subagent not running: " + id) != std::string::npos)
+            co_return std::unexpected(AdapterError(AdapterError::NotAddressable{id + " has finished, so omp no longer accepts messages for it"}));
+        const auto prefix = error.find("Subagent refused the message: ");
+        if (prefix != std::string::npos)
+            co_return std::unexpected(AdapterError(AdapterError::Rejected{id + " refused the message: " + error.substr(prefix + std::string_view("Subagent refused the message: ").size())}));
+        co_return std::unexpected(AdapterError(AdapterError::Protocol{std::move(error)}));
+    }
+    Awaitable<Result<>> wait_idle() const override {
+        if (co_await shared_->state.wait_settled() == SessionState::Idle) co_return Result<>{};
+        co_return std::unexpected(shared_->closed());
+    }
+    Awaitable<Result<>> shutdown() const override {
+        auto result = co_await client_.shutdown(shutdown_grace_);
+        if (!result) co_return std::unexpected(rpc_error(result.error()));
+        shared_->state.set(SessionState::Closed);
+        co_return Result<>{};
+    }
+
+  private:
+    Result<> open() const {
+        if (state() == SessionState::Closed) return std::unexpected(shared_->closed());
+        return {};
+    }
+    rpc::RpcClient client_;
+    std::shared_ptr<SessionShared> shared_;
+    std::chrono::milliseconds shutdown_grace_;
+};
+
+Awaitable<Result<std::unique_ptr<OmpSession>>> launch(const OmpAdapterConfig& config, SessionConfig session, Target target,
+                                                      std::shared_ptr<loa::core::PatchSink> sink, NodeId root, bool titled) {
     auto options = spawn_options(config, session, target);
     if (!options) co_return std::unexpected(options.error());
     if (!session.host_tools.empty()) {
@@ -340,31 +337,34 @@ Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::launch(SessionConfig 
     if (!spawned) co_return std::unexpected(rpc_error(spawned.error()));
     auto client = std::move(spawned->client);
     auto events = std::move(spawned->events);
-    const std::array<rpc::Command, 3> setup{
-        rpc::command::SetEventFilter{std::nullopt, rpc::MessageUpdates::Delta},
-        rpc::command::SetSubagentSubscription{rpc::SubagentLevel::Events},
-        rpc::command::SetAskDialog{true}};
-    for (const auto& command : setup) {
-        auto done = co_await client.request(command);
-        if (!done) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(done.error())); }
-    }
-    if (!session.host_tools.empty()) {
-        std::vector<rpc::HostToolDefinition> tools;
-        for (const auto& tool : session.host_tools) {
-            auto schema = loa::runtime::json::parse(tool.input_schema);
-            if (!schema) { (void)co_await client.shutdown(config.shutdown_grace);
-                co_return std::unexpected(AdapterError(AdapterError::Protocol{schema.error().message()})); }
-            tools.push_back({tool.name, std::nullopt, tool.description, std::move(*schema), std::nullopt, "essential"});
+    auto setup = [&]() -> Awaitable<Result<rpc::SessionState>> {
+        const std::array<rpc::Command, 3> commands{rpc::command::SetEventFilter{std::nullopt, rpc::MessageUpdates::Delta},
+                                                   rpc::command::SetSubagentSubscription{rpc::SubagentLevel::Events},
+                                                   rpc::command::SetAskDialog{true}};
+        for (const auto& command : commands)
+            if (auto done = co_await client.request(command); !done) co_return std::unexpected(rpc_error(done.error()));
+        if (!session.host_tools.empty()) {
+            std::vector<rpc::HostToolDefinition> tools;
+            for (const auto& tool : session.host_tools) {
+                auto schema = loa::runtime::json::parse(tool.input_schema);
+                if (!schema) co_return std::unexpected(AdapterError(AdapterError::Protocol{schema.error().message()}));
+                tools.push_back({tool.name, std::nullopt, tool.description, std::move(*schema), std::nullopt, "essential"});
+            }
+            if (auto done = co_await client.request(rpc::command::SetHostTools{std::move(tools)}); !done)
+                co_return std::unexpected(rpc_error(done.error()));
         }
-        auto done = co_await client.request(rpc::command::SetHostTools{std::move(tools)});
-        if (!done) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(done.error())); }
+        auto state = co_await client.request<rpc::SessionState>(rpc::command::GetState{});
+        if (!state) co_return std::unexpected(rpc_error(state.error()));
+        co_return std::move(*state);
+    };
+    auto current = co_await setup();
+    if (!current) {
+        (void)co_await client.shutdown(config.shutdown_grace);
+        co_return std::unexpected(current.error());
     }
-    auto current = co_await client.request<rpc::SessionState>(rpc::command::GetState{});
-    if (!current) { (void)co_await client.shutdown(config.shutdown_grace); co_return std::unexpected(rpc_error(current.error())); }
     DomWriter writer(*sink);
     auto set = [&](std::string_view name, loa::core::Value value) -> Result<> {
-        auto result = writer.set(root, name, std::move(value));
-        if (!result) return std::unexpected(commit_error(std::move(result.error())));
+        LOA_COMMIT(result, writer.set(root, name, std::move(value)));
         return {};
     };
     if (!current->session_id.empty()) if (auto r = set(loa::core::attr::NATIVE_ID, current->session_id); !r) co_return std::unexpected(r.error());
@@ -376,46 +376,57 @@ Awaitable<Result<std::unique_ptr<OmpSession>>> OmpAdapter::launch(SessionConfig 
     auto executor = co_await asio::this_coro::executor;
     asio::co_spawn(executor, [shared, events = std::move(events), responder]() mutable -> Awaitable<void> {
         while (auto incoming = co_await events.recv()) {
-            if (auto* frame = std::get_if<rpc::incoming::Event>(&*incoming)) {
-                if (auto applied = co_await shared->feed(InputFrame{rpc::Frame{frame->event}}, &responder); !applied) {
-                    shared->fail(applied.error().message()); co_return;
-                }
-            } else if (auto* ui = std::get_if<rpc::incoming::Ui>(&*incoming)) {
-                if (auto applied = co_await shared->feed(InputFrame{rpc::Frame{ui->request}}, &responder); !applied) {
-                    shared->fail(applied.error().message()); co_return;
-                }
-            } else if (auto* exited = std::get_if<rpc::incoming::Exited>(&*incoming)) {
+            if (auto* exited = std::get_if<rpc::incoming::Exited>(&*incoming)) {
                 shared->fail("omp exited (" + (exited->status ? exited->status->to_string() : "unknown") + "): " + exited->stderr);
+                co_return;
+            }
+            auto* event = std::get_if<rpc::incoming::Event>(&*incoming);
+            rpc::Frame frame = event ? rpc::Frame{event->event} : rpc::Frame{std::get<rpc::incoming::Ui>(*incoming).request};
+            if (auto applied = co_await shared->feed(InputFrame{std::move(frame)}, &responder); !applied) {
+                shared->fail(applied.error().message());
                 co_return;
             }
         }
     }, asio::detached);
     co_return std::make_unique<OmpSession>(std::move(client), std::move(shared), config.shutdown_grace);
 }
+// `launch` resuming the native session file `dom` names.
+Awaitable<Result<std::unique_ptr<OmpSession>>> relaunch(const OmpAdapterConfig& adapter, SessionConfig config,
+                                                        const loa::core::Dom& dom, std::shared_ptr<loa::core::PatchSink> sink) {
+    auto file = session_file(dom);
+    if (!file) co_return std::unexpected(file.error());
+    auto title = dom.root()->str_attr(loa::core::attr::TITLE);
+    co_return co_await launch(adapter, std::move(config), Target::resume(file->second), std::move(sink), file->first, title && !title->empty());
+}
+} // namespace
+
+Awaitable<Availability> OmpAdapter::availability() const { co_return Availability::probe(config.executable); }
+Capabilities OmpAdapter::capabilities() const {
+    constexpr std::array features{Feature::Rewind, Feature::Compaction, Feature::Subagents, Feature::SubagentMessages,
+                                  Feature::OmpTools, Feature::AdvisorRules};
+    constexpr std::array decisions{loa::core::DecisionKind::Approval, loa::core::DecisionKind::Question,
+                                   loa::core::DecisionKind::Plan, loa::core::DecisionKind::Form};
+    constexpr std::array context{ContextDelivery::SystemPrompt};
+    return Capabilities::builder().schema(loa::core::SCHEMA_VERSION).features(features)
+        .model_switch(ModelSwitch::PerCall).decisions(decisions).context(context)
+        .host_tools().queue_mid_turn().effort().import().export_().build();
+}
 Awaitable<Result<SessionPtr>> OmpAdapter::start(SessionConfig config, std::shared_ptr<loa::core::PatchSink> sink) const {
     auto root = loa::harness::kit::insert_root(DomWriter(*sink), HARNESS, config);
     if (!root) co_return std::unexpected(root.error());
-    auto launched = co_await launch(std::move(config), Target{}, std::move(sink), *root, false);
+    auto launched = co_await launch(this->config, std::move(config), Target{}, std::move(sink), *root, false);
     if (!launched) co_return std::unexpected(launched.error());
     co_return std::move(*launched);
 }
 Awaitable<Result<SessionPtr>> OmpAdapter::resume(SessionConfig config, const loa::core::Dom& dom,
                                                   std::shared_ptr<loa::core::PatchSink> sink) const {
-    auto file = session_file(dom);
-    if (!file) co_return std::unexpected(file.error());
-    auto title = dom.root()->str_attr(loa::core::attr::TITLE);
-    auto launched = co_await launch(std::move(config), Target::resume(file->second), std::move(sink), file->first,
-                                    title && !title->empty());
+    auto launched = co_await relaunch(this->config, std::move(config), dom, std::move(sink));
     if (!launched) co_return std::unexpected(launched.error());
     co_return std::move(*launched);
 }
 Awaitable<Result<SessionPtr>> OmpAdapter::fork(SessionConfig config, const loa::core::Dom& dom,
                                                 std::shared_ptr<loa::core::PatchSink> sink) const {
-    auto file = session_file(dom);
-    if (!file) co_return std::unexpected(file.error());
-    auto title = dom.root()->str_attr(loa::core::attr::TITLE);
-    auto launched = co_await launch(std::move(config), Target::resume(file->second), std::move(sink), file->first,
-                                    title && !title->empty());
+    auto launched = co_await relaunch(this->config, std::move(config), dom, std::move(sink));
     if (!launched) co_return std::unexpected(launched.error());
     auto result = co_await (*launched)->client().request<rpc::CancellationResult>(rpc::command::Fork{});
     if (!result) co_return std::unexpected(rpc_error(result.error()));
@@ -423,7 +434,7 @@ Awaitable<Result<SessionPtr>> OmpAdapter::fork(SessionConfig config, const loa::
     auto current = co_await (*launched)->client().request<rpc::SessionState>(rpc::command::GetState{});
     if (!current) co_return std::unexpected(rpc_error(current.error()));
     if (current->session_file) {
-        auto set = DomWriter(*(*launched)->shared()->sink).set(file->first, native::X_SESSION_FILE, *current->session_file);
+        auto set = DomWriter(*(*launched)->shared()->sink).set(dom.root()->id, native::X_SESSION_FILE, *current->session_file);
         if (!set) co_return std::unexpected(commit_error(std::move(set.error())));
     }
     co_return std::move(*launched);
@@ -431,13 +442,11 @@ Awaitable<Result<SessionPtr>> OmpAdapter::fork(SessionConfig config, const loa::
 Result<> OmpAdapter::import(const std::filesystem::path& path, loa::core::PatchSink& sink) const {
     auto result = native::import(path, sink, config.node);
     if (!result) return result;
-    auto set = DomWriter(sink).set(NodeId{1}, native::X_SESSION_FILE, path.string());
-    if (!set) return std::unexpected(commit_error(std::move(set.error())));
+    LOA_COMMIT(set, DomWriter(sink).set(NodeId{1}, native::X_SESSION_FILE, path.string()));
     return {};
 }
 Result<> OmpAdapter::export_(const loa::core::Dom& dom, const std::filesystem::path& out) const {
-    auto text = native::export_string(dom);
-    if (!text) return std::unexpected(text.error());
+    LOA_BIND(text, native::export_string(dom));
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
     if (!file || !(file << *text)) return std::unexpected(AdapterError::io("writing " + out.string()));
     return {};

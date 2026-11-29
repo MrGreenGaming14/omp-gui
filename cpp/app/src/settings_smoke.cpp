@@ -97,7 +97,7 @@ std::string check_settings_projects_screen(QWidget& screen) {
 QWidget* settings_agents_screen() {
     using namespace agents;
     State s;
-    AgentFields reviewer{"reviewer", "Reviews code", ModelSpec{std::string("anthropic/claude-sonnet")}, std::string("high"),
+    AgentFields reviewer{"reviewer", "Reviews code", ModelSpec::one(std::string("anthropic/claude-sonnet")), std::string("high"),
                          std::vector<std::string>{"read"}, std::nullopt, "You review code.\n"};
     s.set_agents({AgentEntry{"reviewer.md", AgentSource::User, true, reviewer}});
     s.set_choices(Choices{{"anthropic/claude-sonnet", "@slow"}, {"off", "low", "high"}, {"read", "grep", "edit", "bash"}, std::nullopt});

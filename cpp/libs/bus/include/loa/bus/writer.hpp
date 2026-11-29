@@ -126,7 +126,6 @@ struct Owner {
 
 using ReplicateError = std::variant<replicate_error::Owner, core::CommitError>;
 
-// The Rust `Display` texts.
 [[nodiscard]] std::string to_string(const Denied& e);
 [[nodiscard]] std::string to_string(const RequestError& e);
 [[nodiscard]] std::string to_string(const ReplicateError& e);

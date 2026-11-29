@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <memory>
 
-#include "loa/updater/gates.hpp"
+#include "loa/updater/updater.hpp"
 
 using namespace loa::updater;
 using loa::settings::Verdict;

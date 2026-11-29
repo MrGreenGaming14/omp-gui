@@ -43,9 +43,8 @@ auto retry_busy(F&& spawn) -> decltype(spawn()) {
 // Whether `file` names an executable file: a regular file with any execute bit set.
 [[nodiscard]] bool is_executable(const Path& file);
 
-// Testable core of `which` with the `PATH` and `PATHEXT` values passed in. A bare name is
-// searched in every non-empty `path_var` entry; a path with separators is checked as given.
-// `pathext` only matters on Windows.
+// `which` with the `PATH` value passed in: a bare name is searched in every non-empty entry,
+// a path with separators is checked as given. `pathext` only matters on Windows.
 [[nodiscard]] std::optional<Path> which_in(const Path& program, std::optional<std::string_view> path_var,
                                            std::optional<std::string_view> pathext = std::nullopt);
 // `which_in` with the process `PATH` and `PATHEXT`.

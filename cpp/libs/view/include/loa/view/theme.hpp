@@ -1,7 +1,6 @@
 #pragma once
 
-// Appearance: the saved theme choice plus token overrides, as the UI reads and
-// edits it. Theme data only; color tokens live in `loa::ui::theme`.
+// The saved theme choice plus token overrides; color tokens live in `loa::ui::theme`.
 
 #include <cstdint>
 #include <memory>
@@ -9,6 +8,7 @@
 #include <string_view>
 
 #include "loa/runtime/toml_fwd.hpp"
+#include "loa/view/version.hpp"
 
 namespace loa::view::theme {
 
@@ -43,53 +43,14 @@ class Overrides {
     std::unique_ptr<toml::table> table_;
 };
 
-// The UI theme plus token overrides.
-struct Appearance {
-    ThemeRef theme;
-    Overrides overrides;
-
-    friend bool operator==(const Appearance&, const Appearance&) = default;
-};
+LOA_VIEW_RECORD(Appearance, ThemeRef theme; Overrides overrides);
 
 // An icon the UI draws; the kit maps each to its SVG.
 enum class Icon : std::uint8_t {
-    ArrowUp,
-    Bot,
-    Brain,
-    Check,
-    ChevronDown,
-    ChevronLeft,
-    ChevronRight,
-    ChevronUp,
-    CircleDot,
-    Cpu,
-    ExternalLink,
-    FileText,
-    Files,
-    Folder,
-    Gauge,
-    GitCompare,
-    GitFork,
-    Globe,
-    Image,
-    LoaderCircle,
-    Maximize,
-    Minimize,
-    Monitor,
-    PanelRight,
-    PanelRightClose,
-    Pin,
-    Plus,
-    Search,
-    Settings,
-    Shield,
-    SlidersHorizontal,
-    Sparkles,
-    Square,
-    Terminal,
-    TriangleAlert,
-    Wrench,
-    X,
+    ArrowUp, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleDot, Cpu,
+    ExternalLink, FileText, Files, Folder, Gauge, GitCompare, GitFork, Globe, Image, LoaderCircle,
+    Maximize, Minimize, Monitor, PanelRight, PanelRightClose, Pin, Plus, Search, Settings, Shield,
+    SlidersHorizontal, Sparkles, Square, Terminal, TriangleAlert, Wrench, X
 };
 
 } // namespace loa::view::theme

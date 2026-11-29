@@ -41,8 +41,8 @@ unsigned mode_of(const fs::path& path) {
 
 // The OS keychain when no Secret Service is reachable.
 struct NoKeychain final : KeyStore {
-    Result<std::optional<SecretBytes>> load() const override { return std::unexpected(TrustError::unavailable("no secret service")); }
-    Result<void> store(std::span<const std::uint8_t>) const override { return std::unexpected(TrustError::unavailable("no secret service")); }
+    Result<std::optional<SecretBytes>> load() const override { return std::unexpected(TrustError(TrustError::Kind::unavailable, "no secret service")); }
+    Result<void> store(std::span<const std::uint8_t>) const override { return std::unexpected(TrustError(TrustError::Kind::unavailable, "no secret service")); }
     Result<void> remove() const override { return {}; }
 };
 

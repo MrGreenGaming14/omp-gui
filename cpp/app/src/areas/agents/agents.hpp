@@ -41,6 +41,13 @@ namespace screen = loa::ui::settings::agents;
 // Shown when the harness isn't omp.
 inline constexpr std::string_view OMP_ONLY = "Available with OMP sessions";
 
+// The parts of `def` the form edits.
+[[nodiscard]] loa::view::settings::agents::AgentFields fields_of(const settings::models::agents::AgentDefinition& def);
+// `base` with the form's `fields`; only the keys that differ are rewritten, so an unedited
+// definition keeps its text.
+[[nodiscard]] settings::models::Result<settings::models::agents::AgentDefinition>
+apply_fields(const settings::models::agents::AgentDefinition& base, loa::view::settings::agents::AgentFields fields);
+
 // What a read is for.
 struct Load {
     enum class Kind : std::uint8_t {

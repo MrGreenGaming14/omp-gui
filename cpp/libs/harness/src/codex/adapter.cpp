@@ -12,6 +12,7 @@
 #include "loa/harness/codex/rollout.hpp"
 #include "loa/harness/codex/session.hpp"
 #include "loa/harness/registry/registry.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::codex {
 namespace {
@@ -83,8 +84,7 @@ Awaitable<Result<SessionPtr>> CodexAdapter::fork(SessionConfig config, const loa
         Open::fork(std::move(*thread), std::move(last_turn)),
         [&dom, root_id = root->id](std::string_view thread_id, std::optional<std::string_view>,
                                       loa::core::DomWriter& writer) -> Result<Mapper> {
-            auto set = writer.set(root_id, loa::core::attr::NATIVE_ID, std::string(thread_id));
-            if (!set) return std::unexpected(AdapterError::Commit{set.error()});
+            LOA_COMMIT(set, writer.set(root_id, loa::core::attr::NATIVE_ID, std::string(thread_id)));
             return Mapper::attach(dom, writer);
         });
 }

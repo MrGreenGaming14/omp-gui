@@ -1,6 +1,3 @@
-// One RFB connection as a pixel surface, with reconnect, and the `vm` surface
-// server. Port of `loa-surfaces/src/vnc/{surface,server}.rs`.
-
 #include "loa/surfaces/vnc/surface.hpp"
 
 #include <asio.hpp>
@@ -33,7 +30,6 @@ namespace {
 constexpr std::string_view LOG_TARGET = "loa_surfaces::vnc";
 constexpr std::size_t READ_BUFFER = 1U << 16U;
 
-// `a` grown to cover `b`.
 Rect union_rect(std::optional<Rect> a, Rect b) {
     if (!a) return b;
     const std::uint32_t x = std::min(a->x, b.x);
@@ -48,8 +44,6 @@ RfbError io_error(const asio::error_code& ec) {
 }
 
 } // namespace
-
-// ---- CursorWatch ----
 
 struct CursorWatch::Impl {
     using Signal = asio::experimental::concurrent_channel<void(asio::error_code)>;
@@ -94,17 +88,12 @@ void CursorWatch::replace(std::shared_ptr<const Cursor> cursor) {
     for (const auto& w : waiters) w->try_send(asio::error_code{});
 }
 
-// ---- RfbSurface ----
-
-// The local framebuffer copy and the frame numbering.
 struct Picture {
     RgbaImage fb;
     std::string desktop;
-    // `Frame::input_seq` of the last published frame.
     std::uint64_t input_seq = 0;
 };
 
-// Everything but the picture and the cursor runs on `strand`.
 struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
     using Strand = asio::strand<asio::any_io_executor>;
 
@@ -124,16 +113,12 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
     FrameFeed feed;
     std::shared_ptr<CursorWatch> cursor = std::make_shared<CursorWatch>();
 
-    // The link: the connection's socket and the input state it carries.
     std::shared_ptr<tcp::socket> socket;
-    // The socket of a connect in progress, closed by `stop`.
     std::shared_ptr<tcp::socket> pending;
     InputState input;
-    // `InputEvent::seq` of the last input written to the socket.
     std::uint64_t last_input_seq = 0;
     std::vector<std::uint8_t> buf;
     asio::experimental::channel<void(asio::error_code)> write_lock;
-    // `last_input_seq` when the latest FramebufferUpdateRequest was written.
     std::atomic<std::uint64_t> requested_input_seq{0};
     asio::steady_timer backoff;
     bool stopped = false;
@@ -150,8 +135,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
         backoff.cancel();
     }
 
-    // Connects and runs the handshake with the connect timeout; returns the
-    // reader positioned after ServerInit.
     asio::awaitable<RfbResult<std::unique_ptr<Reader>>> establish() {
         using namespace asio::experimental::awaitable_operators;
         auto sock = std::make_shared<tcp::socket>(strand);
@@ -221,7 +204,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
         }
     }
 
-    // Reads until the connection fails, then reconnects with backoff, until stopped.
     asio::awaitable<void> supervise(std::unique_ptr<Reader> reader) {
         for (;;) {
             Decoders decoders;
@@ -252,11 +234,8 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
         }
     }
 
-    // Handles server messages until the connection fails.
     asio::awaitable<RfbError> read_messages(Reader& rd, Decoders& dec) {
         try {
-            // The first update after connecting answers the full request the
-            // handshake sent, so it is published as a keyframe.
             bool full = true;
             for (;;) {
                 const std::uint8_t type = co_await rd.u8();
@@ -268,7 +247,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
                     break;
                 }
                 case 1: {
-                    // SetColourMapEntries: unused with a true color format.
                     co_await rd.skip(3);
                     const std::uint16_t count = co_await rd.u16();
                     co_await rd.skip(std::uint64_t(count) * 6);
@@ -276,7 +254,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
                 }
                 case 2: break;
                 case 3: {
-                    // ServerCutText: the clipboard is not part of the surface.
                     co_await rd.skip(3);
                     const std::uint32_t len = co_await rd.u32();
                     co_await rd.skip(len);
@@ -292,7 +269,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
         }
     }
 
-    // Applies one FramebufferUpdate to the framebuffer and publishes it.
     asio::awaitable<void> read_update(Reader& rd, Decoders& dec, bool& full) {
         std::array<std::uint8_t, 3> head{};
         co_await rd.read_exact(head);
@@ -349,7 +325,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
         full = false;
     }
 
-    // Publishes `region` of the framebuffer as the next frame. Holds `picture_mutex`.
     void send(Rect region) {
         const Rect whole = picture.fb.full();
         if (whole.width == 0 || whole.height == 0) return;
@@ -365,9 +340,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
         feed.publish(std::move(frame));
     }
 
-    // Writes `event` (if any) followed by an incremental update request for the
-    // whole framebuffer, so the update that shows its effect carries its
-    // sequence number.
     asio::awaitable<RfbResult<void>> write(const cs::InputEvent* event) {
         const auto [width, height] = size();
         co_await write_lock.async_send(asio::error_code{}, asio::as_tuple(asio::use_awaitable));
@@ -383,7 +355,6 @@ struct RfbSurface::Shared : std::enable_shared_from_this<RfbSurface::Shared> {
             if (!encoded) co_return std::unexpected(std::move(encoded.error()));
             if (buf.empty()) co_return RfbResult<void>{};
         }
-        // The framebuffer size came from u16 fields.
         Msg::update_request(true, std::uint16_t(width), std::uint16_t(height)).write(buf);
         auto [ec, n] = co_await asio::async_write(*sock, asio::buffer(buf), asio::as_tuple(asio::use_awaitable));
         if (ec) co_return std::unexpected(io_error(ec));
@@ -457,8 +428,6 @@ asio::awaitable<cs::Result<cs::Bytes>> RfbSurface::screenshot() {
     co_return std::move(*png);
 }
 
-// ---- RfbServer ----
-
 RfbServer::RfbServer(std::vector<RfbEndpoint> endpoints, std::shared_ptr<PasswordSource> passwords, RfbOptions options)
     : endpoints_(std::move(endpoints)), passwords_(std::move(passwords)), options_(options) {}
 
@@ -497,7 +466,6 @@ asio::awaitable<cs::Result<std::shared_ptr<RfbSurface>>> RfbServer::open_rfb(cs:
     auto surface = co_await RfbSurface::connect(uri, std::move(*found), passwords_, options_);
     if (!surface) co_return std::unexpected(surface.error().to_surface_error());
     std::lock_guard lock(mutex_);
-    // A concurrent open may have connected first; keep its connection.
     if (const auto it = open_.find(name); it != open_.end()) {
         if (auto existing = it->second.lock()) co_return existing;
     }

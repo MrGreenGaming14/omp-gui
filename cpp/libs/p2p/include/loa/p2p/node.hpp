@@ -1,10 +1,5 @@
 #pragma once
 
-// `Node` (Rust `loa_p2p::node`): the facade the app drives. It owns the
-// transports and composes a `PeerDirectory`, a `GrantService` and the session
-// share. Like the transports and protocols, every call blocks; background work
-// (presence, renewal, mDNS) runs on the node's own threads.
-
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -37,7 +32,6 @@
 #include "loa/trust/renew.hpp"
 
 namespace loa::bus {
-class Journal;
 class Store;
 } // namespace loa::bus
 
@@ -56,7 +50,7 @@ inline constexpr std::size_t EVENT_CAPACITY = 256;
 [[nodiscard]] std::vector<std::string> local_protocols();
 
 // Default directory of the node's stores inside the app data directory.
-[[nodiscard]] std::filesystem::path data_dir(const std::filesystem::path& app_data);
+[[nodiscard]] inline std::filesystem::path data_dir(const std::filesystem::path& app_data) { return app_data / "node"; }
 
 // How the node runs. `NodeConfig::make` gives the app defaults.
 struct NodeConfig {
@@ -122,7 +116,7 @@ struct Changed {
 } // namespace node_event
 using NodeEvent = std::variant<node_event::Changed, PromptRequested, AnswerRequested>;
 
-// One subscriber of a node's events (Rust `broadcast::Receiver<NodeEvent>`).
+// One subscriber of a node's events.
 class NodeEvents {
   public:
     struct Queue {
@@ -137,8 +131,7 @@ class NodeEvents {
 
     // The next event, or how many were skipped after falling behind; none on timeout.
     [[nodiscard]] std::optional<std::expected<NodeEvent, std::uint64_t>> recv(std::chrono::milliseconds timeout);
-    // `recv` without waiting.
-    [[nodiscard]] std::optional<std::expected<NodeEvent, std::uint64_t>> try_recv();
+    [[nodiscard]] std::optional<std::expected<NodeEvent, std::uint64_t>> try_recv() { return recv(std::chrono::milliseconds(0)); }
 
   private:
     std::shared_ptr<Queue> queue_;
@@ -198,16 +191,11 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
     [[nodiscard]] std::vector<NearbyPeer> nearby() const { return peers_->nearby(); }
     // A peer's display name: the user's, its own, or the start of its key.
     [[nodiscard]] std::string peer_name(const NodeId& key) const { return peers_->name(key); }
-    [[nodiscard]] PeerDirectory& directory() const noexcept { return *peers_; }
 
     // Probes every saved peer, refreshing what each shares and delivering waiting grants.
     void refresh_presence();
-    // Probes every online tailnet machine on this node's port; those that answer
-    // show up in `nearby`. Returns how many answered.
     Result<std::size_t> scan_tailscale();
 
-    // Grants a peer `scopes` until `until_ms` (none: until revoked) and sends
-    // it the token; an offline holder gets it when it answers.
     Result<trust::GrantId> issue_grant(std::string_view holder, std::vector<trust::Scope> scopes,
                                        std::optional<std::int64_t> until_ms, bool reshare);
     // Moves the end of a grant this node issued and sends the holder a fresh token.
@@ -221,15 +209,12 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
 
     // Resources the app adds to grant pickers: SSH hosts, surfaces.
     void set_resources(std::vector<std::pair<trust::Resource, std::string>> resources);
-    // What grants can name here, labelled: future sessions, projects, sessions
-    // and prompts, the sandbox, granted folders, then extra resources.
     [[nodiscard]] std::vector<std::pair<trust::Resource, std::string>> resources() const;
 
     // Serves `name/version` from the next `start` to requesters proving a grant for `required`.
     void add_protocol(std::string name, std::uint32_t version, std::pair<trust::Resource, trust::Action> required,
                       std::shared_ptr<PeerProtocol> handler);
     void add(AddedProtocol protocol);
-    [[nodiscard]] std::vector<AddedProtocol> added_protocols() const;
     // A stream on `name/version` to `peer` past the grant handshake.
     Result<Stream> open_stream(const NodeId& peer, std::string_view name, std::uint32_t version);
 
@@ -250,8 +235,6 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
     Result<> prompt_remote(std::string_view peer, std::string_view session, std::string_view text);
     // Copies a peer's session, as far as the grant shows it, into a new session this node owns (needs fork).
     Result<std::string> fork_remote(std::string_view peer, std::string_view session);
-    // Forks an open view into `store` as `new_id`.
-    Result<bus::Journal> fork_view(const RemoteView& view, const bus::Store& store, std::string_view new_id) const;
 
   private:
     Node(NodeConfig config, NodeId key, std::unique_ptr<PeerDirectory> peers, std::unique_ptr<GrantService> grants,

@@ -22,7 +22,4 @@ inline constexpr std::string_view X_LINE = "x-omp-line";
 // One compact JSON line, as serde_json writes it.
 [[nodiscard]] inline std::string to_line(const loa::runtime::json::Value& value) { return loa::runtime::json::dump(value); }
 
-[[nodiscard]] loa::contracts::Result<> run_import(std::string_view text, loa::core::PatchSink& sink, std::string_view node);
-[[nodiscard]] loa::contracts::Result<std::string> run_export(const loa::core::Dom& dom);
-
 } // namespace loa::harness::omp::native::detail

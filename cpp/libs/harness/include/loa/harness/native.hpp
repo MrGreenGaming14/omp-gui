@@ -1,7 +1,6 @@
 #pragma once
 
-// Native harness sessions on this machine, for the import picker: each harness's
-// discovery, plus recognizing a picked file.
+// Native harness sessions on this machine, for the import picker.
 
 #include <filesystem>
 #include <optional>
@@ -14,7 +13,6 @@ namespace loa::harness::native {
 
 using loa::harness::kit::NativeSession;
 
-// Harness ids, as `loa::contracts::Adapter::harness` returns them.
 inline constexpr std::string_view OMP = "omp";
 inline constexpr std::string_view CLAUDE = "claude-code";
 inline constexpr std::string_view CODEX = "codex";

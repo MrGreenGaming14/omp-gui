@@ -7,13 +7,10 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "loa/contracts/account.hpp"
-#include "loa/harness/account_support/configdoc.hpp"
 #include "loa/harness/account_support/process.hpp"
-#include "loa/settings/models/error.hpp"
 
 namespace loa::harness::claude {
 
@@ -29,15 +26,13 @@ struct ClaudeModelSettings {
     friend bool operator==(const ClaudeModelSettings&, const ClaudeModelSettings&) = default;
 };
 
-// Claude Code account, with its CLI and user settings.json (normally ~/.claude/settings.json).
+// Claude Code account: its CLI and user settings.json (normally ~/.claude/settings.json).
 class ClaudeCode final : public loa::contracts::HarnessAccount {
   public:
     ClaudeCode(std::filesystem::path program, std::filesystem::path settings_path,
                std::shared_ptr<const account_support::ProcessRunner> runner)
         : program_(std::move(program)), settings_path_(std::move(settings_path)), runner_(std::move(runner)) {}
 
-    [[nodiscard]] const std::filesystem::path& program() const noexcept { return program_; }
-    [[nodiscard]] const std::filesystem::path& settings_path() const noexcept { return settings_path_; }
     [[nodiscard]] account_support::Result<ClaudeModelSettings> read_model_settings() const;
     [[nodiscard]] account_support::Result<> set_model(std::optional<std::string_view> model) const;
     [[nodiscard]] account_support::Result<> set_effort(std::optional<ClaudeEffort> effort) const;
@@ -54,8 +49,6 @@ class ClaudeCode final : public loa::contracts::HarnessAccount {
     [[nodiscard]] loa::contracts::Result<> write_model(const loa::contracts::ModelSettings& settings) const override;
 
   private:
-    [[nodiscard]] loa::contracts::CommandSpec command(std::vector<std::string> args) const;
-
     std::filesystem::path program_;
     std::filesystem::path settings_path_;
     std::shared_ptr<const account_support::ProcessRunner> runner_;

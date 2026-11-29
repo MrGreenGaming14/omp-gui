@@ -5,7 +5,7 @@
 namespace loa::trust {
 namespace {
 
-// Rust `{:?}` of a string: quoted, with quotes, backslashes and controls escaped.
+// Rust `{:?}` of a string.
 std::string debug_quoted(const std::string& text) {
     std::string out = "\"";
     for (const char c : text) {
@@ -23,62 +23,36 @@ std::string debug_quoted(const std::string& text) {
     return out + "\"";
 }
 
+// By `Kind`; `{0}` is the message, `{1}` the detail.
+constexpr std::string_view FORMATS[] = {
+    "key store: {0}",
+    "os keychain unavailable: {0}",
+    "stored node key has {0} bytes, expected 32",
+    "os random source: {0}",
+    "invalid key: {0}",
+    "grant database: {0}",
+    "grant encoding: {0}",
+    "biscuit: {0}",
+    "{1} grants don't support `{0}`",
+    "a grant needs at least one scope",
+    "a scope needs at least one action",
+    "token lifetime must be positive, got {0} ms",
+    "node id {0} doesn't fit a grant",
+    "a folder grant needs a normalized absolute path, got {0}",
+    "unknown grant {0}",
+    "grant {0} is revoked",
+    "grant {0} has ended",
+    "the requester doesn't hold grant {0}",
+    "grant {0} may not be re-shared",
+    "the grant {0} this one was re-shared from has no current token",
+    "malformed grant token: {0}",
+};
+
 } // namespace
 
 std::string TrustError::to_string() const {
-    switch (kind_) {
-        case Kind::store: return "key store: " + message_;
-        case Kind::unavailable: return "os keychain unavailable: " + message_;
-        case Kind::wrong_length:
-            return std::format("stored node key has {} bytes, expected {}", found_, SECRET_KEY_LENGTH);
-        case Kind::random: return "os random source: " + message_;
-        case Kind::key: return "invalid key: " + message_;
-        case Kind::sql: return "grant database: " + message_;
-        case Kind::json: return "grant encoding: " + message_;
-        case Kind::biscuit: return "biscuit: " + message_;
-        case Kind::action: return std::format("{} grants don't support `{}`", detail_, message_);
-        case Kind::no_scopes: return "a grant needs at least one scope";
-        case Kind::no_actions: return "a scope needs at least one action";
-        case Kind::ttl: return std::format("token lifetime must be positive, got {} ms", number_);
-        case Kind::node_id: return std::format("node id {} doesn't fit a grant", message_);
-        case Kind::folder_path: return "a folder grant needs a normalized absolute path, got " + debug_quoted(message_);
-        case Kind::unknown_grant: return "unknown grant " + message_;
-        case Kind::revoked: return std::format("grant {} is revoked", message_);
-        case Kind::expired: return std::format("grant {} has ended", message_);
-        case Kind::not_holder: return "the requester doesn't hold grant " + message_;
-        case Kind::reshare_forbidden: return std::format("grant {} may not be re-shared", message_);
-        case Kind::parent_expired:
-            return std::format("the grant {} this one was re-shared from has no current token", message_);
-        case Kind::malformed: return "malformed grant token: " + message_;
-    }
-    return message_;
-}
-
-loa::Error TrustError::to_error() const {
-    switch (kind_) {
-        case Kind::store:
-        case Kind::sql: return loa::Error(ErrorCode::io, to_string());
-        case Kind::unavailable: return loa::Error(ErrorCode::unsupported, to_string());
-        case Kind::wrong_length:
-        case Kind::key:
-        case Kind::action:
-        case Kind::no_scopes:
-        case Kind::no_actions:
-        case Kind::ttl:
-        case Kind::node_id:
-        case Kind::folder_path: return loa::Error(ErrorCode::invalid_argument, to_string());
-        case Kind::random:
-        case Kind::biscuit: return loa::Error(ErrorCode::internal, to_string());
-        case Kind::json:
-        case Kind::malformed: return loa::Error(ErrorCode::parse, to_string());
-        case Kind::unknown_grant: return loa::Error(ErrorCode::not_found, to_string());
-        case Kind::revoked:
-        case Kind::not_holder:
-        case Kind::reshare_forbidden: return loa::Error(ErrorCode::permission_denied, to_string());
-        case Kind::expired:
-        case Kind::parent_expired: return loa::Error(ErrorCode::timeout, to_string());
-    }
-    return loa::Error(ErrorCode::unknown, to_string());
+    const auto message = kind_ == Kind::folder_path ? debug_quoted(message_) : message_;
+    return std::vformat(FORMATS[static_cast<std::size_t>(kind_)], std::make_format_args(message, detail_));
 }
 
 } // namespace loa::trust

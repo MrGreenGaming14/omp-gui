@@ -28,7 +28,6 @@ class OmpClient final : public settings::models::rpc::OmpRpc {
     [[nodiscard]] static contracts::Awaitable<settings::models::rpc::RpcResult<std::shared_ptr<OmpClient>>> spawn(const OmpLaunch& launch);
     ~OmpClient() override;
     [[nodiscard]] bool has_exited() const;
-    [[nodiscard]] contracts::Awaitable<settings::models::rpc::RpcResult<std::optional<settings::models::rpc::ModelInfo>>> current_model() const;
     [[nodiscard]] contracts::Awaitable<void> shutdown(std::chrono::milliseconds grace) const;
     [[nodiscard]] contracts::Awaitable<settings::models::rpc::RpcResult<std::vector<settings::models::rpc::LoginProvider>>> get_login_providers() const override;
     [[nodiscard]] contracts::Awaitable<settings::models::rpc::RpcResult<std::string>> login(std::string provider_id, std::shared_ptr<settings::models::rpc::LoginUiChannel> ui) const override;

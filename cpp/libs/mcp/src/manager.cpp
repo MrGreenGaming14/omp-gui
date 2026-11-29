@@ -1,38 +1,35 @@
 #include "loa/mcp/manager.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <format>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
 
-#include "connect.hpp"
 #include "loa/runtime/log.hpp"
+#include "rpc.hpp"
 
 namespace loa::mcp {
 
-using detail::Connection;
+using rpc::Connection;
 
 std::chrono::milliseconds Backoff::delay(std::uint32_t attempt) const {
     const auto factor = std::int64_t{1} << std::min<std::uint32_t>(attempt, 16);
     const auto ms = initial.count();
-    // Saturating multiply, then the cap.
-    if (ms > 0 && factor > INT64_MAX / ms) return max;
+    if (ms > 0 && factor > INT64_MAX / ms) return max; // saturating multiply, then the cap
     return std::min(std::chrono::milliseconds(ms * factor), max);
 }
 
 std::optional<contracts::surface::SurfaceUri> surface_uri(const model::Resource& resource) {
     auto uri = contracts::surface::SurfaceUri::parse(resource.uri);
-    if (!uri) return std::nullopt;
-    return std::move(*uri);
+    return uri ? std::optional(std::move(*uri)) : std::nullopt;
 }
 
-// ---- events and status watches ----
-
 struct EventReceiver::State {
-    static constexpr std::size_t CAPACITY = 256;
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<Event> queue;
@@ -46,40 +43,9 @@ std::optional<Event> EventReceiver::recv(std::chrono::milliseconds timeout) {
     return event;
 }
 
-namespace {
-
-class Broadcast {
-  public:
-    EventReceiver subscribe() {
-        auto state = std::make_shared<EventReceiver::State>();
-        std::lock_guard lock(mutex_);
-        receivers_.push_back(state);
-        return EventReceiver(state);
-    }
-
-    void send(const Event& event) {
-        std::lock_guard lock(mutex_);
-        std::erase_if(receivers_, [&](const std::weak_ptr<EventReceiver::State>& weak) {
-            auto state = weak.lock();
-            if (!state) return true;
-            std::lock_guard inner(state->mutex);
-            if (state->queue.size() >= EventReceiver::State::CAPACITY) state->queue.pop_front();
-            state->queue.push_back(event);
-            state->cv.notify_all();
-            return false;
-        });
-    }
-
-  private:
-    std::mutex mutex_;
-    std::vector<std::weak_ptr<EventReceiver::State>> receivers_;
-};
-
-} // namespace
-
 struct StatusWatch::State {
-    mutable std::mutex mutex;
-    mutable std::condition_variable cv;
+    std::mutex mutex;
+    std::condition_variable cv;
     Status status = Status::stopped();
 };
 
@@ -88,24 +54,61 @@ Status StatusWatch::current() const {
     return state_->status;
 }
 
-std::optional<Status> StatusWatch::wait_impl(const std::function<bool(const Status&)>& wanted, std::chrono::milliseconds timeout) const {
+std::optional<Status> StatusWatch::wait_for(const std::function<bool(const Status&)>& wanted, std::chrono::milliseconds timeout) const {
     std::unique_lock lock(state_->mutex);
     if (!state_->cv.wait_for(lock, timeout, [&] { return wanted(state_->status); })) return std::nullopt;
     return state_->status;
 }
 
-// ---- servers ----
-
 namespace {
 
-// State a supervisor publishes and calls read.
-struct Shared {
-    std::string name;
-    std::shared_ptr<StatusWatch::State> status = std::make_shared<StatusWatch::State>();
+struct Broadcast {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<EventReceiver::State>> receivers;
+
+    EventReceiver subscribe() {
+        auto state = std::make_shared<EventReceiver::State>();
+        std::lock_guard lock(mutex);
+        receivers.push_back(state);
+        return EventReceiver(state);
+    }
+
+    void send(const Event& event) {
+        std::lock_guard lock(mutex);
+        std::erase_if(receivers, [&](const std::weak_ptr<EventReceiver::State>& weak) {
+            auto state = weak.lock();
+            if (!state) return true;
+            std::lock_guard inner(state->mutex);
+            if (state->queue.size() >= 256) state->queue.pop_front();
+            state->queue.push_back(event);
+            state->cv.notify_all();
+            return false;
+        });
+    }
+};
+
+// A connection's failure text as the server's service error.
+template <typename T>
+Result<T> service(std::string_view server, std::expected<T, std::string> result) {
+    return std::move(result).transform_error([&](const std::string& e) { return Error::service(std::string(server), e); });
+}
+
+void sleep_for(std::stop_token stop, std::chrono::milliseconds delay) {
+    std::mutex m;
+    std::unique_lock lock(m);
+    std::condition_variable_any().wait_for(lock, stop, delay, [] { return false; });
+}
+
+// One registered server: its spec, what its supervisor publishes, and the supervisor thread.
+struct Server {
+    ServerSpec spec;
     std::shared_ptr<Broadcast> events;
+    std::shared_ptr<StatusWatch::State> status = std::make_shared<StatusWatch::State>();
     std::mutex mutex;
     std::shared_ptr<Connection> peer;
     std::vector<model::Tool> tools;
+    std::atomic<bool> finished{false};
+    std::jthread thread; // last: joined before the rest is destroyed
 
     void set_status(Status next) {
         {
@@ -113,26 +116,33 @@ struct Shared {
             status->status = next;
             status->cv.notify_all();
         }
-        events->send(event::Status{name, std::move(next)});
+        events->send(event::Status{spec.name, std::move(next)});
     }
 
     Result<std::shared_ptr<Connection>> connection() {
         std::lock_guard lock(mutex);
-        if (!peer) return std::unexpected(Error::not_running(name));
+        if (!peer) return std::unexpected(Error::not_running(spec.name));
         return peer;
     }
-};
 
-// Keeps one server connected until stopped.
-struct Supervisor {
-    ServerSpec spec;
-    std::shared_ptr<Shared> shared;
-    Options options;
+    void start(const Options& options) {
+        stop_thread();
+        finished = false;
+        thread = std::jthread([this, spec = spec, options](std::stop_token stop) {
+            supervise(spec, options, stop);
+            finished = true;
+        });
+    }
 
-    void run(std::stop_token stop) {
-        std::uint32_t attempt = 0;
-        for (;;) {
-            shared->set_status(Status::starting());
+    void stop_thread() {
+        thread.request_stop();
+        if (thread.joinable()) thread.join();
+    }
+
+    // Keeps the server connected until stopped.
+    void supervise(const ServerSpec& spec, const Options& options, std::stop_token stop) {
+        for (std::uint32_t attempt = 0;;) {
+            set_status(Status::starting());
             auto connected = Connection::open(spec, options.connect_timeout, stop);
             if (stop.stop_requested()) {
                 if (connected) (*connected)->close();
@@ -140,138 +150,99 @@ struct Supervisor {
             }
             std::string failure;
             if (connected) {
-                const auto started = detail::Clock::now();
+                const auto started = rpc::Clock::now();
                 auto message = serve(*connected, stop);
                 if (!message) break;
-                if (detail::Clock::now() - started >= options.backoff.max) attempt = 0;
+                if (rpc::Clock::now() - started >= options.backoff.max) attempt = 0;
                 failure = std::move(*message);
             } else {
                 failure = connected.error().to_string();
             }
-            shared->set_status(Status::error(std::move(failure)));
+            set_status(Status::error(std::move(failure)));
             const auto delay = options.backoff.delay(attempt);
             if (attempt != UINT32_MAX) ++attempt;
             runtime::log::info("loa_mcp", std::format("{}: restarting in {}ms", spec.name, delay.count()));
-            std::mutex m;
-            std::unique_lock lock(m);
-            std::condition_variable_any().wait_for(lock, stop, delay, [] { return false; });
+            sleep_for(stop, delay);
             if (stop.stop_requested()) break;
         }
-        shared->set_status(Status::stopped());
+        set_status(Status::stopped());
     }
 
     // Runs one connection until it ends: none when stopped, else why it failed.
-    std::optional<std::string> serve(const std::shared_ptr<Connection>& connection, std::stop_token stop) {
-        auto listed = connection->list_all_tools(detail::Cancel{stop, std::nullopt});
-        if (stop.stop_requested()) {
-            connection->close();
-            return std::nullopt;
-        }
-        if (!listed) {
-            connection->close();
+    std::optional<std::string> serve(const std::shared_ptr<Connection>& c, std::stop_token stop) {
+        auto list_tools = [&] { return c->list<model::Tool>("tools/list", "tools", rpc::Cancel{stop, std::nullopt}); };
+        auto listed = list_tools();
+        if (stop.stop_requested() || !listed) {
+            c->close();
+            if (stop.stop_requested()) return std::nullopt;
             return "listing tools: " + listed.error();
         }
         {
-            std::lock_guard lock(shared->mutex);
-            shared->tools = std::move(*listed);
-            shared->peer = connection;
+            std::lock_guard lock(mutex);
+            tools = std::move(*listed);
+            peer = c;
         }
-        shared->set_status(Status::running());
-
-        bool stopped = false;
-        for (;;) {
-            std::string method;
-            const auto wake = connection->wait(stop, method);
-            if (wake == Connection::Wake::Closed) break;
-            if (wake == Connection::Wake::Stopped) {
-                connection->close();
-                stopped = true;
-                break;
-            }
+        set_status(Status::running());
+        auto wake = Connection::Wake::Notification;
+        for (std::string method; (wake = c->wait(stop, method)) == Connection::Wake::Notification;) {
             if (method == "notifications/tools/list_changed") {
-                auto tools = connection->list_all_tools(detail::Cancel{stop, std::nullopt});
-                if (tools) {
+                if (auto relisted = list_tools()) {
                     {
-                        std::lock_guard lock(shared->mutex);
-                        shared->tools = std::move(*tools);
+                        std::lock_guard lock(mutex);
+                        tools = std::move(*relisted);
                     }
-                    shared->events->send(event::ToolsChanged{shared->name});
+                    events->send(event::ToolsChanged{spec.name});
                 } else {
-                    runtime::log::warn("loa_mcp", spec.name + ": relisting tools: " + tools.error());
+                    runtime::log::warn("loa_mcp", spec.name + ": relisting tools: " + relisted.error());
                 }
             } else if (method == "notifications/resources/list_changed") {
-                shared->events->send(event::ResourcesChanged{shared->name});
+                events->send(event::ResourcesChanged{spec.name});
             }
         }
         {
-            std::lock_guard lock(shared->mutex);
-            shared->peer.reset();
-            shared->tools.clear();
+            std::lock_guard lock(mutex);
+            peer.reset();
+            tools.clear();
         }
-        if (stopped) return std::nullopt;
-        auto last = connection->last_line();
-        connection->close();
-        if (last) return "the server exited: " + *last;
-        return std::string("the server closed the connection");
+        if (wake == Connection::Wake::Stopped) {
+            c->close();
+            return std::nullopt;
+        }
+        auto last = c->last_line();
+        c->close();
+        return last ? "the server exited: " + *last : std::string("the server closed the connection");
     }
 };
-
-struct Run {
-    std::jthread thread;
-    std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
-};
-
-struct Entry {
-    ServerSpec spec;
-    std::shared_ptr<Shared> shared;
-    // The supervisor keeping the server connected.
-    std::optional<Run> run;
-};
-
-void finish(std::optional<Run> run) {
-    if (!run) return;
-    run->thread.request_stop();
-    if (run->thread.joinable()) run->thread.join();
-}
-
-Error unknown(std::string_view name) { return Error::unknown_server(std::string(name)); }
 
 } // namespace
 
 struct Manager::Inner {
     std::mutex mutex;
-    std::map<std::string, Entry, std::less<>> servers;
+    std::map<std::string, std::shared_ptr<Server>, std::less<>> servers;
     std::shared_ptr<Broadcast> events = std::make_shared<Broadcast>();
     Options options;
 
-    Run spawn(const Entry& entry) const {
-        Run run;
-        Supervisor supervisor{entry.spec, entry.shared, options};
-        run.thread = std::jthread([supervisor = std::move(supervisor), finished = run.finished](std::stop_token stop) mutable {
-            supervisor.run(stop);
-            finished->store(true);
-        });
-        return run;
+    Result<std::shared_ptr<Server>> find(std::string_view name) {
+        std::lock_guard lock(mutex);
+        auto it = servers.find(name);
+        if (it == servers.end()) return std::unexpected(Error::unknown_server(std::string(name)));
+        return it->second;
     }
 
-    Result<std::shared_ptr<Shared>> shared(std::string_view server) {
-        std::lock_guard lock(mutex);
-        auto it = servers.find(server);
-        if (it == servers.end()) return std::unexpected(unknown(server));
-        return it->second.shared;
+    Result<std::shared_ptr<Connection>> connection(std::string_view name) {
+        auto server = find(name);
+        if (!server) return std::unexpected(std::move(server.error()));
+        return (*server)->connection();
     }
 
     // Without `Manager::shutdown`, supervisors still close their children.
     ~Inner() {
-        std::vector<Run> runs;
-        for (auto& [name, entry] : servers)
-            if (entry.run) runs.push_back(std::move(*entry.run));
-        for (auto& run : runs) run.thread.request_stop();
+        for (auto& [name, server] : servers) server->thread.request_stop();
     }
 };
 
 Result<Manager> Manager::make(Options options) {
-    if (auto ok = detail::init_http(); !ok) return std::unexpected(Error::http_client(ok.error()));
+    if (auto ok = rpc::init_http(); !ok) return std::unexpected(Error::http_client(ok.error()));
     auto inner = std::make_shared<Inner>();
     inner->options = options;
     return Manager(std::move(inner));
@@ -283,28 +254,24 @@ Result<> Manager::add(ServerSpec spec) const {
     if (auto ok = spec.validate(); !ok) return ok;
     std::lock_guard lock(inner_->mutex);
     if (inner_->servers.contains(spec.name)) return std::unexpected(Error::name_taken(spec.name));
-    auto shared = std::make_shared<Shared>();
-    shared->name = spec.name;
-    shared->events = inner_->events;
-    Entry entry{std::move(spec), std::move(shared), std::nullopt};
-    if (entry.spec.enabled) entry.run = inner_->spawn(entry);
-    auto name = entry.spec.name;
-    inner_->servers.emplace(std::move(name), std::move(entry));
+    auto server = std::make_shared<Server>(std::move(spec), inner_->events);
+    if (server->spec.enabled) server->start(inner_->options);
+    inner_->servers.emplace(server->spec.name, server);
     return {};
 }
 
 Result<ServerSpec> Manager::remove(std::string_view name) const {
-    Entry entry;
+    std::shared_ptr<Server> server;
     {
         std::lock_guard lock(inner_->mutex);
         auto it = inner_->servers.find(name);
-        if (it == inner_->servers.end()) return std::unexpected(unknown(name));
-        entry = std::move(it->second);
+        if (it == inner_->servers.end()) return std::unexpected(Error::unknown_server(std::string(name)));
+        server = std::move(it->second);
         inner_->servers.erase(it);
     }
-    finish(std::move(entry.run));
+    server->stop_thread();
     inner_->events->send(event::Removed{std::string(name)});
-    return std::move(entry.spec);
+    return server->spec;
 }
 
 Result<> Manager::replace(std::string_view name, ServerSpec spec) const {
@@ -321,26 +288,24 @@ Result<> Manager::replace(std::string_view name, ServerSpec spec) const {
 Result<> Manager::start(std::string_view name) const {
     std::lock_guard lock(inner_->mutex);
     auto it = inner_->servers.find(name);
-    if (it == inner_->servers.end()) return std::unexpected(unknown(name));
-    auto& entry = it->second;
-    entry.spec.enabled = true;
-    if (!entry.run || entry.run->finished->load()) {
-        finish(std::move(entry.run));
-        entry.run = inner_->spawn(entry);
-    }
+    if (it == inner_->servers.end()) return std::unexpected(Error::unknown_server(std::string(name)));
+    auto& server = *it->second;
+    server.spec.enabled = true;
+    if (!server.thread.joinable() || server.finished) server.start(inner_->options);
     return {};
 }
 
 Result<> Manager::stop(std::string_view name) const {
-    std::optional<Run> run;
+    std::jthread thread;
     {
         std::lock_guard lock(inner_->mutex);
         auto it = inner_->servers.find(name);
-        if (it == inner_->servers.end()) return std::unexpected(unknown(name));
-        it->second.spec.enabled = false;
-        run = std::exchange(it->second.run, std::nullopt);
+        if (it == inner_->servers.end()) return std::unexpected(Error::unknown_server(std::string(name)));
+        it->second->spec.enabled = false;
+        thread = std::move(it->second->thread);
     }
-    finish(std::move(run));
+    thread.request_stop();
+    if (thread.joinable()) thread.join();
     return {};
 }
 
@@ -350,89 +315,69 @@ Result<> Manager::restart(std::string_view name) const {
 }
 
 void Manager::shutdown() const {
-    std::vector<Run> runs;
+    std::vector<std::jthread> threads;
     {
         std::lock_guard lock(inner_->mutex);
-        for (auto& [name, entry] : inner_->servers)
-            if (entry.run) runs.push_back(std::move(*std::exchange(entry.run, std::nullopt)));
+        for (auto& [name, server] : inner_->servers)
+            if (server->thread.joinable()) threads.push_back(std::move(server->thread));
     }
-    for (auto& run : runs) run.thread.request_stop();
-    for (auto& run : runs)
-        if (run.thread.joinable()) run.thread.join();
+    for (auto& thread : threads) thread.request_stop();
+    for (auto& thread : threads) thread.join();
 }
 
 std::vector<ServerSpec> Manager::specs() const {
     std::lock_guard lock(inner_->mutex);
     std::vector<ServerSpec> out;
-    for (const auto& [name, entry] : inner_->servers) out.push_back(entry.spec);
+    for (const auto& [name, server] : inner_->servers) out.push_back(server->spec);
     return out;
 }
 
 std::optional<Status> Manager::status(std::string_view name) const {
-    auto shared = inner_->shared(name);
-    if (!shared) return std::nullopt;
-    return StatusWatch((*shared)->status).current();
+    auto watch = this->watch(name);
+    return watch ? std::optional(watch->current()) : std::nullopt;
 }
 
 std::optional<StatusWatch> Manager::watch(std::string_view name) const {
-    auto shared = inner_->shared(name);
-    if (!shared) return std::nullopt;
-    return StatusWatch((*shared)->status);
+    auto server = inner_->find(name);
+    return server ? std::optional(StatusWatch((*server)->status)) : std::nullopt;
 }
 
 std::vector<ServerView> Manager::view(const ToolFilter& filter) const {
     std::lock_guard lock(inner_->mutex);
     std::vector<ServerView> out;
-    for (const auto& [name, entry] : inner_->servers) {
-        ServerView view{entry.spec, StatusWatch(entry.shared->status).current(), {}};
-        std::lock_guard tools_lock(entry.shared->mutex);
-        for (const auto& tool : entry.shared->tools) view.tools.push_back(ToolView{tool, filter.allows(entry.spec.name, tool.name)});
+    for (const auto& [name, server] : inner_->servers) {
+        ServerView view{server->spec, StatusWatch(server->status).current(), {}};
+        std::lock_guard tools_lock(server->mutex);
+        for (const auto& tool : server->tools) view.tools.push_back(ToolView{tool, filter(name, tool.name)});
         out.push_back(std::move(view));
     }
     return out;
 }
 
-Result<std::vector<model::Tool>> Manager::tools(std::string_view server, const ToolFilter& filter) const {
-    auto shared = inner_->shared(server);
-    if (!shared) return std::unexpected(std::move(shared.error()));
-    std::lock_guard lock((*shared)->mutex);
+Result<std::vector<model::Tool>> Manager::tools(std::string_view name, const ToolFilter& filter) const {
+    auto server = inner_->find(name);
+    if (!server) return std::unexpected(std::move(server.error()));
+    std::lock_guard lock((*server)->mutex);
     std::vector<model::Tool> out;
-    for (const auto& tool : (*shared)->tools)
-        if (filter.allows(server, tool.name)) out.push_back(tool);
+    std::ranges::copy_if((*server)->tools, std::back_inserter(out), [&](const model::Tool& tool) { return filter(name, tool.name); });
     return out;
 }
 
 Result<model::CallToolResult> Manager::call_tool(std::string_view server, std::string_view tool, std::optional<model::JsonObject> arguments,
                                                  const ToolFilter& filter) const {
-    if (!filter.allows(server, tool)) return std::unexpected(Error::not_allowed(std::string(server), std::string(tool)));
-    auto shared = inner_->shared(server);
-    if (!shared) return std::unexpected(std::move(shared.error()));
-    auto connection = (*shared)->connection();
-    if (!connection) return std::unexpected(std::move(connection.error()));
-    auto result = (*connection)->call_tool(tool, std::move(arguments));
-    if (!result) return std::unexpected(Error::service(std::string(server), result.error()));
-    return std::move(*result);
+    if (!filter(server, tool)) return std::unexpected(Error::not_allowed(std::string(server), std::string(tool)));
+    return inner_->connection(server).and_then([&](const auto& c) { return service(server, c->call_tool(tool, std::move(arguments))); });
 }
 
 Result<std::vector<model::Resource>> Manager::list_resources(std::string_view server) const {
-    auto shared = inner_->shared(server);
-    if (!shared) return std::unexpected(std::move(shared.error()));
-    auto connection = (*shared)->connection();
-    if (!connection) return std::unexpected(std::move(connection.error()));
-    if ((*connection)->server_capabilities().find("resources") == nullptr) return std::vector<model::Resource>{};
-    auto resources = (*connection)->list_all_resources();
-    if (!resources) return std::unexpected(Error::service(std::string(server), resources.error()));
-    return std::move(*resources);
+    return inner_->connection(server).and_then([&](const auto& c) -> Result<std::vector<model::Resource>> {
+        if (!c->capabilities().find("resources")) return {};
+        return service(server, c->template list<model::Resource>("resources/list", "resources"));
+    });
 }
 
 Result<std::vector<model::ResourceContents>> Manager::read_resource(std::string_view server, std::string_view uri) const {
-    auto shared = inner_->shared(server);
-    if (!shared) return std::unexpected(std::move(shared.error()));
-    auto connection = (*shared)->connection();
-    if (!connection) return std::unexpected(std::move(connection.error()));
-    auto contents = (*connection)->read_resource(uri);
-    if (!contents) return std::unexpected(Error::service(std::string(server), contents.error()));
-    return std::move(*contents);
+    return inner_->connection(server).and_then([&](const auto& c) { return service(server, c->read_resource(uri)); });
 }
 
 Result<std::vector<std::pair<contracts::surface::SurfaceUri, model::Resource>>> Manager::surfaces(std::string_view server) const {
@@ -446,12 +391,11 @@ Result<std::vector<std::pair<contracts::surface::SurfaceUri, model::Resource>>> 
 
 Result<std::vector<model::Tool>> Manager::probe(const ServerSpec& spec) const {
     if (auto ok = spec.validate(); !ok) return std::unexpected(std::move(ok.error()));
-    auto connection = Connection::open(spec, inner_->options.connect_timeout, {});
-    if (!connection) return std::unexpected(std::move(connection.error()));
-    auto tools = (*connection)->list_all_tools();
-    (*connection)->close();
-    if (!tools) return std::unexpected(Error::service(spec.name, tools.error()));
-    return std::move(*tools);
+    auto c = Connection::open(spec, inner_->options.connect_timeout, {});
+    if (!c) return std::unexpected(std::move(c.error()));
+    auto tools = (*c)->list<model::Tool>("tools/list", "tools");
+    (*c)->close();
+    return service(spec.name, std::move(tools));
 }
 
 } // namespace loa::mcp

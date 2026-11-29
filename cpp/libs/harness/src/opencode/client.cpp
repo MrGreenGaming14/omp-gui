@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <deque>
+#include <expected>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -50,6 +51,17 @@ void configure(Easy& easy, std::string_view url, std::string_view directory,
 
 AdapterError protocol(std::string message) { return AdapterError(AdapterError::Protocol{std::move(message)}); }
 std::string url_for(const std::string& base, std::string_view path) { return base + std::string(path); }
+
+// Runs `easy`, returning the status and body, or the curl failure.
+std::expected<std::pair<long, std::string>, CURLcode> perform(Easy& easy) {
+    std::string response;
+    curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, write_body);
+    curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &response);
+    if (const auto result = curl_easy_perform(easy.handle); result != CURLE_OK) return std::unexpected(result);
+    long status = 0;
+    curl_easy_getinfo(easy.handle, CURLINFO_RESPONSE_CODE, &status);
+    return std::pair{status, std::move(response)};
+}
 } // namespace
 
 Client::Client(std::string base, std::string directory, std::optional<ServerAuth> auth)
@@ -62,8 +74,7 @@ Result<json::Value> Client::request(std::string_view method, std::string_view pa
     Easy easy;
     const std::string what = std::string(method) + " " + std::string(path);
     if (!easy.handle) return std::unexpected(protocol(what + ": curl initialization failed"));
-    const auto url = url_for(base_, path);
-    configure(easy, url, directory_, auth_);
+    configure(easy, url_for(base_, path), directory_, auth_);
     const std::string verb(method);
     curl_easy_setopt(easy.handle, CURLOPT_CUSTOMREQUEST, verb.c_str());
     std::string payload;
@@ -74,13 +85,9 @@ Result<json::Value> Client::request(std::string_view method, std::string_view pa
         curl_easy_setopt(easy.handle, CURLOPT_POSTFIELDS, payload.c_str());
         curl_easy_setopt(easy.handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.size()));
     }
-    std::string response;
-    curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, write_body);
-    curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &response);
-    const auto result = curl_easy_perform(easy.handle);
-    if (result != CURLE_OK) return std::unexpected(protocol(what + ": " + curl_easy_strerror(result)));
-    long status = 0;
-    curl_easy_getinfo(easy.handle, CURLINFO_RESPONSE_CODE, &status);
+    auto done = perform(easy);
+    if (!done) return std::unexpected(protocol(what + ": " + curl_easy_strerror(done.error())));
+    const auto& [status, response] = *done;
     if (status < 200 || status >= 300)
         return std::unexpected(protocol(what + ": HTTP " + std::to_string(status) + ": " + response));
     if (response.empty()) return json::Value{};
@@ -92,18 +99,12 @@ Result<json::Value> Client::request(std::string_view method, std::string_view pa
 Result<std::pair<long, json::Value>> Client::probe(std::string_view path, std::chrono::milliseconds timeout) const {
     Easy easy;
     if (!easy.handle) return std::unexpected(protocol("probe: curl initialization failed"));
-    const auto url = url_for(base_, path);
-    configure(easy, url, directory_, auth_);
+    configure(easy, url_for(base_, path), directory_, auth_);
     curl_easy_setopt(easy.handle, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
-    std::string response;
-    curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, write_body);
-    curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &response);
-    const auto result = curl_easy_perform(easy.handle);
-    if (result != CURLE_OK) return std::unexpected(protocol(std::string(path) + ": " + curl_easy_strerror(result)));
-    long status = 0;
-    curl_easy_getinfo(easy.handle, CURLINFO_RESPONSE_CODE, &status);
-    auto parsed = json::parse(response);
-    return std::pair{status, parsed ? std::move(*parsed) : json::Value{}};
+    auto done = perform(easy);
+    if (!done) return std::unexpected(protocol(std::string(path) + ": " + curl_easy_strerror(done.error())));
+    auto parsed = json::parse(done->second);
+    return std::pair{done->first, parsed ? std::move(*parsed) : json::Value{}};
 }
 
 struct EventStream::Impl {

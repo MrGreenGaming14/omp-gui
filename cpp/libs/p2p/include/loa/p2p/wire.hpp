@@ -1,10 +1,5 @@
 #pragma once
 
-// One length-prefixed protobuf codec (4-byte big-endian length, at most
-// `MAX_FRAME_SIZE`) and the messages of every node protocol (Rust
-// `loa_p2p::wire`). The authenticated transport supplies the peer key; no
-// message carries one. Field numbers and oneof tags match the prost structs.
-
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -32,8 +27,6 @@ inline constexpr std::string_view LOCAL[3] = {CONTROL, SESSION, FOLDER};
 // Largest encoded message, without its length prefix.
 inline constexpr std::size_t MAX_FRAME_SIZE = 1024 * 1024;
 
-// An encoded `loa_bus::proto::Patch` message, carried verbatim so frames
-// re-encode byte-identically; `to_wire`/`patches` convert.
 using WirePatch = Bytes;
 
 // Accepted when `error` is empty.
@@ -242,8 +235,6 @@ Result<std::optional<M>> recv(RecvHalf& rx) {
     return std::optional<M>(std::move(*message));
 }
 
-// Envelopes: answer types that carry an acknowledgement or a refusal.
-// An acknowledgement, a refusal when `error` is set.
 [[nodiscard]] ControlFrame make_ack(std::type_identity<ControlFrame>, std::optional<std::string> error);
 [[nodiscard]] Frame make_ack(std::type_identity<Frame>, std::optional<std::string> error);
 [[nodiscard]] FolderReply make_ack(std::type_identity<FolderReply>, std::optional<std::string> error);

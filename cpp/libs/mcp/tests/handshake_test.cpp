@@ -19,7 +19,7 @@
 #include <thread>
 
 #include "loa/mcp/manager.hpp"
-#include "loa/mcp/protocol.hpp"
+#include "../src/rpc.hpp"
 #include "loa/mcp/toolkit.hpp"
 #include "loa/runtime/executor.hpp"
 #include "loa/runtime/tempfile.hpp"
@@ -153,42 +153,37 @@ std::vector<std::string> payloads(const std::string& body) {
 } // namespace
 
 TEST_CASE("protocol: versions, negotiation and request metadata as rmcp has them") {
-    using namespace protocol;
-    CHECK(LATEST == "2026-07-28");
-    CHECK(LATEST_WITH_INITIALIZE == "2025-11-25");
+    using namespace loa::mcp::rpc;
+    CHECK(MODERN == "2026-07-28");
     CHECK(has_initialize("2025-11-25"));
     CHECK_FALSE(has_initialize("2026-07-28"));
     CHECK_FALSE(has_initialize("2099-01-01"));
     CHECK(has_initialize("2020-01-01"));
-    CHECK(is_known("2024-11-05"));
-    CHECK_FALSE(is_known("2099-01-01"));
+    CHECK(known("2024-11-05"));
+    CHECK_FALSE(known("2099-01-01"));
 
-    CHECK(negotiate("2025-06-18", LATEST, KNOWN_VERSIONS) == "2025-06-18");
-    CHECK(negotiate("2026-07-28", LATEST, KNOWN_VERSIONS) == "2025-11-25");
-    CHECK(negotiate("2020-01-01", LATEST, KNOWN_VERSIONS) == "2025-11-25");
-    CHECK(negotiate("2025-11-25", V_2025_03_26, KNOWN_VERSIONS) == "2025-11-25");
-    CHECK(negotiate("2099-01-01", V_2025_03_26, KNOWN_VERSIONS) == "2025-03-26");
-    constexpr std::array<std::string_view, 1> modern_only{V_2026_07_28};
-    auto refused = negotiate("2026-07-28", LATEST, modern_only);
-    REQUIRE_FALSE(refused);
-    CHECK(json::dump(refused.error()) ==
-          R"({"code":-32022,"message":"Unsupported protocol version","data":{"requested":"2026-07-28","supported":["2026-07-28"]}})");
+    CHECK(negotiate("2025-06-18") == "2025-06-18");
+    CHECK(negotiate("2026-07-28") == "2025-11-25");
+    CHECK(negotiate("2020-01-01") == "2025-11-25");
+    CHECK(json::dump(unsupported(1, "2099-01-01")) ==
+          R"({"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"requested":"2099-01-01","supported":["2024-11-05","2025-03-26","2025-06-18","2025-11-25","2026-07-28"]}}})");
 
     auto meta = json::parse(R"({"io.modelcontextprotocol/protocolVersion":20260728,"io.modelcontextprotocol/clientCapabilities":{}})");
     REQUIRE(meta);
-    CHECK(missing_required_keys(&*meta) == std::vector<std::string_view>{META_PROTOCOL_VERSION});
-    CHECK(missing_required_keys(nullptr) == std::vector<std::string_view>{META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES});
+    const std::string missing = "request _meta is missing or has malformed required fields: ";
+    CHECK(missing_meta(&*meta) == missing + "io.modelcontextprotocol/protocolVersion");
+    CHECK(missing_meta(nullptr) == missing + "io.modelcontextprotocol/protocolVersion, io.modelcontextprotocol/clientCapabilities");
 
-    CHECK(encode_header_value("echo") == "echo");
-    CHECK(encode_header_value(" pad") == "=?base64?IHBhZA==?=");
-    CHECK(encode_header_value("caf\xc3\xa9") == "=?base64?Y2Fmw6k=?=");
-    CHECK(encode_header_value("=?base64?x?=") == "=?base64?PT9iYXNlNjQ/eD89?=");
+    CHECK(header_value("echo") == "echo");
+    CHECK(header_value(" pad") == "=?base64?IHBhZA==?=");
+    CHECK(header_value("caf\xc3\xa9") == "=?base64?Y2Fmw6k=?=");
+    CHECK(header_value("=?base64?x?=") == "=?base64?PT9iYXNlNjQ/eD89?=");
     auto call = json::parse(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{}}})");
     REQUIRE(call);
-    CHECK(standard_request_headers(*call) == std::vector<std::pair<std::string, std::string>>{{"Mcp-Method", "tools/call"}, {"Mcp-Name", "echo"}});
+    CHECK(standard_headers(*call) == std::vector<std::string>{"Mcp-Method: tools/call", "Mcp-Name: echo"});
     auto note = json::parse(R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
     REQUIRE(note);
-    CHECK(standard_request_headers(*note) == std::vector<std::pair<std::string, std::string>>{{"Mcp-Method", "notifications/initialized"}});
+    CHECK(standard_headers(*note) == std::vector<std::string>{"Mcp-Method: notifications/initialized"});
 }
 
 TEST_CASE("handshake: the server answers every negotiation session as the Rust server does") {

@@ -47,15 +47,11 @@ struct LocalSession {
     friend bool operator==(const LocalSession&, const LocalSession&) = default;
 };
 
-// What the node needs from the app's sessions. `loa-qt` backs it with its
-// session registry, which opens sessions lazily from the journal store.
 class LocalSessions {
   public:
     virtual ~LocalSessions() = default;
     // Every session this node owns that grants can name.
     [[nodiscard]] virtual std::vector<LocalSession> sessions() const = 0;
-    // The live writer of a session this node owns, opening it if needed. Null
-    // for unknown sessions and for mirrors of other nodes' sessions.
     [[nodiscard]] virtual std::shared_ptr<bus::SessionWriter> writer(std::string_view id) const = 0;
 };
 

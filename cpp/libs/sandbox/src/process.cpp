@@ -8,9 +8,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <condition_variable>
-#include <mutex>
-#include <cstring>
 #include <format>
+#include <mutex>
 #include <system_error>
 #include <thread>
 
@@ -39,9 +38,7 @@ loa::Error os(std::string_view what, int err) {
 }
 } // namespace error
 
-FdReader::~FdReader() {
-    if (fd_ >= 0) ::close(fd_);
-}
+FdReader::~FdReader() { runtime::close_fd(fd_); }
 
 Result<std::size_t> FdReader::read(std::span<char> buf) {
     for (;;) {
@@ -49,10 +46,6 @@ Result<std::size_t> FdReader::read(std::span<char> buf) {
         if (n >= 0) return static_cast<std::size_t>(n);
         if (errno != EINTR) return std::unexpected(error::os("", errno));
     }
-}
-
-FdWriter::~FdWriter() {
-    if (fd_ >= 0) ::close(fd_);
 }
 
 Result<> FdWriter::write_all(std::string_view bytes) {
@@ -66,17 +59,14 @@ Result<> FdWriter::write_all(std::string_view bytes) {
     int failed = 0;
     while (!bytes.empty()) {
         const auto n = ::write(fd_, bytes.data(), bytes.size());
-        if (n < 0) {
-            if (errno == EINTR) continue;
+        if (n >= 0) bytes.remove_prefix(static_cast<std::size_t>(n));
+        else if (errno != EINTR) {
             failed = errno;
             break;
         }
-        bytes.remove_prefix(static_cast<std::size_t>(n));
     }
-    if (failed == EPIPE) {
-        const timespec zero{};
-        while (sigtimedwait(&pipe, nullptr, &zero) > 0) {
-        }
+    const timespec zero{};
+    while (failed == EPIPE && sigtimedwait(&pipe, nullptr, &zero) > 0) {
     }
     pthread_sigmask(SIG_SETMASK, &old, nullptr);
     if (failed) return std::unexpected(error::os("", failed));
@@ -84,7 +74,7 @@ Result<> FdWriter::write_all(std::string_view bytes) {
 }
 
 Result<> FdWriter::shutdown() {
-    if (fd_ >= 0) ::close(std::exchange(fd_, -1));
+    runtime::close_fd(fd_);
     return {};
 }
 
@@ -94,63 +84,34 @@ namespace loa::sandbox::detail {
 
 namespace {
 
-using loa::runtime::close_fd;
+using runtime::close_fd;
+
+void reap(int pid) {
+    int status;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+}
 
 struct Pipe {
-    int read = -1;
-    int write = -1;
+    int read = -1, write = -1; // adjacent, as pipe2 expects
     ~Pipe() {
         close_fd(read);
         close_fd(write);
     }
 };
 
-std::expected<Process, std::error_code> spawn_once(const Spawn& spec, const std::string& program,
-                                                   std::vector<char*>& argv, std::vector<char*>& envp, int null_fd);
-
-} // namespace
-
-Result<Process> Process::spawn(const Spawn& spec) {
-    // Everything the child needs is built before fork: only async-signal-safe calls follow it.
-    // Searched like execvp: the child's `PATH` when it sets one, else this process's, else the
-    // libc default.
-    std::optional<std::string> path_var;
-    for (const auto& [key, value] : spec.env) {
-        if (key == "PATH") path_var = value;
-    }
-    if (!path_var && !spec.clear_env) {
-        if (const char* own = std::getenv("PATH")) path_var = own;
-    }
-    const auto resolved = loa::runtime::exec::resolve_in(spec.program, path_var.value_or("/bin:/usr/bin")).string();
-    std::vector<std::string> args{spec.program.string()};
-    args.insert(args.end(), spec.args.begin(), spec.args.end());
-    auto env = loa::runtime::exec::child_env(
-        [&](std::string_view name) { return std::ranges::any_of(spec.env, [&](const auto& kv) { return kv.first == name; }); },
-        spec.env, !spec.clear_env);
-    auto argv = loa::runtime::exec::c_strings(args);
-    auto envp = loa::runtime::exec::c_strings(env);
-    const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-    auto child = loa::runtime::exec::retry_busy([&] { return spawn_once(spec, resolved, argv, envp, null_fd); });
-    if (null_fd >= 0) ::close(null_fd);
-    if (!child) return std::unexpected(error::os("", child.error().value()));
-    return std::move(*child);
-}
-
-namespace {
-
-std::expected<Process, std::error_code> spawn_once(const Spawn& spec, const std::string& program,
-                                                   std::vector<char*>& argv, std::vector<char*>& envp, int null_fd) {
+// Everything the child needs is built before fork: only async-signal-safe calls follow it.
+std::expected<Process, std::error_code> spawn_once(const Spawn& spec, const std::string& program, std::vector<char*>& argv,
+                                                   std::vector<char*>& envp, int null_fd) {
     Pipe in, out, err, report;
     const auto make = [](Pipe& p) { return ::pipe2(&p.read, O_CLOEXEC) == 0; };
-    // Pipe's two ints are adjacent, as pipe2 expects.
-    static_assert(sizeof(Pipe) == 2 * sizeof(int));
+    const auto os_error = [] { return std::unexpected(std::error_code(errno, std::generic_category())); };
     if ((spec.in == Stdio::piped && !make(in)) || (spec.out == Stdio::piped && !make(out)) ||
         (spec.err == Stdio::piped && !make(err)) || !make(report))
-        return std::unexpected(std::error_code(errno, std::generic_category()));
+        return os_error();
     const std::string cwd = spec.cwd ? spec.cwd->string() : std::string();
-
     const pid_t pid = ::fork();
-    if (pid < 0) return std::unexpected(std::error_code(errno, std::generic_category()));
+    if (pid < 0) return os_error();
     if (pid == 0) {
         sigset_t none;
         sigemptyset(&none);
@@ -162,9 +123,8 @@ std::expected<Process, std::error_code> spawn_once(const Spawn& spec, const std:
             _exit(127);
         };
         const auto wire = [&](Stdio mode, int piped, int target) {
-            if (mode == Stdio::inherit) return;
             const int fd = mode == Stdio::piped ? piped : null_fd;
-            if (fd < 0 || ::dup2(fd, target) < 0) fail();
+            if (mode != Stdio::inherit && (fd < 0 || ::dup2(fd, target) < 0)) fail();
         };
         wire(spec.in, in.read, 0);
         wire(spec.out, out.write, 1);
@@ -181,23 +141,34 @@ std::expected<Process, std::error_code> spawn_once(const Spawn& spec, const std:
         n = ::read(report.read, &child_errno, sizeof child_errno);
     } while (n < 0 && errno == EINTR);
     if (n == sizeof child_errno) {
-        int status;
-        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-        }
+        reap(pid);
         return std::unexpected(std::error_code(child_errno, std::generic_category()));
     }
-    close_fd(in.read);
-    close_fd(out.write);
-    close_fd(err.write);
-    return Process::adopt(pid, std::exchange(in.write, -1), std::exchange(out.read, -1), std::exchange(err.read, -1),
-                          spec.kill_on_drop);
+    return Process(pid, std::exchange(in.write, -1), std::exchange(out.read, -1), std::exchange(err.read, -1), spec.kill_on_drop);
 }
 
 } // namespace
 
-Process::Process(Process&& other) noexcept
-    : pid_(std::exchange(other.pid_, -1)), in_(std::exchange(other.in_, -1)), out_(std::exchange(other.out_, -1)),
-      err_(std::exchange(other.err_, -1)), kill_on_drop_(other.kill_on_drop_), status_(other.status_) {}
+Result<Process> Process::spawn(const Spawn& spec) {
+    // Searched like execvp: the child's `PATH`, else this process's, else the libc default.
+    std::optional<std::string> path_var;
+    for (const auto& [key, value] : spec.env) {
+        if (key == "PATH") path_var = value;
+    }
+    if (const char* own = std::getenv("PATH"); !path_var && !spec.clear_env && own) path_var = own;
+    const auto resolved = runtime::exec::resolve_in(spec.program, path_var.value_or("/bin:/usr/bin")).string();
+    std::vector<std::string> args{spec.program.string()};
+    args.insert(args.end(), spec.args.begin(), spec.args.end());
+    auto env = runtime::exec::child_env(
+        [&](std::string_view name) { return std::ranges::any_of(spec.env, [&](const auto& kv) { return kv.first == name; }); },
+        spec.env, !spec.clear_env);
+    auto argv = runtime::exec::c_strings(args);
+    auto envp = runtime::exec::c_strings(env);
+    runtime::Fd null_fd(::open("/dev/null", O_RDWR | O_CLOEXEC));
+    auto child = runtime::exec::retry_busy([&] { return spawn_once(spec, resolved, argv, envp, null_fd.fd); });
+    if (!child) return std::unexpected(error::os("", child.error().value()));
+    return std::move(*child);
+}
 
 Process& Process::operator=(Process&& other) noexcept {
     if (this != &other) {
@@ -212,8 +183,6 @@ Process& Process::operator=(Process&& other) noexcept {
     return *this;
 }
 
-Process::~Process() { reset(); }
-
 void Process::reset() noexcept {
     close_fd(in_);
     close_fd(out_);
@@ -221,16 +190,9 @@ void Process::reset() noexcept {
     if (pid_ > 0 && !status_) {
         if (kill_on_drop_) {
             ::kill(pid_, SIGKILL);
-            int status;
-            while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
-            }
+            reap(pid_);
         } else {
-            // Reaped in the background so it never lingers as a zombie.
-            std::thread([pid = pid_] {
-                int status;
-                while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-                }
-            }).detach();
+            std::thread(reap, pid_).detach(); // never lingers as a zombie
         }
     }
     pid_ = -1;
@@ -242,8 +204,7 @@ Result<int> Process::wait() {
     while (::waitpid(pid_, &status, 0) < 0) {
         if (errno != EINTR) return std::unexpected(error::os("", errno));
     }
-    status_ = status;
-    return status;
+    return *(status_ = status);
 }
 
 Result<std::optional<int>> Process::try_wait() {
@@ -251,8 +212,7 @@ Result<std::optional<int>> Process::try_wait() {
     int status = 0;
     const auto r = ::waitpid(pid_, &status, WNOHANG);
     if (r < 0) return std::unexpected(error::os("", errno));
-    if (r == 0) return std::optional<int>{};
-    status_ = status;
+    if (r > 0) status_ = status;
     return status_;
 }
 
@@ -263,26 +223,21 @@ void Process::kill() noexcept {
 bool Captured::success() const noexcept { return WIFEXITED(status) && WEXITSTATUS(status) == 0; }
 
 Result<Captured> run(Spawn spec, std::string_view input, std::optional<std::chrono::milliseconds> timeout) {
-    spec.in = Stdio::piped;
-    spec.out = Stdio::piped;
-    spec.err = Stdio::piped;
+    spec.in = spec.out = spec.err = Stdio::piped;
     auto child = Process::spawn(spec);
     if (!child) return std::unexpected(child.error());
     FdWriter in(child->take_stdin());
     FdReader out(child->take_stdout()), err(child->take_stderr());
-    std::string input_copy(input);
+    Captured captured;
+    const auto drain = [](FdReader& from, std::string& to) {
+        char buf[65536];
+        for (auto n = from.read(buf); n && *n; n = from.read(buf)) to.append(buf, *n);
+    };
     std::jthread feeder([&] {
-        (void)in.write_all(input_copy);
+        (void)in.write_all(input);
         (void)in.shutdown();
     });
-    Captured captured;
-    std::jthread errors([&] {
-        char buf[8192];
-        while (auto n = err.read(buf)) {
-            if (*n == 0) break;
-            captured.err.append(buf, *n);
-        }
-    });
+    std::jthread errors([&] { drain(err, captured.err); });
     std::mutex mutex;
     std::condition_variable wake;
     bool finished = false, expired = false;
@@ -296,11 +251,7 @@ Result<Captured> run(Spawn spec, std::string_view input, std::optional<std::chro
             }
         });
     }
-    char buf[65536];
-    while (auto n = out.read(buf)) {
-        if (*n == 0) break;
-        captured.out.append(buf, *n);
-    }
+    drain(out, captured.out);
     errors.join();
     feeder.join();
     {
@@ -316,22 +267,15 @@ Result<Captured> run(Spawn spec, std::string_view input, std::optional<std::chro
     return captured;
 }
 
-std::string status_string(int raw) { return loa::runtime::exec::ExitStatus{raw}.to_string(); }
+std::string status_string(int raw) { return runtime::exec::ExitStatus{raw}.to_string(); }
 
-std::optional<int> exit_code(int raw) noexcept {
-    if (WIFEXITED(raw)) return WEXITSTATUS(raw);
-    return std::nullopt;
-}
+std::optional<int> exit_code(int raw) noexcept { return WIFEXITED(raw) ? std::optional<int>(WEXITSTATUS(raw)) : std::nullopt; }
 
-std::optional<int> exit_signal(int raw) noexcept {
-    if (WIFSIGNALED(raw)) return WTERMSIG(raw);
-    return std::nullopt;
-}
+std::optional<int> exit_signal(int raw) noexcept { return WIFSIGNALED(raw) ? std::optional<int>(WTERMSIG(raw)) : std::nullopt; }
 
 std::string lossy(std::string_view s) {
     std::string out;
-    std::size_t i = 0;
-    while (i < s.size()) {
+    for (std::size_t i = 0; i < s.size();) {
         const auto c = static_cast<std::uint8_t>(s[i]);
         std::size_t n = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 4;
         bool ok = n < 4 && i + n < s.size();
@@ -343,13 +287,8 @@ std::string lossy(std::string_view s) {
         }
         ok = ok && !((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) || cp > 0x10ffff ||
                      (cp >= 0xd800 && cp <= 0xdfff));
-        if (ok) {
-            out.append(s.substr(i, n + 1));
-            i += n + 1;
-        } else {
-            out += "\xEF\xBF\xBD";
-            ++i;
-        }
+        out.append(ok ? s.substr(i, n + 1) : "\xEF\xBF\xBD");
+        i += ok ? n + 1 : 1;
     }
     return out;
 }

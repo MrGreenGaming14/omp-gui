@@ -79,17 +79,24 @@ void PlanGate::release(const std::string& session) {
     if (auto it = sessions_.find(session); it != sessions_.end() && it->second.permits > 0) --it->second.permits;
 }
 
+namespace {
+
+core::Patch commit(core::PatchSink& sink, Draft draft) { return detail::take(detail::commit(sink, std::move(draft))); }
+
+core::Patch add_step(core::PatchSink& sink, NodeId root, std::string text) {
+    return commit(sink, Draft::insert(root, ElementKind::Todo, detail::attrs({{attr::STATE, Value(core::TodoState::InProgress)}}),
+                                      std::move(text)));
+}
+
+} // namespace
+
 Result<NodeId> begin(const core::Dom& dom, core::PatchSink& sink) {
-    const auto* root = dom.root();
-    if (root == nullptr) return std::unexpected(Error::no_session());
-    if (auto r = detail::commit(sink, Draft::set(root->id, std::string(attr::MODE), Value(core::SessionMode::Plan)));
-        !r)
-        return std::unexpected(r.error());
-    auto patch = detail::commit(sink, Draft::insert(root->id, ElementKind::Todo,
-                                                    detail::attrs({{attr::STATE, Value(core::TodoState::InProgress)}}),
-                                                    "Write and review a plan"));
-    if (!patch) return std::unexpected(patch.error());
-    return patch->node;
+    return detail::guard([&] {
+        const auto* root = dom.root();
+        if (root == nullptr) detail::raise(Error::no_session());
+        commit(sink, Draft::set(root->id, std::string(attr::MODE), Value(core::SessionMode::Plan)));
+        return add_step(sink, root->id, "Write and review a plan").node;
+    });
 }
 
 bool is_app_plan(const core::Dom& dom, NodeId decision) {
@@ -144,35 +151,28 @@ Awaitable<Result<Outcome>> answer_plan(const contracts::HarnessSession& session,
         value = core::answer::REJECT;
         reason = std::get<verdict::Reject>(verdict).feedback;
     }
-    if (auto r = detail::commit(sink, Draft::set(decision, std::string(attr::ANSWER), Value(Value::List{Value(value)})));
-        !r)
-        co_return std::unexpected(r.error());
-    if (reason)
-        if (auto r = detail::commit(sink, Draft::set(decision, std::string(attr::REASON), Value(*reason))); !r)
-            co_return std::unexpected(r.error());
-    if (auto r = detail::commit(sink, Draft::set(decision, std::string(attr::BY), Value(by))); !r)
-        co_return std::unexpected(r.error());
-    if (auto r = detail::commit(sink, Draft::set(decision, std::string(attr::STATUS),
-                                                 Value(core::DecisionStatus::Answered)));
-        !r)
-        co_return std::unexpected(r.error());
-    if (auto r = detail::commit(sink, Draft::set(decision, std::string(attr::ENDED), Value(core::now_ms()))); !r)
-        co_return std::unexpected(r.error());
-
-    if (const auto* reject = std::get_if<verdict::Reject>(&verdict)) {
-        auto step = detail::commit(sink, Draft::insert(root, ElementKind::Todo,
-                                                       detail::attrs({{attr::STATE, Value(core::TodoState::InProgress)}}),
-                                                       "Revise the plan"));
-        if (!step) co_return std::unexpected(step.error());
-        auto prompt = wrap_prompt("The user rejected the plan. Feedback: " + reject->feedback + "\nRevise the plan.");
-        co_return Outcome(outcome::Revise{std::move(prompt), std::move(permit), step->node});
+    try {
+        const auto set = [&](NodeId node, std::string_view name, Value v) {
+            commit(sink, Draft::set(node, std::string(name), std::move(v)));
+        };
+        set(decision, attr::ANSWER, Value(Value::List{Value(value)}));
+        if (reason) set(decision, attr::REASON, Value(*reason));
+        set(decision, attr::BY, Value(by));
+        set(decision, attr::STATUS, Value(core::DecisionStatus::Answered));
+        set(decision, attr::ENDED, Value(core::now_ms()));
+        if (const auto* reject = std::get_if<verdict::Reject>(&verdict)) {
+            const auto step = add_step(sink, root, "Revise the plan").node;
+            auto prompt = wrap_prompt("The user rejected the plan. Feedback: " + reject->feedback + "\nRevise the plan.");
+            co_return Outcome(outcome::Revise{std::move(prompt), std::move(permit), step});
+        }
+        if (const auto* edit = std::get_if<verdict::Edit>(&verdict)) plan = edit->plan;
+        auto mode = co_await session.set_mode(core::SessionMode::Normal);
+        if (!mode && mode.error().get<contracts::AdapterError::Unsupported>() == nullptr)
+            detail::raise(Error::adapter(std::move(mode.error())));
+        set(root, attr::MODE, Value(core::SessionMode::Normal));
+    } catch (detail::Raised& r) {
+        co_return std::unexpected(std::move(r.error));
     }
-    if (const auto* edit = std::get_if<verdict::Edit>(&verdict)) plan = edit->plan;
-    auto mode = co_await session.set_mode(core::SessionMode::Normal);
-    if (!mode && mode.error().get<contracts::AdapterError::Unsupported>() == nullptr)
-        co_return std::unexpected(Error::adapter(std::move(mode.error())));
-    if (auto r = detail::commit(sink, Draft::set(root, std::string(attr::MODE), Value(core::SessionMode::Normal))); !r)
-        co_return std::unexpected(r.error());
     permit.reset();
     co_return Outcome(outcome::Execute{"The user approved this plan. Carry it out now.\n\n" + plan});
 }

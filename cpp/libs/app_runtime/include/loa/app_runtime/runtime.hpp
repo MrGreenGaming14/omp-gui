@@ -1,9 +1,10 @@
 #pragma once
 
-// The headless app runtime: the session library, the live sessions, the
-// harnesses they run on and the active project. No UI (port of `loa_runtime`).
+// The headless app runtime: the session library, the live sessions, the harnesses they run on and the active
+// project. No UI.
 
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,25 +19,24 @@
 
 namespace loa::app_runtime {
 
-// What a `Runtime` starts from.
 struct RuntimeParts {
-    // Session journals, opened as writers on one bus.
     std::shared_ptr<session::Library> library;
     Harnesses harnesses;
     // Public key of this node, written to `<session node>`.
     std::string node;
     // Directory new sessions run in.
     std::filesystem::path cwd;
-    // The active project, which new sessions join; `nullopt` for no project.
+    // The active project, which new sessions join.
     std::optional<std::string> project;
     // Approval mode new sessions run in; `nullopt` for the harness default.
     std::optional<std::string> access;
 };
 
-// The sessions, their library and harnesses, and the active project.
 class Runtime {
   public:
-    explicit Runtime(RuntimeParts parts);
+    explicit Runtime(RuntimeParts parts)
+        : library_(std::move(parts.library)), harnesses_(std::move(parts.harnesses)), node_(std::move(parts.node)),
+          cwd_(std::move(parts.cwd)), project_(std::move(parts.project)), access_(std::move(parts.access)) {}
 
     [[nodiscard]] const std::shared_ptr<session::Library>& library() const noexcept { return library_; }
     [[nodiscard]] const Harnesses& harnesses() const noexcept { return harnesses_; }
@@ -44,45 +44,40 @@ class Runtime {
     [[nodiscard]] const Sessions& sessions() const noexcept { return sessions_; }
     [[nodiscard]] Sessions& sessions_mut() noexcept { return sessions_; }
 
-    // Public key of this node.
     [[nodiscard]] std::string_view node() const noexcept { return node_; }
-    // Directory new sessions run in.
     [[nodiscard]] const std::filesystem::path& cwd() const noexcept { return cwd_; }
-    // The active project, which new sessions join. Projects group sessions; they are not folders.
+    // Projects group sessions; they are not folders.
     [[nodiscard]] const std::optional<std::string>& project() const noexcept { return project_; }
     // Makes `project` the active one, and `cwd`, when given, the folder new sessions run in.
-    void set_active(std::string project, std::optional<std::filesystem::path> cwd);
-    // Makes `cwd` the folder new sessions run in; the active project stays.
+    void set_active(std::string project, std::optional<std::filesystem::path> cwd) {
+        project_ = std::move(project);
+        if (cwd) cwd_ = std::move(*cwd);
+    }
     void set_cwd(std::filesystem::path cwd) { cwd_ = std::move(cwd); }
-    // No project is active: new sessions join none.
     void clear_project() { project_.reset(); }
 
-    // Approval mode new sessions run in; `nullopt` for the harness default.
     [[nodiscard]] const std::optional<std::string>& access() const noexcept { return access_; }
     void set_access(std::optional<std::string> access) { access_ = std::move(access); }
     // Whether the active session restarts on the approval mode once its turn ends.
     [[nodiscard]] bool restart_for_access() const noexcept { return restart_for_access_; }
     void set_restart_for_access(bool restart) { restart_for_access_ = restart; }
 
-    // Creates a new session's journal and writer.
-    [[nodiscard]] std::expected<std::pair<SessionId, std::shared_ptr<bus::SessionWriter>>, std::string> create_session();
-    // Opens a session from its journal unless it is open already.
-    [[nodiscard]] std::expected<void, std::string> load_session(std::string_view id);
-    // Closes a session's writer and releases its journal, deleting the journal too when `delete_`.
-    std::pair<std::optional<Session>, std::optional<std::string>> close_session(std::string_view id, bool delete_);
-    // Deletes the journals of the empty sessions `recents` found, unless they were opened
-    // since; returns a note per one that couldn't be deleted.
+    [[nodiscard]] std::expected<std::pair<SessionId, std::shared_ptr<bus::SessionWriter>>, std::string> create_session() {
+        return sessions_.create(*library_);
+    }
+    [[nodiscard]] std::expected<void, std::string> load_session(std::string_view id) { return sessions_.load(*library_, id); }
+    std::pair<std::optional<Session>, std::optional<std::string>> close_session(std::string_view id, bool delete_) {
+        return sessions_.close(*library_, id, delete_);
+    }
+    // Deletes the journals of the empty sessions `recents` found, unless they were opened since; returns a
+    // note per one that couldn't be deleted.
     [[nodiscard]] std::vector<std::string> delete_empty(std::vector<std::string> empty) const;
 
-    // ---- lifecycle -----------------------------------------------------------
-
-    // Applies `command` and returns the work and events it leads to.
     Transition dispatch(Command command);
     // Begins a feed frame without applying its patches yet.
     [[nodiscard]] FeedBatch begin_feed(SessionId id, Feed feed) const;
-    // Applies the next event, or finishes the frame's once-only turn reaction. React to the
-    // returned transition before calling again: its DOM is valid only until the next patch.
-    // `nullopt` means the frame is fully drained.
+    // Applies the next event, or finishes the frame's once-only turn reaction. React to the returned
+    // transition before calling again: its DOM is valid only until the next patch. `nullopt` once drained.
     std::optional<Transition> advance_feed(FeedBatch& batch);
 
   private:
@@ -111,11 +106,10 @@ class Runtime {
     std::filesystem::path cwd_;
     std::optional<std::string> project_;
     std::optional<std::string> access_;
-    // The approval mode changed while a turn ran: the active session restarts on it once the
-    // turn ends.
     bool restart_for_access_ = false;
-    // Starts, resumes and spawns in flight.
-    Operations operations_;
+    // Starts, resumes and spawns in flight; a launch is empty once launched.
+    std::map<OperationId, std::pair<SessionId, Launch>> pending_;
+    OperationId next_operation_ = 0;
 };
 
 } // namespace loa::app_runtime

@@ -13,6 +13,7 @@
 #include "loa/harness/kit/proc.hpp"
 #include "loa/runtime/log.hpp"
 #include "sync.hpp"
+#include "try.hpp"
 
 namespace loa::harness::kit {
 
@@ -20,8 +21,6 @@ namespace json = loa::runtime::json;
 namespace log = loa::runtime::log;
 using detail::Signal;
 using detail::WaitList;
-
-// ---- RpcError ------------------------------------------------------------------------
 
 std::string duration_debug(std::chrono::nanoseconds d) {
     const auto total = static_cast<std::uint64_t>(d.count() < 0 ? 0 : d.count());
@@ -94,8 +93,6 @@ Json decode(Json data) {
 
 Awaitable<void> Inbound::on_deferred(Json, std::string, Json) const { co_return; }
 Awaitable<void> Inbound::on_response(std::string, const RpcResult<Json>&) const { co_return; }
-
-// ---- Core ----------------------------------------------------------------------------
 
 namespace detail {
 
@@ -420,8 +417,6 @@ asio::awaitable<void> read_loop(std::shared_ptr<RpcCore> core, ChildProcess chil
 
 } // namespace
 
-// ---- Writer / StdioRpcBase -----------------------------------------------------------
-
 RpcResult<void> Writer::send(const Json& frame) const {
     auto core = core_.lock();
     if (!core) return std::unexpected(RpcError(RpcError::Closed{}));
@@ -447,8 +442,7 @@ RpcResult<std::shared_ptr<detail::RpcCore>> StdioRpcBase::spawn_core(const asio:
                                                                      std::shared_ptr<const Framing> framing,
                                                                      std::shared_ptr<const Inbound> inbound) {
     ignore_sigpipe();
-    auto piped = spawn_piped(cmd);
-    if (!piped) return std::unexpected(std::move(piped).error());
+    LOA_BIND(piped, spawn_piped(cmd));
     auto core = std::make_shared<RpcCore>(executor, std::move(framing), piped->child.pid());
     asio::co_spawn(executor, write_loop(core, std::move(piped->stdin_fd)), asio::detached);
     asio::co_spawn(executor,

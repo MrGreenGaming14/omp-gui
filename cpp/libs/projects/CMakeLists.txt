@@ -1,19 +1,9 @@
 add_library(loa_projects STATIC
-  src/context.cpp
   src/digest.cpp
-  src/digester.cpp
-  src/error.cpp
-  src/links.cpp
-  src/rank.cpp
-  src/read.cpp
-  src/rebuild.cpp
   src/search.cpp
   src/service.cpp
-  src/sessions.cpp
-  src/settings.cpp
-  src/source.cpp
-  src/text.cpp
-  src/tools.cpp)
+  src/store.cpp
+  src/text.cpp)
 add_library(loa::projects ALIAS loa_projects)
 target_include_directories(loa_projects PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_projects PUBLIC loa::bus loa::contracts loa::settings loa::core loa::runtime)

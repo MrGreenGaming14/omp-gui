@@ -112,7 +112,7 @@ void UpdatesView::render(const State& state) {
         if (const auto step = state.busy(p.id)) return caption(as_str(*step));
         const auto& id = p.id;
         auto* row = hrow({}, spi(SpaceRole::Xs));
-        const bool staged_offer = p.offer && std::ranges::find(p.staged, *p.offer) != p.staged.end();
+        const bool staged_offer = p.offer && std::ranges::find(p.staged, p.offer->version) != p.staged.end();
         if (p.held) {
             add(row, action(std::format("Update anyway to {}", p.held->version), ButtonKind::danger(), choose(id, HoldChoice::UpdateAnyway)));
             if (p.current) add(row, action(std::format("Pin {}", *p.current), ButtonKind::ghost(), choose(id, HoldChoice::PinCurrent)));
@@ -120,10 +120,10 @@ void UpdatesView::render(const State& state) {
         } else if (p.pending_swap) {
             add(row, action(std::format("Swap to {}", *p.pending_swap), ButtonKind::primary(), start(in::Swap{id})));
         } else if (p.offer && p.current) {
-            if (!staged_offer) add(row, action(std::format("Download {}", *p.offer), ButtonKind::primary(), start(in::Stage{id})));
-            else if (!p.report || p.report->to != *p.offer) add(row, action("Run gate checks", ButtonKind::primary(), start(in::Gate{id})));
+            if (!staged_offer) add(row, action(std::format("Download {}", p.offer->version), ButtonKind::primary(), start(in::Stage{id})));
+            else if (!p.report || p.report->to != p.offer->version) add(row, action("Run gate checks", ButtonKind::primary(), start(in::Gate{id})));
         }
-        const bool app = holds_alternative<vu::product_kind::App>(p.kind);
+        const bool app = p.kind.kind == vu::ProductKind::Kind::App;
         if (app && staged_offer) add(row, action("Verify signature", ButtonKind::ghost(), start(in::Verify{id})));
         if (p.active && p.active->previous)
             add(row, action(std::format("Roll back to {}", *p.active->previous), ButtonKind::ghost(), start(in::Rollback{id})));
@@ -137,39 +137,35 @@ void UpdatesView::render(const State& state) {
         const auto checked = p.last_check_unix ? std::format("checked {}", loa::runtime::time::ago(static_cast<std::int64_t>(d.now_unix) * 1000,
                                                                                                      static_cast<std::int64_t>(*p.last_check_unix) * 1000))
                                                : std::string("not checked yet");
-        const auto in_use = visit(
-            []<class I>(const I& i) -> std::string {
-                namespace ins = vu::installed;
-                if constexpr (std::is_same_v<I, ins::Unknown>) return "not looked for yet";
-                else if constexpr (std::is_same_v<I, ins::Running>) return "this app";
-                else if constexpr (std::is_same_v<I, ins::Managed>) return std::format("{} (installed by the updater)", i.path);
-                else if constexpr (std::is_same_v<I, ins::System>) return i.path;
-                else return std::format("not installed: {}", i.path);
-            },
-            p.installed);
+        using Installed = vu::InstalledStatus::Kind;
+        const auto& i = p.installed;
+        const auto in_use = i.kind == Installed::Unknown   ? std::string("not looked for yet")
+                            : i.kind == Installed::Running ? std::string("this app")
+                            : i.kind == Installed::Managed ? std::format("{} (installed by the updater)", i.path.string())
+                            : i.kind == Installed::System  ? i.path.string()
+                                                           : std::format("not installed: {}", i.reason);
         std::string signature = "not checked (download the update first)";
-        if (p.signature)
-            signature = visit(
-                []<class S>(const S& s) -> std::string {
-                    namespace ss = vu::signature_status;
-                    if constexpr (std::is_same_v<S, ss::Verified>) return "verified with a trusted key";
-                    else if constexpr (std::is_same_v<S, ss::Unsigned>) return "unsigned: it will not be swapped in";
-                    else if constexpr (std::is_same_v<S, ss::NoTrustedKeys>) return "no trusted release key configured: updates cannot be verified";
-                    else return s.reason;
-                },
-                *p.signature);
+        if (p.signature) {
+            using Sig = vu::SignatureStatus::Kind;
+            const auto k = p.signature->kind;
+            signature = k == Sig::Verified        ? "verified with a trusted key"
+                        : k == Sig::Unsigned      ? "unsigned: it will not be swapped in"
+                        : k == Sig::NoTrustedKeys ? "no trusted release key configured: updates cannot be verified"
+                                                  : p.signature->reason;
+        }
         std::string staged;
-        for (const auto& s : p.staged) staged += (staged.empty() ? "" : ", ") + s;
+        for (const auto& s : p.staged) staged += (staged.empty() ? "" : ", ") + s.to_string();
         if (staged.empty()) staged = "none";
         auto* facts = vcol({labeled("Feed", std::format("{} \u00b7 {}", p.source, checked))});
-        if (p.newest) add(facts, labeled("Newest release", *p.newest));
+        if (p.newest) add(facts, labeled("Newest release", p.newest->to_string()));
         add(facts, labeled("In use", in_use));
         if (p.active)
-            add(facts, labeled("Active", std::format("{} (rollback to {})", p.active->current, p.active->previous.value_or("none"))));
+            add(facts, labeled("Active", std::format("{} (rollback to {})", p.active->current,
+                                                     p.active->previous ? p.active->previous->to_string() : "none")));
         add(facts, labeled("Staged", staged));
-        if (p.pin) add(facts, labeled("Pinned", *p.pin));
+        if (p.pin) add(facts, labeled("Pinned", p.pin->to_string()));
         if (p.waiting_past) add(facts, labeled("Waiting", std::format("skipping {} and older", *p.waiting_past)));
-        if (holds_alternative<vu::product_kind::App>(p.kind)) add(facts, labeled("Signature", signature));
+        if (p.kind.kind == vu::ProductKind::Kind::App) add(facts, labeled("Signature", signature));
         QWidget* gate = p.report ? report(*p.report) : caption("No gate report yet.");
         auto* col = vcol({facts, gate}, spi(SpaceRole::M));
         if (!str::trim(p.changelog).empty()) add(col, folded("Release notes", lines_of(p.changelog), NOTE_LINES, " lines"));
@@ -179,9 +175,8 @@ void UpdatesView::render(const State& state) {
     auto product = [&](const Product& p) -> QWidget* {
         const bool open = state.selected == p.id;
         const auto [tone, line] = status(p, d.turn_running);
-        const char* kind = holds_alternative<vu::product_kind::App>(p.kind) ? "app"
-                           : holds_alternative<vu::product_kind::Omp>(p.kind) ? "omp"
-                                                                                   : "harness";
+        using Kind = vu::ProductKind::Kind;
+        const char* kind = p.kind.kind == Kind::App ? "app" : p.kind.kind == Kind::Omp ? "omp" : "harness";
         // Rust: a flat button around chevron, name and kind badge, then the versions.
         auto* name = new kit::LayoutButton;
         name->setAccessibleName(qs(p.label));
@@ -195,7 +190,9 @@ void UpdatesView::render(const State& state) {
         nl->addWidget(kw::badge(kind, Tone::Muted));
         kit::qt::style_button(*name, ButtonKind::flat());
         QObject::connect(name, &QPushButton::clicked, name, [post, id = p.id] { post(Message::local(local::Toggle{id})); });
-        const auto versions = !p.current ? std::string("not installed") : p.offer ? std::format("{} \u2192 {}", *p.current, *p.offer) : *p.current;
+        const auto versions = !p.current ? std::string("not installed")
+                              : p.offer  ? std::format("{} \u2192 {}", *p.current, p.offer->version)
+                                         : p.current->to_string();
         auto* top = hrow({name, kw::label(versions, TextRole::Mono, Tone::Normal)}, spi(SpaceRole::M));
         stretch(top);
         add(top, actions(p));
@@ -215,7 +212,7 @@ void UpdatesView::render(const State& state) {
     if (d.peers.empty()) {
         peers = kw::label("No peers yet.", TextRole::Label, Tone::Muted);
     } else {
-        const auto behind = std::ranges::count_if(d.peers, [](const PeerStanding& p) { return holds_alternative<vu::standing::Behind>(p.standing); });
+        const auto behind = std::ranges::count_if(d.peers, [](const PeerStanding& p) { return p.standing.kind == vu::Standing::Kind::Behind; });
         const auto summary = behind == 0 ? std::string("No peer is behind.") : behind == 1 ? std::string("1 peer is behind.") : std::format("{} peers are behind.", behind);
         peers = vcol({kw::label(summary, TextRole::Label, Tone::Muted)}, spi(SpaceRole::S));
         for (const auto& p : d.peers) {
@@ -226,7 +223,8 @@ void UpdatesView::render(const State& state) {
                 if (!shared.empty()) shared += " \u00b7 ";
                 shared += s.shared ? std::format("{} {}", s.family, *s.shared) : std::format("{} none", s.family);
             }
-            add(peers, hrow({dot(tone), kw::label(name, TextRole::Label, Tone::Normal), kw::label(p.app_version.value_or("unknown"), TextRole::Mono, Tone::Normal),
+            const auto version = p.app_version ? p.app_version->to_string() : std::string("unknown");
+            add(peers, hrow({dot(tone), kw::label(name, TextRole::Label, Tone::Normal), kw::label(version, TextRole::Mono, Tone::Normal),
                              kw::label(text, TextRole::Label, tone), caption(shared)},
                             spi(SpaceRole::M)));
         }

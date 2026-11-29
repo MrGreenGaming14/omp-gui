@@ -13,7 +13,6 @@ add_library(loa_harness STATIC
   src/omp2/mapper.cpp
   src/omp2/omp2.cpp
   src/omp2/wire.cpp
-  src/account_support/account_support.cpp
   src/account_support/cli.cpp
   src/account_support/configdoc.cpp
   src/account_support/opener.cpp
@@ -33,7 +32,6 @@ target_sources(loa_harness PRIVATE
   src/acp/acp.cpp
   src/acp/host.cpp
   src/acp/mapper.cpp
-  src/acp/wire.cpp
   src/opencode/client.cpp
   src/opencode/event.cpp
   src/opencode/mapper.cpp
@@ -74,7 +72,6 @@ loa_add_test(harness
   SOURCES
     tests/kit/jsonrpc_test.cpp
     tests/kit/ledger_test.cpp
-    tests/kit/mapper_test.cpp
     tests/kit/proc_test.cpp
     tests/kit/residual_test.cpp
     tests/kit/rpc_test.cpp

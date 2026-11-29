@@ -1,5 +1,3 @@
-// W3C key values to X11 keysyms. Port of `loa-surfaces/src/vnc/keysym.rs`.
-
 #include "loa/surfaces/vnc/keysym.hpp"
 
 #include <array>
@@ -12,7 +10,6 @@ namespace loa::surfaces::vnc::keysym {
 
 namespace {
 
-// Named keys with no left or right variant.
 constexpr std::array<std::pair<std::string_view, std::uint32_t>, 29> NAMED = {{
     {"Backspace", BACKSPACE}, {"Tab", TAB}, {"Clear", 0xff0b}, {"Enter", RETURN}, {"Pause", 0xff13},
     {"ScrollLock", 0xff14}, {"Escape", 0xff1b}, {"Home", 0xff50}, {"ArrowLeft", 0xff51}, {"ArrowUp", 0xff52},
@@ -22,7 +19,6 @@ constexpr std::array<std::pair<std::string_view, std::uint32_t>, 29> NAMED = {{
     {"NumLock", 0xff7f}, {"CapsLock", 0xffe5}, {"AltGraph", 0xfe03}, {"Delete", 0xffff},
 }};
 
-// Modifier keys: W3C key, left keysym, right keysym.
 struct Modifier {
     std::string_view key;
     std::uint32_t left;
@@ -35,12 +31,10 @@ constexpr std::array<Modifier, 4> MODIFIERS = {{
     {"Meta", SUPER_L, 0xffec},
 }};
 
-// Keypad keys by their W3C `key` value, used when `code` names a numpad key.
 constexpr std::array<std::pair<std::string_view, std::uint32_t>, 8> KEYPAD = {{
     {"Enter", 0xff8d}, {"*", 0xffaa}, {"+", 0xffab}, {",", 0xffac}, {"-", 0xffad}, {".", 0xffae}, {"/", 0xffaf}, {"=", 0xffbd},
 }};
 
-// Keysym of the first function key, F1. F2 to F35 follow it.
 constexpr std::uint32_t F1 = 0xffbe;
 
 } // namespace

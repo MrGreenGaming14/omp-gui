@@ -1,21 +1,6 @@
 #include "loa/surfaces/hub/error.hpp"
 
-#include "loa/surfaces/browser/error.hpp"
-#include "loa/surfaces/docs/format.hpp"
-
 namespace loa::surfaces::hub {
-
-HubError HubError::not_found(const cs::SurfaceUri& uri) { return {Kind::NotFound, uri.as_str()}; }
-
-HubError HubError::surface(cs::SurfaceError error) {
-    HubError out(Kind::Surface, error.message());
-    out.surface_ = std::move(error);
-    return out;
-}
-
-HubError HubError::browser(const browser::BrowserError& error) { return {Kind::Browser, error.message()}; }
-
-HubError HubError::docs(const docs::DocsError& error) { return {Kind::Docs, error.message()}; }
 
 std::string HubError::message() const {
     switch (kind_) {
@@ -26,12 +11,8 @@ std::string HubError::message() const {
         case Kind::NotFound: return "no surface " + detail_;
         case Kind::NoMcp: return "the MCP servers aren't connected";
         case Kind::NoVirtualDisplay: return "the virtual display can't run here: " + detail_;
-        case Kind::Surface:
-        case Kind::Browser:
-        case Kind::Docs:
-        case Kind::Unsupported: break;
+        default: return detail_;
     }
-    return detail_;
 }
 
 cs::SurfaceError HubError::to_surface() const {

@@ -42,58 +42,37 @@ Result<> validate_value(std::string_view field, std::string_view value) {
 }
 
 std::optional<ScopedEntry> parse_scoped(const Yaml& item) {
-    if (const auto* s = item.as_str()) {
-        return ScopedEntry::everywhere(*s);
-    }
-    if (!item.as_hash()) {
-        return std::nullopt;
-    }
+    if (const auto* s = item.as_str()) return ScopedEntry::everywhere(*s);
+    if (!item.as_hash()) return std::nullopt;
     auto strings = [&](std::string_view key, std::vector<std::string>& out) {
         const Yaml* v = item.get(key);
-        if (!v) {
-            return;
-        }
+        if (!v) return;
         if (const auto* s = v->as_str()) {
             out.push_back(*s);
         } else if (const auto* a = v->as_vec()) {
-            for (const auto& x : *a) {
-                if (const auto* xs = x.as_str()) {
-                    out.push_back(*xs);
-                }
-            }
+            for (const auto& x : *a)
+                if (const auto* xs = x.as_str()) out.push_back(*xs);
         }
     };
     std::vector<std::string> paths;
     std::vector<std::string> values;
-    for (auto k : PATH_KEYS) {
-        strings(k, paths);
-    }
-    for (auto k : VALUE_KEYS) {
-        strings(k, values);
-    }
-    if (paths.empty() || values.empty()) {
-        return std::nullopt;
-    }
+    for (auto k : PATH_KEYS) strings(k, paths);
+    for (auto k : VALUE_KEYS) strings(k, values);
+    if (paths.empty() || values.empty()) return std::nullopt;
     return ScopedEntry::scoped(std::move(paths), std::move(values));
 }
 
 Result<Yaml> scoped_yaml(ScopedList list, const ScopedEntry& entry) {
     const auto key = metadata(list).key;
     if (entry.kind == ScopedEntry::Kind::Everywhere) {
-        if (auto ok = validate_value(key, entry.value); !ok) {
-            return std::unexpected(std::move(ok.error()));
-        }
+        LOA_SETTINGS_OK(validate_value(key, entry.value));
         return yaml::ystr(entry.value);
     }
     if (entry.paths.empty() || entry.values.empty()) {
         return std::unexpected(Error::invalid(std::string(key), "a path scoped entry needs at least one path and one value"));
     }
     for (const auto* list_values : {&entry.paths, &entry.values}) {
-        for (const auto& v : *list_values) {
-            if (auto ok = validate_value(key, v); !ok) {
-                return std::unexpected(std::move(ok.error()));
-            }
-        }
+        for (const auto& v : *list_values) LOA_SETTINGS_OK(validate_value(key, v));
     }
     std::pair<std::string, Yaml> path_yaml =
         entry.paths.size() == 1 ? std::pair<std::string, Yaml>{"path", yaml::ystr(entry.paths[0])}
@@ -107,9 +86,7 @@ Result<Yaml> scoped_yaml(ScopedList list, const ScopedEntry& entry) {
 std::string join_selectors(std::span<const Selector> selectors, std::string_view sep) {
     std::string out;
     for (std::size_t i = 0; i < selectors.size(); ++i) {
-        if (i > 0) {
-            out += sep;
-        }
+        if (i > 0) out += sep;
         out += selectors[i].to_string();
     }
     return out;
@@ -128,16 +105,12 @@ Result<ChainKey> ChainKey::parse(std::string_view text) {
     } else {
         key = role(std::string(text));
     }
-    if (auto ok = key.validate(); !ok) {
-        return std::unexpected(std::move(ok.error()));
-    }
+    LOA_SETTINGS_OK(key.validate());
     return key;
 }
 
 Result<> ChainKey::validate() const {
-    if (kind == Kind::Role) {
-        return selector::validate_role_name(value);
-    }
+    if (kind == Kind::Role) return selector::validate_role_name(value);
     if (value.empty() || detail::any_char(value, bad_selector_char)) {
         return std::unexpected(Error::invalid("fallback chain key", "`" + value + "` is not a selector"));
     }
@@ -147,31 +120,21 @@ Result<> ChainKey::validate() const {
 std::string ChainKey::yaml_key() const { return kind == Kind::Provider ? value + "/*" : value; }
 
 Result<OmpConfig> OmpConfig::load(const std::filesystem::path& path) {
-    auto loaded = load_snapshot(path);
-    if (!loaded) {
-        return std::unexpected(std::move(loaded.error()));
-    }
+    LOA_SETTINGS_TRY(loaded, load_snapshot(path));
     auto& [snapshot, text] = *loaded;
-    auto doc = yaml::YamlDocument::parse(text ? *text : std::string_view(), path.string());
-    if (!doc) {
-        return std::unexpected(std::move(doc.error()));
-    }
+    LOA_SETTINGS_TRY(doc, yaml::YamlDocument::parse(text ? *text : std::string_view(), path.string()));
     return OmpConfig(std::move(*doc), std::move(snapshot));
 }
 
 Result<> OmpConfig::save() {
-    if (auto ok = save_snapshot(snapshot_, doc_.text()); !ok) {
-        return ok;
-    }
+    LOA_SETTINGS_OK(save_snapshot(snapshot_, doc_.text()));
     touched_.clear();
     return {};
 }
 
 contracts::Awaitable<Result<>> OmpConfig::save_validated(const SettingsValidator& validator) {
     auto ok = co_await validate(validator);
-    if (!ok) {
-        co_return ok;
-    }
+    if (!ok) co_return ok;
     co_return save();
 }
 
@@ -182,9 +145,7 @@ contracts::Awaitable<Result<>> OmpConfig::validate(const SettingsValidator& vali
         const Yaml* value = doc_.get(std::span<const std::string_view>(refs));
         std::string dotted;
         for (std::size_t i = 0; i < path.size(); ++i) {
-            if (i > 0) {
-                dotted += '.';
-            }
+            if (i > 0) dotted += '.';
             dotted += path[i];
         }
         expected.emplace_back(std::move(dotted), value ? yaml::to_json(*value) : runtime::json::Value());
@@ -193,18 +154,14 @@ contracts::Awaitable<Result<>> OmpConfig::validate(const SettingsValidator& vali
 }
 
 Result<> OmpConfig::set(std::span<const std::string_view> path, Yaml value) {
-    if (auto ok = doc_.set(path, std::move(value)); !ok) {
-        return ok;
-    }
+    LOA_SETTINGS_OK(doc_.set(path, std::move(value)));
     touch(path);
     return {};
 }
 
 Result<bool> OmpConfig::remove(std::span<const std::string_view> path) {
     auto removed = doc_.remove(path);
-    if (removed && *removed) {
-        touch(path);
-    }
+    if (removed && *removed) touch(path);
     return removed;
 }
 
@@ -219,38 +176,27 @@ void OmpConfig::touch(std::span<const std::string_view> path) {
     } else {
         return;
     }
-    if (std::ranges::find(touched_, setting) == touched_.end()) {
-        touched_.push_back(std::move(setting));
-    }
+    if (std::ranges::find(touched_, setting) == touched_.end()) touched_.push_back(std::move(setting));
 }
 
 Result<std::vector<RoleAssignment>> OmpConfig::model_roles() const {
     std::vector<RoleAssignment> out;
     const Yaml* map = doc_.get({"modelRoles"});
-    if (!map || !map->as_hash()) {
-        return out;
-    }
+    if (!map || !map->as_hash()) return out;
     for (const auto& [k, v] : *map->as_hash()) {
         const auto* role = k.as_str();
         const auto* value = v.as_str();
-        if (!role || !value) {
-            continue;
-        }
+        if (!role || !value) continue;
         RoleAssignment assignment{*role, {}};
         std::string_view rest = *value;
         while (true) {
             const auto comma = rest.find(',');
             const std::string_view part = rest.substr(0, comma);
             if (!detail::trim(part).empty()) {
-                auto selector = Selector::parse(part);
-                if (!selector) {
-                    return std::unexpected(std::move(selector.error()));
-                }
+                LOA_SETTINGS_TRY(selector, Selector::parse(part));
                 assignment.candidates.push_back(std::move(*selector));
             }
-            if (comma == std::string_view::npos) {
-                break;
-            }
+            if (comma == std::string_view::npos) break;
             rest.remove_prefix(comma + 1);
         }
         out.push_back(std::move(assignment));
@@ -259,29 +205,17 @@ Result<std::vector<RoleAssignment>> OmpConfig::model_roles() const {
 }
 
 Result<std::optional<RoleAssignment>> OmpConfig::model_role(std::string_view role) const {
-    auto roles = model_roles();
-    if (!roles) {
-        return std::unexpected(std::move(roles.error()));
-    }
-    for (auto& r : *roles) {
-        if (r.role == role) {
-            return std::optional<RoleAssignment>(std::move(r));
-        }
-    }
+    LOA_SETTINGS_TRY(roles, model_roles());
+    for (auto& r : *roles)
+        if (r.role == role) return std::optional<RoleAssignment>(std::move(r));
     return std::optional<RoleAssignment>{};
 }
 
 Result<> OmpConfig::set_model_role(std::string_view role, std::span<const Selector> candidates) {
-    if (auto ok = selector::validate_role_name(role); !ok) {
-        return ok;
-    }
-    if (candidates.empty()) {
-        return std::unexpected(Error::invalid("modelRoles", "a role needs at least one model; clear it instead"));
-    }
+    LOA_SETTINGS_OK(selector::validate_role_name(role));
+    if (candidates.empty()) return std::unexpected(Error::invalid("modelRoles", "a role needs at least one model; clear it instead"));
     for (const auto& c : candidates) {
-        if (auto ok = c.validate(); !ok) {
-            return ok;
-        }
+        LOA_SETTINGS_OK(c.validate());
         if (is_kind_role(role) && c.thinking()) {
             return std::unexpected(Error::invalid("modelRoles", "`" + std::string(role) + "` selects a runner and takes no thinking suffix"));
         }
@@ -298,52 +232,35 @@ Result<bool> OmpConfig::clear_model_role(std::string_view role) {
 Result<std::vector<FallbackChain>> OmpConfig::fallback_chains() const {
     std::vector<FallbackChain> out;
     const Yaml* map = doc_.get({"retry", "fallbackChains"});
-    if (!map || !map->as_hash()) {
-        return out;
-    }
+    if (!map || !map->as_hash()) return out;
     for (const auto& [k, v] : *map->as_hash()) {
         const auto* key = k.as_str();
-        if (!key) {
-            continue;
-        }
+        if (!key) continue;
         std::vector<Selector> fallbacks;
         if (const auto* items = v.as_vec()) {
             for (const auto& item : *items) {
                 if (const auto* s = item.as_str()) {
-                    auto selector = Selector::parse(*s);
-                    if (!selector) {
-                        return std::unexpected(std::move(selector.error()));
-                    }
+                    LOA_SETTINGS_TRY(selector, Selector::parse(*s));
                     fallbacks.push_back(std::move(*selector));
                 }
             }
         } else if (const auto* s = v.as_str()) {
-            auto selector = Selector::parse(*s);
-            if (!selector) {
-                return std::unexpected(std::move(selector.error()));
-            }
+            LOA_SETTINGS_TRY(selector, Selector::parse(*s));
             fallbacks.push_back(std::move(*selector));
         } else {
             continue;
         }
-        auto chain_key = ChainKey::parse(*key);
-        if (!chain_key) {
-            return std::unexpected(std::move(chain_key.error()));
-        }
+        LOA_SETTINGS_TRY(chain_key, ChainKey::parse(*key));
         out.push_back(FallbackChain{std::move(*chain_key), std::move(fallbacks)});
     }
     return out;
 }
 
 Result<> OmpConfig::set_fallback_chain(const ChainKey& key, std::span<const Selector> fallbacks) {
-    if (auto ok = key.validate(); !ok) {
-        return ok;
-    }
+    LOA_SETTINGS_OK(key.validate());
     std::vector<std::string> values;
     for (const auto& f : fallbacks) {
-        if (auto ok = f.validate(); !ok) {
-            return ok;
-        }
+        LOA_SETTINGS_OK(f.validate());
         values.push_back(f.to_string());
     }
     const std::string yaml_key = key.yaml_key();
@@ -360,32 +277,22 @@ Result<bool> OmpConfig::clear_fallback_chain(const ChainKey& key) {
 std::vector<ScopedEntry> OmpConfig::scoped_list(ScopedList list) const {
     std::vector<ScopedEntry> out;
     const Yaml* items = doc_.get({metadata(list).key});
-    if (!items || !items->as_vec()) {
-        return out;
-    }
-    for (const auto& item : *items->as_vec()) {
-        if (auto entry = parse_scoped(item)) {
-            out.push_back(std::move(*entry));
-        }
-    }
+    if (!items || !items->as_vec()) return out;
+    for (const auto& item : *items->as_vec())
+        if (auto entry = parse_scoped(item)) out.push_back(std::move(*entry));
     return out;
 }
 
 Result<> OmpConfig::set_scoped_list(ScopedList list, std::span<const ScopedEntry> entries) {
     const std::array<std::string_view, 1> path = {metadata(list).key};
     if (entries.empty()) {
-        if (auto removed = remove(path); !removed) {
-            return std::unexpected(std::move(removed.error()));
-        }
+        LOA_SETTINGS_OK(remove(path));
         return {};
     }
     yaml::Array items;
     items.reserve(entries.size());
     for (const auto& entry : entries) {
-        auto item = scoped_yaml(list, entry);
-        if (!item) {
-            return std::unexpected(std::move(item.error()));
-        }
+        LOA_SETTINGS_TRY(item, scoped_yaml(list, entry));
         items.push_back(std::move(*item));
     }
     return set(path, Yaml(std::move(items)));
@@ -394,29 +301,21 @@ Result<> OmpConfig::set_scoped_list(ScopedList list, std::span<const ScopedEntry
 std::vector<std::string> OmpConfig::provider_order() const {
     std::vector<std::string> out;
     const Yaml* items = doc_.get({PROVIDER_ORDER});
-    if (items && items->as_vec()) {
-        for (const auto& item : *items->as_vec()) {
-            if (const auto* s = item.as_str()) {
-                out.push_back(*s);
-            }
-        }
-    }
+    if (items && items->as_vec())
+        for (const auto& item : *items->as_vec())
+            if (const auto* s = item.as_str()) out.push_back(*s);
     return out;
 }
 
 Result<> OmpConfig::set_provider_order(std::span<const std::string> providers) {
     const std::array<std::string_view, 1> path = {PROVIDER_ORDER};
     if (providers.empty()) {
-        if (auto removed = remove(path); !removed) {
-            return std::unexpected(std::move(removed.error()));
-        }
+        LOA_SETTINGS_OK(remove(path));
         return {};
     }
     std::set<std::string_view> seen;
     for (const auto& value : providers) {
-        if (auto ok = validate_value(PROVIDER_ORDER, value); !ok) {
-            return ok;
-        }
+        LOA_SETTINGS_OK(validate_value(PROVIDER_ORDER, value));
         if (!seen.insert(value).second) {
             return std::unexpected(Error::invalid(std::string(PROVIDER_ORDER), "`" + value + "` is listed twice"));
         }

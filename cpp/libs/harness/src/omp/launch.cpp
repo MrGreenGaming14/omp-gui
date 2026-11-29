@@ -10,6 +10,7 @@
 
 #include "loa/harness/omp/oneshot.hpp"
 #include "loa/runtime/fs.hpp"
+#include "../kit/try.hpp"
 
 namespace loa::harness::omp {
 
@@ -67,6 +68,16 @@ namespace fs = std::filesystem;
     return text;
 }
 
+// Every comma-separated piece, empty ones included.
+[[nodiscard]] std::vector<std::string_view> split(std::string_view list) {
+    std::vector<std::string_view> out;
+    for (auto comma = list.find(','); ; comma = list.find(',')) {
+        out.push_back(list.substr(0, comma));
+        if (comma == std::string_view::npos) return out;
+        list.remove_prefix(comma + 1);
+    }
+}
+
 } // namespace
 
 loa::contracts::Result<rpc::SpawnOptions> spawn_options(const OmpAdapterConfig& adapter,
@@ -79,8 +90,7 @@ loa::contracts::Result<rpc::SpawnOptions> spawn_options(const OmpAdapterConfig& 
     opts.env.assign(session.env.begin(), session.env.end());
 
     if (adapter.memory == MemoryMode::AppDigests) {
-        auto overlay = write_state_file(adapter.state_dir, "memory-off.yml", MEMORY_OFF);
-        if (!overlay) return std::unexpected(overlay.error());
+        LOA_BIND(overlay, write_state_file(adapter.state_dir, "memory-off.yml", MEMORY_OFF));
         opts.arg("--config").arg(overlay->string());
     }
 
@@ -93,8 +103,7 @@ loa::contracts::Result<rpc::SpawnOptions> spawn_options(const OmpAdapterConfig& 
         if (context) prompt = *context;
         if (context && instructions) prompt += "\n\n";
         if (instructions) prompt += *instructions;
-        auto file = write_state_file(adapter.state_dir, "context-" + file_safe(session.session_id) + ".md", prompt);
-        if (!file) return std::unexpected(file.error());
+        LOA_BIND(file, write_state_file(adapter.state_dir, "context-" + file_safe(session.session_id) + ".md", prompt));
         opts.arg("--append-system-prompt").arg(file->string());
     }
     if (adapter.session_dir) opts.arg("--session-dir").arg(adapter.session_dir->string());
@@ -132,26 +141,14 @@ bool drop_unavailable_tools(rpc::SpawnOptions& opts, std::string_view stderr) {
     if (list.empty()) return false;
     while (!list.empty() && list.back() == '.') list.remove_suffix(1);
     std::vector<std::string_view> unavailable;
-    while (!list.empty()) {
-        const auto comma = list.find(',');
-        auto tool = trim(list.substr(0, comma));
-        if (!tool.empty()) unavailable.push_back(tool);
-        if (comma == std::string_view::npos) break;
-        list.remove_prefix(comma + 1);
-    }
+    for (auto tool : split(list))
+        if (tool = trim(tool); !tool.empty()) unavailable.push_back(tool);
     for (auto& arg : opts.args) {
         constexpr std::string_view prefix = "--tools=";
         if (!arg.starts_with(prefix)) continue;
         std::vector<std::string_view> tools;
-        std::string_view current(arg);
-        current.remove_prefix(prefix.size());
-        while (true) {
-            const auto comma = current.find(',');
-            const auto tool = current.substr(0, comma);
+        for (auto tool : split(std::string_view(arg).substr(prefix.size())))
             if (std::ranges::find(unavailable, tool) == unavailable.end()) tools.push_back(tool);
-            if (comma == std::string_view::npos) break;
-            current.remove_prefix(comma + 1);
-        }
         auto next = tools_arg(tools);
         if (next == arg) return false;
         arg = std::move(next);

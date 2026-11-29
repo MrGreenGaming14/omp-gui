@@ -6,9 +6,7 @@
 #include <filesystem>
 #include <set>
 
-#include "loa/projects/context.hpp"
-#include "loa/projects/links.hpp"
-#include "loa/projects/settings.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "testing.hpp"
 

@@ -30,25 +30,25 @@ TEST_CASE("omp rpc: reassembles in order and rejects gaps interleaving and wrong
     CHECK(r.push(parts[1]).value() == std::nullopt);
     CHECK(r.push(parts[2]).value() == payload);
     auto a = chunks("a", payload, 2), b = chunks("b", payload, 2);
-    CHECK(r.push(a[1]).error().get<chunk_error::OutOfOrder>());
+    CHECK(r.push(a[1]).error().kind == ChunkError::OutOfOrder);
     REQUIRE(r.push(a[0]));
-    CHECK(r.push(b[1]).error().get<chunk_error::OutOfOrder>());
+    CHECK(r.push(b[1]).error().kind == ChunkError::OutOfOrder);
     CHECK_FALSE(r.interrupt());
     auto lying = chunks("c", payload, 2);
     for (auto& c : lying) c.byte_length = 99;
     REQUIRE(r.push(lying[0]));
-    CHECK(r.push(lying[1]).error().get<chunk_error::Length>());
-    CHECK(Reassembler(4).push(chunks("d", payload, 2)[0]).error().get<chunk_error::TooLarge>());
+    CHECK(r.push(lying[1]).error().kind == ChunkError::Length);
+    CHECK(Reassembler(4).push(chunks("d", payload, 2)[0]).error().kind == ChunkError::TooLarge);
 }
 
 TEST_CASE("omp rpc: chunks enforce canonical base64, declared lengths and interruptions") {
     Reassembler r(20);
     CHECK(r.push(Chunk{"bad", 0, 1, 1, "/w=="}).value() == std::string("\xff", 1));
-    CHECK(r.push(Chunk{"bad", 0, 1, 1, "/x=="}).error().get<chunk_error::Base64>());
-    CHECK(r.push(Chunk{"bad", 0, 1, 1, "Zg="}).error().get<chunk_error::Base64>());
+    CHECK(r.push(Chunk{"bad", 0, 1, 1, "/x=="}).error().kind == ChunkError::Base64);
+    CHECK(r.push(Chunk{"bad", 0, 1, 1, "Zg="}).error().kind == ChunkError::Base64);
     REQUIRE(r.push(Chunk{"a", 0, 2, 2, "YQ=="}));
-    CHECK(r.interrupt()->get<chunk_error::Interrupted>());
-    CHECK(r.push(Chunk{"a", 1, 2, 2, "Yg=="}).error().get<chunk_error::OutOfOrder>());
+    CHECK(r.interrupt()->kind == ChunkError::Interrupted);
+    CHECK(r.push(Chunk{"a", 1, 2, 2, "Yg=="}).error().kind == ChunkError::OutOfOrder);
 }
 
 TEST_CASE("omp rpc: framing sends omp envelopes and classifies response errors") {

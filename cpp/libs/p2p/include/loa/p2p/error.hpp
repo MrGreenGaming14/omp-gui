@@ -1,9 +1,10 @@
 #pragma once
 
-// Every error of the node, its transports and its protocols (Rust `NodeError`).
+// Every error of the node, its transports and its protocols.
 
 #include <expected>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace loa::p2p {
@@ -29,7 +30,6 @@ class NodeError {
         // A grant store or token error, displayed transparently.
         grant,
         journal,
-        // A DOM apply error (`DOM: …`).
         apply,
         request,
         replicate,
@@ -42,9 +42,8 @@ class NodeError {
     NodeError(Kind kind, std::string message) : kind_(kind), message_(std::move(message)) {}
 
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
-    // The payload: for `refused` the peer's refusal text, for `protocol` the problem.
+    // For `refused` the peer's refusal text, for `protocol` the problem.
     [[nodiscard]] const std::string& message() const noexcept { return message_; }
-    // Rust `Display`.
     [[nodiscard]] std::string to_string() const;
 
   private:
@@ -57,6 +56,32 @@ using Result = std::expected<T, NodeError>;
 
 [[nodiscard]] inline std::unexpected<NodeError> fail(NodeError::Kind kind, std::string message) {
     return std::unexpected(NodeError(kind, std::move(message)));
+}
+
+// Internals throw `NodeError`; `guard` turns it back into a `Result` at the API.
+[[noreturn]] inline void raise(NodeError::Kind kind, std::string message) { throw NodeError(kind, std::move(message)); }
+
+template <class T>
+T must(Result<T> r) {
+    if (!r) throw std::move(r.error());
+    return std::move(*r);
+}
+inline void must(Result<> r) {
+    if (!r) throw std::move(r.error());
+}
+
+template <class F>
+auto guard(F&& f) -> Result<std::invoke_result_t<F>> {
+    try {
+        if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+            f();
+            return {};
+        } else {
+            return f();
+        }
+    } catch (NodeError& e) {
+        return std::unexpected(std::move(e));
+    }
 }
 
 } // namespace loa::p2p

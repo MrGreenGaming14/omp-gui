@@ -19,7 +19,7 @@
 #include "loa/app/routes.hpp"
 #include "loa/app_runtime/session.hpp"
 #include "loa/core/patch.hpp"
-#include "loa/projects/tools.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/runtime/exec.hpp"
 #include "support/test_app.hpp"
 

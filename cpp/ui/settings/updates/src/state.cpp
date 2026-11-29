@@ -14,7 +14,7 @@ const std::array<Rule, 12> STATUS_RULES{{
     {Tone::Warn,
      [](const Product& p, bool) -> Opt {
          if (!p.restart_required) return std::nullopt;
-         return std::format("Installed{}; restart the app to use it", p.active ? " " + p.active->current : std::string());
+         return std::format("Installed{}; restart the app to use it", p.active ? " " + p.active->current.to_string() : std::string());
      }},
     {Tone::Danger,
      [](const Product& p, bool) -> Opt {
@@ -35,7 +35,7 @@ const std::array<Rule, 12> STATUS_RULES{{
      }},
     {Tone::Muted,
      [](const Product& p, bool) -> Opt {
-         if (p.current || !holds_alternative<vu::installed::Unknown>(p.installed)) return std::nullopt;
+         if (p.current || p.installed.kind != vu::InstalledStatus::Kind::Unknown) return std::nullopt;
          return "Looking for the installed version\u2026";
      }},
     {Tone::Muted,
@@ -45,13 +45,13 @@ const std::array<Rule, 12> STATUS_RULES{{
      }},
     {Tone::Warn,
      [](const Product& p, bool) -> Opt {
-         if (!p.offer || std::ranges::find(p.staged, *p.offer) == p.staged.end()) return std::nullopt;
-         return std::format("{} downloaded; run the gate checks", *p.offer);
+         if (!p.offer || std::ranges::find(p.staged, p.offer->version) == p.staged.end()) return std::nullopt;
+         return std::format("{} downloaded; run the gate checks", p.offer->version);
      }},
     {Tone::Warn,
      [](const Product& p, bool) -> Opt {
          if (!p.offer) return std::nullopt;
-         return std::format("Update available: {}", *p.offer);
+         return std::format("Update available: {}", p.offer->version);
      }},
     {Tone::Muted,
      [](const Product& p, bool) -> Opt {
@@ -79,22 +79,17 @@ std::pair<Tone, std::string> status(const Product& p, bool turn_running) {
 
 std::pair<Tone, std::string> standing(const PeerStanding& p) {
     if (!p.can_talk) return {Tone::Danger, "can't talk: no shared protocol"};
-    return visit(
-        []<class S>(const S& s) -> std::pair<Tone, std::string> {
-            namespace st = vu::standing;
-            if constexpr (std::is_same_v<S, st::Current>) return {Tone::Ok, "current"};
-            else if constexpr (std::is_same_v<S, st::Ahead>) return {Tone::Muted, "ahead of this app"};
-            else if constexpr (std::is_same_v<S, st::Unknown>) return {Tone::Muted, "version unknown"};
-            else {
-                const auto [n, one, many] = s.majors > 0   ? std::tuple{s.majors, "major", "majors"}
-                                            : s.minors > 0 ? std::tuple{s.minors, "minor", "minors"}
-                                                           : std::tuple{s.patches, "patch", "patches"};
-                if (n == 0) return {Tone::Warn, "behind (prerelease)"};
-                if (n == 1) return {Tone::Warn, std::format("behind by 1 {}", one)};
-                return {Tone::Warn, std::format("behind by {} {}", n, many)};
-            }
-        },
-        p.standing);
+    using Kind = vu::Standing::Kind;
+    const auto& s = p.standing;
+    if (s.kind == Kind::Current) return {Tone::Ok, "current"};
+    if (s.kind == Kind::Ahead) return {Tone::Muted, "ahead of this app"};
+    if (s.kind == Kind::Unknown) return {Tone::Muted, "version unknown"};
+    const auto [n, one, many] = s.majors > 0   ? std::tuple{s.majors, "major", "majors"}
+                                : s.minors > 0 ? std::tuple{s.minors, "minor", "minors"}
+                                               : std::tuple{s.patches, "patch", "patches"};
+    if (n == 0) return {Tone::Warn, "behind (prerelease)"};
+    if (n == 1) return {Tone::Warn, std::format("behind by 1 {}", one)};
+    return {Tone::Warn, std::format("behind by {} {}", n, many)};
 }
 
 namespace {

@@ -175,27 +175,23 @@ std::expected<Value, loa::Error> parse(std::string_view text) {
     return from_yy(yyjson_doc_get_root(doc.get()));
 }
 
-std::string dump(const Value& value) {
+namespace {
+
+std::string write(const Value& value, yyjson_write_flag flags) {
     std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
     yyjson_mut_doc_set_root(doc.get(), to_yy(doc.get(), value));
     std::size_t len = 0;
     // Non-finite doubles are written as null, as serde_json does.
-    char* out = yyjson_mut_write(doc.get(), YYJSON_WRITE_INF_AND_NAN_AS_NULL, &len);
+    char* out = yyjson_mut_write(doc.get(), flags | YYJSON_WRITE_INF_AND_NAN_AS_NULL, &len);
     if (out == nullptr) return "null";
     std::string result(out, len);
     std::free(out);
     return result;
 }
 
-std::string dump_pretty(const Value& value) {
-    std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
-    yyjson_mut_doc_set_root(doc.get(), to_yy(doc.get(), value));
-    std::size_t len = 0;
-    char* out = yyjson_mut_write(doc.get(), YYJSON_WRITE_INF_AND_NAN_AS_NULL | YYJSON_WRITE_PRETTY_TWO_SPACES, &len);
-    if (out == nullptr) return "null";
-    std::string result(out, len);
-    std::free(out);
-    return result;
-}
+} // namespace
+
+std::string dump(const Value& value) { return write(value, 0); }
+std::string dump_pretty(const Value& value) { return write(value, YYJSON_WRITE_PRETTY_TWO_SPACES); }
 
 } // namespace loa::runtime::json

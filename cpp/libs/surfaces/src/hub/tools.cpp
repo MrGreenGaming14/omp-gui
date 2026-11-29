@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <system_error>
 
@@ -39,14 +40,15 @@ namespace {
 
 constexpr std::string_view URI_DOC = "The surface, e.g. surface://browser/tab1";
 
-// ---- argument decoding (serde style errors) -----------------------------------
-
 template <typename T>
 using Parsed = std::expected<T, std::string>;
 
+#define LOA_TRY(var, expr) \
+    auto var = (expr);     \
+    if (!var) return std::unexpected(std::move(var).error())
+
 std::string backticked(std::string_view s) { return "`" + std::string(s) + "`"; }
 
-// serde's "expected one of" list.
 std::string expected_list(std::initializer_list<std::string_view> names) {
     if (names.size() == 0) return "there are no fields";
     std::vector<std::string_view> all(names);
@@ -57,7 +59,6 @@ std::string expected_list(std::initializer_list<std::string_view> names) {
     return out;
 }
 
-// An object of only `fields` (`#[serde(deny_unknown_fields)]`).
 Parsed<void> strict(const Json& json, std::string_view what, std::initializer_list<std::string_view> fields) {
     if (auto ok = args::object(json, what); !ok) return std::unexpected(ok.error());
     for (const auto& [key, _] : *json.as_object()) {
@@ -70,8 +71,7 @@ Parsed<void> strict(const Json& json, std::string_view what, std::initializer_li
 }
 
 Parsed<float> f32_field(const Json& json, std::string_view name, std::optional<float> fallback = std::nullopt) {
-    auto value = args::optional_f64(json, name);
-    if (!value) return std::unexpected(value.error());
+    LOA_TRY(value, args::optional_f64(json, name));
     if (*value) return static_cast<float>(**value);
     if (fallback) return *fallback;
     return std::unexpected("missing field " + backticked(name));
@@ -91,12 +91,10 @@ Parsed<E> variant_of(std::string_view text, std::initializer_list<std::pair<std:
     return std::unexpected("unknown variant " + backticked(text) + ", " + list);
 }
 
-// ---- argument types --------------------------------------------------------
-
 struct NoArgs {
     static std::string schema() { return s::Root("NoArgs", s::Object().deny_unknown_fields()).dump(); }
     static Parsed<NoArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct NoArgs", {}); !ok) return std::unexpected(ok.error());
+        LOA_TRY(ok, strict(json, "struct NoArgs", {}));
         return NoArgs{};
     }
 };
@@ -107,9 +105,8 @@ struct UriArgs {
         return s::Root("UriArgs", s::Object().property("uri", s::describe(s::string(), URI_DOC)).deny_unknown_fields()).dump();
     }
     static Parsed<UriArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct UriArgs", {"uri"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
+        LOA_TRY(ok, strict(json, "struct UriArgs", {"uri"}));
+        LOA_TRY(uri, args::string(json, "uri"));
         return UriArgs{std::move(*uri)};
     }
 };
@@ -142,29 +139,21 @@ struct ClickArgs {
     }
 
     static Parsed<ClickArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct ClickArgs", {"uri", "x", "y", "button", "count", "modifiers"}); !ok) {
-            return std::unexpected(ok.error());
-        }
+        LOA_TRY(ok, strict(json, "struct ClickArgs", {"uri", "x", "y", "button", "count", "modifiers"}));
         ClickArgs out;
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
+        LOA_TRY(uri, args::string(json, "uri"));
         out.uri = std::move(*uri);
-        auto x = f32_field(json, "x");
-        if (!x) return std::unexpected(x.error());
-        auto y = f32_field(json, "y");
-        if (!y) return std::unexpected(y.error());
+        LOA_TRY(x, f32_field(json, "x"));
+        LOA_TRY(y, f32_field(json, "y"));
         out.x = *x;
         out.y = *y;
-        auto button = args::optional_string(json, "button");
-        if (!button) return std::unexpected(button.error());
+        LOA_TRY(button, args::optional_string(json, "button"));
         if (*button) {
-            auto parsed = variant_of<cs::MouseButton>(
-                **button, {{"left", cs::MouseButton::Left}, {"middle", cs::MouseButton::Middle}, {"right", cs::MouseButton::Right}});
-            if (!parsed) return std::unexpected(parsed.error());
+            LOA_TRY(parsed, variant_of<cs::MouseButton>(
+                **button, {{"left", cs::MouseButton::Left}, {"middle", cs::MouseButton::Middle}, {"right", cs::MouseButton::Right}}));
             out.button = *parsed;
         }
-        auto count = args::optional_u64(json, "count");
-        if (!count) return std::unexpected(count.error());
+        LOA_TRY(count, args::optional_u64(json, "count"));
         if (*count) {
             if (**count > std::numeric_limits<std::uint32_t>::max()) {
                 return std::unexpected("invalid value: integer `" + std::to_string(**count) + "`, expected u32");
@@ -177,9 +166,8 @@ struct ClickArgs {
             for (const auto& item : *list) {
                 const auto* name = item.as_string();
                 if (!name) return std::unexpected(std::string("invalid type: expected variant identifier"));
-                auto key = variant_of<ModifierKey>(
-                    *name, {{"shift", ModifierKey::Shift}, {"ctrl", ModifierKey::Ctrl}, {"alt", ModifierKey::Alt}, {"meta", ModifierKey::Meta}});
-                if (!key) return std::unexpected(key.error());
+                LOA_TRY(key, variant_of<ModifierKey>(
+                    *name, {{"shift", ModifierKey::Shift}, {"ctrl", ModifierKey::Ctrl}, {"alt", ModifierKey::Alt}, {"meta", ModifierKey::Meta}}));
                 out.modifiers.push_back(*key);
             }
         }
@@ -201,13 +189,10 @@ struct TypeArgs {
         return s::Root("TypeArgs", std::move(object)).dump();
     }
     static Parsed<TypeArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct TypeArgs", {"uri", "text", "submit"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
-        auto text = args::string(json, "text");
-        if (!text) return std::unexpected(text.error());
-        auto submit = args::optional_bool(json, "submit");
-        if (!submit) return std::unexpected(submit.error());
+        LOA_TRY(ok, strict(json, "struct TypeArgs", {"uri", "text", "submit"}));
+        LOA_TRY(uri, args::string(json, "uri"));
+        LOA_TRY(text, args::string(json, "text"));
+        LOA_TRY(submit, args::optional_bool(json, "submit"));
         return TypeArgs{std::move(*uri), std::move(*text), submit->value_or(false)};
     }
 };
@@ -227,17 +212,12 @@ struct ScrollArgs {
         return s::Root("ScrollArgs", std::move(object)).dump();
     }
     static Parsed<ScrollArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct ScrollArgs", {"uri", "x", "y", "dx", "dy"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
-        auto x = f32_field(json, "x");
-        if (!x) return std::unexpected(x.error());
-        auto y = f32_field(json, "y");
-        if (!y) return std::unexpected(y.error());
-        auto dx = f32_field(json, "dx", 0.0F);
-        if (!dx) return std::unexpected(dx.error());
-        auto dy = f32_field(json, "dy", 0.0F);
-        if (!dy) return std::unexpected(dy.error());
+        LOA_TRY(ok, strict(json, "struct ScrollArgs", {"uri", "x", "y", "dx", "dy"}));
+        LOA_TRY(uri, args::string(json, "uri"));
+        LOA_TRY(x, f32_field(json, "x"));
+        LOA_TRY(y, f32_field(json, "y"));
+        LOA_TRY(dx, f32_field(json, "dx", 0.0F));
+        LOA_TRY(dy, f32_field(json, "dy", 0.0F));
         return ScrollArgs{std::move(*uri), *x, *y, *dx, *dy};
     }
 };
@@ -246,9 +226,8 @@ struct UrlArgs {
     std::string url;
     static std::string schema() { return s::Root("UrlArgs", s::Object().property("url", s::string()).deny_unknown_fields()).dump(); }
     static Parsed<UrlArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct UrlArgs", {"url"}); !ok) return std::unexpected(ok.error());
-        auto url = args::string(json, "url");
-        if (!url) return std::unexpected(url.error());
+        LOA_TRY(ok, strict(json, "struct UrlArgs", {"url"}));
+        LOA_TRY(url, args::string(json, "url"));
         return UrlArgs{std::move(*url)};
     }
 };
@@ -261,11 +240,9 @@ struct NavigateArgs {
         return s::Root("NavigateArgs", std::move(object)).dump();
     }
     static Parsed<NavigateArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct NavigateArgs", {"uri", "url"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
-        auto url = args::string(json, "url");
-        if (!url) return std::unexpected(url.error());
+        LOA_TRY(ok, strict(json, "struct NavigateArgs", {"uri", "url"}));
+        LOA_TRY(uri, args::string(json, "uri"));
+        LOA_TRY(url, args::string(json, "url"));
         return NavigateArgs{std::move(*uri), std::move(*url)};
     }
 };
@@ -295,9 +272,8 @@ struct DataArgs {
         return s::Root("DataArgs", std::move(object)).define("DataQuery", std::move(query)).dump();
     }
     static Parsed<DataArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct DataArgs", {"uri", "query"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
+        LOA_TRY(ok, strict(json, "struct DataArgs", {"uri", "query"}));
+        LOA_TRY(uri, args::string(json, "uri"));
         const auto* query = json.find("query");
         if (!query) return std::unexpected(std::string("missing field `query`"));
         auto parsed = docs::DataQuery::from_json(*query);
@@ -306,9 +282,6 @@ struct DataArgs {
     }
 };
 
-// ---- helpers ---------------------------------------------------------------
-
-// A float as Rust's `Display` writes it: shortest round-trip digits, never an exponent.
 std::string fmt(float v) {
     char buf[64];
     const auto res = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed);
@@ -321,7 +294,6 @@ std::size_t char_count(std::string_view s) {
 
 ToolResult pretty(const json::Value& value) { return ToolOutput::text(json::dump_pretty(value)); }
 
-// What every tool works on: the hub and the built-in server it is limited to.
 struct Ctx {
     std::shared_ptr<SurfaceHub> hub;
     std::optional<std::string> scope;
@@ -341,7 +313,6 @@ struct Ctx {
         co_return std::move(*opened);
     }
 
-    // A surface that takes input; documents are refused.
     Awaitable<Parsed<Opened>> pixel(std::string text) const {
         auto opened = co_await this->opened(std::move(text));
         if (!opened) co_return opened;
@@ -370,181 +341,140 @@ struct Ctx {
     }
 };
 
-// A tool on `Ctx`.
 template <typename A>
-class CtxTool : public Tool<A> {
-  public:
-    CtxTool(Ctx ctx, std::string_view name, std::string_view description) : c(std::move(ctx)), name_(name), description_(description) {}
-    std::string_view name() const final { return name_; }
-    std::string_view description() const final { return description_; }
+using Run = std::function<Awaitable<ToolResult>(const Ctx&, A)>;
 
-  protected:
-    Ctx c;
+template <typename A>
+class FnTool final : public Tool<A> {
+  public:
+    FnTool(Ctx ctx, std::string_view name, std::string_view description, Run<A> run)
+        : c_(std::move(ctx)), name_(name), description_(description), run_(std::move(run)) {}
+    std::string_view name() const override { return name_; }
+    std::string_view description() const override { return description_; }
+    Awaitable<ToolResult> run(const CallCtx&, A a) const override { return run_(c_, std::move(a)); }
 
   private:
+    Ctx c_;
     std::string_view name_;
     std::string_view description_;
+    Run<A> run_;
 };
 
-class List final : public CtxTool<NoArgs> {
-  public:
-    explicit List(Ctx ctx)
-        : CtxTool(std::move(ctx), LIST, "List the surfaces open in the app (browser tabs, documents, VMs) with their uri, size and mode.") {}
-    Awaitable<ToolResult> run(const CallCtx&, NoArgs) const override {
-        const auto listed = co_await c.hub->list();
-        json::Array rows;
-        for (const auto& l : listed) {
-            if (c.scope && l.info.uri.server() != *c.scope) continue;
-            const auto& i = l.info;
-            rows.emplace_back(json::Object{{"uri", i.uri.as_str()},
-                                           {"name", i.name},
-                                           {"width", std::uint64_t{i.width}},
-                                           {"height", std::uint64_t{i.height}},
-                                           {"mode", std::string(core::as_str(i.mode))},
-                                           {"mime", i.mime ? json::Value(*i.mime) : json::Value(nullptr)},
-                                           {"server", std::string(l.origin.server())},
-                                           {"open", l.open}});
-        }
-        co_return pretty(std::move(rows));
-    }
-};
+template <typename A>
+std::shared_ptr<const contracts::DynTool> tool(const Ctx& c, std::string_view name, std::string_view description, Run<A> run) {
+    return std::make_shared<FnTool<A>>(c, name, description, std::move(run));
+}
 
-class Screenshot final : public CtxTool<UriArgs> {
-  public:
-    explicit Screenshot(Ctx ctx) : CtxTool(std::move(ctx), SCREENSHOT, "Capture the surface as a PNG image.") {}
-    Awaitable<ToolResult> run(const CallCtx&, UriArgs a) const override {
-        auto opened = co_await c.opened(std::move(a.uri));
-        if (!opened) co_return std::unexpected(std::move(opened.error()));
-        auto png = co_await opened->surface->screenshot();
-        if (!png) co_return std::unexpected(png.error().message());
-        const auto* bytes = reinterpret_cast<const std::byte*>(png->data());
-        co_return ToolOutput{{ImageBlock{"image/png", std::vector<std::byte>(bytes, bytes + png->size())}}, false};
+Awaitable<ToolResult> list(const Ctx& c, NoArgs) {
+    const auto listed = co_await c.hub->list();
+    json::Array rows;
+    for (const auto& l : listed) {
+        if (c.scope && l.info.uri.server() != *c.scope) continue;
+        const auto& i = l.info;
+        rows.emplace_back(json::Object{{"uri", i.uri.as_str()},
+                                       {"name", i.name},
+                                       {"width", std::uint64_t{i.width}},
+                                       {"height", std::uint64_t{i.height}},
+                                       {"mode", std::string(core::as_str(i.mode))},
+                                       {"mime", i.mime ? json::Value(*i.mime) : json::Value(nullptr)},
+                                       {"server", std::string(l.origin.server())},
+                                       {"open", l.open}});
     }
-};
+    co_return pretty(std::move(rows));
+}
 
-class Click final : public CtxTool<ClickArgs> {
-  public:
-    explicit Click(Ctx ctx) : CtxTool(std::move(ctx), CLICK, "Click at a point of the surface, in surface pixels.") {}
-    Awaitable<ToolResult> run(const CallCtx&, ClickArgs a) const override {
-        if (a.count < 1 || a.count > 3) co_return std::unexpected("bad arguments for " + std::string(CLICK) + ": count must be 1, 2 or 3");
-        auto opened = co_await c.pixel(a.uri);
-        if (!opened) co_return std::unexpected(std::move(opened.error()));
-        const auto has = [&](ModifierKey k) { return std::ranges::find(a.modifiers, k) != a.modifiers.end(); };
-        const cs::Modifiers modifiers{has(ModifierKey::Shift), has(ModifierKey::Ctrl), has(ModifierKey::Alt), has(ModifierKey::Meta)};
-        std::vector<cs::Input> inputs{cs::input::MouseMove{a.x, a.y}};
-        for (std::uint32_t i = 0; i < a.count; ++i) {
-            for (const bool pressed : {true, false}) inputs.emplace_back(cs::input::MouseButton{a.x, a.y, a.button, pressed, modifiers});
-        }
-        if (auto sent = co_await c.input(*opened, std::move(inputs)); !sent) co_return std::unexpected(std::move(sent.error()));
-        co_return ToolOutput::text("Clicked (" + fmt(a.x) + ", " + fmt(a.y) + ") on " + opened->info.uri.as_str());
-    }
-};
+Awaitable<ToolResult> screenshot(const Ctx& c, UriArgs a) {
+    auto opened = co_await c.opened(std::move(a.uri));
+    if (!opened) co_return std::unexpected(std::move(opened.error()));
+    auto png = co_await opened->surface->screenshot();
+    if (!png) co_return std::unexpected(png.error().message());
+    const auto* bytes = reinterpret_cast<const std::byte*>(png->data());
+    co_return ToolOutput{{ImageBlock{"image/png", std::vector<std::byte>(bytes, bytes + png->size())}}, false};
+}
 
-class Type final : public CtxTool<TypeArgs> {
-  public:
-    explicit Type(Ctx ctx) : CtxTool(std::move(ctx), TYPE, "Type text into the focused element of the surface.") {}
-    Awaitable<ToolResult> run(const CallCtx&, TypeArgs a) const override {
-        auto opened = co_await c.pixel(a.uri);
-        if (!opened) co_return std::unexpected(std::move(opened.error()));
-        std::vector<cs::Input> inputs{cs::input::Text{a.text}};
-        if (a.submit) {
-            for (const bool pressed : {true, false}) inputs.emplace_back(cs::input::Key{"Enter", "Enter", pressed, {}});
-        }
-        if (auto sent = co_await c.input(*opened, std::move(inputs)); !sent) co_return std::unexpected(std::move(sent.error()));
-        co_return ToolOutput::text("Typed " + std::to_string(char_count(a.text)) + " characters on " + opened->info.uri.as_str());
+Awaitable<ToolResult> click(const Ctx& c, ClickArgs a) {
+    if (a.count < 1 || a.count > 3) co_return std::unexpected("bad arguments for " + std::string(CLICK) + ": count must be 1, 2 or 3");
+    auto opened = co_await c.pixel(a.uri);
+    if (!opened) co_return std::unexpected(std::move(opened.error()));
+    const auto has = [&](ModifierKey k) { return std::ranges::find(a.modifiers, k) != a.modifiers.end(); };
+    const cs::Modifiers modifiers{has(ModifierKey::Shift), has(ModifierKey::Ctrl), has(ModifierKey::Alt), has(ModifierKey::Meta)};
+    std::vector<cs::Input> inputs{cs::input::MouseMove{a.x, a.y}};
+    for (std::uint32_t i = 0; i < a.count; ++i) {
+        for (const bool pressed : {true, false}) inputs.emplace_back(cs::input::MouseButton{a.x, a.y, a.button, pressed, modifiers});
     }
-};
+    if (auto sent = co_await c.input(*opened, std::move(inputs)); !sent) co_return std::unexpected(std::move(sent.error()));
+    co_return ToolOutput::text("Clicked (" + fmt(a.x) + ", " + fmt(a.y) + ") on " + opened->info.uri.as_str());
+}
 
-class Scroll final : public CtxTool<ScrollArgs> {
-  public:
-    explicit Scroll(Ctx ctx)
-        : CtxTool(std::move(ctx), SCROLL, "Scroll at a point of the surface. Positive dy scrolls the content down.") {}
-    Awaitable<ToolResult> run(const CallCtx&, ScrollArgs a) const override {
-        auto opened = co_await c.pixel(a.uri);
-        if (!opened) co_return std::unexpected(std::move(opened.error()));
-        std::vector<cs::Input> inputs{cs::input::Scroll{a.x, a.y, a.dx, a.dy, {}}};
-        if (auto sent = co_await c.input(*opened, std::move(inputs)); !sent) co_return std::unexpected(std::move(sent.error()));
-        co_return ToolOutput::text("Scrolled (" + fmt(a.dx) + ", " + fmt(a.dy) + ") at (" + fmt(a.x) + ", " + fmt(a.y) + ") on " +
-                                   opened->info.uri.as_str());
+Awaitable<ToolResult> type(const Ctx& c, TypeArgs a) {
+    auto opened = co_await c.pixel(a.uri);
+    if (!opened) co_return std::unexpected(std::move(opened.error()));
+    std::vector<cs::Input> inputs{cs::input::Text{a.text}};
+    if (a.submit) {
+        for (const bool pressed : {true, false}) inputs.emplace_back(cs::input::Key{"Enter", "Enter", pressed, {}});
     }
-};
+    if (auto sent = co_await c.input(*opened, std::move(inputs)); !sent) co_return std::unexpected(std::move(sent.error()));
+    co_return ToolOutput::text("Typed " + std::to_string(char_count(a.text)) + " characters on " + opened->info.uri.as_str());
+}
 
-class OpenBrowser final : public CtxTool<UrlArgs> {
-  public:
-    explicit OpenBrowser(Ctx ctx)
-        : CtxTool(std::move(ctx), OPEN_BROWSER,
-                  "Open a new browser tab at a URL. The user sees it in the Surfaces panel. Returns its surface uri.") {}
-    Awaitable<ToolResult> run(const CallCtx&, UrlArgs a) const override {
-        auto opened = co_await c.hub->open_browser(std::move(a.url));
-        if (!opened) co_return std::unexpected(opened.error().message());
-        const auto title = opened->surface->info().name;
-        co_return pretty(json::Object{{"uri", opened->info.uri.as_str()},
-                                      {"title", title},
-                                      {"width", std::uint64_t{opened->info.width}},
-                                      {"height", std::uint64_t{opened->info.height}}});
-    }
-};
+Awaitable<ToolResult> scroll(const Ctx& c, ScrollArgs a) {
+    auto opened = co_await c.pixel(a.uri);
+    if (!opened) co_return std::unexpected(std::move(opened.error()));
+    std::vector<cs::Input> inputs{cs::input::Scroll{a.x, a.y, a.dx, a.dy, {}}};
+    if (auto sent = co_await c.input(*opened, std::move(inputs)); !sent) co_return std::unexpected(std::move(sent.error()));
+    co_return ToolOutput::text("Scrolled (" + fmt(a.dx) + ", " + fmt(a.dy) + ") at (" + fmt(a.x) + ", " + fmt(a.y) + ") on " +
+                               opened->info.uri.as_str());
+}
 
-class Navigate final : public CtxTool<NavigateArgs> {
-  public:
-    explicit Navigate(Ctx ctx)
-        : CtxTool(std::move(ctx), NAVIGATE, "Load a URL in a browser surface and wait for it. Returns the new URL and title.") {}
-    Awaitable<ToolResult> run(const CallCtx&, NavigateArgs a) const override {
-        auto tab = co_await c.tab(std::move(a.uri));
-        if (!tab) co_return std::unexpected(std::move(tab.error()));
-        auto info = co_await (*tab)->navigate(normalize_url(a.url));
-        if (!info) co_return std::unexpected(info.error().message());
-        co_return pretty(info->to_json());
-    }
-};
+Awaitable<ToolResult> open_browser(const Ctx& c, UrlArgs a) {
+    auto opened = co_await c.hub->open_browser(std::move(a.url));
+    if (!opened) co_return std::unexpected(opened.error().message());
+    const auto title = opened->surface->info().name;
+    co_return pretty(json::Object{{"uri", opened->info.uri.as_str()},
+                                  {"title", title},
+                                  {"width", std::uint64_t{opened->info.width}},
+                                  {"height", std::uint64_t{opened->info.height}}});
+}
 
-class PageText final : public CtxTool<UriArgs> {
-  public:
-    explicit PageText(Ctx ctx) : CtxTool(std::move(ctx), PAGE_TEXT, "The URL, title and readable text of the page in a browser surface.") {}
-    Awaitable<ToolResult> run(const CallCtx&, UriArgs a) const override {
-        auto tab = co_await c.tab(std::move(a.uri));
-        if (!tab) co_return std::unexpected(std::move(tab.error()));
-        auto info = co_await (*tab)->page_info();
-        if (!info) co_return std::unexpected(info.error().message());
-        auto text = co_await (*tab)->page_text();
-        if (!text) co_return std::unexpected(text.error().message());
-        co_return ToolOutput::text("URL: " + info->url + "\nTitle: " + info->title + "\n\n" + *text);
-    }
-};
+Awaitable<ToolResult> navigate(const Ctx& c, NavigateArgs a) {
+    auto tab = co_await c.tab(std::move(a.uri));
+    if (!tab) co_return std::unexpected(std::move(tab.error()));
+    auto info = co_await (*tab)->navigate(normalize_url(a.url));
+    if (!info) co_return std::unexpected(info.error().message());
+    co_return pretty(info->to_json());
+}
 
-class Elements final : public CtxTool<UriArgs> {
-  public:
-    explicit Elements(Ctx ctx)
-        : CtxTool(std::move(ctx), ELEMENTS,
-                  "The interactive elements of the page in a browser surface (role, name and box in surface pixels), to aim clicks.") {}
-    Awaitable<ToolResult> run(const CallCtx&, UriArgs a) const override {
-        auto tab = co_await c.tab(std::move(a.uri));
-        if (!tab) co_return std::unexpected(std::move(tab.error()));
-        auto outline = co_await (*tab)->outline();
-        if (!outline) co_return std::unexpected(outline.error().message());
-        json::Array nodes;
-        for (const auto& node : *outline) nodes.push_back(node.to_json());
-        co_return pretty(std::move(nodes));
-    }
-};
+Awaitable<ToolResult> page_text(const Ctx& c, UriArgs a) {
+    auto tab = co_await c.tab(std::move(a.uri));
+    if (!tab) co_return std::unexpected(std::move(tab.error()));
+    auto info = co_await (*tab)->page_info();
+    if (!info) co_return std::unexpected(info.error().message());
+    auto text = co_await (*tab)->page_text();
+    if (!text) co_return std::unexpected(text.error().message());
+    co_return ToolOutput::text("URL: " + info->url + "\nTitle: " + info->title + "\n\n" + *text);
+}
 
-class DocumentData final : public CtxTool<DataArgs> {
-  public:
-    explicit DocumentData(Ctx ctx)
-        : CtxTool(std::move(ctx), DOCUMENT_DATA,
-                  "Structured data of a document surface. query.kind is one of: info (any file), text (PDF pages, DOCX, PPTX slides; "
-                  "optional page from 0), sheets (XLSX), cells (XLSX; range in A1 notation, optional sheet), outline (DOCX), slides "
-                  "(PPTX).") {}
-    Awaitable<ToolResult> run(const CallCtx&, DataArgs a) const override {
-        auto uri = c.uri(a.uri);
-        if (!uri) co_return std::unexpected(std::move(uri.error()));
-        auto document = c.hub->document(*uri);
-        if (!document) co_return std::unexpected(document.error().message());
-        auto data = co_await (*document)->data(std::move(a.query));
-        if (!data) co_return std::unexpected(data.error().message());
-        co_return pretty(*data);
-    }
-};
+Awaitable<ToolResult> elements(const Ctx& c, UriArgs a) {
+    auto tab = co_await c.tab(std::move(a.uri));
+    if (!tab) co_return std::unexpected(std::move(tab.error()));
+    auto outline = co_await (*tab)->outline();
+    if (!outline) co_return std::unexpected(outline.error().message());
+    json::Array nodes;
+    for (const auto& node : *outline) nodes.push_back(node.to_json());
+    co_return pretty(std::move(nodes));
+}
+
+Awaitable<ToolResult> document_data(const Ctx& c, DataArgs a) {
+    auto uri = c.uri(a.uri);
+    if (!uri) co_return std::unexpected(std::move(uri.error()));
+    auto document = c.hub->document(*uri);
+    if (!document) co_return std::unexpected(document.error().message());
+    auto data = co_await (*document)->data(std::move(a.query));
+    if (!data) co_return std::unexpected(data.error().message());
+    co_return pretty(*data);
+}
+
+#undef LOA_TRY
 
 std::string io_text(int code) { return std::string(std::strerror(code)) + " (os error " + std::to_string(code) + ")"; }
 
@@ -554,15 +484,32 @@ ToolSet tool_set(const std::shared_ptr<SurfaceHub>& hub, std::optional<std::stri
     const Ctx c{hub, scope ? std::optional<std::string>(*scope) : std::nullopt};
     const auto within = [&](std::string_view server) { return !scope || *scope == server; };
     ToolSet set;
-    set.add(std::make_shared<List>(c)).add(std::make_shared<Screenshot>(c));
+    set.add(tool<NoArgs>(c, LIST, "List the surfaces open in the app (browser tabs, documents, VMs) with their uri, size and mode.", list));
+    set.add(tool<UriArgs>(c, SCREENSHOT, "Capture the surface as a PNG image.", screenshot));
     if (scope != std::optional(docs::SERVER_NAME)) {
-        set.add(std::make_shared<Click>(c)).add(std::make_shared<Type>(c)).add(std::make_shared<Scroll>(c));
+        set.add(tool<ClickArgs>(c, CLICK, "Click at a point of the surface, in surface pixels.", click));
+        set.add(tool<TypeArgs>(c, TYPE, "Type text into the focused element of the surface.", type));
+        set.add(tool<ScrollArgs>(c, SCROLL, "Scroll at a point of the surface. Positive dy scrolls the content down.", scroll));
     }
     if (within(browser::SERVER_NAME)) {
-        set.add(std::make_shared<OpenBrowser>(c)).add(std::make_shared<Navigate>(c));
-        set.add(std::make_shared<PageText>(c)).add(std::make_shared<Elements>(c));
+        set.add(tool<UrlArgs>(c, OPEN_BROWSER,
+                              "Open a new browser tab at a URL. The user sees it in the Surfaces panel. Returns its surface uri.",
+                              open_browser));
+        set.add(tool<NavigateArgs>(c, NAVIGATE, "Load a URL in a browser surface and wait for it. Returns the new URL and title.",
+                                   navigate));
+        set.add(tool<UriArgs>(c, PAGE_TEXT, "The URL, title and readable text of the page in a browser surface.", page_text));
+        set.add(tool<UriArgs>(c, ELEMENTS,
+                              "The interactive elements of the page in a browser surface (role, name and box in surface pixels), to aim "
+                              "clicks.",
+                              elements));
     }
-    if (within(docs::SERVER_NAME)) set.add(std::make_shared<DocumentData>(c));
+    if (within(docs::SERVER_NAME)) {
+        set.add(tool<DataArgs>(c, DOCUMENT_DATA,
+                               "Structured data of a document surface. query.kind is one of: info (any file), text (PDF pages, DOCX, PPTX "
+                               "slides; optional page from 0), sheets (XLSX), cells (XLSX; range in A1 notation, optional sheet), outline "
+                               "(DOCX), slides (PPTX).",
+                               document_data));
+    }
     return set;
 }
 

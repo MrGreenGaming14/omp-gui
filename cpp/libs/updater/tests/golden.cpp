@@ -5,10 +5,7 @@
 #include <map>
 
 #include "loa/runtime/fs.hpp"
-#include "loa/updater/model.hpp"
-#include "loa/updater/service.hpp"
-#include "loa/updater/stage.hpp"
-#include "loa/updater/state.hpp"
+#include "loa/updater/updater.hpp"
 
 using namespace loa::updater;
 

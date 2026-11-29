@@ -1,10 +1,8 @@
 #pragma once
 
 // Unattended runs: a waiting decision nobody answers within its kind's timeout gets the default
-// answer set for that kind. The policy is the central config's `unattended` table, as the app
-// projects it into an `UnattendedView`; a kind without an entry waits, and a decision carrying
-// its own default keeps it. Port of `decisions/unattended.rs` and the settings rows of
-// `decisions/settings.rs`.
+// answer set for that kind. The policy is the central config's `unattended` table; a kind without
+// an entry waits, and a decision carrying its own default keeps it.
 
 #include <array>
 #include <cstdint>
@@ -20,6 +18,7 @@
 namespace loa::ui::session::decisions {
 
 using loa::view::session::decisions::DecisionDefaultView;
+using loa::view::session::decisions::for_kind;
 using loa::view::session::decisions::UnattendedView;
 
 // Timeouts the settings offer, in seconds.

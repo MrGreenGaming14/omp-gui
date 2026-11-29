@@ -2,24 +2,9 @@
 
 #include <utility>
 #include "loa/runtime/text_utf8.hpp"
+#include "text_util.hpp"
 
 namespace loa::settings::models {
-
-RpcError RpcError::command_failed(std::string command, std::string message, std::optional<std::string> code) {
-    RpcError e;
-    e.kind = Kind::Command;
-    e.command = std::move(command);
-    e.message = std::move(message);
-    e.code = std::move(code);
-    return e;
-}
-
-RpcError RpcError::transport(std::string message) {
-    RpcError e;
-    e.kind = Kind::Transport;
-    e.message = std::move(message);
-    return e;
-}
 
 std::string RpcError::to_string() const {
     switch (kind) {
@@ -29,80 +14,6 @@ std::string RpcError::to_string() const {
         return "omp RPC connection failed: " + message;
     }
     return message;
-}
-
-namespace {
-Error make(Error::Kind kind) {
-    Error e;
-    e.kind = kind;
-    return e;
-}
-} // namespace
-
-Error Error::io(std::filesystem::path path, loa::Error source) {
-    Error e = make(Kind::Io);
-    e.path = std::move(path);
-    e.source = std::move(source);
-    return e;
-}
-
-Error Error::invalid(std::string field, std::string reason) {
-    Error e = make(Kind::Invalid);
-    e.field = std::move(field);
-    e.reason = std::move(reason);
-    return e;
-}
-
-Error Error::parse(std::string what, std::string message) {
-    Error e = make(Kind::Parse);
-    e.what = std::move(what);
-    e.message = std::move(message);
-    return e;
-}
-
-Error Error::unsupported(std::string what, std::string reason) {
-    Error e = make(Kind::Unsupported);
-    e.what = std::move(what);
-    e.reason = std::move(reason);
-    return e;
-}
-
-Error Error::edit_check(std::string path) {
-    Error e = make(Kind::EditCheck);
-    e.path = std::move(path);
-    return e;
-}
-
-Error Error::changed_on_disk(std::filesystem::path path) {
-    Error e = make(Kind::ChangedOnDisk);
-    e.path = std::move(path);
-    return e;
-}
-
-Error Error::rejected(std::string what, std::string message) {
-    Error e = make(Kind::Rejected);
-    e.what = std::move(what);
-    e.message = std::move(message);
-    return e;
-}
-
-Error Error::already_exists(std::filesystem::path path) {
-    Error e = make(Kind::AlreadyExists);
-    e.path = std::move(path);
-    return e;
-}
-
-Error Error::process(std::string program, std::string message) {
-    Error e = make(Kind::Process);
-    e.program = std::move(program);
-    e.message = std::move(message);
-    return e;
-}
-
-Error Error::from_rpc(RpcError rpc) {
-    Error e = make(Kind::Rpc);
-    e.rpc = std::move(rpc);
-    return e;
 }
 
 std::string Error::to_string() const {
@@ -125,8 +36,6 @@ std::string Error::to_string() const {
         return path.string() + " already exists";
     case Kind::Process:
         return "cannot run " + program + ": " + message;
-    case Kind::Rpc:
-        return rpc.to_string();
     }
     return {};
 }
@@ -146,7 +55,6 @@ loa::Error Error::to_error() const {
     case Kind::ChangedOnDisk:
     case Kind::Rejected:
     case Kind::Process:
-    case Kind::Rpc:
         code = ErrorCode::internal;
         break;
     case Kind::Invalid:
@@ -162,9 +70,7 @@ loa::Error Error::to_error() const {
 namespace {
 
 Result<std::optional<std::string>> text(const std::filesystem::path& path, const std::optional<std::string>& bytes) {
-    if (!bytes) {
-        return std::optional<std::string>{};
-    }
+    if (!bytes) return std::optional<std::string>{};
     if (!loa::runtime::text::valid_utf8(*bytes)) {
         return std::unexpected(Error::io(path, loa::Error(ErrorCode::io, "stream did not contain valid UTF-8")));
     }
@@ -175,32 +81,21 @@ Result<std::optional<std::string>> text(const std::filesystem::path& path, const
 
 Result<std::optional<std::string>> read_optional(const std::filesystem::path& path) {
     auto bytes = runtime::fs::read_optional(path);
-    if (!bytes) {
-        return std::unexpected(Error::io(path, bytes.error()));
-    }
+    if (!bytes) return std::unexpected(Error::io(path, bytes.error()));
     return text(path, *bytes);
 }
 
 Result<std::pair<runtime::fs::Snapshot, std::optional<std::string>>> load_snapshot(const std::filesystem::path& path) {
     auto snapshot = runtime::fs::Snapshot::load(path);
-    if (!snapshot) {
-        return std::unexpected(Error::io(path, snapshot.error()));
-    }
-    auto t = text(path, snapshot->contents());
-    if (!t) {
-        return std::unexpected(std::move(t.error()));
-    }
+    if (!snapshot) return std::unexpected(Error::io(path, snapshot.error()));
+    LOA_SETTINGS_TRY(t, text(path, snapshot->contents()));
     return std::pair{std::move(*snapshot), std::move(*t)};
 }
 
 Result<> save_snapshot(runtime::fs::Snapshot& snapshot, std::string_view text) {
     auto saved = snapshot.save(text);
-    if (!saved) {
-        return std::unexpected(Error::io(snapshot.path(), saved.error()));
-    }
-    if (!*saved) {
-        return std::unexpected(Error::changed_on_disk(snapshot.path()));
-    }
+    if (!saved) return std::unexpected(Error::io(snapshot.path(), saved.error()));
+    if (!*saved) return std::unexpected(Error::changed_on_disk(snapshot.path()));
     return {};
 }
 

@@ -4,6 +4,7 @@
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 #include "loa/runtime/error.hpp"
 
@@ -31,7 +32,9 @@ struct ConfigError {
     std::uint32_t supported = 0;
     std::uint32_t from = 0;
 
-    [[nodiscard]] static ConfigError invalid(std::string key, std::string reason);
+    [[nodiscard]] static ConfigError invalid(std::string key, std::string reason) {
+        return {.kind = Kind::Invalid, .key = std::move(key), .reason = std::move(reason)};
+    }
 
     // The Rust `Display` text.
     [[nodiscard]] std::string to_string() const;

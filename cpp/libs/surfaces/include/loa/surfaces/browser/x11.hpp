@@ -1,11 +1,7 @@
 #pragma once
 
-// Raw frame capture from an X server (the virtual display fallback). Port of
-// `loa-surfaces/src/browser/x11.rs`. Linux only.
-//
-// Frames are read with core `GetImage` on the root window, converted to RGBA
-// in place, and diffed against the previous frame so a mostly static page
-// sends only the band of rows that changed.
+// Raw RGBA capture of an X server's root window (the virtual display
+// fallback), diffed so a static page sends only changed rows. Linux only.
 
 #if defined(__linux__)
 
@@ -29,12 +25,6 @@ class X11Capture {
     // Connects over the server's Unix socket (e.g. `/tmp/.X11-unix/X99`).
     [[nodiscard]] static Result<X11Capture> connect(const std::filesystem::path& socket);
 
-    X11Capture(X11Capture&& other) noexcept;
-    X11Capture& operator=(X11Capture&& other) noexcept;
-    X11Capture(const X11Capture&) = delete;
-    X11Capture& operator=(const X11Capture&) = delete;
-    ~X11Capture();
-
     // Size of the X screen.
     [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> screen_size() const { return {screen_width_, screen_height_}; }
 
@@ -57,7 +47,10 @@ class X11Capture {
 
     X11Capture() = default;
 
-    xcb_connection_t* conn_ = nullptr;
+    struct Disconnect {
+        void operator()(xcb_connection_t* conn) const;
+    };
+    std::unique_ptr<xcb_connection_t, Disconnect> conn_;
     std::uint32_t root_ = 0;
     std::uint32_t screen_width_ = 0;
     std::uint32_t screen_height_ = 0;

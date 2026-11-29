@@ -12,7 +12,6 @@
 
 #include "loa/harness/testing/testing.hpp"
 #include "loa/mcp/bridge.hpp"
-#include "loa/mcp/provider.hpp"
 #include "loa/mcp/toolkit.hpp"
 #include "loa/runtime/executor.hpp"
 #include "loa/runtime/tempfile.hpp"

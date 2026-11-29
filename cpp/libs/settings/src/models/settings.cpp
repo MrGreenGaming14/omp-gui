@@ -55,9 +55,8 @@ std::expected<std::vector<RoleChain>, std::string> roles(const OmpConfig& config
         std::vector<std::string> chain{std::move(primary)};
         const ChainKey key = ChainKey::role(assignment.role);
         auto it = std::find_if(chains->begin(), chains->end(), [&](const auto& c) { return c.key == key; });
-        if (it != chains->end()) {
+        if (it != chains->end())
             for (const Selector& s : it->fallbacks) chain.push_back(s.to_string());
-        }
         out.push_back(RoleChain{std::move(assignment.role), std::move(chain)});
     }
     return out;
@@ -65,9 +64,8 @@ std::expected<std::vector<RoleChain>, std::string> roles(const OmpConfig& config
 
 std::vector<std::string_view> everywhere(const std::vector<ScopedEntry>& entries) {
     std::vector<std::string_view> out;
-    for (const ScopedEntry& e : entries) {
+    for (const ScopedEntry& e : entries)
         if (e.is_everywhere()) out.emplace_back(e.value);
-    }
     return out;
 }
 
@@ -119,15 +117,15 @@ std::vector<OverrideField> override_fields(const models_yml::ModelOverride& o) {
     auto integer = [](const std::optional<std::uint64_t>& v) -> std::optional<FieldValue> {
         if (!v) return std::nullopt;
         const auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
-        return FieldValue::integer(static_cast<std::int64_t>(std::min(*v, max)));
+        return FieldValue(static_cast<std::int64_t>(std::min(*v, max)));
     };
     auto text = [](const std::optional<std::string>& v) -> std::optional<FieldValue> {
         if (!v) return std::nullopt;
-        return FieldValue::text(*v);
+        return FieldValue(*v);
     };
     auto flag = [](const std::optional<bool>& v) -> std::optional<FieldValue> {
         if (!v) return std::nullopt;
-        return FieldValue::boolean(*v);
+        return FieldValue(*v);
     };
     const std::array<std::optional<FieldValue>, OVERRIDE_FIELDS.size()> values = {
         text(o.name),
@@ -149,9 +147,7 @@ std::vector<OverrideField> override_fields(const models_yml::ModelOverride& o) {
 std::vector<ModelOverride> overrides(const ModelsYml& models) {
     std::vector<ModelOverride> out;
     for (const auto& entry : models.providers()) {
-        for (const auto& [model, o] : entry.overrides) {
-            out.push_back(ModelOverride{entry.id + "/" + model, override_fields(o)});
-        }
+        for (const auto& [model, o] : entry.overrides) out.push_back(ModelOverride{entry.id + "/" + model, override_fields(o)});
     }
     return out;
 }
@@ -206,9 +202,7 @@ std::vector<Step> apply_roles(OmpConfig& config, const std::vector<RoleChain>& b
         if (find(after, old.role)) continue;
         const std::string location = "Model roles › " + old.role;
         results.push_back(step(location, config.clear_model_role(old.role)));
-        if (old.chain.size() > 1) {
-            results.push_back(step(location, config.clear_fallback_chain(ChainKey::role(old.role))));
-        }
+        if (old.chain.size() > 1) results.push_back(step(location, config.clear_fallback_chain(ChainKey::role(old.role))));
     }
     for (const RoleChain& next : after) {
         const RoleChain* old = find(before, next.role);
@@ -256,9 +250,8 @@ Step apply_enabled_models(OmpConfig& config, const std::vector<ModelToggle>& tog
     }
     const auto entries = config.scoped_list(ScopedList::EnabledModels);
     std::vector<ScopedEntry> list;
-    for (const ScopedEntry& e : entries) {
+    for (const ScopedEntry& e : entries)
         if (!e.is_everywhere()) list.push_back(e);
-    }
     if (!std::all_of(toggles.begin(), toggles.end(), enabled)) {
         auto matched = [](std::string_view pattern, const ModelToggle& toggle) {
             auto parts = ModelRef::split(toggle.selector);
@@ -298,16 +291,13 @@ Step apply_providers(OmpConfig& config, const std::vector<ProviderToggle>& befor
     };
     bool changed = false;
     if (ids(before) != ids(after)) {
-        if (auto r = config.set_provider_order(ids(after)); !r) {
-            return std::unexpected(error(std::string(LOCATION), r.error()));
-        }
+        if (auto r = config.set_provider_order(ids(after)); !r) return std::unexpected(error(std::string(LOCATION), r.error()));
         changed = true;
     }
     auto disabled = [](const std::vector<ProviderToggle>& list) {
         std::vector<std::string> out;
-        for (const auto& p : list) {
+        for (const auto& p : list)
             if (!p.enabled) out.push_back(p.id);
-        }
         std::sort(out.begin(), out.end());
         return out;
     };
@@ -320,9 +310,8 @@ Step apply_providers(OmpConfig& config, const std::vector<ProviderToggle>& befor
                 list.push_back(e);
             }
         }
-        for (const auto& p : after) {
+        for (const auto& p : after)
             if (!p.enabled) list.push_back(ScopedEntry::everywhere(p.id));
-        }
         if (auto r = config.set_scoped_list(ScopedList::DisabledProviders, list); !r) {
             return std::unexpected(error(std::string(LOCATION), r.error()));
         }
@@ -343,15 +332,15 @@ std::expected<models_yml::OverrideField, std::string> override_field(const std::
         return std::unexpected("`" + key + "` is not an override field this screen edits (" + names + ")");
     }
     auto text = [&]() -> std::expected<std::string, std::string> {
-        if (const auto* s = value.as_text()) return *s;
+        if (const auto* s = std::get_if<std::string>(&value)) return *s;
         return std::unexpected("`" + key + "` is text");
     };
     auto count = [&]() -> std::expected<std::uint64_t, std::string> {
-        if (const auto* n = value.as_int(); n && *n > 0) return static_cast<std::uint64_t>(*n);
+        if (const auto* n = std::get_if<std::int64_t>(&value); n && *n > 0) return static_cast<std::uint64_t>(*n);
         return std::unexpected("`" + key + "` is a whole number above zero");
     };
     auto flag = [&]() -> std::expected<bool, std::string> {
-        if (const auto* b = value.as_bool()) return *b;
+        if (const auto* b = std::get_if<bool>(&value)) return *b;
         return std::unexpected("`" + key + "` is yes or no");
     };
     switch (it->second) {
@@ -381,9 +370,8 @@ std::vector<Step> apply_overrides(ModelsYml& models, const std::vector<ModelOver
     const Fields next = fields(after);
     std::vector<std::string> selectors;
     for (const auto& [s, _] : old) selectors.push_back(s);
-    for (const auto& [s, _] : next) {
+    for (const auto& [s, _] : next)
         if (!old.contains(s)) selectors.push_back(s);
-    }
     std::vector<Step> results;
     for (const std::string& selector : selectors) {
         auto o = old.find(selector);
@@ -405,9 +393,7 @@ std::vector<Step> apply_overrides(ModelsYml& models, const std::vector<ModelOver
                 if (!gone) continue;
                 auto it = std::find_if(OVERRIDE_FIELDS.begin(), OVERRIDE_FIELDS.end(),
                                        [&](const auto& f) { return f.first == field.key; });
-                if (it != OVERRIDE_FIELDS.end()) {
-                    results.push_back(step(location, models.clear_override(provider, model, it->second)));
-                }
+                if (it != OVERRIDE_FIELDS.end()) results.push_back(step(location, models.clear_override(provider, model, it->second)));
             }
         }
         if (new_fields) {
@@ -502,9 +488,7 @@ std::vector<Step> apply_custom_providers(ModelsYml& models, const std::vector<Cu
 
 bool glob_match(std::string_view pattern, std::string_view text) noexcept {
     if (pattern.empty()) return text.empty();
-    if (pattern.front() == '*') {
-        return glob_match(pattern.substr(1), text) || (!text.empty() && glob_match(pattern, text.substr(1)));
-    }
+    if (pattern.front() == '*') return glob_match(pattern.substr(1), text) || (!text.empty() && glob_match(pattern, text.substr(1)));
     if (text.empty()) return false;
     if (pattern.front() == '?' || pattern.front() == text.front()) return glob_match(pattern.substr(1), text.substr(1));
     return false;
@@ -521,8 +505,7 @@ bool pattern_matches(std::string_view pattern, std::string_view provider, std::s
 std::expected<ModelSettings, std::string> settings(const OmpConfig& config, const ModelsYml& models,
                                                    std::span<const rpc::ModelInfo> available,
                                                    const std::unordered_map<std::string, std::string>& provider_names) {
-    auto role_chains = roles(config);
-    if (!role_chains) return std::unexpected(std::move(role_chains.error()));
+    LOA_SETTINGS_TRY(role_chains, roles(config));
     return ModelSettings{
         .roles = std::move(*role_chains),
         .models = model_toggles(config, available),
@@ -548,9 +531,7 @@ std::expected<Edited, std::vector<ValidationError>> apply_settings(OmpConfig& co
     for (Step& r : apply_roles(config, before.roles, after.roles)) track(std::move(r), edited.config);
     if (before.models != after.models) track(apply_enabled_models(config, after.models), edited.config);
     if (before.providers != after.providers) track(apply_providers(config, before.providers, after.providers), edited.config);
-    for (Step& r : apply_custom_providers(models, before.custom_providers, after.custom_providers)) {
-        track(std::move(r), edited.models);
-    }
+    for (Step& r : apply_custom_providers(models, before.custom_providers, after.custom_providers)) track(std::move(r), edited.models);
     for (Step& r : apply_overrides(models, before.overrides, after.overrides)) track(std::move(r), edited.models);
     if (errors.empty()) return edited;
     return std::unexpected(std::move(errors));

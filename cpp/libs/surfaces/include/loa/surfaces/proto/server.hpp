@@ -1,6 +1,6 @@
 #pragma once
 
-// Server side of `omp/surface/1` (port of `loa-surfaces/src/proto/server.rs`).
+// Server side of `omp/surface/1`.
 
 #include <cstddef>
 #include <memory>

@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -46,53 +47,40 @@ bool write_all(int fd, const char* data, std::size_t len) {
 
 } // namespace
 
-Link::~Link() {
-    if (ssh) {
-        {
-            std::lock_guard lock(mu);
-            ssh_disconnect(ssh);
-            ssh_free(ssh);
-            ssh = nullptr;
-        }
+// Forwards one end of a socket pair through a `direct-tcpip` channel of `via`; the other end is
+// the next hop's transport.
+struct Tunnel {
+    std::shared_ptr<Link> via;
+    ssh_channel channel;
+    int fd;
+    std::atomic<bool> done{false};
+    std::jthread thread;
+
+    Tunnel(std::shared_ptr<Link> v, ssh_channel c, int f) : via(std::move(v)), channel(c), fd(f), thread([this](std::stop_token s) { pump(s); }) {}
+    ~Tunnel() {
+        thread.request_stop();
+        thread.join();
+        ::close(fd);
+        close_channel(*via, channel);
     }
-    tunnel.reset();
-}
+    void pump(std::stop_token stop);
+};
 
-bool Link::alive() {
-    if (dead.load()) return false;
-    if (tunnel && !tunnel->alive()) return false;
-    std::lock_guard lock(mu);
-    return ssh && ssh_is_connected(ssh) != 0;
-}
-
-Result<std::unique_ptr<Tunnel>> Tunnel::open(std::shared_ptr<Link> via, const Endpoint& hop, const std::string& label, int& inner_fd) {
+// Opens a tunnel to `hop` on `via`; `inner_fd` receives the next hop's end.
+Result<std::unique_ptr<Tunnel>> open_tunnel(std::shared_ptr<Link> via, const Endpoint& hop, const std::string& label, int& inner_fd) {
     int fds[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) return std::unexpected(Error::connect(label, os_error(errno)));
-    ssh_channel channel = nullptr;
-    {
-        std::lock_guard lock(via->mu);
-        channel = ssh_channel_new(via->ssh);
-        if (!channel || ssh_channel_open_forward(channel, hop.hostname.c_str(), hop.port, "127.0.0.1", 0) != SSH_OK) {
-            auto e = Error::ssh(label, ssh_get_error(via->ssh));
-            if (channel) ssh_channel_free(channel);
-            ::close(fds[0]);
-            ::close(fds[1]);
-            return std::unexpected(std::move(e));
-        }
+    std::lock_guard lock(via->mu);
+    ssh_channel channel = ssh_channel_new(via->ssh);
+    if (!channel || ssh_channel_open_forward(channel, hop.hostname.c_str(), hop.port, "127.0.0.1", 0) != SSH_OK) {
+        auto e = Error::ssh(label, ssh_get_error(via->ssh));
+        if (channel) ssh_channel_free(channel);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return std::unexpected(std::move(e));
     }
     inner_fd = fds[1];
-    return std::unique_ptr<Tunnel>(new Tunnel(std::move(via), channel, fds[0]));
-}
-
-Tunnel::Tunnel(std::shared_ptr<Link> via, ssh_channel channel, int fd) : via_(std::move(via)), channel_(channel), fd_(fd) {
-    thread_ = std::jthread([this](std::stop_token stop) { pump(stop); });
-}
-
-Tunnel::~Tunnel() {
-    thread_.request_stop();
-    if (thread_.joinable()) thread_.join();
-    ::close(fd_);
-    close_channel(*via_, channel_);
+    return std::make_unique<Tunnel>(std::move(via), channel, fds[0]);
 }
 
 void Tunnel::pump(std::stop_token stop) {
@@ -101,38 +89,52 @@ void Tunnel::pump(std::stop_token stop) {
     bool channel_open = true;
     while (!stop.stop_requested() && (socket_open || channel_open)) {
         if (socket_open) {
-            pollfd p{fd_, POLLIN, 0};
+            pollfd p{fd, POLLIN, 0};
             const int ready = ::poll(&p, 1, channel_open ? 0 : PUMP_SLICE_MS);
             if (ready > 0) {
-                const auto n = ::recv(fd_, buf, sizeof buf, 0);
-                std::lock_guard lock(via_->mu);
+                const auto n = ::recv(fd, buf, sizeof buf, 0);
+                std::lock_guard lock(via->mu);
                 if (n > 0) {
-                    if (ssh_channel_write(channel_, buf, static_cast<std::uint32_t>(n)) == SSH_ERROR) break;
+                    if (ssh_channel_write(channel, buf, static_cast<std::uint32_t>(n)) == SSH_ERROR) break;
                 } else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
                     socket_open = false;
-                    ssh_channel_send_eof(channel_);
+                    ssh_channel_send_eof(channel);
                 }
             }
         }
         if (channel_open) {
             int n = 0;
             {
-                std::lock_guard lock(via_->mu);
-                const int avail = ssh_channel_poll_timeout(channel_, PUMP_SLICE_MS, 0);
+                std::lock_guard lock(via->mu);
+                const int avail = ssh_channel_poll_timeout(channel, PUMP_SLICE_MS, 0);
                 if (avail == SSH_ERROR) break;
-                if (avail == SSH_EOF || ssh_channel_is_closed(channel_)) {
+                if (avail == SSH_EOF || ssh_channel_is_closed(channel)) {
                     channel_open = false;
                 } else if (avail > 0) {
-                    n = ssh_channel_read_nonblocking(channel_, buf, sizeof buf, 0);
+                    n = ssh_channel_read_nonblocking(channel, buf, sizeof buf, 0);
                     if (n == SSH_ERROR) break;
                 }
             }
-            if (n > 0 && !write_all(fd_, buf, static_cast<std::size_t>(n))) break;
-            if (!channel_open) ::shutdown(fd_, SHUT_WR);
+            if (n > 0 && !write_all(fd, buf, static_cast<std::size_t>(n))) break;
+            if (!channel_open) ::shutdown(fd, SHUT_WR);
         }
     }
-    done_ = true;
-    ::shutdown(fd_, SHUT_RDWR);
+    done = true;
+    ::shutdown(fd, SHUT_RDWR);
+}
+
+Link::~Link() {
+    if (!ssh) return;
+    std::lock_guard lock(mu);
+    ssh_disconnect(ssh);
+    ssh_free(ssh);
+}
+
+bool Link::alive() {
+    if (dead.load()) return false;
+    if (tunnel && tunnel->done.load()) return false;
+    std::lock_guard lock(mu);
+    return ssh && ssh_is_connected(ssh) != 0;
 }
 
 Result<std::shared_ptr<Sftp>> Session::sftp() {
@@ -150,11 +152,7 @@ void Session::reset_sftp() {
 }
 
 bool Session::alive() {
-    if (!link->alive()) return false;
-    for (const auto& j : jumps) {
-        if (!j->alive()) return false;
-    }
-    return true;
+    return link->alive() && std::ranges::all_of(jumps, [](const auto& j) { return j->alive(); });
 }
 
 Result<ssh_channel> open_channel(Link& link, const std::string& host) {
@@ -176,8 +174,6 @@ void close_channel(Link& link, ssh_channel channel) {
     ssh_channel_free(channel);
 }
 
-std::string ssh_error(Link& link) { return ssh_get_error(link.ssh); }
-
 struct PoolSlot {
     std::mutex mu;
     std::vector<Endpoint> hops;
@@ -190,15 +186,6 @@ using detail::Link;
 using detail::Session;
 
 namespace {
-
-std::optional<std::filesystem::path> default_agent_from_env() {
-    std::optional<std::filesystem::path> env;
-    if (const char* sock = std::getenv("SSH_AUTH_SOCK"); sock && *sock) env = std::filesystem::path(sock);
-#if defined(_WIN32)
-    if (!env) env = std::filesystem::path(R"(\\.\pipe\openssh-ssh-agent)");
-#endif
-    return env;
-}
 
 // Host key algorithms, certificates first so hosts with a certificate present it.
 constexpr const char* HOSTKEYS =
@@ -254,23 +241,18 @@ Result<int> dial(const std::string& hostname, std::uint16_t port, std::chrono::m
 
 } // namespace
 
-ConnectorConfig ConnectorConfig::from_env() { return with_agent(default_agent_from_env()); }
-
-ConnectorConfig ConnectorConfig::with_agent(std::optional<std::filesystem::path> default_agent) {
+ConnectorConfig ConnectorConfig::from_env() {
     ConnectorConfig c;
-    c.default_agent = std::move(default_agent);
+    if (const char* sock = std::getenv("SSH_AUTH_SOCK"); sock && *sock) c.default_agent = std::filesystem::path(sock);
+#if defined(_WIN32)
+    if (!c.default_agent) c.default_agent = std::filesystem::path(R"(\\.\pipe\openssh-ssh-agent)");
+#endif
     return c;
 }
 
 Connector::Connector(std::shared_ptr<KnownHosts> known, std::shared_ptr<HostKeyDecider> decider, ConnectorConfig config)
     : known_(std::move(known)), decider_(std::move(decider)), config_(std::move(config)) {
     keepalive_ = std::jthread([this](std::stop_token stop) { keepalive_loop(stop); });
-}
-
-Connector::~Connector() {
-    keepalive_.request_stop();
-    wake_.notify_all();
-    if (keepalive_.joinable()) keepalive_.join();
 }
 
 void Connector::keepalive_loop(std::stop_token stop) {
@@ -306,15 +288,13 @@ void Connector::disconnect(const std::string& host) {
         std::lock_guard lock(mu_);
         const auto it = pool_.find(host);
         if (it == pool_.end()) return;
-        slot = it->second;
+        slot = std::move(it->second);
         pool_.erase(it);
     }
-    std::shared_ptr<Session> session;
-    {
-        std::lock_guard lock(slot->mu);
-        session = std::move(slot->session);
-        slot->hops.clear();
-    }
+    std::unique_lock lock(slot->mu);
+    auto session = std::move(slot->session); // closed after the slot is unlocked
+    slot->hops.clear();
+    lock.unlock();
 }
 
 namespace {
@@ -326,7 +306,7 @@ Result<std::shared_ptr<Link>> hop(const Host& host, const Endpoint& endpoint, co
     auto link = std::make_shared<Link>();
     int fd = -1;
     if (via) {
-        auto tunnel = detail::Tunnel::open(via, endpoint, label, fd);
+        auto tunnel = detail::open_tunnel(via, endpoint, label, fd);
         if (!tunnel) return std::unexpected(tunnel.error());
         link->tunnel = std::move(*tunnel);
     } else {

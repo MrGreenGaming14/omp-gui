@@ -11,6 +11,13 @@ if(NOT loa_mdns_POPULATED)
   FetchContent_Populate(loa_mdns)
 endif()
 
+# Official BLAKE3 C implementation (portable + SIMD dispatch) for the iroh relay handshake.
+FetchContent_Declare(loa_blake3
+  URL https://github.com/BLAKE3-team/BLAKE3/archive/refs/tags/1.5.4.tar.gz
+  URL_HASH SHA256=ddd24f26a31d23373e63d9be2e723263ac46c8b6d49902ab08024b573fd2a416
+  SOURCE_SUBDIR c)
+FetchContent_MakeAvailable(loa_blake3)
+
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto SSL)
 find_package(SQLite3 REQUIRED)
 
@@ -28,11 +35,9 @@ add_library(loa_p2p STATIC
   src/protocols/projection.cpp
   src/protocols/session.cpp
   src/quic.cpp
-  src/quic/blake3.cpp
   src/quic/conn.cpp
   src/quic/engine.cpp
   src/quic/relay.cpp
-  src/quic/tls.cpp
   src/sessions.cpp
   src/tcp.cpp
   src/transport.cpp
@@ -41,7 +46,7 @@ add_library(loa_p2p STATIC
 add_library(loa::p2p ALIAS loa_p2p)
 target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_source_files_properties(src/discovery/mdns.cpp PROPERTIES INCLUDE_DIRECTORIES "${loa_mdns_SOURCE_DIR}")
-target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus loa::settings PRIVATE loa::ngtcp2 OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
+target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus loa::settings PRIVATE loa::runtime_sqlite loa::ngtcp2 BLAKE3::blake3 OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
 
 loa_add_test(p2p SOURCES tests/discovery.cpp tests/mdns_format_golden.cpp tests/node.cpp tests/protocols.cpp tests/projection.cpp
   tests/quic.cpp tests/tcp.cpp tests/transport.cpp tests/two_nodes.cpp

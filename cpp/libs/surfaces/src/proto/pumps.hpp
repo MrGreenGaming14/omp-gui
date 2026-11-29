@@ -6,12 +6,13 @@
 #include <optional>
 #include <utility>
 
+#include "codec.hpp"
 #include "loa/surfaces/proto/transport.hpp"
 #include "mailbox.hpp"
 
 namespace loa::surfaces::proto::detail {
 
-using StreamEvent = Result<std::optional<StreamMessage>>;
+using StreamEvent = Result<std::optional<pb::StreamMessage>>;
 
 // Pushes every message as alternative 0 of `Event` until the stream ends or fails.
 template <typename Event>

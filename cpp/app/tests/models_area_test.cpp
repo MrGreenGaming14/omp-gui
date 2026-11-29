@@ -9,7 +9,7 @@
 
 #include "areas/models/models.hpp"
 #include "areas/models/session.hpp"
-#include "loa/app/view/settings/models.hpp"
+#include "loa/view/settings_models.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/sink.hpp"
 #include "loa/models/testing.hpp"
@@ -45,7 +45,7 @@ std::optional<std::string> root_attr(const App& app, std::string_view name) {
 // Puts the picker up over a catalog with only role `DEEP`, on `provider/deep`.
 void deep_role_picker(TestApp& test) {
     m::Catalog catalog{{}, {m::RoleAssignment{"DEEP", m::ModelRef{"provider", "deep"}}}};
-    auto [state, focus] = picker::State::open(view::settings::catalog_to_view(catalog), vm::picker::target::Session{}, std::nullopt);
+    auto [state, focus] = picker::State::open(catalog, vm::picker::target::Session{}, std::nullopt);
     (void)focus;
     test.area<m::State>().set_picker("omp", m::OpenPicker{std::move(state), {}});
 }

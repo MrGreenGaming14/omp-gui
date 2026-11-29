@@ -10,6 +10,7 @@ find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 find_package(pugixml REQUIRED)
 pkg_check_modules(MINIZIP REQUIRED IMPORTED_TARGET minizip)
 pkg_check_modules(XLSXWRITER REQUIRED IMPORTED_TARGET xlsxwriter)
+pkg_check_modules(LWS REQUIRED IMPORTED_TARGET libwebsockets)
 pkg_check_modules(LOA_SURFACES_HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
 # The Rust `remote-video` feature: the hub codes live surfaces as video for network viewers.
 option(LOA_SURFACES_REMOTE_VIDEO "Build the surface hub's remote video (Rust feature remote-video)" OFF)
@@ -35,7 +36,6 @@ add_library(loa_surfaces STATIC
   src/hub/error.cpp
   src/hub/mcp.cpp
   src/hub/mcp_surface.cpp
-  src/hub/providers.cpp
   src/hub/service.cpp
   src/hub/tools.cpp
   src/docs/docx.cpp
@@ -63,11 +63,12 @@ add_library(loa_surfaces STATIC
   src/vnc/proto.cpp
   src/vnc/surface.cpp)
 add_library(loa::surfaces ALIAS loa_surfaces)
+loa_proto(loa_surfaces proto/surface.proto)
 target_include_directories(loa_surfaces PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(loa_surfaces PUBLIC loa::contracts loa::core loa::mcp loa::runtime pugixml::pugixml
   PRIVATE PNG::PNG JPEG::JPEG GIF::GIF PkgConfig::WEBP Qt6::Pdf Qt6::Gui ZLIB::ZLIB OpenSSL::Crypto PkgConfig::OPENH264 PkgConfig::MINIZIP
-    PkgConfig::LOA_SURFACES_HTTPLIB)
+    PkgConfig::LOA_SURFACES_HTTPLIB PkgConfig::LWS)
 if(LOA_SURFACES_REMOTE_VIDEO)
   target_sources(loa_surfaces PRIVATE src/hub/video.cpp)
   target_compile_definitions(loa_surfaces PUBLIC LOA_SURFACES_REMOTE_VIDEO)
@@ -80,9 +81,10 @@ set_target_properties(loa_surfaces PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OF
 
 # Test doubles shared by the surface modules' tests (Rust feature `testkit`).
 add_library(loa_surfaces_testkit STATIC
-  src/testkit.cpp
-  src/vnc/testkit.cpp)
+  tests/support/testkit.cpp
+  tests/support/vnc_testkit.cpp)
 add_library(loa::surfaces_testkit ALIAS loa_surfaces_testkit)
+target_include_directories(loa_surfaces_testkit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/include")
 target_link_libraries(loa_surfaces_testkit PUBLIC loa::surfaces loa::runtime PRIVATE ZLIB::ZLIB)
 
 loa_add_test(surfaces
@@ -108,7 +110,8 @@ loa_add_test(surfaces
     tests/hub_test.cpp
     tests/hub_format_golden_test.cpp
   LINK loa::surfaces_testkit loa::bus GIF::GIF JPEG::JPEG PkgConfig::WEBP PkgConfig::MINIZIP PkgConfig::XLSXWRITER)
-target_include_directories(loa_surfaces_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(loa_surfaces_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/proto")
+target_link_libraries(loa_surfaces_tests PRIVATE PkgConfig::LOA_PROTOBUF_LITE)
 target_compile_definitions(loa_surfaces_tests PRIVATE
   LOA_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
   LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

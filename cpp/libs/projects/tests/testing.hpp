@@ -21,10 +21,7 @@
 #include "loa/bus/writer.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/sink.hpp"
-#include "loa/projects/digest.hpp"
-#include "loa/projects/digester.hpp"
-#include "loa/projects/rebuild.hpp"
-#include "loa/projects/source.hpp"
+#include "loa/projects/service.hpp"
 #include "loa/runtime/executor.hpp"
 
 namespace loa::projects::test {

@@ -73,23 +73,8 @@ struct ProviderToggle {
     friend bool operator==(const ProviderToggle&, const ProviderToggle&) = default;
 };
 
-// A typed override value.
-struct FieldValue {
-    using Storage = std::variant<std::string, std::int64_t, double, bool>;
-    Storage v;
-
-    [[nodiscard]] static FieldValue text(std::string s) { return {std::move(s)}; }
-    [[nodiscard]] static FieldValue integer(std::int64_t n) { return {n}; }
-    [[nodiscard]] static FieldValue real(double f) { return {f}; }
-    [[nodiscard]] static FieldValue boolean(bool b) { return {b}; }
-
-    [[nodiscard]] const std::string* as_text() const noexcept { return std::get_if<std::string>(&v); }
-    [[nodiscard]] const std::int64_t* as_int() const noexcept { return std::get_if<std::int64_t>(&v); }
-    [[nodiscard]] const double* as_float() const noexcept { return std::get_if<double>(&v); }
-    [[nodiscard]] const bool* as_bool() const noexcept { return std::get_if<bool>(&v); }
-
-    friend bool operator==(const FieldValue&, const FieldValue&) = default;
-};
+// A typed override value: text, int, float or bool.
+using FieldValue = std::variant<std::string, std::int64_t, double, bool>;
 
 // One overridden model field, e.g. `contextWindow: 200000`.
 struct OverrideField {

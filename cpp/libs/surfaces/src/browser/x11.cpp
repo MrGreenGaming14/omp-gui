@@ -52,26 +52,7 @@ const char* connection_error(int code) {
 
 } // namespace
 
-X11Capture::X11Capture(X11Capture&& other) noexcept
-    : conn_(std::exchange(other.conn_, nullptr)), root_(other.root_), screen_width_(other.screen_width_),
-      screen_height_(other.screen_height_), layout_(other.layout_), previous_(std::move(other.previous_)) {}
-
-X11Capture& X11Capture::operator=(X11Capture&& other) noexcept {
-    if (this != &other) {
-        if (conn_) xcb_disconnect(conn_);
-        conn_ = std::exchange(other.conn_, nullptr);
-        root_ = other.root_;
-        screen_width_ = other.screen_width_;
-        screen_height_ = other.screen_height_;
-        layout_ = other.layout_;
-        previous_ = std::move(other.previous_);
-    }
-    return *this;
-}
-
-X11Capture::~X11Capture() {
-    if (conn_) xcb_disconnect(conn_);
-}
+void X11Capture::Disconnect::operator()(xcb_connection_t* conn) const { xcb_disconnect(conn); }
 
 Result<X11Capture> X11Capture::connect(const std::filesystem::path& socket) {
     const auto path = socket.string();
@@ -88,9 +69,9 @@ Result<X11Capture> X11Capture::connect(const std::filesystem::path& socket) {
     }
     X11Capture capture;
     // xcb owns `fd` from here and closes it on disconnect.
-    capture.conn_ = xcb_connect_to_fd(fd, nullptr);
-    if (const int err = xcb_connection_has_error(capture.conn_)) return std::unexpected(BrowserError::x11(connection_error(err)));
-    const xcb_setup_t* setup = xcb_get_setup(capture.conn_);
+    capture.conn_.reset(xcb_connect_to_fd(fd, nullptr));
+    if (const int err = xcb_connection_has_error(capture.conn_.get())) return std::unexpected(BrowserError::x11(connection_error(err)));
+    const xcb_setup_t* setup = xcb_get_setup(capture.conn_.get());
     auto roots = xcb_setup_roots_iterator(setup);
     if (roots.rem == 0) return std::unexpected(BrowserError::x11("the server has no screen"));
     const xcb_screen_t* screen = roots.data;
@@ -136,13 +117,13 @@ Result<std::optional<cs::Frame>> X11Capture::grab(std::uint32_t width, std::uint
     height = std::min(height, screen_height_);
     if (width == 0 || height == 0) return std::nullopt;
     // Both fit in u16: they are clipped to the screen size, which X sends as u16.
-    const auto cookie = xcb_get_image(conn_, XCB_IMAGE_FORMAT_Z_PIXMAP, root_, 0, 0, std::uint16_t(width),
+    const auto cookie = xcb_get_image(conn_.get(), XCB_IMAGE_FORMAT_Z_PIXMAP, root_, 0, 0, std::uint16_t(width),
                                       std::uint16_t(height), ~0U);
     xcb_generic_error_t* error = nullptr;
-    xcb_get_image_reply_t* reply = xcb_get_image_reply(conn_, cookie, &error);
+    xcb_get_image_reply_t* reply = xcb_get_image_reply(conn_.get(), cookie, &error);
     if (!reply) {
         std::string text = error ? "GetImage failed with error code " + std::to_string(error->error_code)
-                                 : std::string(connection_error(xcb_connection_has_error(conn_)));
+                                 : std::string(connection_error(xcb_connection_has_error(conn_.get())));
         std::free(error);
         return std::unexpected(BrowserError::x11(std::move(text)));
     }

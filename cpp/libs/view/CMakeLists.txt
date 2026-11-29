@@ -3,7 +3,7 @@ find_package(tomlplusplus REQUIRED)
 add_library(loa_view STATIC src/view.cpp)
 add_library(loa::view ALIAS loa_view)
 target_include_directories(loa_view PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(loa_view PUBLIC loa::contracts loa::core tomlplusplus::tomlplusplus)
+target_link_libraries(loa_view PUBLIC loa::contracts loa::core loa::settings tomlplusplus::tomlplusplus)
 
 # The public-API gate: lists include/loa/view and compares with api.txt.
 add_library(loa_view_api_listing STATIC tools/api_listing.cpp)

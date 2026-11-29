@@ -14,7 +14,6 @@
 
 #include "loa/p2p/quic.hpp"
 #include "loa/trust/key.hpp"
-#include "quic/blake3.hpp"
 #include "quic/relay.hpp"
 
 using namespace loa::p2p;

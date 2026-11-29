@@ -37,14 +37,13 @@ struct ConnectorConfig {
     // Defaults with the agent socket taken from `SSH_AUTH_SOCK` (on Windows falling back to the
     // OpenSSH agent pipe).
     [[nodiscard]] static ConnectorConfig from_env();
-    [[nodiscard]] static ConnectorConfig with_agent(std::optional<std::filesystem::path> default_agent);
+    [[nodiscard]] static ConnectorConfig with_agent(std::optional<std::filesystem::path> agent) { return {.default_agent = std::move(agent)}; }
 };
 
 // Dials hosts and keeps one connection per host for reuse. Thread-safe.
 class Connector {
   public:
     Connector(std::shared_ptr<KnownHosts> known, std::shared_ptr<HostKeyDecider> decider, ConnectorConfig config);
-    ~Connector();
     Connector(const Connector&) = delete;
     Connector& operator=(const Connector&) = delete;
 

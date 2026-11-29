@@ -15,7 +15,7 @@ using namespace loa::ui::settings::models::signin;
 namespace vm = loa::view::settings::models;
 namespace vi = vm::signin::intent;
 namespace ls = vm::login_state;
-namespace lu = vm::login_update;
+namespace lu = loa::contracts::login;
 namespace l = loa::ui::settings::models::signin::local;
 using loa::ui::kit::Tone;
 

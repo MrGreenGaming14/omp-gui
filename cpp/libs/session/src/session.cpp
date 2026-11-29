@@ -34,22 +34,24 @@ Value seq_value(std::uint64_t seq) {
 }
 
 Result<core::Patch> commit(core::PatchSink& sink, Draft draft) {
-    auto patch = sink.commit(std::move(draft));
-    if (!patch) return std::unexpected(Error::commit(patch.error()));
-    return std::move(*patch);
+    return sink.commit(std::move(draft)).transform_error(Error::commit);
 }
 
 } // namespace detail
 
 namespace {
 
-Result<std::string> session_id(const core::Dom& dom) {
+using detail::raise;
+using detail::take;
+
+std::string session_id(const core::Dom& dom) {
     const auto* root = dom.root();
-    if (root == nullptr) return std::unexpected(Error::no_session());
-    auto id = root->str_attr(attr::ID);
-    if (!id) return std::unexpected(Error::no_session());
+    const auto id = root ? root->str_attr(attr::ID) : std::nullopt;
+    if (!id) raise(Error::no_session());
     return std::string(*id);
 }
+
+core::Patch commit(core::PatchSink& sink, Draft draft) { return take(sink.commit(std::move(draft))); }
 
 void push_turn(const core::Dom& dom, const core::Node& turn, std::string& out) {
     for (const auto* item : dom.children(turn.id)) {
@@ -89,27 +91,23 @@ void seed_context(contracts::SessionConfig& config, std::string_view history) {
 }
 
 // Starts a fresh session seeded with `context`, linked to `parent` at `seq`.
-Awaitable<Result<SessionPtr>> start_linked(const contracts::Adapter& adapter, const SessionStore& store,
-                                           contracts::SessionConfig config, std::string context, std::string parent,
-                                           std::uint64_t seq) {
+// Raises failures.
+Awaitable<SessionPtr> start_linked(const contracts::Adapter& adapter, const SessionStore& store,
+                                   contracts::SessionConfig config, std::string context, std::string parent,
+                                   std::uint64_t seq) {
     seed_context(config, context);
-    auto sink = co_await store.fresh(config.session_id);
-    if (!sink) co_return std::unexpected(sink.error());
-    auto harness = co_await adapter.start(std::move(config), *sink);
-    if (!harness) co_return std::unexpected(Error::adapter(std::move(harness.error())));
-    if (auto r = detail::commit(**sink, Draft::set(NodeId{1}, std::string(attr::PARENT_SESSION), Value(parent))); !r)
-        co_return std::unexpected(r.error());
-    if (auto r = detail::commit(**sink, Draft::set(NodeId{1}, std::string(attr::FORKED_AT), detail::seq_value(seq)));
-        !r)
-        co_return std::unexpected(r.error());
-    co_return std::move(*harness);
+    auto sink = take(co_await store.fresh(config.session_id));
+    auto harness = take(co_await adapter.start(std::move(config), sink));
+    commit(*sink, Draft::set(NodeId{1}, std::string(attr::PARENT_SESSION), Value(parent)));
+    commit(*sink, Draft::set(NodeId{1}, std::string(attr::FORKED_AT), detail::seq_value(seq)));
+    co_return harness;
 }
 
 } // namespace
 
-Result<std::string> translated_history(const core::Dom& dom) {
+std::string history_of(const core::Dom& dom) {
     const auto* session = dom.root();
-    if (session == nullptr) return std::unexpected(Error::no_session());
+    if (session == nullptr) raise(Error::no_session());
     std::unordered_set<NodeId> covered;
     std::unordered_map<NodeId, std::string_view> summaries;
     for (const auto* node : dom.children_of_kind(session->id, ElementKind::Compaction)) {
@@ -142,6 +140,10 @@ Result<std::string> translated_history(const core::Dom& dom) {
     return history;
 }
 
+Result<std::string> translated_history(const core::Dom& dom) {
+    return detail::guard([&] { return history_of(dom); });
+}
+
 std::string turn_transcript(const core::Dom& dom, NodeId turn) {
     std::string out;
     if (const auto* node = dom.get(turn)) push_turn(dom, *node, out);
@@ -150,38 +152,32 @@ std::string turn_transcript(const core::Dom& dom, NodeId turn) {
 
 Awaitable<Result<SessionPtr>> fork(const contracts::Adapter& adapter, const SessionStore& store,
                                    const core::Dom& source, contracts::SessionConfig config) {
-    auto old_id = session_id(source);
-    if (!old_id) co_return std::unexpected(old_id.error());
-    const auto seq = source.seq();
-    if (!adapter.capabilities().has(contracts::Feature::Fork)) {
-        auto history = translated_history(source);
-        if (!history) co_return std::unexpected(history.error());
-        co_return co_await start_linked(adapter, store, std::move(config), std::move(*history), *old_id, seq);
+    try {
+        const auto old_id = session_id(source);
+        const auto seq = source.seq();
+        if (!adapter.capabilities().has(contracts::Feature::Fork))
+            co_return co_await start_linked(adapter, store, std::move(config), history_of(source), old_id, seq);
+        auto [dom, sink] = take(co_await store.fork(old_id, seq, config.session_id));
+        const auto* root_node = dom.root();
+        if (root_node == nullptr) raise(Error::no_session());
+        const NodeId root = root_node->id;
+        // A journal fork already wrote these; only what differs is committed.
+        const std::pair<std::string_view, Value> wanted[] = {
+            {attr::ID, Value(config.session_id)},
+            {attr::PARENT_SESSION, Value(old_id)},
+            {attr::FORKED_AT, detail::seq_value(seq)},
+        };
+        for (const auto& [name, value] : wanted) {
+            const auto* node = dom.get(root);
+            const auto* current = node ? node->attr(name) : nullptr;
+            if (current != nullptr && *current == value) continue;
+            const auto patch = commit(*sink, Draft::set(root, std::string(name), value));
+            if (auto applied = dom.apply(patch); !applied) raise(Error::commit(core::commit_error::Apply{applied.error()}));
+        }
+        co_return take(co_await adapter.fork(std::move(config), dom, sink));
+    } catch (detail::Raised& r) {
+        co_return std::unexpected(std::move(r.error));
     }
-    auto forked = co_await store.fork(*old_id, seq, config.session_id);
-    if (!forked) co_return std::unexpected(forked.error());
-    auto& [dom, sink] = *forked;
-    const auto* root_node = dom.root();
-    if (root_node == nullptr) co_return std::unexpected(Error::no_session());
-    const NodeId root = root_node->id;
-    // A journal fork already wrote these; only what differs is committed.
-    const std::pair<std::string_view, Value> wanted[] = {
-        {attr::ID, Value(config.session_id)},
-        {attr::PARENT_SESSION, Value(*old_id)},
-        {attr::FORKED_AT, detail::seq_value(seq)},
-    };
-    for (const auto& [name, value] : wanted) {
-        const auto* node = dom.get(root);
-        const auto* current = node ? node->attr(name) : nullptr;
-        if (current != nullptr && *current == value) continue;
-        auto patch = detail::commit(*sink, Draft::set(root, std::string(name), value));
-        if (!patch) co_return std::unexpected(patch.error());
-        if (auto applied = dom.apply(*patch); !applied)
-            co_return std::unexpected(Error::commit(core::commit_error::Apply{applied.error()}));
-    }
-    auto harness = co_await adapter.fork(std::move(config), dom, sink);
-    if (!harness) co_return std::unexpected(Error::adapter(std::move(harness.error())));
-    co_return std::move(*harness);
 }
 
 Awaitable<Result<SessionPtr>> rewind(const contracts::Adapter& adapter, const SessionStore& store,
@@ -213,53 +209,46 @@ std::string compaction_prompt(std::string_view history, std::optional<std::strin
 
 Awaitable<Result<std::optional<SessionPtr>>> compact(const contracts::Adapter& adapter, const SessionStore& store,
                                                      const contracts::Summarizer& summarizer, Compaction request) {
-    if (request.running.state() != contracts::SessionState::Idle) co_return std::unexpected(Error::busy());
-    if (adapter.capabilities().has(contracts::Feature::Compaction)) {
-        auto done = co_await request.running.compact(request.instructions);
-        if (!done) co_return std::unexpected(Error::adapter(std::move(done.error())));
-        co_return std::optional<SessionPtr>{};
+    try {
+        if (request.running.state() != contracts::SessionState::Idle) raise(Error::busy());
+        if (adapter.capabilities().has(contracts::Feature::Compaction)) {
+            take(co_await request.running.compact(request.instructions));
+            co_return std::optional<SessionPtr>{};
+        }
+        const auto history = history_of(request.source);
+        std::optional<std::string_view> instructions;
+        if (request.instructions) instructions = *request.instructions;
+        auto answer = co_await summarizer.summarize("", compaction_prompt(history, instructions));
+        if (!answer) raise(Error::port(std::move(answer.error())));
+        const std::string summary(detail::trim(*answer));
+        if (summary.empty()) raise(Error::port("the model returned an empty summary"));
+        const auto* session = request.source.root();
+        if (session == nullptr) raise(Error::no_session());
+        Value::List covers;
+        for (const auto* turn : request.source.children_of_kind(session->id, ElementKind::Turn))
+            covers.push_back(detail::seq_value(turn->id.value));
+        auto attrs = detail::attrs({{attr::COVERS, Value(std::move(covers))},
+                                    {attr::MODEL, Value(request.smol_model)},
+                                    {attr::CREATED, Value(core::now_ms())}});
+        commit(request.source_sink, Draft::insert(session->id, ElementKind::Compaction, std::move(attrs), summary));
+        auto harness = co_await start_linked(adapter, store, std::move(request.next), summary,
+                                             session_id(request.source), request.source.seq());
+        take(co_await request.running.shutdown());
+        co_return std::optional<SessionPtr>(std::move(harness));
+    } catch (detail::Raised& r) {
+        co_return std::unexpected(std::move(r.error));
     }
-    auto history = translated_history(request.source);
-    if (!history) co_return std::unexpected(history.error());
-    std::optional<std::string_view> instructions;
-    if (request.instructions) instructions = *request.instructions;
-    auto answer = co_await summarizer.summarize("", compaction_prompt(*history, instructions));
-    if (!answer) co_return std::unexpected(Error::port(std::move(answer.error())));
-    const std::string summary(detail::trim(*answer));
-    if (summary.empty()) co_return std::unexpected(Error::port("the model returned an empty summary"));
-    const auto* session = request.source.root();
-    if (session == nullptr) co_return std::unexpected(Error::no_session());
-    Value::List covers;
-    for (const auto* turn : request.source.children_of_kind(session->id, ElementKind::Turn))
-        covers.push_back(detail::seq_value(turn->id.value));
-    auto attrs = detail::attrs({{attr::COVERS, Value(std::move(covers))},
-                                {attr::MODEL, Value(request.smol_model)},
-                                {attr::CREATED, Value(core::now_ms())}});
-    if (auto r = detail::commit(request.source_sink,
-                                Draft::insert(session->id, ElementKind::Compaction, std::move(attrs), summary));
-        !r)
-        co_return std::unexpected(r.error());
-    auto source_id = session_id(request.source);
-    if (!source_id) co_return std::unexpected(source_id.error());
-    auto harness = co_await start_linked(adapter, store, std::move(request.next), summary, *source_id,
-                                         request.source.seq());
-    if (!harness) co_return std::unexpected(harness.error());
-    auto down = co_await request.running.shutdown();
-    if (!down) co_return std::unexpected(Error::adapter(std::move(down.error())));
-    co_return std::optional<SessionPtr>(std::move(*harness));
 }
 
 Result<NodeId> submit_plan(core::PatchSink& sink, NodeId session, NodeId step, std::string_view plan) {
-    if (auto r = detail::commit(sink, Draft::set(step, std::string(attr::STATE), Value("done"))); !r)
-        return std::unexpected(r.error());
-    auto attrs = detail::attrs({{attr::KIND, Value("plan")},
-                                {attr::STATUS, Value("waiting")},
-                                {attr::CREATED, Value(core::now_ms())}});
-    auto patch = detail::commit(sink, Draft::insert(session, ElementKind::Decision, std::move(attrs), std::string(plan)));
-    if (!patch) return std::unexpected(patch.error());
-    return patch->node;
+    return detail::guard([&] {
+        commit(sink, Draft::set(step, std::string(attr::STATE), Value("done")));
+        auto attrs = detail::attrs({{attr::KIND, Value("plan")},
+                                    {attr::STATUS, Value("waiting")},
+                                    {attr::CREATED, Value(core::now_ms())}});
+        return commit(sink, Draft::insert(session, ElementKind::Decision, std::move(attrs), std::string(plan))).node;
+    });
 }
-
 Awaitable<Result<RoleSelected>> select_role(const contracts::HarnessSession& session,
                                             const contracts::Capabilities& capabilities, core::PatchSink& sink,
                                             NodeId root, std::string role, std::vector<std::string> candidates) {

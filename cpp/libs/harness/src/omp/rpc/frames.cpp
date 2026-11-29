@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 #include <mutex>
-#include <type_traits>
 
 #include "de.hpp"
 #include "loa/runtime/log.hpp"
@@ -12,6 +11,7 @@ namespace loa::harness::omp::rpc {
 
 namespace json = loa::runtime::json;
 namespace kit = loa::harness::kit;
+using namespace detail;
 
 Json Chunk::to_json() const {
     return json::Object{{"type", "rpc_chunk"}, {"chunkId", chunk_id}, {"index", std::uint64_t(index)},
@@ -20,26 +20,20 @@ Json Chunk::to_json() const {
 
 template <> RpcResult<Chunk> decode_as<Chunk>(const Json& value) {
     Chunk out;
-    if (!detail::string(value, "chunkId", out.chunk_id) || !detail::uint32(value, "index", out.index) ||
-        !detail::uint32(value, "count", out.count) || !detail::uint64(value, "byteLength", out.byte_length) ||
-        !detail::string(value, "data", out.data)) return std::unexpected(detail::json_error("rpc_chunk"));
+    if (!req(value, "chunkId", out.chunk_id) || !req(value, "index", out.index) || !req(value, "count", out.count) ||
+        !req(value, "byteLength", out.byte_length) || !req(value, "data", out.data))
+        return std::unexpected(json_error("rpc_chunk"));
     return out;
 }
 
-std::string ChunkError::message() const {
-    return std::visit([](const auto& e) -> std::string {
-        using E = std::decay_t<decltype(e)>;
-        if constexpr (std::is_same_v<E, chunk_error::OutOfOrder>)
-            return "chunk " + std::to_string(e.index) + " of `" + e.chunk_id + "` arrived out of order";
-        else if constexpr (std::is_same_v<E, chunk_error::Interrupted>)
-            return "chunk sequence `" + e.chunk_id + "` was interrupted by another frame";
-        else if constexpr (std::is_same_v<E, chunk_error::TooLarge>)
-            return "chunk sequence declares " + std::to_string(e.bytes) + " bytes, over the reassembly limit";
-        else if constexpr (std::is_same_v<E, chunk_error::Length>)
-            return "chunk sequence `" + e.chunk_id + "` decoded to " + std::to_string(e.got) + " bytes, declared " + std::to_string(e.declared);
-        else return "chunk data isn't valid base64";
-    }, kind_);
+namespace {
+ChunkError out_of_order(const Chunk& c) {
+    return {ChunkError::OutOfOrder, "chunk " + std::to_string(c.index) + " of `" + c.chunk_id + "` arrived out of order"};
 }
+ChunkError length(const std::string& id, std::uint64_t got, std::uint64_t declared) {
+    return {ChunkError::Length, "chunk sequence `" + id + "` decoded to " + std::to_string(got) + " bytes, declared " + std::to_string(declared)};
+}
+} // namespace
 
 bool base64_decode(std::string_view text, std::string& out) {
     // Strict standard alphabet, four-character groups, canonical padding and trailing bits.
@@ -66,46 +60,38 @@ bool base64_decode(std::string_view text, std::string& out) {
 
 std::optional<ChunkError> Reassembler::interrupt() {
     if (!partial_) return std::nullopt;
-    auto id = std::move(partial_->chunk_id);
+    ChunkError error{ChunkError::Interrupted, "chunk sequence `" + partial_->chunk_id + "` was interrupted by another frame"};
     partial_.reset();
-    return ChunkError(chunk_error::Interrupted{std::move(id)});
+    return error;
 }
 
 std::expected<std::optional<std::string>, ChunkError> Reassembler::push(const Chunk& chunk) {
-    auto result = push_inner(chunk);
-    if (!result) partial_.reset();
-    return result;
-}
-
-std::expected<std::optional<std::string>, ChunkError> Reassembler::push_inner(const Chunk& chunk) {
+    auto fail = [this](ChunkError e) {
+        partial_.reset();
+        return std::unexpected(std::move(e));
+    };
     if (!partial_) {
-        if (chunk.index != 0 || chunk.count == 0)
-            return std::unexpected(ChunkError(chunk_error::OutOfOrder{chunk.chunk_id, chunk.index}));
+        if (chunk.index != 0 || chunk.count == 0) return fail(out_of_order(chunk));
         if (chunk.byte_length > max_bytes_ || chunk.byte_length > std::numeric_limits<std::size_t>::max())
-            return std::unexpected(ChunkError(chunk_error::TooLarge{chunk.byte_length}));
-        Partial p{chunk.chunk_id, chunk.count, 0, chunk.byte_length, {}};
-        p.bytes.reserve(static_cast<std::size_t>(chunk.byte_length));
-        partial_ = std::move(p);
-    } else if (partial_->chunk_id != chunk.chunk_id || partial_->next != chunk.index ||
-               partial_->count != chunk.count || partial_->byte_length != chunk.byte_length) {
-        return std::unexpected(ChunkError(chunk_error::OutOfOrder{chunk.chunk_id, chunk.index}));
+            return fail({ChunkError::TooLarge, "chunk sequence declares " + std::to_string(chunk.byte_length) + " bytes, over the reassembly limit"});
+        partial_ = Partial{chunk.chunk_id, chunk.count, 0, chunk.byte_length, {}};
+        partial_->bytes.reserve(static_cast<std::size_t>(chunk.byte_length));
+    } else if (partial_->chunk_id != chunk.chunk_id || partial_->next != chunk.index || partial_->count != chunk.count ||
+               partial_->byte_length != chunk.byte_length) {
+        return fail(out_of_order(chunk));
     }
     auto& partial = *partial_;
-    // Bound the decoded size before decoding; malformed large base64 must not allocate past
-    // the advertised cap. The wire's byte count is enforced again after decoding.
+    // Bound the decoded size before decoding; malformed large base64 must not allocate past the cap.
     if (chunk.data.size() / 4 > (partial.byte_length - partial.bytes.size()) / 3 + 1)
-        return std::unexpected(ChunkError(chunk_error::Length{partial.chunk_id, static_cast<std::uint64_t>(partial.bytes.size()) + chunk.data.size() / 4 * 3, partial.byte_length}));
-    if (!base64_decode(chunk.data, partial.bytes)) return std::unexpected(ChunkError(chunk_error::Base64{}));
-    const auto got = static_cast<std::uint64_t>(partial.bytes.size());
-    if (got > partial.byte_length)
-        return std::unexpected(ChunkError(chunk_error::Length{partial.chunk_id, got, partial.byte_length}));
-    ++partial.next;
-    if (partial.next < partial.count) return std::optional<std::string>{};
-    auto done = std::move(*partial_);
+        return fail(length(partial.chunk_id, partial.bytes.size() + chunk.data.size() / 4 * 3, partial.byte_length));
+    if (!base64_decode(chunk.data, partial.bytes)) return fail({ChunkError::Base64, "chunk data isn't valid base64"});
+    const std::uint64_t got = partial.bytes.size();
+    if (got > partial.byte_length || (partial.next + 1 == partial.count && got != partial.byte_length))
+        return fail(length(partial.chunk_id, got, partial.byte_length));
+    if (++partial.next < partial.count) return std::optional<std::string>{};
+    auto bytes = std::move(partial.bytes);
     partial_.reset();
-    if (got != done.byte_length)
-        return std::unexpected(ChunkError(chunk_error::Length{std::move(done.chunk_id), got, done.byte_length}));
-    return std::optional<std::string>(std::move(done.bytes));
+    return std::optional<std::string>(std::move(bytes));
 }
 
 struct OmpFrames::State {
@@ -124,8 +110,7 @@ Json OmpFrames::request(const Json& id, std::string_view method, Json params) co
 
 Json OmpFrames::notification(std::string_view method, Json params) const {
     Json msg = request(Json{}, method, std::move(params));
-    auto* obj = msg.as_object();
-    std::erase_if(*obj, [](const auto& kv) { return kv.first == "id"; });
+    std::erase_if(*msg.as_object(), [](const auto& kv) { return kv.first == "id"; });
     return msg;
 }
 
@@ -138,32 +123,30 @@ Json OmpFrames::response(Json id, std::string_view method, RpcResult<Json> resul
 }
 
 std::optional<Json> OmpFrames::chunk(const Json& msg) const {
-    auto parsed = decode_as<Chunk>(msg);
-    if (!parsed) {
-        loa::runtime::log::warn("loa_harness", "dropped an invalid chunk sequence: " + parsed.error().message());
+    auto dropped = [](const std::string& why) {
+        loa::runtime::log::warn("loa_harness", "dropped an invalid chunk sequence: " + why);
         return std::nullopt;
-    }
+    };
+    auto parsed = decode_as<Chunk>(msg);
+    if (!parsed) return dropped(parsed.error().message());
     std::expected<std::optional<std::string>, ChunkError> assembled = std::optional<std::string>{};
     {
         std::scoped_lock lock(state_->mutex);
         assembled = state_->reassembler.push(*parsed);
     }
-    if (!assembled) {
-        loa::runtime::log::warn("loa_harness", "dropped an invalid chunk sequence: " + assembled.error().message());
-        return std::nullopt;
-    }
+    if (!assembled) return dropped(assembled.error().message);
     if (!*assembled) return std::nullopt;
     auto frame = json::parse(**assembled);
-    if (!frame) {
-        loa::runtime::log::warn("loa_harness", "dropped an invalid chunk sequence: " + frame.error().message());
-        return std::nullopt;
-    }
+    if (!frame) return dropped(frame.error().message());
     return *frame;
 }
 
 std::optional<kit::Incoming> OmpFrames::classify(Json msg) const {
-    const auto* t = msg.find("type");
-    const auto kind = t && t->as_string() ? *t->as_string() : std::string{};
+    const auto text = [&](std::string_view key) -> std::optional<std::string> {
+        const auto* v = msg.find(key);
+        return v && v->as_string() ? std::optional(*v->as_string()) : std::nullopt;
+    };
+    const auto kind = text("type").value_or("");
     if (kind == "rpc_chunk") {
         auto frame = chunk(msg);
         if (!frame) return std::nullopt;
@@ -177,29 +160,17 @@ std::optional<kit::Incoming> OmpFrames::classify(Json msg) const {
     {
         std::scoped_lock lock(state_->mutex);
         if (auto err = state_->reassembler.interrupt())
-            loa::runtime::log::warn("loa_harness", "dropped an interrupted chunk sequence: " + err->message());
-        if (kind == "ready") {
-            if (const auto* bytes = msg.find("maxReassembledFrameBytes"); bytes && bytes->as_u64())
-                state_->reassembler = Reassembler(*bytes->as_u64());
-        }
+            loa::runtime::log::warn("loa_harness", "dropped an interrupted chunk sequence: " + err->message);
+        if (const auto* bytes = msg.find("maxReassembledFrameBytes"); kind == "ready" && bytes && bytes->as_u64())
+            state_->reassembler = Reassembler(*bytes->as_u64());
     }
-    if (kind == "response") {
-        const auto* id = msg.find("id");
-        if (id && id->as_string()) {
-            RpcResult<Json> result = std::unexpected(RpcError::Command{});
-            const auto* success = msg.find("success");
-            if (success && success->as_bool() && *success->as_bool()) {
-                const auto* data = msg.find("data");
-                result = data ? *data : Json{};
-            } else {
-                const auto* command = msg.find("command"), *error = msg.find("error"), *code = msg.find("code");
-                result = std::unexpected(RpcError::Command{
-                    command && command->as_string() ? *command->as_string() : std::string{},
-                    error && error->as_string() ? *error->as_string() : std::string{},
-                    code && code->as_string() ? std::optional(*code->as_string()) : std::nullopt});
-            }
-            return kit::incoming::Response{*id->as_string(), std::move(result)};
+    if (auto id = text("id"); kind == "response" && id) {
+        const auto* success = msg.find("success");
+        if (success && success->as_bool() && *success->as_bool()) {
+            const auto* data = msg.find("data");
+            return kit::incoming::Response{*id, data ? *data : Json{}};
         }
+        return kit::incoming::Response{*id, std::unexpected(RpcError::Command{text("command").value_or(""), text("error").value_or(""), text("code")})};
     }
     if (kind == "host_tool_call" || kind == "host_uri_request") {
         const auto* id = msg.find("id");

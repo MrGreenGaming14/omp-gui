@@ -293,8 +293,8 @@ TEST_CASE("registry import starts new servers once") {
     const json::Value config = json::Object{{"mcpServers", json::Object{{"imported", json::Object{{"command", stdio.command}, {"env", env}}}}}};
     const auto path = dir->path() / ".mcp.json";
     std::ofstream(path) << json::dump(config);
-    std::vector<std::unique_ptr<import::ImportSource>> files;
-    files.push_back(std::make_unique<import::JsonServers>(import::App::Claude, path));
+    std::vector<import::ImportSource> files;
+    files.push_back(import::JsonServers(import::App::Claude, path));
 
     auto store = std::make_shared<MemoryStore>();
     auto registry = *Registry::open(store, manager());
@@ -353,7 +353,7 @@ TEST_CASE("host tools route calls through the filter") {
     off.enabled = false;
     REQUIRE(manager.add(off));
     wait_status(manager, "fake", running);
-    auto filter = std::make_shared<FnFilter>([](std::string_view server, std::string_view tool) { return server == "fake" && tool != "crash"; });
+    const FnFilter filter([](std::string_view server, std::string_view tool) { return server == "fake" && tool != "crash"; });
     const McpHostTools tools(manager, filter);
     std::vector<std::string> listed;
     for (const auto& spec : tools.specs()) listed.push_back(spec.name);

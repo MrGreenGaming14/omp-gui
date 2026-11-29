@@ -60,22 +60,17 @@ Result<Yaml> positive_int(std::string_view field, std::uint64_t n) {
 }
 
 Result<Yaml> modalities_yaml(const std::vector<Modality>& m) {
-    if (std::find(m.begin(), m.end(), Modality::Text) == m.end()) {
-        return std::unexpected(Error::invalid("input", "must include text"));
-    }
+    if (std::find(m.begin(), m.end(), Modality::Text) == m.end()) return std::unexpected(Error::invalid("input", "must include text"));
     std::vector<Modality> seen;
-    for (Modality x : m) {
+    for (Modality x : m)
         if (std::find(seen.begin(), seen.end(), x) == seen.end()) seen.push_back(x);
-    }
     yaml::Array items;
     for (Modality x : seen) items.emplace_back(as_str(x));
     return Yaml(std::move(items));
 }
 
 Result<Yaml> number_yaml(std::string_view field, double v) {
-    if (!std::isfinite(v) || v < 0.0) {
-        return std::unexpected(Error::invalid(std::string(field), "must be a non-negative number"));
-    }
+    if (!std::isfinite(v) || v < 0.0) return std::unexpected(Error::invalid(std::string(field), "must be a non-negative number"));
     if (std::trunc(v) == v && v < 9.0e15) {
         // Whole numbers are written as YAML integers; the conversion is exact below 2^53.
         return Yaml(static_cast<std::int64_t>(v));
@@ -86,32 +81,33 @@ Result<Yaml> number_yaml(std::string_view field, double v) {
     return Yaml(Yaml::Real{std::string(buf.data(), ec == std::errc{} ? end : buf.data())});
 }
 
+// The `cost` keys, in the order omp writes them.
+constexpr std::array<std::pair<std::string_view, double ModelCost::*>, 4> COST_KEYS{{
+    {"input", &ModelCost::input},
+    {"output", &ModelCost::output},
+    {"cacheRead", &ModelCost::cache_read},
+    {"cacheWrite", &ModelCost::cache_write},
+}};
+
 Result<Yaml> cost_yaml(const ModelCost& c) {
-    auto input = number_yaml("cost.input", c.input);
-    if (!input) return std::unexpected(input.error());
-    auto output = number_yaml("cost.output", c.output);
-    if (!output) return std::unexpected(output.error());
-    auto cache_read = number_yaml("cost.cacheRead", c.cache_read);
-    if (!cache_read) return std::unexpected(cache_read.error());
-    auto cache_write = number_yaml("cost.cacheWrite", c.cache_write);
-    if (!cache_write) return std::unexpected(cache_write.error());
-    return ymap({
-        {"input", std::move(*input)},
-        {"output", std::move(*output)},
-        {"cacheRead", std::move(*cache_read)},
-        {"cacheWrite", std::move(*cache_write)},
-    });
+    std::vector<std::pair<std::string, Yaml>> pairs;
+    for (const auto& [key, member] : COST_KEYS) {
+        LOA_SETTINGS_TRY(y, number_yaml("cost." + std::string(key), c.*member));
+        pairs.emplace_back(key, std::move(*y));
+    }
+    return ymap(std::move(pairs));
 }
 
-std::optional<ModelCost> read_cost(const Yaml& y) {
-    if (!y.as_hash()) return std::nullopt;
-    auto n = [&](std::string_view k) -> double {
-        const Yaml* v = y.get(k);
-        if (!v) return 0.0;
-        if (const auto* i = std::get_if<std::int64_t>(&v->storage())) return static_cast<double>(*i);
-        return v->as_f64().value_or(0.0);
-    };
-    return ModelCost{n("input"), n("output"), n("cacheRead"), n("cacheWrite")};
+std::optional<ModelCost> read_cost(const Yaml* y) {
+    if (!y || !y->as_hash()) return std::nullopt;
+    ModelCost out{};
+    for (const auto& [key, member] : COST_KEYS) {
+        const Yaml* v = y->get(key);
+        if (!v) out.*member = 0.0;
+        else if (const auto* i = std::get_if<std::int64_t>(&v->storage())) out.*member = static_cast<double>(*i);
+        else out.*member = v->as_f64().value_or(0.0);
+    }
+    return out;
 }
 
 std::optional<std::uint64_t> read_u64(const Yaml* y) {
@@ -145,11 +141,6 @@ std::optional<std::vector<Modality>> read_modalities(const Yaml* y) {
     return out;
 }
 
-std::optional<ModelCost> read_cost_at(const Yaml* y) {
-    if (!y) return std::nullopt;
-    return read_cost(*y);
-}
-
 std::optional<CustomModel> read_model(const Yaml& y) {
     if (!y.as_hash()) return std::nullopt;
     auto id = read_str(y.get("id"));
@@ -162,7 +153,7 @@ std::optional<CustomModel> read_model(const Yaml& y) {
         .input = read_modalities(y.get("input")),
         .context_window = read_u64(y.get("contextWindow")),
         .max_tokens = read_u64(y.get("maxTokens")),
-        .cost = read_cost_at(y.get("cost")),
+        .cost = read_cost(y.get("cost")),
     };
 }
 
@@ -172,38 +163,27 @@ Result<> check_api(std::string_view api) {
 }
 
 Result<Yaml> model_yaml(const CustomModel& m) {
-    if (auto r = non_empty("models[].id", m.id); !r) return std::unexpected(r.error());
+    LOA_SETTINGS_OK(non_empty("models[].id", m.id));
     std::vector<std::pair<std::string, Yaml>> pairs;
     pairs.emplace_back("id", ystr(m.id));
     if (m.name) {
-        if (auto r = non_empty("models[].name", *m.name); !r) return std::unexpected(r.error());
+        LOA_SETTINGS_OK(non_empty("models[].name", *m.name));
         pairs.emplace_back("name", ystr(*m.name));
     }
     if (m.api) {
-        if (auto r = check_api(*m.api); !r) return std::unexpected(r.error());
+        LOA_SETTINGS_OK(check_api(*m.api));
         pairs.emplace_back("api", ystr(*m.api));
     }
     if (m.reasoning) pairs.emplace_back("reasoning", Yaml(*m.reasoning));
-    if (m.input) {
-        auto y = modalities_yaml(*m.input);
-        if (!y) return std::unexpected(y.error());
-        pairs.emplace_back("input", std::move(*y));
-    }
-    if (m.context_window) {
-        auto y = positive_int("contextWindow", *m.context_window);
-        if (!y) return std::unexpected(y.error());
-        pairs.emplace_back("contextWindow", std::move(*y));
-    }
-    if (m.max_tokens) {
-        auto y = positive_int("maxTokens", *m.max_tokens);
-        if (!y) return std::unexpected(y.error());
-        pairs.emplace_back("maxTokens", std::move(*y));
-    }
-    if (m.cost) {
-        auto y = cost_yaml(*m.cost);
-        if (!y) return std::unexpected(y.error());
-        pairs.emplace_back("cost", std::move(*y));
-    }
+    const auto add = [&](std::string_view key, Result<Yaml> y) -> Result<> {
+        if (!y) return std::unexpected(std::move(y.error()));
+        pairs.emplace_back(key, std::move(*y));
+        return {};
+    };
+    if (m.input) LOA_SETTINGS_OK(add("input", modalities_yaml(*m.input)));
+    if (m.context_window) LOA_SETTINGS_OK(add("contextWindow", positive_int("contextWindow", *m.context_window)));
+    if (m.max_tokens) LOA_SETTINGS_OK(add("maxTokens", positive_int("maxTokens", *m.max_tokens)));
+    if (m.cost) LOA_SETTINGS_OK(add("cost", cost_yaml(*m.cost)));
     return ymap(std::move(pairs));
 }
 
@@ -228,7 +208,7 @@ ModelOverride read_override(const Yaml& v) {
         .context_promotion_target = read_str(v.get("contextPromotionTarget")),
         .compaction_model = read_str(v.get("compactionModel")),
         .prefer_websockets = read_bool(v.get("preferWebsockets")),
-        .cost = read_cost_at(v.get("cost")),
+        .cost = read_cost(v.get("cost")),
         .other = {},
     };
     for (const auto& [k, _] : *h) {
@@ -243,9 +223,8 @@ ProviderEntry read_provider(std::string_view id, const Yaml& v) {
     auto get = [&](std::string_view k) -> const Yaml* { return is_map ? v.get(k) : nullptr; };
     ProviderEntry e{.id = std::string(id)};
     if (const Yaml* m = get("modelOverrides"); m && m->as_hash()) {
-        for (const auto& [k, o] : *m->as_hash()) {
+        for (const auto& [k, o] : *m->as_hash())
             if (const auto* s = k.as_str()) e.overrides.emplace_back(*s, read_override(o));
-        }
     }
     e.base_url = read_str(get("baseUrl"));
     e.api = read_str(get("api"));
@@ -254,9 +233,8 @@ ProviderEntry read_provider(std::string_view id, const Yaml& v) {
     e.auth_header = read_bool(get("authHeader"));
     if (const Yaml* d = get("discovery"); d && d->as_hash()) e.discovery = read_str(d->get("type"));
     if (const Yaml* ms = get("models"); ms && ms->as_vec()) {
-        for (const Yaml& m : *ms->as_vec()) {
+        for (const Yaml& m : *ms->as_vec())
             if (auto model = read_model(m)) e.models.push_back(std::move(*model));
-        }
     }
     return e;
 }
@@ -306,7 +284,7 @@ Result<Yaml> OverrideField::yaml() const {
         [&](const auto& v) -> Result<Yaml> {
             using T = std::decay_t<decltype(v)>;
             if constexpr (std::is_same_v<T, std::string>) {
-                if (auto r = non_empty(field, v); !r) return std::unexpected(r.error());
+                LOA_SETTINGS_OK(non_empty(field, v));
                 return ystr(v);
             } else if constexpr (std::is_same_v<T, std::uint64_t>) {
                 return positive_int(field, v);
@@ -322,11 +300,9 @@ Result<Yaml> OverrideField::yaml() const {
 }
 
 Result<ModelsYml> ModelsYml::load(const std::filesystem::path& path) {
-    auto loaded = load_snapshot(path);
-    if (!loaded) return std::unexpected(loaded.error());
+    LOA_SETTINGS_TRY(loaded, load_snapshot(path));
     auto& [snapshot, text] = *loaded;
-    auto doc = YamlDocument::parse(text ? std::string_view(*text) : std::string_view(), path.string());
-    if (!doc) return std::unexpected(doc.error());
+    LOA_SETTINGS_TRY(doc, YamlDocument::parse(text ? std::string_view(*text) : std::string_view(), path.string()));
     return ModelsYml(std::move(*doc), std::move(snapshot));
 }
 
@@ -346,9 +322,8 @@ std::vector<ProviderEntry> ModelsYml::providers() const {
     std::vector<ProviderEntry> out;
     const Yaml* map = doc_.get({"providers"});
     if (!map || !map->as_hash()) return out;
-    for (const auto& [k, v] : *map->as_hash()) {
+    for (const auto& [k, v] : *map->as_hash())
         if (const auto* id = k.as_str()) out.push_back(read_provider(*id, v));
-    }
     return out;
 }
 
@@ -359,24 +334,22 @@ std::optional<ProviderEntry> ModelsYml::provider(std::string_view id) const {
 }
 
 Result<> ModelsYml::set_custom_provider(const CustomProvider& p) {
-    if (auto r = check_provider_id(p.id); !r) return r;
+    LOA_SETTINGS_OK(check_provider_id(p.id));
     if (p.base_url) {
-        if (auto r = non_empty("baseUrl", *p.base_url); !r) return r;
+        LOA_SETTINGS_OK(non_empty("baseUrl", *p.base_url));
         if (!(p.base_url->starts_with("http://") || p.base_url->starts_with("https://"))) {
             return std::unexpected(Error::invalid("baseUrl", "must be an http or https URL"));
         }
     }
-    if (p.api) {
-        if (auto r = check_api(*p.api); !r) return r;
-    }
+    if (p.api)
+        LOA_SETTINGS_OK(check_api(*p.api));
     if (p.discovery && !contains(DISCOVERY_TYPES, *p.discovery)) {
         return std::unexpected(
             Error::invalid("discovery", "`" + *p.discovery + "` is not a discovery type omp knows"));
     }
     yaml::Array models;
     for (const CustomModel& m : p.models) {
-        auto y = model_yaml(m);
-        if (!y) return std::unexpected(y.error());
+        LOA_SETTINGS_TRY(y, model_yaml(m));
         models.push_back(std::move(*y));
     }
 
@@ -385,33 +358,32 @@ Result<> ModelsYml::set_custom_provider(const CustomProvider& p) {
     auto put = [&](std::string_view key, std::optional<Yaml> value) -> Result<> {
         const std::array<std::string_view, 3> path = {"providers", id, key};
         if (value) return next.set(path, std::move(*value));
-        auto removed = next.remove(path);
-        if (!removed) return std::unexpected(removed.error());
+        LOA_SETTINGS_TRY(removed, next.remove(path));
         return {};
     };
     auto opt_str = [](const std::optional<std::string>& s) -> std::optional<Yaml> {
         if (!s) return std::nullopt;
         return ystr(*s);
     };
-    if (auto r = put("baseUrl", opt_str(p.base_url)); !r) return r;
-    if (auto r = put("api", opt_str(p.api)); !r) return r;
+    LOA_SETTINGS_OK(put("baseUrl", opt_str(p.base_url)));
+    LOA_SETTINGS_OK(put("api", opt_str(p.api)));
     switch (p.api_key.kind) {
     case ApiKeyWrite::Kind::Remove:
-        if (auto r = put("apiKey", std::nullopt); !r) return r;
+        LOA_SETTINGS_OK(put("apiKey", std::nullopt));
         break;
     case ApiKeyWrite::Kind::Keep:
         break;
     case ApiKeyWrite::Kind::Set:
-        if (auto r = put("apiKey", key_reference_yaml(p.api_key.key)); !r) return r;
+        LOA_SETTINGS_OK(put("apiKey", key_reference_yaml(p.api_key.key)));
         break;
     }
-    if (auto r = put("auth", p.auth ? std::optional<Yaml>(ystr(std::string(as_str(*p.auth)))) : std::nullopt); !r) return r;
-    if (auto r = put("authHeader", p.auth_header ? std::optional<Yaml>(Yaml(*p.auth_header)) : std::nullopt); !r) return r;
+    LOA_SETTINGS_OK(put("auth", p.auth ? std::optional<Yaml>(ystr(std::string(as_str(*p.auth)))) : std::nullopt));
+    LOA_SETTINGS_OK(put("authHeader", p.auth_header ? std::optional<Yaml>(Yaml(*p.auth_header)) : std::nullopt));
     if (auto r = put("discovery", p.discovery ? std::optional<Yaml>(ymap({{"type", ystr(*p.discovery)}})) : std::nullopt);
         !r) {
         return r;
     }
-    if (auto r = put("models", models.empty() ? std::nullopt : std::optional<Yaml>(Yaml(std::move(models)))); !r) return r;
+    LOA_SETTINGS_OK(put("models", models.empty() ? std::nullopt : std::optional<Yaml>(Yaml(std::move(models)))));
     doc_ = std::move(next);
     return {};
 }
@@ -419,14 +391,11 @@ Result<> ModelsYml::set_custom_provider(const CustomProvider& p) {
 Result<bool> ModelsYml::remove_provider(std::string_view id) { return doc_.remove({"providers", id}); }
 
 Result<> ModelsYml::set_override(std::string_view provider, std::string_view model, const OverrideField& field) {
-    if (auto r = check_provider_id(provider); !r) return r;
-    if (auto r = non_empty("model id", model); !r) return r;
-    auto value = field.yaml();
-    if (!value) return std::unexpected(value.error());
+    LOA_SETTINGS_OK(check_provider_id(provider));
+    LOA_SETTINGS_OK(non_empty("model id", model));
+    LOA_SETTINGS_TRY(value, field.yaml());
     YamlDocument next = doc_;
-    if (auto r = next.set({"providers", provider, "modelOverrides", model, as_str(field.key())}, std::move(*value)); !r) {
-        return r;
-    }
+    LOA_SETTINGS_OK(next.set({"providers", provider, "modelOverrides", model, as_str(field.key())}, std::move(*value)));
     doc_ = std::move(next);
     return {};
 }

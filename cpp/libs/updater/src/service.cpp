@@ -1,31 +1,19 @@
-#include "loa/updater/service.hpp"
-
 #include <algorithm>
-#include <filesystem>
 #include <fstream>
 #include <future>
 #include <mutex>
 
 #include "loa/runtime/exec.hpp"
-#include "loa/runtime/fs.hpp"
 #include "loa/runtime/time.hpp"
-#include "loa/updater/decision.hpp"
-#include "loa/updater/feeds.hpp"
-#include "loa/updater/stage.hpp"
-#include "loa/updater/state.hpp"
 #include "util.hpp"
 
 namespace loa::updater {
 
 namespace stdfs = std::filesystem;
-using loa::settings::Active;
-using loa::settings::CheckResult;
-using loa::settings::GateCheck;
 using loa::settings::HoldChoice;
 using loa::settings::InstalledStatus;
 using loa::settings::Overview;
 using loa::settings::ProductStatus;
-using loa::settings::RateLimit;
 using loa::settings::SignatureStatus;
 
 std::string platform() {
@@ -49,78 +37,29 @@ std::string platform() {
 }
 
 std::vector<ProductSpec> default_products(const Version& app_version) {
-    struct Row {
-        const char* id;
-        const char* label;
-        const char* feed;
-        const char* asset;
-        const char* executable;
+    const auto harness = [&](const char* id, const char* label, const char* package) {
+        return ProductSpec{{id, {ProductKind::Kind::Harness, id}, Feed::npm(package)}, label, Installed::executable(id), std::nullopt, Gates::changelog()};
     };
-    // `(id, label, feed, asset, executable)`; `gh:` feeds are `owner/repo`, `npm:` a package.
-    // `app` is the running app, `omp` gets every gate, the rest are harnesses with a changelog gate.
-    static constexpr Row CATALOG[] = {
-        {"app", "loa", "gh:MrGreenGaming14/omp-gui", "loa-app-{platform}.tar.gz", "loa-app"},
-        {"omp", "omp", "gh:can1357/oh-my-pi", "omp-{platform}", nullptr},
-        {"claude", "Claude Code", "npm:@anthropic-ai/claude-code", nullptr, nullptr},
-        {"codex", "Codex", "npm:@openai/codex", nullptr, nullptr},
-        {"opencode", "OpenCode", "npm:opencode-ai", nullptr, nullptr},
+    return {
+        {{"app", {ProductKind::Kind::App}, Feed::github("MrGreenGaming14", "omp-gui"), PrereleasePolicy::Stable, "loa-app-" + platform() + ".tar.gz"},
+         "loa", Installed::running(app_version), "loa-app", Gates::none()},
+        {{"omp", {ProductKind::Kind::Omp}, Feed::github("can1357", "oh-my-pi"), PrereleasePolicy::Stable, "omp-" + platform()},
+         "omp", Installed::executable("omp"), std::nullopt, Gates::omp_gates(OmpGates::defaults())},
+        harness("claude", "Claude Code", "@anthropic-ai/claude-code"),
+        harness("codex", "Codex", "@openai/codex"),
+        harness("opencode", "OpenCode", "opencode-ai"),
     };
-    std::vector<ProductSpec> products;
-    for (const auto& row : CATALOG) {
-        const std::string id = row.id;
-        const std::string feed = row.feed;
-        Feed source;
-        if (feed.starts_with("gh:")) {
-            const auto name = feed.substr(3);
-            const auto slash = name.find('/');
-            source = Feed::github(name.substr(0, slash), slash == std::string::npos ? "" : name.substr(slash + 1));
-        } else {
-            source = Feed::npm(feed.substr(4));
-        }
-        ProductKind kind;
-        Installed installed;
-        Gates gates;
-        if (id == "app") {
-            kind.kind = ProductKind::Kind::App;
-            installed = Installed::running(app_version);
-            gates = Gates::none();
-        } else if (id == "omp") {
-            kind.kind = ProductKind::Kind::Omp;
-            installed = Installed::executable(id);
-            gates = Gates::omp_gates(OmpGates::defaults());
-        } else {
-            kind.kind = ProductKind::Kind::Harness;
-            kind.harness = id;
-            installed = Installed::executable(id);
-            gates = Gates::changelog();
-        }
-        std::optional<std::string> asset;
-        if (row.asset) {
-            asset = row.asset;
-            if (auto at = asset->find("{platform}"); at != std::string::npos) asset->replace(at, 10, platform());
-        }
-        Product product{id, std::move(kind), std::move(source), PrereleasePolicy::Stable, std::move(asset)};
-        products.push_back(ProductSpec{std::move(product), row.label, std::move(installed),
-                                       row.executable ? std::optional<std::string>(row.executable) : std::nullopt, std::move(gates)});
-    }
-    return products;
 }
 
-void TurnGate::end() noexcept {
-    auto n = running_.load();
-    while (n > 0 && !running_.compare_exchange_weak(n, n - 1)) {}
-}
-
-std::expected<Version, std::string> executable_version(const Path& executable, std::chrono::milliseconds timeout) {
+Decoded<Version> executable_version(const Path& executable, std::chrono::milliseconds timeout) {
     auto text = loa::runtime::exec::probe_cli(loa::runtime::exec::resolve(executable), {"--version"}, timeout);
     if (!text) return std::unexpected(text.error().to_string());
     if (auto candidate = loa::runtime::exec::parse_version(*text)) {
         auto v = Version::parse(*candidate);
         if (v) return *v;
     }
-    std::string trimmed = *text;
-    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) trimmed.pop_back();
-    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) trimmed.erase(trimmed.begin());
+    const auto start = text->find_first_not_of(" \t\n\r\f\v");
+    const auto trimmed = start == std::string::npos ? std::string() : text->substr(start, text->find_last_not_of(" \t\n\r\f\v") - start + 1);
     return std::unexpected("no version in " + debug_str(trimmed));
 }
 
@@ -134,17 +73,17 @@ struct Current {
     std::optional<Path> executable;
 };
 
-Result<std::map<std::string, CachedFeed>> decode_cache(const detail::Json& v) {
-    auto decoded = detail::decoding([&] {
-        std::map<std::string, CachedFeed> out;
+using FeedCache = std::map<std::string, CachedFeed>;
+
+Decoded<FeedCache> decode_cache(const Json& v) {
+    return detail::decoding([&] {
+        FeedCache out;
         for (const auto& [k, feed] : detail::object(v, "a map")) out.insert_or_assign(k, detail::value(cached_feed_from_json(feed)));
         return out;
     });
-    if (!decoded) return std::unexpected(Error::feed(decoded.error()));
-    return std::move(*decoded);
 }
 
-detail::Json cache_json(const std::map<std::string, CachedFeed>& cache) {
+Json cache_json(const FeedCache& cache) {
     detail::Object out;
     for (const auto& [key, feed] : cache) out.emplace_back(key, to_json(feed));
     return out;
@@ -212,10 +151,10 @@ std::vector<Version> staged_versions(const Path& root, std::string_view product)
 } // namespace
 
 struct Updater::Inner {
-    explicit Inner(UpdaterConfig config, UpdaterState state, std::map<std::string, CachedFeed> cache)
+    explicit Inner(UpdaterConfig config, UpdaterState state, FeedCache cache)
         : config(std::move(config)),
-          feeds({{"github", std::make_shared<feeds::GitHub>(Http{}, this->config.github_api, this->config.github_token)},
-                 {"npm", std::make_shared<feeds::Npm>(Http{}, this->config.npm_registry)}}),
+          github{Http{}, this->config.github_api, this->config.github_token},
+          npm{Http{}, this->config.npm_registry},
           stager(Http{}, this->config.root),
           swapper(this->config.root),
           state(std::move(state)),
@@ -228,13 +167,14 @@ struct Updater::Inner {
     }
 
     UpdaterConfig config;
-    std::map<std::string, std::shared_ptr<feeds::FeedSource>> feeds;
+    feeds::GitHub github;
+    feeds::Npm npm;
     Stager stager;
     Swapper swapper;
     // Like the Rust service, these maps can be queried and updated from concurrent callers.
     mutable std::mutex mutex;
     UpdaterState state;
-    std::map<std::string, CachedFeed> cache;
+    FeedCache cache;
     std::map<std::string, Detected> installed;
     std::map<std::pair<std::string, Version>, SignatureStatus> signatures;
     std::map<std::string, std::string> errors;
@@ -466,14 +406,9 @@ Result<Updater> Updater::open(UpdaterConfig config) {
     auto state = UpdaterState::load(config.root);
     if (!state) return std::unexpected(state.error());
     // The cache only saves requests; a damaged one is dropped.
-    auto cache_file = detail::read_json<std::map<std::string, CachedFeed>>(config.root / "feeds.json", [](const detail::Json& v) {
-        auto r = decode_cache(v);
-        if (!r) return detail::Decoded<std::map<std::string, CachedFeed>>(std::unexpected(r.error().message()));
-        return detail::Decoded<std::map<std::string, CachedFeed>>(std::move(*r));
-    });
+    auto cache_file = detail::read_json<FeedCache>(config.root / "feeds.json", decode_cache);
     if (!cache_file && cache_file.error().kind() != Error::Kind::Json) return std::unexpected(cache_file.error());
-    return Updater(std::make_shared<Inner>(std::move(config), std::move(*state), cache_file ? cache_file->value_or(std::map<std::string, CachedFeed>{})
-                                                                                          : std::map<std::string, CachedFeed>{}));
+    return Updater(std::make_shared<Inner>(std::move(config), std::move(*state), cache_file ? cache_file->value_or(FeedCache{}) : FeedCache{}));
 }
 
 const UpdaterConfig& Updater::config() const { return inner_->config; }
@@ -512,14 +447,14 @@ Result<std::optional<Release>> Updater::check(std::string_view id) const {
         auto spec = inner_->spec(id);
         if (!spec) return std::unexpected(spec.error());
         const auto key = feeds::cache_key((**spec).product);
-        const auto source = inner_->feeds.find(std::string((**spec).product.feed.kind()));
-        if (source == inner_->feeds.end()) return std::unexpected(Error::feed("no source for " + key));
+        const auto& prod = (**spec).product;
         std::optional<CachedFeed> cached;
         {
             std::lock_guard lock(inner_->mutex);
             if (auto it = inner_->cache.find(key); it != inner_->cache.end()) cached = it->second;
         }
-        auto response = source->second->fetch((**spec).product, cached ? &*cached : nullptr);
+        const auto* cached_ptr = cached ? &*cached : nullptr;
+        auto response = prod.feed.type == Feed::Type::GitHub ? inner_->github.fetch(prod, cached_ptr) : inner_->npm.fetch(prod, cached_ptr);
         if (!response) return std::unexpected(response.error());
         if (response->not_modified && !cached) return std::unexpected(Error::feed(key + " answered 304 without a cached response"));
         if (!response->not_modified) {

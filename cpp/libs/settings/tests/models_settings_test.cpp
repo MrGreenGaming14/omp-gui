@@ -143,8 +143,8 @@ TEST_CASE("reads roles toggles providers overrides and custom providers") {
     CHECK(s.overrides == std::vector<ModelOverride>{ModelOverride{
                              "anthropic/claude-x",
                              {
-                                 OverrideField{"name", FieldValue::text("Claude X (team)")},
-                                 OverrideField{"contextWindow", FieldValue::integer(200'000)},
+                                 OverrideField{"name", FieldValue{std::string("Claude X (team)")}},
+                                 OverrideField{"contextWindow", FieldValue{std::int64_t{200'000}}},
                              },
                          }});
     CHECK(s.custom_providers == std::vector<CustomProvider>{CustomProvider{
@@ -271,10 +271,10 @@ TEST_CASE("override edits change only shown fields") {
     const ModelSettings before = read(f);
     ModelSettings after = before;
     after.overrides[0].fields = {
-        OverrideField{"contextWindow", FieldValue::integer(300'000)},
-        OverrideField{"maxTokens", FieldValue::integer(8'192)},
+        OverrideField{"contextWindow", FieldValue{std::int64_t{300'000}}},
+        OverrideField{"maxTokens", FieldValue{std::int64_t{8'192}}},
     };
-    after.overrides.push_back(ModelOverride{"openai/gpt-y", {OverrideField{"reasoning", FieldValue::boolean(true)}}});
+    after.overrides.push_back(ModelOverride{"openai/gpt-y", {OverrideField{"reasoning", FieldValue{true}}}});
     auto r = save(f, before, after);
     REQUIRE(r);
     CHECK(*r == Edited{.config = false, .models = true});
@@ -288,7 +288,7 @@ TEST_CASE("override edits change only shown fields") {
     CHECK(read(f).overrides == after.overrides);
 
     ModelSettings bad = after;
-    bad.overrides[0].fields.push_back(OverrideField{"temperature", FieldValue::real(0.2)});
+    bad.overrides[0].fields.push_back(OverrideField{"temperature", FieldValue{0.2}});
     auto errors = save(f, after, bad);
     REQUIRE_FALSE(errors);
     CHECK(errors.error()[0].location == "Model overrides › anthropic/claude-x");

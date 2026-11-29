@@ -3,13 +3,11 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <tuple>
 
 #include "loa/view/panel.hpp"
 #include "loa/view/session.hpp"
-#include "loa/view/settings_agents.hpp"
-#include "loa/view/settings_models.hpp"
 #include "loa/view/settings_peers.hpp"
-#include "loa/view/settings_updates.hpp"
 #include "loa/view/shell.hpp"
 #include "loa/view/terminal.hpp"
 #include "loa/view/theme.hpp"
@@ -37,56 +35,12 @@ bool operator==(const Overrides& a, const Overrides& b) {
 
 } // namespace theme
 
-namespace shell {
-
-bool NodeFilter::matches(std::string_view key) const noexcept { return !node || *node == key; }
-
-} // namespace shell
-
-namespace session::composer {
-
-std::string ModelOption::to_string() const {
+std::string session::composer::ModelOption::to_string() const {
     auto name_part = std::format("{} ({})", name, provider);
     return role ? std::format("{} · {}", *role, name_part) : name_part;
 }
 
-} // namespace session::composer
-
-namespace session::decisions {
-
-const std::optional<DecisionDefaultView>& UnattendedView::for_kind(loa::core::DecisionKind kind) const noexcept {
-    return const_cast<UnattendedView*>(this)->for_kind(kind);
-}
-
-std::optional<DecisionDefaultView>& UnattendedView::for_kind(loa::core::DecisionKind kind) noexcept {
-    switch (kind) {
-    case loa::core::DecisionKind::Approval: return approval;
-    case loa::core::DecisionKind::Question: return question;
-    case loa::core::DecisionKind::Plan: return plan;
-    case loa::core::DecisionKind::Form: return form;
-    }
-    return form;
-}
-
-} // namespace session::decisions
-
-namespace session::port {
-
-std::string NotifyError::message() const { return "system notification failed: " + reason; }
-
-} // namespace session::port
-
 namespace panel {
-
-ToolInfo ToolInfo::from(const loa::contracts::HostToolSpec& spec) { return {spec.name, spec.description, {}}; }
-
-ToolId ToolId::builtin(std::string name) { return {tool_id::Builtin{std::move(name)}}; }
-ToolId ToolId::mcp(std::string server, std::string tool) { return {tool_id::Mcp{std::move(server), std::move(tool)}}; }
-
-const std::string& ToolId::name() const noexcept {
-    if (const auto* b = get_if<tool_id::Builtin>(&value)) return b->name;
-    return std::get<tool_id::Mcp>(value).tool;
-}
 
 std::string_view label(ImportSource source) noexcept {
     static constexpr std::string_view labels[] = {".claude", ".cursor", ".codex"};
@@ -114,16 +68,7 @@ bool PeerTools::allows(const ToolId& tool) const noexcept {
 
 } // namespace panel
 
-namespace terminal::port {
-
-Error Error::io(std::string message) { return {Kind::Io, std::move(message)}; }
-Error Error::spawn(std::string message) { return {Kind::Spawn, std::move(message)}; }
-Error Error::not_a_directory(const std::filesystem::path& dir) { return {Kind::NotADirectory, dir.string()}; }
-Error Error::remote(std::string host, std::string message) { return {Kind::Remote, std::move(message), std::move(host)}; }
-Error Error::no_remote() { return {Kind::NoRemote, {}}; }
-Error Error::closed() { return {Kind::Closed, {}}; }
-
-std::string Error::message() const {
+std::string terminal::port::Error::message() const {
     switch (kind_) {
     case Kind::Io: return "terminal i/o: " + detail_;
     case Kind::Spawn: return "cannot start shell: " + detail_;
@@ -135,52 +80,13 @@ std::string Error::message() const {
     return detail_;
 }
 
-} // namespace terminal::port
-
-namespace settings::agents {
-
-std::span<const std::string> ModelSpec::entries() const noexcept {
-    if (const auto* one = get_if<std::string>(&value)) return {one, 1};
-    return std::get<std::vector<std::string>>(value);
-}
-
-} // namespace settings::agents
-
-namespace settings::models {
-
-std::string ModelRef::selector() const { return provider + "/" + id; }
-
-const std::string& ModelInfo::display_name() const noexcept { return name.empty() ? model.id : name; }
-const std::string& ModelInfo::provider_display_name() const noexcept {
-    return provider_name.empty() ? model.provider : provider_name;
-}
-
-bool LoginState::is_running() const noexcept {
-    return holds_alternative<login_state::Starting>(value) || holds_alternative<login_state::Browser>(value);
-}
-
-namespace {
-bool is_upper(char c) noexcept { return c >= 'A' && c <= 'Z'; }
-bool is_digit(char c) noexcept { return c >= '0' && c <= '9'; }
-} // namespace
-
-bool is_env_var_name(std::string_view name) noexcept {
-    if (name.empty() || !(is_upper(name[0]) || name[0] == '_')) return false;
-    return std::ranges::all_of(name.substr(1), [](char c) { return is_upper(c) || is_digit(c) || c == '_'; });
-}
-
-bool is_provider_id(std::string_view id) noexcept {
-    return !id.empty() && std::ranges::all_of(id, [](char c) {
-        return is_upper(c) || is_digit(c) || (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.';
-    });
-}
-
-} // namespace settings::models
-
 namespace settings::peers {
 
 namespace {
 
+using VersionParts = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
+
+// Major, minor and patch, ignoring a `v` prefix, pre-release and build parts.
 std::optional<VersionParts> version_parts(std::string_view value) {
     while (value.starts_with('v')) value.remove_prefix(1);
     std::uint64_t parts[3];
@@ -211,7 +117,6 @@ std::string duration(std::uint64_t seconds, bool up) {
 } // namespace
 
 std::string_view Peer::short_key() const noexcept {
-    // The first 12 UTF-8 characters.
     std::size_t chars = 0;
     for (std::size_t i = 0; i < key.size(); ++i) {
         if ((static_cast<unsigned char>(key[i]) & 0xC0) == 0x80) continue;
@@ -220,10 +125,8 @@ std::string_view Peer::short_key() const noexcept {
     return key;
 }
 
-std::optional<VersionParts> Peer::version() const { return version_parts(app_version); }
-
 VersionRelation Peer::version_relation(std::string_view local) const {
-    const auto remote = version();
+    const auto remote = version_parts(app_version);
     const auto mine = version_parts(local);
     if (!remote || !mine) return VersionRelation::Unknown;
     if (*remote < *mine) return VersionRelation::Behind;
@@ -259,32 +162,8 @@ std::string Grant::expiry_text(std::uint64_t now) const {
 
 } // namespace settings::peers
 
-namespace settings::updates {
-
-std::string_view label(GateCheck check) noexcept {
-    switch (check) {
-    case GateCheck::ToolSchemas: return "Tool schemas";
-    case GateCheck::SessionFormat: return "Session format version";
-    case GateCheck::ConfigSchema: return "Config schema";
-    case GateCheck::RpcProtocol: return "RPC protocol version";
-    case GateCheck::ContractTests: return "Adapter contract tests";
-    case GateCheck::Changelog: return "Changelog";
-    }
-    return {};
-}
-
-std::vector<const CheckResult*> GateReport::harmful() const {
-    std::vector<const CheckResult*> out;
-    for (const auto& c : checks)
-        if (c.verdict == Verdict::Harmful) out.push_back(&c);
-    return out;
-}
-
-} // namespace settings::updates
-
 } // namespace loa::view
 
-// The view's intent families (`loa/runtime/thin.hpp`).
 LOA_THIN_INSTANTIATE(loa::view::shell::SidebarIntent);
 LOA_THIN_INSTANTIATE_EQ(loa::view::shell::SidebarIntent);
 LOA_THIN_INSTANTIATE(loa::view::shell::Intent);

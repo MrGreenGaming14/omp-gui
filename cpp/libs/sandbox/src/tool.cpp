@@ -9,39 +9,27 @@
 
 #include "args.hpp"
 #include "loa/contracts/schema.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/sandbox/client.hpp"
 #include "loa/sandbox/isolation.hpp"
 #include "loa/sandbox/sync.hpp"
 #include "loa/sandbox/worker.hpp"
-#include "loa/runtime/asio/offload.hpp"
 #include "process.hpp"
 
 namespace loa::sandbox {
 
 namespace s = contracts::schema;
 namespace json = runtime::json;
+namespace a = contracts::args;
 using contracts::Awaitable;
 
 namespace {
-
-// Run numbers, unique in this process, so containers, remote directories and worker sessions
-// of concurrent sessions never collide.
+// Unique in this process, so containers, remote directories and worker sessions never collide.
 std::atomic<std::uint64_t> NEXT_RUN{1};
-
-// Rust `{:?}`-free variant list for serde's `unknown variant` error.
-std::string kind_list() {
-    std::string out;
-    for (const auto kind : SANDBOX_KINDS) out += std::format("{}`{}`", out.empty() ? "" : ", ", as_str(kind));
-    return out;
-}
-
 constexpr std::size_t EVENT_CAPACITY = 256;
-
 } // namespace
-
-// ---- arguments -----------------------------------------------------------------------------------
 
 json::Value SandboxOptions::schema() {
     return s::Object()
@@ -58,22 +46,15 @@ json::Value SandboxOptions::schema() {
 }
 
 std::expected<SandboxOptions, std::string> SandboxOptions::from_json(const json::Value& value) {
-    if (auto ok = detail::fields(value, "struct SandboxOptions", {"image", "host", "peer", "network", "memory_mib", "cpus"}); !ok)
-        return std::unexpected(ok.error());
+    LOA_CHECK(detail::fields(value, "struct SandboxOptions", {"image", "host", "peer", "network", "memory_mib", "cpus"}));
     SandboxOptions o;
-    auto image = contracts::args::optional_string(value, "image");
-    if (!image) return std::unexpected(image.error());
-    auto host = contracts::args::optional_string(value, "host");
-    if (!host) return std::unexpected(host.error());
-    auto peer = contracts::args::optional_string(value, "peer");
-    if (!peer) return std::unexpected(peer.error());
-    auto network = contracts::args::optional_bool(value, "network");
-    if (!network) return std::unexpected(network.error());
-    auto memory = detail::optional_u32(value, "memory_mib");
-    if (!memory) return std::unexpected(memory.error());
-    auto cpus = detail::optional_u32(value, "cpus");
-    if (!cpus) return std::unexpected(cpus.error());
-    return SandboxOptions{std::move(*image), std::move(*host), std::move(*peer), *network, *memory, *cpus};
+    LOA_ARG(o.image, a::optional_string(value, "image"));
+    LOA_ARG(o.host, a::optional_string(value, "host"));
+    LOA_ARG(o.peer, a::optional_string(value, "peer"));
+    LOA_ARG(o.network, a::optional_bool(value, "network"));
+    LOA_ARG(o.memory_mib, detail::optional_u32(value, "memory_mib"));
+    LOA_ARG(o.cpus, detail::optional_u32(value, "cpus"));
+    return o;
 }
 
 std::string SandboxTaskArgs::schema() {
@@ -92,31 +73,24 @@ std::string SandboxTaskArgs::schema() {
 }
 
 std::expected<SandboxTaskArgs, std::string> SandboxTaskArgs::from_json(const contracts::Json& value) {
-    if (auto ok = detail::fields(value, "struct SandboxTaskArgs", {"task", "kind", "options", "isolation", "agent", "model_role"}); !ok)
-        return std::unexpected(ok.error());
+    LOA_CHECK(detail::fields(value, "struct SandboxTaskArgs", {"task", "kind", "options", "isolation", "agent", "model_role"}));
     SandboxTaskArgs args;
-    auto task = contracts::args::string(value, "task");
-    if (!task) return std::unexpected(task.error());
-    args.task = std::move(*task);
-    auto kind = contracts::args::string(value, "kind");
-    if (!kind) return std::unexpected(kind.error());
-    auto parsed = parse_kind(*kind);
-    if (!parsed) return std::unexpected(std::format("unknown variant `{}`, expected one of {}", *kind, kind_list()));
-    args.kind = *parsed;
-    if (const auto* options = value.find("options"); options && !options->is_null()) {
-        auto o = SandboxOptions::from_json(*options);
-        if (!o) return std::unexpected(o.error());
-        args.options = std::move(*o);
+    LOA_ARG(args.task, a::string(value, "task"));
+    std::string kind;
+    LOA_ARG(kind, a::string(value, "kind"));
+    const auto parsed = parse_kind(kind);
+    if (!parsed) {
+        std::string list;
+        for (const auto k : SANDBOX_KINDS) list += std::format("{}`{}`", list.empty() ? "" : ", ", as_str(k));
+        return std::unexpected(std::format("unknown variant `{}`, expected one of {}", kind, list));
     }
-    auto isolation = contracts::args::optional_bool(value, "isolation");
-    if (!isolation) return std::unexpected(isolation.error());
-    args.isolation = isolation->value_or(false);
-    auto agent = contracts::args::optional_string(value, "agent");
-    if (!agent) return std::unexpected(agent.error());
-    args.agent = std::move(*agent);
-    auto role = contracts::args::optional_string(value, "model_role");
-    if (!role) return std::unexpected(role.error());
-    args.model_role = std::move(*role);
+    args.kind = *parsed;
+    if (const auto* options = value.find("options"); options && !options->is_null()) LOA_ARG(args.options, SandboxOptions::from_json(*options));
+    std::optional<bool> isolation;
+    LOA_ARG(isolation, a::optional_bool(value, "isolation"));
+    args.isolation = isolation.value_or(false);
+    LOA_ARG(args.agent, a::optional_string(value, "agent"));
+    LOA_ARG(args.model_role, a::optional_string(value, "model_role"));
     return args;
 }
 
@@ -126,17 +100,13 @@ json::Value SandboxTaskResult::to_json() const {
 }
 
 std::expected<SandboxTaskResult, std::string> SandboxTaskResult::from_json(const json::Value& value) {
-    if (auto ok = contracts::args::object(value, "struct SandboxTaskResult"); !ok) return std::unexpected(ok.error());
-    auto id = contracts::args::string(value, "session_id");
-    if (!id) return std::unexpected(id.error());
-    auto message = contracts::args::optional_string(value, "final_message");
-    if (!message) return std::unexpected(message.error());
-    auto patch = contracts::args::optional_string(value, "patch");
-    if (!patch) return std::unexpected(patch.error());
-    return SandboxTaskResult{std::move(*id), std::move(*message), std::move(*patch)};
+    if (auto ok = a::object(value, "struct SandboxTaskResult"); !ok) return std::unexpected(ok.error());
+    SandboxTaskResult r;
+    LOA_ARG(r.session_id, a::string(value, "session_id"));
+    LOA_ARG(r.final_message, a::optional_string(value, "final_message"));
+    LOA_ARG(r.patch, a::optional_string(value, "patch"));
+    return r;
 }
-
-// ---- events ------------------------------------------------------------------------------------
 
 std::optional<SandboxEvent> SandboxEvents::Receiver::recv(std::chrono::milliseconds timeout) {
     std::unique_lock lock(mutex_);
@@ -145,8 +115,6 @@ std::optional<SandboxEvent> SandboxEvents::Receiver::recv(std::chrono::milliseco
     queue_.pop_front();
     return event;
 }
-
-std::optional<SandboxEvent> SandboxEvents::Receiver::try_recv() { return recv(std::chrono::milliseconds(0)); }
 
 void SandboxEvents::send(const SandboxEvent& event) {
     std::scoped_lock lock(mutex_);
@@ -169,8 +137,6 @@ std::shared_ptr<SandboxEvents::Receiver> SandboxEvents::subscribe() {
     receivers_.push_back(receiver);
     return receiver;
 }
-
-// ---- the tool ----------------------------------------------------------------------------------
 
 SandboxTask::SandboxTask(std::shared_ptr<const contracts::Adapter> adapter, contracts::SessionConfig templ,
                          std::shared_ptr<const WorkerJournal> journal, std::vector<std::shared_ptr<SandboxProvider>> providers,
@@ -196,21 +162,17 @@ std::vector<SandboxKind> SandboxTask::kinds() const {
 }
 
 Awaitable<Result<SandboxTaskResult>> SandboxTask::execute(SandboxTaskArgs args) const {
-    const auto blank = args.task.find_first_not_of(" \t\n\r\f\v") == std::string::npos;
-    if (blank) co_return std::unexpected(error::args("task must not be empty"));
+    if (args.task.find_first_not_of(" \t\n\r\f\v") == std::string::npos) co_return std::unexpected(error::args("task must not be empty"));
     const auto found = providers_.find(args.kind);
     if (found == providers_.end()) co_return std::unexpected(error::no_provider(as_str(args.kind)));
-    auto provider = found->second;
     const auto run = NEXT_RUN.fetch_add(1, std::memory_order_relaxed);
-    // With the start time, ids stay unique across app restarts too, where run numbers start
-    // over but earlier worker journals remain.
+    // With the start time, ids stay unique across app restarts too.
     const auto started = runtime::time::now_ms();
     auto worker = std::format("{}-sandbox-{:x}-{}", template_.session_id, started, run);
     events_->send(event::Started{SandboxRun{run, template_.session_id, worker, args.kind, args.task, args.isolation, template_.cwd}});
-    // Names containers and remote directories: unique across processes and machines sharing a
-    // Docker daemon or SSH host.
+    // Names containers and remote directories: unique across processes and machines.
     auto name = std::format("loa-sbx-{}-{:x}-{}", ::getpid(), started, run);
-    auto result = co_await work(std::move(provider), std::move(name), std::move(worker), std::move(args));
+    auto result = co_await work(found->second, std::move(name), std::move(worker), std::move(args));
     if (result) events_->send(event::Finished{run, result->final_message, result->patch});
     else events_->send(event::Failed{run, result.error().message()});
     co_return result;
@@ -220,14 +182,13 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
                                                       std::string worker, SandboxTaskArgs args) const {
     std::optional<IsolatedCheckout> checkout;
     if (args.isolation) {
-        auto created = co_await loa::runtime::offload([cwd = template_.cwd] { return IsolatedCheckout::create(cwd); });
+        auto created = co_await runtime::offload([cwd = template_.cwd] { return IsolatedCheckout::create(cwd); });
         if (!created) co_return std::unexpected(created.error());
         checkout.emplace(std::move(*created));
     }
     const auto workspace = checkout ? checkout->path() : template_.cwd;
     // Never inherit the host adapter's env (which can contain API keys).
-    const SandboxSpec spec{std::move(name), workspace, {}, args.options};
-    auto started = co_await provider->start(spec);
+    auto started = co_await provider->start(SandboxSpec{std::move(name), workspace, {}, args.options});
     if (!started) co_return std::unexpected(started.error());
     auto sandbox = std::move(*started);
     const bool copied = sandbox->workspace_mode() == WorkspaceMode::Copied;
@@ -239,7 +200,7 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
         if (!connected) co_return std::unexpected(connected.error());
         std::shared_ptr<const StubClient> client = std::move(*connected);
         if (copied) {
-            auto in = co_await loa::runtime::offload([&] { return sync::copy_in(*client, workspace); });
+            auto in = co_await runtime::offload([&] { return sync::copy_in(*client, workspace); });
             if (!in) co_return std::unexpected(in.error());
         }
         // The harness needs a host cwd that shows nothing of the host or the checkout.
@@ -249,13 +210,13 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
                                                  harness_dir->path(), std::move(args));
         if (!final_message) co_return std::unexpected(final_message.error());
         if (copied) {
-            auto out = co_await loa::runtime::offload([&] { return sync::copy_out(*client, workspace); });
+            auto out = co_await runtime::offload([&] { return sync::copy_out(*client, workspace); });
             if (!out) co_return std::unexpected(out.error());
         }
         if (auto down = co_await client->shutdown(); !down) co_return std::unexpected(down.error());
         std::optional<std::string> patch;
         if (checkout) {
-            auto bytes = co_await loa::runtime::offload([&] { return checkout->patch(); });
+            auto bytes = co_await runtime::offload([&] { return checkout->patch(); });
             if (!bytes) co_return std::unexpected(bytes.error());
             patch = detail::lossy(*bytes);
         }
@@ -263,8 +224,7 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
     };
     auto result = co_await inner();
     auto stopped = co_await sandbox->stop();
-    if (!result) co_return result;
-    if (!stopped) co_return std::unexpected(stopped.error());
+    if (result && !stopped) co_return std::unexpected(stopped.error());
     co_return result;
 }
 

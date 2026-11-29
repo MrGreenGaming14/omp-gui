@@ -27,7 +27,7 @@
 #include "loa/core/dom.hpp"
 #include "loa/core/patch.hpp"
 #include "loa/harness/kit/native.hpp"
-#include "loa/projects/digester.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/session/hooks.hpp"
 #include "loa/session/plan.hpp"
 #include "loa/session/session.hpp"

@@ -15,6 +15,7 @@
 namespace loa::sandbox {
 
 namespace s = contracts::schema;
+namespace a = contracts::args;
 using contracts::Awaitable;
 using contracts::ToolOutput;
 using contracts::ToolResult;
@@ -24,17 +25,15 @@ namespace {
 // Most bytes of output returned to the model per stream.
 constexpr std::size_t OUTPUT_LIMIT = 64 * 1024;
 
-// Instructions every worker gets ahead of its task.
 constexpr std::string_view PREAMBLE =
     "You are working inside a sandbox. Use sandbox_bash, sandbox_read, sandbox_write and sandbox_list for every "
     "command and file operation; paths are relative to the workspace root. End with a short report of what you did.";
 
 using Approvals = asio::experimental::concurrent_channel<void(asio::error_code, core::NodeId)>;
 
-// Forwards commits to the journal sink and keeps a copy of the DOM, so the worker's final
-// message can be read whatever the journal is. Approval requests the worker's harness raises go
-// to `approvals`: nobody watches a worker, and its tools only reach the sandbox the user already
-// approved with the `sandbox_task` call.
+// Forwards commits to the journal sink and keeps a copy of the DOM for the final message.
+// Approval requests go to `approvals`: nobody watches a worker, and its tools only reach the
+// sandbox the user already approved with the `sandbox_task` call.
 class Mirror final : public core::PatchSink {
   public:
     Mirror(std::shared_ptr<core::PatchSink> inner, std::shared_ptr<Approvals> approvals)
@@ -48,14 +47,12 @@ class Mirror final : public core::PatchSink {
         if (auto applied = dom_.apply(*patch); !applied) return std::unexpected(core::commit_error::Apply{applied.error()});
         const auto* insert = std::get_if<core::op::Insert>(&patch->op);
         const auto* set = std::get_if<core::op::Set>(&patch->op);
-        const bool touches_status = (insert && insert->kind == core::ElementKind::Decision) || (set && set->name == core::attr::STATUS);
-        if (touches_status) {
-            const auto* node = dom_.get(patch->node);
-            if (node && node->kind == core::ElementKind::Decision &&
-                node->str_attr(core::attr::KIND) == core::as_str(core::DecisionKind::Approval) &&
-                node->str_attr(core::attr::STATUS) == core::as_str(core::DecisionStatus::Waiting)) {
-                (void)approvals_->try_send(asio::error_code{}, patch->node);
-            }
+        if (!(insert && insert->kind == core::ElementKind::Decision) && !(set && set->name == core::attr::STATUS)) return patch;
+        const auto* node = dom_.get(patch->node);
+        if (node && node->kind == core::ElementKind::Decision &&
+            node->str_attr(core::attr::KIND) == core::as_str(core::DecisionKind::Approval) &&
+            node->str_attr(core::attr::STATUS) == core::as_str(core::DecisionStatus::Waiting)) {
+            (void)approvals_->try_send(asio::error_code{}, patch->node);
         }
         return patch;
     }
@@ -74,93 +71,96 @@ class Mirror final : public core::PatchSink {
 
 loa::Error adapter_error(const contracts::AdapterError& e) { return loa::Error(ErrorCode::unknown, e.message()); }
 
-} // namespace
-
-std::optional<std::string> final_message(const core::Dom& dom) {
-    std::optional<std::string> last;
-    for (const auto& n : dom.iter()) {
-        if (n.kind == core::ElementKind::Message && n.str_attr(core::attr::ROLE) == core::as_str(core::Role::Assistant) &&
-            n.str_attr(core::attr::KIND) != core::as_str(core::MessageKind::Thinking)) {
-            last = n.text;
-        }
+struct BashArgs {
+    std::string command;
+    std::optional<std::string> cwd;
+    std::optional<std::uint64_t> timeout_ms;
+    static std::string schema() {
+        return s::Root("BashArgs", s::Object()
+                                       .property("command", s::describe(s::string(), "Script for /bin/sh -c (cmd /C on Windows)"))
+                                       .property("cwd", s::describe(s::nullable(s::string()), "Directory relative to the workspace"), false)
+                                       .property("timeout_ms", s::nullable(s::unsigned_integer("uint64")), false)
+                                       .deny_unknown_fields())
+            .dump();
     }
-    return last;
-}
+    static std::expected<BashArgs, std::string> from_json(const contracts::Json& json) {
+        LOA_CHECK(detail::fields(json, "struct BashArgs", {"command", "cwd", "timeout_ms"}));
+        BashArgs out;
+        LOA_ARG(out.command, a::string(json, "command"));
+        LOA_ARG(out.cwd, a::optional_string(json, "cwd"));
+        LOA_ARG(out.timeout_ms, a::optional_u64(json, "timeout_ms"));
+        return out;
+    }
+};
 
-// ---- tool arguments ----------------------------------------------------------------------------
+struct ReadArgs {
+    std::string path;
+    std::optional<std::uint64_t> limit;
+    static std::string schema() {
+        return s::Root("ReadArgs", s::Object()
+                                       .property("path", s::string())
+                                       .property("limit", s::describe(s::nullable(s::unsigned_integer("uint64")), "Most bytes to read"), false)
+                                       .deny_unknown_fields())
+            .dump();
+    }
+    static std::expected<ReadArgs, std::string> from_json(const contracts::Json& json) {
+        LOA_CHECK(detail::fields(json, "struct ReadArgs", {"path", "limit"}));
+        ReadArgs out;
+        LOA_ARG(out.path, a::string(json, "path"));
+        LOA_ARG(out.limit, a::optional_u64(json, "limit"));
+        return out;
+    }
+};
 
-std::string BashArgs::schema() {
-    return s::Root("BashArgs", s::Object()
-                                   .property("command", s::describe(s::string(), "Script for /bin/sh -c (cmd /C on Windows)"))
-                                   .property("cwd", s::describe(s::nullable(s::string()), "Directory relative to the workspace"), false)
-                                   .property("timeout_ms", s::nullable(s::unsigned_integer("uint64")), false)
-                                   .deny_unknown_fields())
-        .dump();
-}
+struct WriteArgs {
+    std::string path;
+    std::string content;
+    static std::string schema() {
+        return s::Root("WriteArgs", s::Object().property("path", s::string()).property("content", s::string()).deny_unknown_fields()).dump();
+    }
+    static std::expected<WriteArgs, std::string> from_json(const contracts::Json& json) {
+        LOA_CHECK(detail::fields(json, "struct WriteArgs", {"path", "content"}));
+        WriteArgs out;
+        LOA_ARG(out.path, a::string(json, "path"));
+        LOA_ARG(out.content, a::string(json, "content"));
+        return out;
+    }
+};
 
-std::expected<BashArgs, std::string> BashArgs::from_json(const contracts::Json& json) {
-    if (auto ok = detail::fields(json, "struct BashArgs", {"command", "cwd", "timeout_ms"}); !ok) return std::unexpected(ok.error());
-    auto command = contracts::args::string(json, "command");
-    if (!command) return std::unexpected(command.error());
-    auto cwd = contracts::args::optional_string(json, "cwd");
-    if (!cwd) return std::unexpected(cwd.error());
-    auto timeout = contracts::args::optional_u64(json, "timeout_ms");
-    if (!timeout) return std::unexpected(timeout.error());
-    return BashArgs{std::move(*command), std::move(*cwd), *timeout};
-}
+struct ListArgs {
+    std::optional<std::string> path;
+    static std::string schema() {
+        return s::Root("ListArgs", s::Object()
+                                       .property("path", s::describe(s::nullable(s::string()), "Defaults to the workspace root"), false)
+                                       .deny_unknown_fields())
+            .dump();
+    }
+    static std::expected<ListArgs, std::string> from_json(const contracts::Json& json) {
+        LOA_CHECK(detail::fields(json, "struct ListArgs", {"path"}));
+        ListArgs out;
+        LOA_ARG(out.path, a::optional_string(json, "path"));
+        return out;
+    }
+};
 
-std::string ReadArgs::schema() {
-    return s::Root("ReadArgs", s::Object()
-                                   .property("path", s::string())
-                                   .property("limit", s::describe(s::nullable(s::unsigned_integer("uint64")), "Most bytes to read"), false)
-                                   .deny_unknown_fields())
-        .dump();
-}
+// One `sandbox_*` tool: `run` answers it through the stub.
+template <typename A>
+class StubTool final : public contracts::Tool<A> {
+  public:
+    using Run = Awaitable<ToolResult> (*)(const StubClient& client, A args);
+    StubTool(std::shared_ptr<const StubClient> client, std::string_view name, std::string_view description, Run run)
+        : client_(std::move(client)), name_(name), description_(description), run_(run) {}
+    std::string_view name() const override { return name_; }
+    std::string_view description() const override { return description_; }
+    Awaitable<ToolResult> run(const contracts::CallCtx&, A args) const override { return run_(*client_, std::move(args)); }
 
-std::expected<ReadArgs, std::string> ReadArgs::from_json(const contracts::Json& json) {
-    if (auto ok = detail::fields(json, "struct ReadArgs", {"path", "limit"}); !ok) return std::unexpected(ok.error());
-    auto path = contracts::args::string(json, "path");
-    if (!path) return std::unexpected(path.error());
-    auto limit = contracts::args::optional_u64(json, "limit");
-    if (!limit) return std::unexpected(limit.error());
-    return ReadArgs{std::move(*path), *limit};
-}
+  private:
+    std::shared_ptr<const StubClient> client_;
+    std::string_view name_, description_;
+    Run run_;
+};
 
-std::string WriteArgs::schema() {
-    return s::Root("WriteArgs", s::Object().property("path", s::string()).property("content", s::string()).deny_unknown_fields()).dump();
-}
-
-std::expected<WriteArgs, std::string> WriteArgs::from_json(const contracts::Json& json) {
-    if (auto ok = detail::fields(json, "struct WriteArgs", {"path", "content"}); !ok) return std::unexpected(ok.error());
-    auto path = contracts::args::string(json, "path");
-    if (!path) return std::unexpected(path.error());
-    auto content = contracts::args::string(json, "content");
-    if (!content) return std::unexpected(content.error());
-    return WriteArgs{std::move(*path), std::move(*content)};
-}
-
-std::string ListArgs::schema() {
-    return s::Root("ListArgs", s::Object()
-                                   .property("path", s::describe(s::nullable(s::string()), "Defaults to the workspace root"), false)
-                                   .deny_unknown_fields())
-        .dump();
-}
-
-std::expected<ListArgs, std::string> ListArgs::from_json(const contracts::Json& json) {
-    if (auto ok = detail::fields(json, "struct ListArgs", {"path"}); !ok) return std::unexpected(ok.error());
-    auto path = contracts::args::optional_string(json, "path");
-    if (!path) return std::unexpected(path.error());
-    return ListArgs{std::move(*path)};
-}
-
-// ---- tools -------------------------------------------------------------------------------------
-
-std::string_view SandboxBash::description() const {
-    return "Runs a shell command inside the sandbox, in the workspace. Returns stdout, stderr and the exit code.";
-}
-
-namespace {
-// What `sandbox_bash` tells the model: each non-empty stream (cut at `OUTPUT_LIMIT`), then how it ended.
+// Each non-empty stream (cut at `OUTPUT_LIMIT`), then how the command ended.
 std::string bash_report(const ExecOutput& out) {
     std::string text;
     const std::pair<std::string_view, const std::string*> streams[] = {{"stdout", &out.stdout_data}, {"stderr", &out.stderr_data}};
@@ -177,55 +177,65 @@ std::string bash_report(const ExecOutput& out) {
     else text += "exit status unknown";
     return text;
 }
-} // namespace
 
-Awaitable<ToolResult> SandboxBash::run(const contracts::CallCtx&, BashArgs args) const {
+Awaitable<ToolResult> run_bash(const StubClient& client, BashArgs args) {
     auto exec = proto::ExecRequest::shell(args.command);
     exec.cwd = std::move(args.cwd);
     exec.timeout_ms = args.timeout_ms;
-    auto out = co_await client_->exec(std::move(exec));
+    auto out = co_await client.exec(std::move(exec));
     if (!out) co_return std::unexpected(out.error().message());
     co_return ToolOutput::text(bash_report(*out));
 }
 
-std::string_view SandboxRead::description() const { return "Reads a file in the sandbox workspace."; }
-
-Awaitable<ToolResult> SandboxRead::run(const contracts::CallCtx&, ReadArgs args) const {
-    const auto script = args.limit ? std::format("head -c {} -- \"$1\"", *args.limit) : std::string("cat -- \"$1\"");
-    auto exec = proto::ExecRequest::shell(script, std::vector<std::string>{args.path});
-    auto data = co_await client_->run(std::move(exec));
+// The stdout of a script that must succeed, as text.
+Awaitable<ToolResult> run_text(const StubClient& client, proto::ExecRequest exec) {
+    auto data = co_await client.run(std::move(exec));
     if (!data) co_return std::unexpected(data.error().message());
     co_return ToolOutput::text(detail::lossy(*data));
 }
 
-std::string_view SandboxWrite::description() const { return "Writes a file in the sandbox workspace, creating parent directories."; }
+Awaitable<ToolResult> run_read(const StubClient& client, ReadArgs args) {
+    const auto script = args.limit ? std::format("head -c {} -- \"$1\"", *args.limit) : std::string("cat -- \"$1\"");
+    return run_text(client, proto::ExecRequest::shell(script, {args.path}));
+}
 
-Awaitable<ToolResult> SandboxWrite::run(const contracts::CallCtx&, WriteArgs args) const {
+Awaitable<ToolResult> run_write(const StubClient& client, WriteArgs args) {
     const auto len = args.content.size();
     auto exec = proto::ExecRequest::shell(R"sh(mkdir -p -- "$(dirname -- "$1")" && cat > "$1")sh", {args.path});
     exec.stdin_data = std::move(args.content);
-    auto done = co_await client_->run(std::move(exec));
+    auto done = co_await client.run(std::move(exec));
     if (!done) co_return std::unexpected(done.error().message());
     co_return ToolOutput::text(std::format("wrote {} bytes to {}", len, args.path));
 }
 
-std::string_view SandboxList::description() const { return "Lists a directory in the sandbox workspace."; }
+Awaitable<ToolResult> run_list(const StubClient& client, ListArgs args) {
+    return run_text(client, proto::ExecRequest::shell(R"(ls -Al -- "$1")", {args.path.value_or(".")}));
+}
 
-Awaitable<ToolResult> SandboxList::run(const contracts::CallCtx&, ListArgs args) const {
-    auto exec = proto::ExecRequest::shell(R"(ls -Al -- "$1")", std::vector<std::string>{args.path.value_or(".")});
-    auto listing = co_await client_->run(std::move(exec));
-    if (!listing) co_return std::unexpected(listing.error().message());
-    co_return ToolOutput::text(detail::lossy(*listing));
+} // namespace
+
+std::optional<std::string> final_message(const core::Dom& dom) {
+    std::optional<std::string> last;
+    for (const auto& n : dom.iter()) {
+        if (n.kind == core::ElementKind::Message && n.str_attr(core::attr::ROLE) == core::as_str(core::Role::Assistant) &&
+            n.str_attr(core::attr::KIND) != core::as_str(core::MessageKind::Thinking)) {
+            last = n.text;
+        }
+    }
+    return last;
 }
 
 std::shared_ptr<contracts::ToolSet> sandbox_tools(const std::shared_ptr<const StubClient>& client) {
     auto tools = std::make_shared<contracts::ToolSet>();
-    tools->add(std::make_shared<SandboxBash>(client)).add(std::make_shared<SandboxRead>(client));
-    tools->add(std::make_shared<SandboxWrite>(client)).add(std::make_shared<SandboxList>(client));
+    tools->add(std::make_shared<StubTool<BashArgs>>(
+        client, "sandbox_bash", "Runs a shell command inside the sandbox, in the workspace. Returns stdout, stderr and the exit code.",
+        run_bash));
+    tools->add(std::make_shared<StubTool<ReadArgs>>(client, "sandbox_read", "Reads a file in the sandbox workspace.", run_read));
+    tools->add(std::make_shared<StubTool<WriteArgs>>(client, "sandbox_write",
+                                                     "Writes a file in the sandbox workspace, creating parent directories.", run_write));
+    tools->add(std::make_shared<StubTool<ListArgs>>(client, "sandbox_list", "Lists a directory in the sandbox workspace.", run_list));
     return tools;
 }
-
-// ---- the worker --------------------------------------------------------------------------------
 
 Awaitable<Result<std::optional<std::string>>> run_worker(const contracts::Adapter& adapter, const contracts::SessionConfig& templ,
                                                         const WorkerJournal& journal, std::shared_ptr<contracts::ToolSet> tools,
@@ -244,8 +254,7 @@ Awaitable<Result<std::optional<std::string>>> run_worker(const contracts::Adapte
         if (std::ranges::find(config.disabled_tools, tool) == config.disabled_tools.end()) config.disabled_tools.emplace_back(tool);
     }
 
-    auto executor = co_await asio::this_coro::executor;
-    auto approvals = std::make_shared<Approvals>(executor, 1024);
+    auto approvals = std::make_shared<Approvals>(co_await asio::this_coro::executor, 1024);
     auto inner = journal.open(session_id);
     if (!inner) co_return std::unexpected(inner.error());
     auto mirror = std::make_shared<Mirror>(std::move(*inner), approvals);
@@ -278,8 +287,3 @@ Awaitable<Result<std::optional<std::string>>> run_worker(const contracts::Adapte
 }
 
 } // namespace loa::sandbox
-
-template class loa::contracts::Tool<loa::sandbox::BashArgs>;
-template class loa::contracts::Tool<loa::sandbox::ReadArgs>;
-template class loa::contracts::Tool<loa::sandbox::WriteArgs>;
-template class loa::contracts::Tool<loa::sandbox::ListArgs>;

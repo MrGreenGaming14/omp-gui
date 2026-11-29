@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "loa/core/sink.hpp"
@@ -17,6 +18,40 @@ namespace loa::session::detail {
 // `seq` as an `Int`, saturated at `i64::MAX`.
 [[nodiscard]] core::Value seq_value(std::uint64_t seq);
 [[nodiscard]] Result<core::Patch> commit(core::PatchSink& sink, core::Draft draft);
+
+// Internal failures unwind as `Raised` to a `guard` at the public boundary.
+struct Raised {
+    Error error;
+};
+
+[[noreturn]] inline void raise(Error e) { throw Raised{std::move(e)}; }
+
+// The value of `r`; its error, as the session `Error` it displays as, is raised.
+template <class T, class E>
+T take(std::expected<T, E> r) {
+    if (!r) {
+        if constexpr (std::is_same_v<E, Error>) raise(std::move(r.error()));
+        else if constexpr (std::is_same_v<E, bus::JournalError>) raise(Error::journal(r.error()));
+        else if constexpr (std::is_same_v<E, bus::BusError>) raise(Error::bus(r.error()));
+        else if constexpr (std::is_same_v<E, core::CommitError>) raise(Error::commit(r.error()));
+        else raise(Error::adapter(std::move(r.error())));
+    }
+    if constexpr (!std::is_void_v<T>) return std::move(*r);
+}
+
+template <class F>
+auto guard(F&& f) -> Result<std::invoke_result_t<F>> {
+    try {
+        if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+            f();
+            return {};
+        } else {
+            return f();
+        }
+    } catch (Raised& r) {
+        return std::unexpected(std::move(r.error));
+    }
+}
 
 [[nodiscard]] constexpr bool is_space(char c) noexcept {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';

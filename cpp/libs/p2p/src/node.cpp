@@ -1,14 +1,9 @@
 #include "loa/p2p/node.hpp"
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <sys/socket.h>
-
-#include <asio.hpp>
-
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <ranges>
 #include <set>
 #include <system_error>
 
@@ -24,65 +19,42 @@
 namespace loa::p2p {
 
 using runtime::time::now_ms;
+using K = NodeError::Kind;
 
 namespace {
 
-std::optional<std::uint16_t> parse_port(std::string_view text) {
-    std::uint16_t port = 0;
-    auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), port);
+template <class T>
+std::optional<T> parse_number(std::string_view text) {
+    T value{};
+    auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (ec != std::errc{} || end != text.data() + text.size() || text.empty()) return std::nullopt;
-    return port;
+    return value;
 }
 
-// The port of a socket address in display form.
 std::uint16_t port_of(const SocketAddr& addr) {
     auto colon = addr.rfind(':');
     if (colon == std::string::npos) return 0;
-    return parse_port(std::string_view(addr).substr(colon + 1)).value_or(0);
+    return parse_number<std::uint16_t>(std::string_view(addr).substr(colon + 1)).value_or(0);
 }
 
-// Resolves `host[:port]`; the port defaults to `DEFAULT_PORT`.
-Result<std::vector<SocketAddr>> resolve(std::string_view address) {
-    const auto invalid = [&](std::string reason) {
-        return fail(NodeError::Kind::invalid_address, std::format("invalid address \"{}\": {}", address, reason));
-    };
+// `host[:port]` (port defaults to `DEFAULT_PORT`) resolved to socket addresses.
+std::vector<SocketAddr> resolve(std::string_view address) {
     std::string host(address);
     std::uint16_t port = DEFAULT_PORT;
     if (auto colon = address.rfind(':'); colon != std::string_view::npos) {
-        if (auto p = parse_port(address.substr(colon + 1))) {
+        if (auto p = parse_number<std::uint16_t>(address.substr(colon + 1))) {
             port = *p;
             host = std::string(address.substr(0, colon));
         }
     }
     if (host.size() >= 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* found = nullptr;
-    if (int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found); rc != 0)
-        return invalid(gai_strerror(rc));
-    std::vector<SocketAddr> out;
-    for (auto* ai = found; ai; ai = ai->ai_next) {
-        char ip[INET6_ADDRSTRLEN] = {};
-        SocketAddr text;
-        if (ai->ai_family == AF_INET) {
-            inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(ai->ai_addr)->sin_addr, ip, sizeof ip);
-            text = std::format("{}:{}", ip, port);
-        } else if (ai->ai_family == AF_INET6) {
-            inet_ntop(AF_INET6, &reinterpret_cast<sockaddr_in6*>(ai->ai_addr)->sin6_addr, ip, sizeof ip);
-            text = std::format("[{}]:{}", ip, port);
-        } else {
-            continue;
-        }
-        if (std::ranges::find(out, text) == out.end()) out.push_back(std::move(text));
-    }
-    freeaddrinfo(found);
-    if (out.empty()) return invalid("no addresses");
-    return out;
+    auto out = lookup_host(host, port);
+    if (out && out->empty()) out = std::unexpected(std::string("no addresses"));
+    if (!out) raise(K::invalid_address, std::format("invalid address \"{}\": {}", address, out.error()));
+    return std::move(*out);
 }
 
-// Runs `work` on its own thread and waits at most `timeout`; a late result is
-// handed to `late` (e.g. to close a connection nobody waits for any more).
+// Runs `work` on its own thread for up to `timeout`; a result that comes later goes to `late`.
 template <class T, class Work, class Late>
 Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work work, Late late) {
     struct Shared {
@@ -106,7 +78,7 @@ Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work
     std::unique_lock lock(shared->mutex);
     if (!shared->done.wait_for(lock, timeout, [&] { return shared->result.has_value(); })) {
         shared->abandoned = true;
-        return fail(NodeError::Kind::timeout, std::move(what));
+        return fail(K::timeout, std::move(what));
     }
     return std::move(*shared->result);
 }
@@ -114,13 +86,25 @@ Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work
 Result<> create_dir(const std::filesystem::path& dir) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    if (ec) return fail(NodeError::Kind::unavailable, std::format("{}: {}", dir.string(), ec.message()));
+    if (ec) return fail(K::unavailable, std::format("{}: {}", dir.string(), ec.message()));
     return {};
 }
 
-} // namespace
+std::string_view trim(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    return text;
+}
 
-// ---- events ----
+NodeId key_of(std::string_view text) { return must(Node::parse_key(text)); }
+
+template <class T>
+void sort_unique(std::vector<T>& items) {
+    std::ranges::sort(items);
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+}
+
+} // namespace
 
 std::optional<std::expected<NodeEvent, std::uint64_t>> NodeEvents::recv(std::chrono::milliseconds timeout) {
     std::unique_lock lock(queue_->mutex);
@@ -132,33 +116,16 @@ std::optional<std::expected<NodeEvent, std::uint64_t>> NodeEvents::recv(std::chr
     return event;
 }
 
-std::optional<std::expected<NodeEvent, std::uint64_t>> NodeEvents::try_recv() {
-    return recv(std::chrono::milliseconds(0));
-}
-
-// ---- config ----
-
-std::vector<std::string> local_protocols() {
-    std::vector<std::string> out;
-    for (auto label : wire::LOCAL) out.emplace_back(label);
-    return out;
-}
-
-std::filesystem::path data_dir(const std::filesystem::path& app_data) { return app_data / "node"; }
+std::vector<std::string> local_protocols() { return {std::begin(wire::LOCAL), std::end(wire::LOCAL)}; }
 
 NodeConfig NodeConfig::make(std::filesystem::path data_dir, std::string name, std::string app_version) {
-    NodeConfig config;
-    config.data_dir = std::move(data_dir);
-    config.bind = std::format("0.0.0.0:{}", DEFAULT_PORT);
-    config.relay = RelayConfig::off();
-    config.mdns = true;
-    config.tailscale = runtime::exec::which("tailscale");
-    config.name = std::move(name);
-    config.app_version = std::move(app_version);
-    return config;
+    return NodeConfig{.data_dir = std::move(data_dir),
+                      .bind = std::format("0.0.0.0:{}", DEFAULT_PORT),
+                      .relay = RelayConfig::off(),
+                      .tailscale = runtime::exec::which("tailscale"),
+                      .name = std::move(name),
+                      .app_version = std::move(app_version)};
 }
-
-// ---- node ----
 
 struct Node::Tasks {
     std::mutex mutex;
@@ -168,7 +135,6 @@ struct Node::Tasks {
     std::unique_ptr<Mdns> mdns;
     std::thread discover;
 
-    // Stops and joins every thread; one running on the calling thread is detached.
     void stop() {
         {
             std::scoped_lock lock(mutex);
@@ -181,7 +147,6 @@ struct Node::Tasks {
             if (thread->get_id() == std::this_thread::get_id()) thread->detach();
             else thread->join();
         }
-        // The Mdns goes with the last owner: a detached thread may still be in `next`.
     }
 };
 
@@ -210,14 +175,12 @@ Result<std::shared_ptr<Node>> Node::open_with_grants(NodeConfig config, const tr
                                                      std::shared_ptr<trust::GrantStore> grants) {
     if (auto made = create_dir(config.data_dir); !made) return std::unexpected(made.error());
     const NodeId key = identity.public_key();
-    Availability tailscale;
+    Availability tailscale{Availability::State::off, "tailscale is not installed"};
     if (config.tailscale)
         tailscale = {Availability::State::active,
                      std::format("{} found; scan to look for nodes", config.tailscale->string())};
     else if (runtime::exec::which("tailscale"))
-        tailscale = {Availability::State::off, "turned off"};
-    else
-        tailscale = {Availability::State::off, "tailscale is not installed"};
+        tailscale.detail = "turned off";
     Availability mdns{Availability::State::off, config.mdns ? "starts with the endpoint" : "turned off"};
     NodeStatus status{key, config.name, config.app_version, std::move(key_source), endpoint::Stopped{}, mdns, tailscale};
     auto peers = PeerDirectory::open(config.data_dir / "peers.sqlite");
@@ -257,7 +220,8 @@ NodeStatus Node::status() const {
     return status_;
 }
 
-template <class F> void Node::status_with(F&& change) {
+template <class F>
+void Node::status_with(F&& change) {
     {
         std::scoped_lock lock(state_mutex_);
         change(status_);
@@ -272,14 +236,11 @@ std::shared_ptr<FallbackDialer> Node::network() const {
 
 wire::Hello Node::hello() const {
     wire::Hello hello{config_.app_version, {}, config_.name};
-    for (const auto& label : local_protocols()) {
+    for (const auto label : wire::LOCAL) {
         auto slash = label.rfind('/');
-        if (slash == std::string::npos) continue;
-        std::uint32_t version = 0;
-        auto digits = std::string_view(label).substr(slash + 1);
-        auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), version);
-        if (ec != std::errc{} || end != digits.data() + digits.size()) continue;
-        hello.protocols.push_back({label.substr(0, slash), version});
+        if (slash == std::string_view::npos) continue;
+        if (auto version = parse_number<std::uint32_t>(label.substr(slash + 1)))
+            hello.protocols.push_back({std::string(label.substr(0, slash)), *version});
     }
     return hello;
 }
@@ -291,11 +252,10 @@ void Node::observe(const NodeId& peer, const wire::Hello& hello, TransportKind k
 
 Result<Connection> Node::dial(const NodeId& peer, std::string_view alpn) {
     auto net = network();
-    if (!net) return fail(NodeError::Kind::not_started, "the peer endpoint is not running");
-    auto hints = peers_->hints(peer);
+    if (!net) return fail(K::not_started, "the peer endpoint is not running");
     return with_timeout<Connection>(
         CALL_TIMEOUT, "dialing the peer",
-        [net, peer, hints = std::move(hints), alpn = std::string(alpn)] { return net->dial(peer, hints, alpn); },
+        [net, peer, hints = peers_->hints(peer), alpn = std::string(alpn)] { return net->dial(peer, hints, alpn); },
         [](Result<Connection>& late) {
             if (late) (*late)->close(0, "timed out");
         });
@@ -303,17 +263,18 @@ Result<Connection> Node::dial(const NodeId& peer, std::string_view alpn) {
 
 Result<Connection> Node::dial_any(const SocketAddr& addr, std::string_view alpn) {
     auto net = network();
-    if (!net) return fail(NodeError::Kind::not_started, "the peer endpoint is not running");
+    if (!net) return fail(K::not_started, "the peer endpoint is not running");
     return net->dial_any(addr, alpn);
 }
 
 Result<wire::Control> Node::control_call(const NodeId& peer, wire::Control request) {
     auto conn = dial(peer, wire::CONTROL);
     if (!conn) return std::unexpected(conn.error());
-    auto self = shared_from_this();
     auto answer = with_timeout<wire::Control>(
         CALL_TIMEOUT, "the control request",
-        [self, conn = *conn, request = std::move(request)]() mutable { return control::call(*self, conn, std::move(request)); },
+        [self = shared_from_this(), conn = *conn, request = std::move(request)]() mutable {
+            return control::call(*self, conn, std::move(request));
+        },
         [](Result<wire::Control>&) {});
     (*conn)->close(0, "done");
     return answer;
@@ -328,7 +289,12 @@ Result<> Node::start() {
     router.handler(wire::CONTROL, served(weak, control::serve));
     router.handler(wire::SESSION, served(weak, session::serve));
     router.handler(wire::FOLDER, served(weak, folder::serve));
-    for (auto& added : added_protocols())
+    std::vector<AddedProtocol> added_now;
+    {
+        std::scoped_lock lock(state_mutex_);
+        added_now = added_;
+    }
+    for (auto& added : added_now)
         router.handler(added.label(), served(weak, [added](NodeHost& host, const Connection& conn, Stream stream) {
                            return extra::serve(host, conn, std::move(stream), added);
                        }));
@@ -357,13 +323,10 @@ Result<> Node::start() {
     auto tasks = std::make_shared<Tasks>();
     std::weak_ptr<Node> self = shared_from_this();
     tasks->presence = std::thread([self, raw = tasks, every = config_.presence_interval] {
-        while (true) {
-            if (auto node = self.lock()) {
-                node->refresh_presence();
-                node->renew_due();
-            } else {
-                return;
-            }
+        while (auto node = self.lock()) {
+            node->refresh_presence();
+            node->renew_due();
+            node.reset();
             std::unique_lock lock(raw->mutex);
             if (raw->wake.wait_for(lock, every, [&] { return raw->stopping; })) return;
         }
@@ -372,7 +335,7 @@ Result<> Node::start() {
     if (config_.mdns) {
         Announce announce{key_, udp.empty() ? std::uint16_t{0} : port_of(udp.front()), port_of(tcp_addr), config_.name};
         if (auto started = Mdns::start(announce)) {
-            mdns = (*started)->availability();
+            mdns = {Availability::State::active, "announcing and browsing on the LAN"};
             tasks->mdns = std::move(*started);
             tasks->discover = std::thread([self, keep = tasks, discoverer = tasks->mdns.get()] {
                 while (auto found = discoverer->next()) {
@@ -411,61 +374,47 @@ void Node::stop() {
 }
 
 Result<NodeId> Node::parse_key(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
-    auto bare = text.starts_with("ed25519/") ? text.substr(8) : text;
-    auto key = trust::PublicKey::parse(bare);
-    if (!key) return fail(NodeError::Kind::invalid_key, std::format("not a node key: \"{}\"", text));
+    text = trim(text);
+    auto key = trust::PublicKey::parse(text.starts_with("ed25519/") ? text.substr(8) : text);
+    if (!key) return fail(K::invalid_key, std::format("not a node key: \"{}\"", text));
     return *key;
 }
 
 Result<> Node::add_peer(std::string_view key_text, std::optional<std::string_view> address) {
-    auto key = parse_key(key_text);
-    if (!key) return std::unexpected(key.error());
-    if (*key == key_) return fail(NodeError::Kind::invalid_key, "not a node key: \"this node's own key\"");
-    std::vector<SocketAddr> addresses;
-    std::string_view trimmed = address.value_or("");
-    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) trimmed.remove_prefix(1);
-    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) trimmed.remove_suffix(1);
-    if (!trimmed.empty()) {
-        auto resolved = resolve(trimmed);
-        if (!resolved) return std::unexpected(resolved.error());
-        addresses = std::move(*resolved);
-    } else {
-        addresses = peers_->hints(*key);
-    }
-    std::optional<std::string> name;
-    for (auto& nearby : peers_->nearby())
-        if (nearby.key == *key) name = nearby.name;
-    std::optional<std::string_view> name_view;
-    if (name) name_view = *name;
-    if (auto saved = peers_->save(*key, name_view, addresses, DiscoverySource::manual); !saved) return saved;
-    changed();
-    probe(*key);
-    return {};
+    return guard([&] {
+        const auto key = key_of(key_text);
+        if (key == key_) raise(K::invalid_key, "not a node key: \"this node's own key\"");
+        const auto trimmed = trim(address.value_or(""));
+        const auto addresses = trimmed.empty() ? peers_->hints(key) : resolve(trimmed);
+        std::optional<std::string> name;
+        for (auto& nearby : peers_->nearby())
+            if (nearby.key == key) name = nearby.name;
+        must(peers_->save(key, name ? std::optional<std::string_view>(*name) : std::nullopt, addresses,
+                          DiscoverySource::manual));
+        changed();
+        probe(key);
+    });
 }
 
 Result<> Node::add_nearby(std::string_view key_text) {
-    auto key = parse_key(key_text);
-    if (!key) return std::unexpected(key.error());
-    if (auto saved = peers_->save_nearby(*key); !saved) return saved;
-    changed();
-    probe(*key);
-    return {};
+    return guard([&] {
+        const auto key = key_of(key_text);
+        must(peers_->save_nearby(key));
+        changed();
+        probe(key);
+    });
 }
 
 Result<> Node::known(std::string_view key_text, const std::function<bool(const NodeId&)>& change) {
-    auto key = parse_key(key_text);
-    if (!key) return std::unexpected(key.error());
-    if (!change(*key)) return fail(NodeError::Kind::unknown_peer, "unknown peer " + key->to_string());
-    changed();
-    return {};
+    return guard([&] {
+        const auto key = key_of(key_text);
+        if (!change(key)) raise(K::unknown_peer, "unknown peer " + key.to_string());
+        changed();
+    });
 }
 
 Result<> Node::rename_peer(std::string_view key, std::string_view name) {
-    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.remove_prefix(1);
-    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.remove_suffix(1);
-    return known(key, [&](const NodeId& id) { return peers_->rename(id, name); });
+    return known(key, [&, name = trim(name)](const NodeId& id) { return peers_->rename(id, name); });
 }
 
 Result<> Node::remove_peer(std::string_view key) {
@@ -480,8 +429,7 @@ Result<> Node::remove_peer(std::string_view key) {
 
 void Node::refresh_presence() {
     std::vector<std::thread> probes;
-    for (const auto& peer : peers_->keys())
-        probes.emplace_back([self = shared_from_this(), peer] { self->probe(peer); });
+    for (const auto& peer : peers_->keys()) probes.emplace_back([self = shared_from_this(), peer] { self->probe(peer); });
     for (auto& t : probes) t.join();
 }
 
@@ -501,34 +449,32 @@ void Node::probe(const NodeId& peer) {
         std::scoped_lock lock(remote_mutex_);
         removed = remote_.erase(peer) != 0;
     }
-    // Its grants ended: its sessions leave Recents.
     if (removed) changed();
 }
 
 Result<std::size_t> Node::scan_tailscale() {
-    if (!config_.tailscale) return fail(NodeError::Kind::unavailable, "tailscale is not installed");
+    if (!config_.tailscale) return fail(K::unavailable, "tailscale is not installed");
     std::uint16_t port = port_of(config_.bind);
     if (port == 0) {
         auto endpoint = status().endpoint;
         const auto* listening = std::get_if<endpoint::Listening>(&endpoint);
-        if (!listening) return fail(NodeError::Kind::not_started, "the peer endpoint is not running");
+        if (!listening) return fail(K::not_started, "the peer endpoint is not running");
         port = port_of(listening->tcp);
     }
-    Tailnet tailnet(*config_.tailscale, port, std::make_shared<control::Probe>(shared_from_this()));
+    auto found = scan_tailnet(*config_.tailscale, port, control::prober(shared_from_this()));
+    if (!found) {
+        Availability failed{Availability::State::failed, found.error().to_string()};
+        status_with([&](NodeStatus& s) { s.tailscale = failed; });
+        return fail(K::unavailable, failed.detail);
+    }
     std::size_t count = 0;
-    while (auto found = tailnet.next()) {
-        if (found->key == key_) continue;
-        peers_->found(std::move(*found));
+    for (auto& peer : *found | std::views::reverse) {
+        if (peer.key == key_) continue;
+        peers_->found(std::move(peer));
         ++count;
     }
-    auto availability = tailnet.availability();
-    if (availability.state == Availability::State::failed) {
-        status_with([&](NodeStatus& s) { s.tailscale = availability; });
-        return fail(NodeError::Kind::unavailable, availability.detail);
-    }
     status_with([&](NodeStatus& s) {
-        s.tailscale = {Availability::State::active,
-                       std::format("last scan found {} node{}", count, count == 1 ? "" : "s")};
+        s.tailscale = {Availability::State::active, std::format("last scan found {} node{}", count, count == 1 ? "" : "s")};
     });
     return count;
 }
@@ -565,16 +511,12 @@ Result<> Node::revoke_grant(const trust::GrantId& id) {
     changed();
     auto issued = grants_->store->issued();
     if (!issued) return std::unexpected(grant_error(issued.error()));
-    for (const auto& record : *issued) {
-        if (record.id != id) continue;
-        const auto& text = id.as_str();
-        auto told = control_call(record.holder, wire::GrantRevocation{Bytes(text.begin(), text.end())});
-        if (!told)
-            runtime::log::debug("p2p", std::format("revocation notice to {} not delivered; the grant ends at its next "
-                                                   "renewal: {}",
-                                                   record.holder.to_string(), told.error().to_string()));
-        break;
-    }
+    auto record = std::ranges::find(*issued, id, &trust::IssuedRecord::id);
+    if (record == issued->end()) return {};
+    const auto& text = id.as_str();
+    if (auto told = control_call(record->holder, wire::GrantRevocation{Bytes(text.begin(), text.end())}); !told)
+        runtime::log::debug("p2p", std::format("revocation notice to {} not delivered; the grant ends at its next renewal: {}",
+                                               record->holder.to_string(), told.error().to_string()));
     return {};
 }
 
@@ -601,8 +543,7 @@ void Node::deliver_waiting(const NodeId& peer) {
     if (!issued) return;
     for (const auto& record : *issued) {
         if (record.holder != peer || !waiting.contains(record.id) || record.revoked_ms) continue;
-        auto fresh = grants_->store->extend(grants_->identity, record.id, record.until_ms, now_ms());
-        if (fresh) {
+        if (auto fresh = grants_->store->extend(grants_->identity, record.id, record.until_ms, now_ms())) {
             deliver(peer, record.id, std::move(fresh->token));
         } else {
             runtime::log::debug("p2p", std::format("waiting grant {} can no longer be delivered", record.id.as_str()));
@@ -613,20 +554,16 @@ void Node::deliver_waiting(const NodeId& peer) {
 }
 
 std::vector<trust::RenewOutcome> Node::renew_due() {
-    trust::Renewer renewer(grants_->key(), config_.renew_margin_ms);
-    control::RenewVia via(shared_from_this());
-    std::vector<trust::RenewOutcome> outcomes;
-    asio::io_context io;
-    asio::co_spawn(
-        io,
-        [&]() -> asio::awaitable<void> {
-            auto renewed = co_await renewer.renew_due(*grants_->store, via, now_ms());
-            if (renewed) outcomes = std::move(*renewed);
+    const trust::Renewer renewer{grants_->key(), config_.renew_margin_ms};
+    auto outcomes = renewer.renew_due(
+        *grants_->store,
+        [self = shared_from_this()](const trust::PublicKey& issuer, const trust::GrantId& grant) {
+            return control::renew(*self, issuer, grant);
         },
-        asio::detached);
-    io.run();
-    if (!outcomes.empty()) changed();
-    return outcomes;
+        now_ms());
+    if (!outcomes || outcomes->empty()) return {};
+    changed();
+    return std::move(*outcomes);
 }
 
 void Node::set_resources(std::vector<std::pair<trust::Resource, std::string>> resources) {
@@ -642,37 +579,30 @@ std::vector<std::pair<trust::Resource, std::string>> Node::resources() const {
     std::vector<std::string> projects;
     for (const auto& session : sessions)
         if (session.facts.project) projects.push_back(*session.facts.project);
-    std::ranges::sort(projects);
-    projects.erase(std::unique(projects.begin(), projects.end()), projects.end());
+    sort_unique(projects);
     std::vector<std::pair<trust::Resource, std::string>> out;
     out.emplace_back(trust::resource::FutureSessions{0}, "Every future session");
     for (auto& id : projects) out.emplace_back(trust::resource::Project{id}, "Project " + id);
     for (const auto& session : sessions) {
         auto label = session.label();
         out.emplace_back(trust::resource::Session{session.facts.id}, label);
-        for (std::size_t i = 0; i < session.turns.size(); ++i) {
-            const auto& turn = session.turns[i];
-            out.emplace_back(trust::resource::Prompt{session.facts.id, turn.id},
-                             std::format("{} › prompt {}: {}", label, i + 1, turn.preview));
-        }
+        for (std::size_t i = 0; i < session.turns.size(); ++i)
+            out.emplace_back(trust::resource::Prompt{session.facts.id, session.turns[i].id},
+                             std::format("{} › prompt {}: {}", label, i + 1, session.turns[i].preview));
     }
     std::scoped_lock lock(state_mutex_);
     if (std::ranges::any_of(added_, [](const AddedProtocol& protocol) {
             return std::holds_alternative<trust::resource::Sandbox>(protocol.required.first);
         }))
         out.emplace_back(trust::resource::Sandbox{}, std::string(SANDBOX_LABEL));
-    // Folders already granted, to grant again; others are typed into the panel.
     std::vector<std::string> folders;
-    if (auto issued = grants_->store->issued()) {
-        for (const auto& record : *issued) {
-            if (record.revoked_ms || !record.scopes) continue;
-            for (const auto& scope : *record.scopes)
-                if (const auto* folder = std::get_if<trust::resource::Folder>(&scope.resource))
-                    folders.push_back(folder->path);
-        }
-    }
-    std::ranges::sort(folders);
-    folders.erase(std::unique(folders.begin(), folders.end()), folders.end());
+    if (auto issued = grants_->store->issued())
+        for (const auto& record : *issued)
+            if (!record.revoked_ms && record.scopes)
+                for (const auto& scope : *record.scopes)
+                    if (const auto* folder = std::get_if<trust::resource::Folder>(&scope.resource))
+                        folders.push_back(folder->path);
+    sort_unique(folders);
     for (auto& path : folders) out.emplace_back(trust::resource::Folder{path}, "Folder " + path);
     out.insert(out.end(), resources_.begin(), resources_.end());
     return out;
@@ -689,20 +619,14 @@ void Node::add(AddedProtocol protocol) {
     added_.push_back(std::move(protocol));
 }
 
-std::vector<AddedProtocol> Node::added_protocols() const {
-    std::scoped_lock lock(state_mutex_);
-    return added_;
-}
-
 Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
     return extra::open(*this, peer, name, version);
 }
 
 std::vector<GrantInfo> Node::live_received() const {
     const auto now = now_ms();
-    std::vector<GrantInfo> out;
-    for (auto& grant : grants_->infos())
-        if (grant.live_received(now)) out.push_back(std::move(grant));
+    auto out = grants_->infos();
+    std::erase_if(out, [&](const GrantInfo& grant) { return !grant.live_received(now); });
     return out;
 }
 
@@ -734,45 +658,35 @@ std::vector<SharedFolder> Node::shared_folders() const {
             else out.push_back(SharedFolder{grant.peer, folder->path, can_write});
         }
     }
-    std::ranges::sort(out, [](const SharedFolder& a, const SharedFolder& b) {
-        auto ak = a.peer.to_string(), bk = b.peer.to_string();
-        if (ak != bk) return ak < bk;
-        return a.path < b.path;
-    });
+    std::ranges::sort(out, {}, [](const SharedFolder& f) { return std::pair{f.peer.to_string(), f.path}; });
     return out;
 }
 
 Result<std::vector<FolderEntry>> Node::list_folder(std::string_view peer, std::string_view folder,
                                                    std::string_view path) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder::list_remote(*this, *key, folder, path);
+    return guard([&] { return must(folder::list_remote(*this, key_of(peer), folder, path)); });
 }
 
 Result<Bytes> Node::read_folder_file(std::string_view peer, std::string_view folder, std::string_view path) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder::read_remote(*this, *key, folder, path);
+    return guard([&] { return must(folder::read_remote(*this, key_of(peer), folder, path)); });
 }
 
 Result<> Node::write_folder_file(std::string_view peer, std::string_view folder, std::string_view path,
                                  std::span<const std::uint8_t> bytes) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder::write_remote(*this, *key, folder, path, bytes);
+    return guard([&] { must(folder::write_remote(*this, key_of(peer), folder, path, bytes)); });
 }
 
 Result<std::vector<RemoteSession>> Node::list_remote(std::string_view peer) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    auto sessions = session::list(*this, *key);
-    if (!sessions) return sessions;
-    {
-        std::scoped_lock lock(remote_mutex_);
-        remote_[*key] = *sessions;
-    }
-    changed();
-    return sessions;
+    return guard([&] {
+        const auto key = key_of(peer);
+        auto sessions = must(session::list(*this, key));
+        {
+            std::scoped_lock lock(remote_mutex_);
+            remote_[key] = sessions;
+        }
+        changed();
+        return sessions;
+    });
 }
 
 std::vector<RemoteSession> Node::remote_sessions() const {
@@ -789,34 +703,24 @@ std::vector<RemoteSession> Node::remote_sessions() const {
 }
 
 Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer, std::string_view session_id) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return session::open(*this, *key, session_id);
+    return guard([&] { return must(session::open(*this, key_of(peer), session_id)); });
 }
 
 Result<> Node::prompt_remote(std::string_view peer, std::string_view session_id, std::string_view text) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return session::prompt(*this, *key, session_id, text);
+    return guard([&] { must(session::prompt(*this, key_of(peer), session_id, text)); });
 }
 
 Result<std::string> Node::fork_remote(std::string_view peer, std::string_view session_id) {
-    if (!config_.sessions)
-        return fail(NodeError::Kind::unavailable, "this node has no session store to fork into");
-    auto view = open_remote(peer, session_id);
-    if (!view) return std::unexpected(view.error());
-    auto new_id = std::format("{}-fork-{}", session_id, now_ms());
-    auto forked = fork_view(**view, *config_.sessions, new_id);
-    if (!forked) return std::unexpected(forked.error());
-    return new_id;
-}
-
-Result<bus::Journal> Node::fork_view(const RemoteView& view, const bus::Store& store, std::string_view new_id) const {
-    if (!view.can(trust::Action::fork))
-        return fail(NodeError::Kind::refused, "the grant does not allow forking this session");
-    auto patches = view.patches();
-    const std::uint64_t at = patches.empty() ? 0 : patches.back().seq;
-    return fork_mirror_to_own_node(store, patches, at, new_id, key_.to_string());
+    if (!config_.sessions) return fail(K::unavailable, "this node has no session store to fork into");
+    return guard([&] {
+        auto view = must(open_remote(peer, session_id));
+        if (!view->can(trust::Action::fork)) raise(K::refused, "the grant does not allow forking this session");
+        auto new_id = std::format("{}-fork-{}", session_id, now_ms());
+        auto patches = view->patches();
+        must(fork_mirror_to_own_node(*config_.sessions, patches, patches.empty() ? 0 : patches.back().seq, new_id,
+                                     key_.to_string()));
+        return new_id;
+    });
 }
 
 } // namespace loa::p2p

@@ -1,4 +1,5 @@
 #include "loa/surfaces/proto/fragment.hpp"
+#include "proto/codec.hpp"
 
 #include <doctest/doctest.h>
 
@@ -52,8 +53,12 @@ TEST_CASE("reassembly orders, drops and waits for keyframes") {
     auto small = fragment(frame(1, cs::Encoding::Png, true, 10), 20, [](Bytes) -> Result<void> { return {}; });
     REQUIRE_FALSE(small);
     CHECK(small.error().kind() == ProtoError::Kind::DatagramTooSmall);
-    CHECK(small.error().max() == 20);
-    const auto bogus = encode_to_vec(Datagram{.kind = Fragment{.seq = 9, .index = 3, .count = 2, .header = std::nullopt, .data = {}}});
+    CHECK(small.error().message() == "a 20 byte datagram limit leaves no room for frame data");
+    loa::surfaces::pb::Datagram bad;
+    bad.mutable_fragment()->set_seq(9);
+    bad.mutable_fragment()->set_index(3);
+    bad.mutable_fragment()->set_count(2);
+    const auto bogus = encode_to_vec(bad);
     for (const auto& junk : {bogus, Bytes{0xff, 0xff, 0xff}}) CHECK(r.push_datagram(junk) == Pushed{});
 
     // An incomplete frame is dropped once a newer one completes; older frames never show.

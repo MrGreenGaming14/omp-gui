@@ -12,7 +12,6 @@ namespace loa::surfaces::docs::ooxml {
 
 namespace {
 
-// A read-only minizip stream over borrowed bytes.
 struct MemStream {
     std::span<const std::uint8_t> bytes;
     std::uint64_t pos = 0;

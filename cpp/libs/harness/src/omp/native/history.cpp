@@ -7,10 +7,12 @@
 #include <chrono>
 #include <fstream>
 #include <system_error>
+#include <tuple>
 #include <unordered_set>
 
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/text_utf8.hpp"
+#include "../../kit/try.hpp"
 
 namespace loa::harness::omp::native {
 
@@ -118,15 +120,11 @@ std::expected<std::vector<ProjectSession>, Error> matching_sessions(const fs::pa
     fs::directory_iterator subdirs(sessions_dir, ec);
     if (ec == std::errc::no_such_file_or_directory) return std::vector<ProjectSession>{};
     if (ec) return std::unexpected(io_error(ec, sessions_dir.string()));
-    auto canonical_folder = loa::runtime::fs::canonicalize(folder);
-    if (!canonical_folder) return std::unexpected(std::move(canonical_folder.error()));
+    LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder));
     std::vector<ProjectSession> sessions;
     const fs::directory_iterator end;
     for (; subdirs != end; subdirs.increment(ec)) {
-        if (ec) {
-            ec.clear();
-            continue;
-        }
+        if (ec) { ec.clear(); continue; }
         if (!fs::is_directory(subdirs->symlink_status(ec)) || ec) { ec.clear(); continue; }
         const fs::path dir = subdirs->path();
         fs::directory_iterator entries(dir, ec);
@@ -167,12 +165,9 @@ std::expected<void, Error> remove_sessions(
 } // namespace detail
 
 std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path& agent_dir, const fs::path& folder) {
-    auto sessions = detail::matching_sessions(agent_dir, folder);
-    if (!sessions) return std::unexpected(std::move(sessions.error()));
+    LOA_BIND(sessions, detail::matching_sessions(agent_dir, folder));
     std::ranges::sort(*sessions, [](const ProjectSession& a, const ProjectSession& b) {
-        if (a.modified != b.modified) return a.modified > b.modified;
-        if (a.path != b.path) return a.path < b.path;
-        return a.id < b.id;
+        return std::tie(b.modified, a.path, a.id) < std::tie(a.modified, b.path, b.id);
     });
     std::unordered_set<std::string> seen;
     std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; });
@@ -180,14 +175,12 @@ std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path
 }
 
 std::expected<std::optional<ProjectSession>, Error> project_session(const fs::path& path, const fs::path& folder) {
-    auto canonical_folder = loa::runtime::fs::canonicalize(folder);
-    if (!canonical_folder) return std::unexpected(std::move(canonical_folder.error()));
+    LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder));
     return inspect_session(path, *canonical_folder);
 }
 
 std::expected<void, Error> delete_project_session(const fs::path& agent_dir, const fs::path& folder, std::string_view id) {
-    auto sessions = detail::matching_sessions(agent_dir, folder);
-    if (!sessions) return std::unexpected(std::move(sessions.error()));
+    LOA_BIND(sessions, detail::matching_sessions(agent_dir, folder));
     std::erase_if(*sessions, [&](const ProjectSession& session) { return session.id != id; });
     if (sessions->empty())
         return std::unexpected(Error(ErrorCode::not_found,

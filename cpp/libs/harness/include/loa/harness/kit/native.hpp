@@ -1,7 +1,6 @@
 #pragma once
 
-// `NativeCodec`: a harness's own session files, read into and written from the DOM, and
-// found on disk.
+// `NativeCodec`: a harness's own session files, imported, exported and discovered.
 
 #include <cstdint>
 #include <filesystem>
@@ -17,18 +16,15 @@
 
 namespace loa::harness::kit {
 
-// One native session file.
 struct NativeSession {
     std::string harness;
     std::filesystem::path path;
     // The harness's project folder name, when it groups sessions by one.
-    std::optional<std::string> project;
-    std::optional<std::string> title;
+    std::optional<std::string> project, title;
     // Unix milliseconds of the last change.
     std::int64_t modified = 0;
     std::uint64_t size = 0;
 
-    // The session file at `path`, sized and dated from its metadata.
     [[nodiscard]] static std::optional<NativeSession> at(std::string_view harness, std::filesystem::path path,
                                                          std::optional<std::string> project,
                                                          std::optional<std::string> title);
@@ -39,13 +35,10 @@ struct NativeSession {
 class NativeCodec {
   public:
     virtual ~NativeCodec() = default;
-    // Reads the native session at `path` into the empty `sink`, keeping original timestamps.
-    [[nodiscard]] virtual loa::contracts::Result<> import(const std::filesystem::path& path,
-                                                          loa::core::PatchSink& sink) const = 0;
-    // Writes `dom` as a native session that imports back to an equal DOM.
-    [[nodiscard]] virtual loa::contracts::Result<> export_(const loa::core::Dom& dom,
-                                                           const std::filesystem::path& out) const = 0;
-    // The harness's sessions under the home directory `home`.
+    // Into the empty `sink`, keeping original timestamps.
+    [[nodiscard]] virtual loa::contracts::Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) const = 0;
+    // A native session that imports back to an equal DOM.
+    [[nodiscard]] virtual loa::contracts::Result<> export_(const loa::core::Dom& dom, const std::filesystem::path& out) const = 0;
     [[nodiscard]] virtual std::vector<NativeSession> discover(const std::filesystem::path& home) const = 0;
 };
 
@@ -53,7 +46,6 @@ class NativeCodec {
 [[nodiscard]] std::vector<std::filesystem::path> walk(const std::filesystem::path& dir, std::size_t depth,
                                                       const std::function<bool(std::string_view)>& keep);
 
-// The name of the folder holding `path`.
 [[nodiscard]] std::optional<std::string> parent_name(const std::filesystem::path& path);
 
 } // namespace loa::harness::kit

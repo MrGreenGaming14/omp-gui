@@ -1,9 +1,7 @@
 #pragma once
 
-// `RemoteService`: host lookup, limits, approval, the SSH work, and one audit row per call
-// whatever the outcome.
-//
-// Calls block the calling thread (libssh is blocking); `tools.hpp` runs them off the executor.
+// `RemoteService`: host lookup, limits, approval, the SSH work, and one audit row per call.
+// Calls block (libssh is blocking); `tools.hpp` runs them off the executor.
 
 #include <cstdint>
 #include <filesystem>
@@ -38,15 +36,14 @@ struct BashRequest {
     std::string command;
     std::optional<std::string> cwd;
     std::optional<std::uint64_t> timeout_secs;
-    friend bool operator==(const BashRequest&, const BashRequest&) = default;
 };
 
 // What `remote_file` should do.
 struct ReadOp {
-    friend bool operator==(const ReadOp&, const ReadOp&) = default;
+    bool operator==(const ReadOp&) const = default;
 };
 struct ListOp {
-    friend bool operator==(const ListOp&, const ListOp&) = default;
+    bool operator==(const ListOp&) const = default;
 };
 struct WriteOp {
     std::string content;
@@ -65,58 +62,40 @@ struct FileRequest {
     std::string host;
     std::string path;
     FileOp op;
-    friend bool operator==(const FileRequest&, const FileRequest&) = default;
 };
 
-// Kind of a directory entry.
 enum class EntryKind { file, dir, symlink, other };
 [[nodiscard]] std::string_view to_string(EntryKind kind) noexcept;
 
-// One entry of a listing.
 struct DirEntry {
     std::string name;
     EntryKind kind = EntryKind::other;
     std::optional<std::uint64_t> size;
     std::optional<std::uint32_t> mtime;
     std::optional<std::uint32_t> permissions;
-    friend bool operator==(const DirEntry&, const DirEntry&) = default;
 };
 
-// How a write reached the file.
-enum class WriteMode {
-    // Written to a temp file in the same directory, then renamed over the target.
-    atomic,
-    // The server refused the temp file or the rename; the target was rewritten.
-    in_place,
-};
+// `atomic`: a temp file renamed over the target; `in_place`: the target rewritten.
+enum class WriteMode { atomic, in_place };
 [[nodiscard]] std::string_view to_string(WriteMode mode) noexcept;
 
 // Result of a `remote_file` call; `path` is the real path acted on.
 struct ReadOutput {
     std::string path;
-    // `utf8` or `base64`.
-    std::string encoding;
+    std::string encoding; // `utf8` or `base64`
     std::string content;
     std::uint64_t size = 0;
-    friend bool operator==(const ReadOutput&, const ReadOutput&) = default;
 };
 struct ListOutput {
     std::string path;
     std::vector<DirEntry> entries;
-    friend bool operator==(const ListOutput&, const ListOutput&) = default;
 };
 struct WriteOutput {
     std::string path;
     std::uint64_t bytes = 0;
     WriteMode mode = WriteMode::atomic;
-    friend bool operator==(const WriteOutput&, const WriteOutput&) = default;
 };
-struct EditOutput {
-    std::string path;
-    std::uint64_t bytes = 0;
-    WriteMode mode = WriteMode::atomic;
-    friend bool operator==(const EditOutput&, const EditOutput&) = default;
-};
+struct EditOutput : WriteOutput {};
 using FileOutput = std::variant<ReadOutput, ListOutput, WriteOutput, EditOutput>;
 // The serde form, tagged by `op`.
 [[nodiscard]] loa::runtime::json::Value to_json(const FileOutput& output);
@@ -127,8 +106,7 @@ using FileOutput = std::variant<ReadOutput, ListOutput, WriteOutput, EditOutput>
 // Paths and settings the app passes in.
 struct RemoteServiceConfig {
     std::vector<std::filesystem::path> known_hosts;
-    // File accepted host keys are appended to.
-    std::filesystem::path known_hosts_write;
+    std::filesystem::path known_hosts_write; // accepted host keys are appended here
     ConnectorConfig connector;
 
     // `~/.ssh/known_hosts`, `~/.ssh/known_hosts2`, the system `ssh_known_hosts` and the SSH agent.
@@ -147,30 +125,25 @@ class RemoteService {
     [[nodiscard]] const std::shared_ptr<HostRegistry>& hosts() const noexcept { return hosts_; }
     [[nodiscard]] const std::shared_ptr<AuditSink>& audit() const noexcept { return audit_; }
 
-    // Closes the pooled connection to a host.
     void disconnect(const std::string& host);
     // Forgets "allow for session" answers given in `session_id`.
     void end_session(std::string_view session_id);
 
-    // Runs a command on a host (`remote_bash`).
+    // `remote_bash`.
     [[nodiscard]] Result<ExecOutput> bash(std::string_view session_id, const BashRequest& request, const CancelToken& cancel);
     // Opens an interactive login shell for the terminal pane; host keys are checked, limits and
     // approvals don't apply (the user opened it). Audited under `TERMINAL_SESSION`.
     [[nodiscard]] Result<Shell> open_shell(const std::string& host, std::uint16_t cols, std::uint16_t rows);
-    // Reads, lists, writes or edits a file on a host (`remote_file`).
+    // `remote_file`.
     [[nodiscard]] Result<FileOutput> file(std::string_view session_id, const FileRequest& request, const CancelToken& cancel);
 
   private:
-    // Records one audit row for `result` (its outcome and detail) and passes it through.
+    // Records one audit row for `result` and passes it through.
     template <typename T>
     Result<T> audited(std::string_view session, std::string_view host, Action action, std::string_view target, Result<T> result);
     Result<Host> host(const std::string& name) const;
     Result<void> approve(std::string_view session_id, const Host& host, Action action, std::string_view target, std::string detail,
                          const CancelToken& cancel);
-    Result<ExecOutput> bash_inner(std::string_view session_id, const BashRequest& request, const std::string& command,
-                                  const CancelToken& cancel);
-    Result<FileOutput> file_inner(std::string_view session_id, const FileRequest& request, Action action, std::string& target,
-                                  const CancelToken& cancel);
 
     std::shared_ptr<HostRegistry> hosts_;
     std::shared_ptr<AuditSink> audit_;

@@ -4,24 +4,30 @@
 #include <asio/experimental/channel.hpp>
 
 #include <algorithm>
+#include <charconv>
+#include <system_error>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
 
+#include "loa/mcp/manager.hpp"
+#include "loa/mcp/tool_filter.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/log.hpp"
 #include "loa/surfaces/browser/server.hpp"
-#include "loa/surfaces/browser/xvfb.hpp"
 #include "loa/surfaces/docs/server.hpp"
-#include "loa/surfaces/hub/providers.hpp"
+#include "loa/surfaces/hub/mcp.hpp"
+#include "loa/surfaces/hub/mcp_surface.hpp"
+#include "loa/surfaces/vnc/surface.hpp"
 
 namespace loa::surfaces::hub {
 
 namespace {
 
-// Events a receiver holds before the oldest are dropped (the Rust `broadcast::channel(64)`).
 constexpr std::size_t EVENT_CAPACITY = 64;
+constexpr std::string_view LOG = "loa_surfaces::hub";
 
-// `s` as Rust's `Debug` for `str` writes it.
 std::string debug_str(std::string_view s) {
     std::string out = "\"";
     for (const char c : s) {
@@ -47,14 +53,36 @@ std::string debug_str(std::string_view s) {
     return out + "\"";
 }
 
+std::string_view trim(std::string_view s) {
+    const auto first = s.find_first_not_of(" \t\r\n\f\v");
+    if (first == std::string_view::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r\n\f\v") - first + 1);
+}
+
 std::optional<bool> proc_flag(const char* path) {
     std::ifstream in(path);
     if (!in) return std::nullopt;
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const auto first = text.find_first_not_of(" \t\r\n");
-    const auto last = text.find_last_not_of(" \t\r\n");
-    const std::string trimmed = first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
-    return trimmed == "1";
+    return trim(text) == "1";
+}
+
+bool is_port(std::string_view s) {
+    if (s.starts_with('+')) s.remove_prefix(1);
+    std::uint16_t value = 0;
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    return ec == std::errc{} && end == s.data() + s.size();
+}
+
+CaptureMode mode_of(const browser::BrowserServer& server) {
+    return std::holds_alternative<browser::Screencast>(server.config().capture) ? CaptureMode::Screencast : CaptureMode::VirtualDisplay;
+}
+
+cs::SurfaceInfo declared_info(cs::SurfaceUri uri, const mcp::model::Resource& resource) {
+    if (auto parsed = parse_resource(resource.raw); parsed && *parsed) return std::move(**parsed);
+    const auto* title = resource.raw.find("title");
+    std::string name = title && title->as_string() ? *title->as_string() : resource.name;
+    const auto mode = resource.mime_type ? cs::SurfaceMode::Document : cs::SurfaceMode::Pixel;
+    return cs::SurfaceInfo{std::move(uri), std::move(name), 0, 0, mode, resource.mime_type};
 }
 
 } // namespace
@@ -99,16 +127,14 @@ bool user_namespaces() {
     return !(restricted || disabled);
 }
 
-std::string_view Origin::server() const noexcept { return kind_ == Kind::Mcp ? std::string_view(server_) : provider(); }
-
-std::string_view Origin::provider() const noexcept {
+std::string_view Origin::server() const noexcept {
     switch (kind_) {
         case Kind::Browser: return browser::SERVER_NAME;
         case Kind::Document: return docs::SERVER_NAME;
         case Kind::Vm: return vnc::SERVER_NAME;
         case Kind::Mcp: break;
     }
-    return "mcp";
+    return server_;
 }
 
 Opened Opened::make(std::shared_ptr<cs::Surface> surface, Origin origin) {
@@ -134,12 +160,9 @@ std::string debug(const OpenRequest& req) {
         req);
 }
 
-// ---- events ----------------------------------------------------------------
-
 struct HubEventReceiver::State {
     std::mutex mutex;
     std::deque<HubEvent> queue;
-    // Created by the first `recv` on its executor; never replaced.
     std::unique_ptr<asio::experimental::channel<void(asio::error_code)>> signal;
 
     void push(const HubEvent& event) {
@@ -182,22 +205,240 @@ Awaitable<HubEvent> HubEventReceiver::recv() {
     }
 }
 
-// ---- providers -------------------------------------------------------------
+class BrowserProvider {
+  public:
+    BrowserProvider(std::optional<browser::BrowserConfig> config, std::expected<VirtualDisplaySetup, std::string> display,
+                    CaptureMode capture)
+        : config_(std::move(config)), virtual_display_(std::move(display)), capture_(capture) {}
 
-Awaitable<std::vector<Listed>> SurfaceProvider::list() { co_return std::vector<Listed>{}; }
+    CaptureMode capture() const {
+        std::lock_guard lock(mutex_);
+        return capture_;
+    }
 
-Awaitable<Result<void>> SurfaceProvider::close(cs::SurfaceUri) { co_return Result<void>{}; }
+    Result<void> set_capture(CaptureMode mode) {
+        if (mode == CaptureMode::VirtualDisplay) {
+            if (auto setup = display(); !setup) return std::unexpected(std::move(setup.error()));
+        }
+        std::lock_guard lock(mutex_);
+        capture_ = mode;
+        return {};
+    }
 
-Awaitable<void> SurfaceProvider::shutdown() { co_return; }
+    bool capture_pending() const {
+        std::lock_guard lock(mutex_);
+        return server_ && mode_of(*server_) != capture_ && !server_->tabs().empty();
+    }
 
-// ---- hub -------------------------------------------------------------------
+    std::shared_ptr<browser::BrowserServer> current() const {
+        std::lock_guard lock(mutex_);
+        return server_;
+    }
+
+    Result<std::shared_ptr<browser::Tab>> tab(const cs::SurfaceUri& uri) const {
+        if (auto server = current()) {
+            if (auto tab = server->tab(uri)) return std::move(*tab);
+        }
+        return std::unexpected(HubError::not_found(uri));
+    }
+
+    Awaitable<Result<Opened>> open(const std::string& url) {
+        auto server = co_await this->server();
+        if (!server) co_return std::unexpected(std::move(server.error()));
+        auto tab = co_await (*server)->open_tab(normalize_url(url));
+        if (!tab) co_return std::unexpected(HubError::other(tab.error().message()));
+        co_return Opened::make(std::move(*tab), Origin::browser());
+    }
+
+    Awaitable<Result<void>> close(cs::SurfaceUri uri) {
+        if (auto server = current()) {
+            if (auto closed = co_await server->close_tab(std::move(uri)); !closed) {
+                co_return std::unexpected(HubError::other(closed.error().message()));
+            }
+        }
+        co_return Result<void>{};
+    }
+
+    Awaitable<void> shutdown() {
+        std::shared_ptr<browser::BrowserServer> server;
+        {
+            std::lock_guard lock(mutex_);
+            server = std::exchange(server_, nullptr);
+        }
+        if (server) {
+            if (auto stopped = co_await server->shutdown(); !stopped) runtime::log::warn(LOG, "stopping the browser: " + stopped.error().message());
+        }
+    }
+
+  private:
+    Result<VirtualDisplaySetup> display() const {
+        if (!virtual_display_) return std::unexpected(HubError::no_virtual_display(virtual_display_.error()));
+        return *virtual_display_;
+    }
+
+    Awaitable<Result<std::shared_ptr<browser::BrowserServer>>> server() {
+        const CaptureMode mode = capture();
+        if (auto running = current()) {
+            if (mode_of(*running) == mode || !running->tabs().empty()) co_return running;
+            if (auto stopped = co_await running->shutdown(); !stopped) {
+                runtime::log::warn(LOG, "stopping the browser to switch its capture: " + stopped.error().message());
+            }
+            std::lock_guard lock(mutex_);
+            if (server_ == running) server_.reset();
+        }
+        if (!config_) co_return std::unexpected(HubError::no_browser());
+        auto config = *config_;
+        if (mode == CaptureMode::VirtualDisplay) {
+            auto setup = display();
+            if (!setup) co_return std::unexpected(std::move(setup.error()));
+            config.executable = setup->chrome;
+            config.capture = browser::VirtualDisplayConfig::make(setup->xvfb);
+        }
+        if (config.profile_root) {
+            std::error_code ec;
+            std::filesystem::create_directories(*config.profile_root, ec);
+            if (ec) co_return std::unexpected(HubError::other(browser::BrowserError::io(ec.message()).message()));
+        }
+        auto launched = co_await browser::BrowserServer::launch(std::move(config));
+        if (!launched) co_return std::unexpected(HubError::other(launched.error().message()));
+        std::lock_guard lock(mutex_);
+        server_ = *launched;
+        co_return std::move(*launched);
+    }
+
+    std::optional<browser::BrowserConfig> config_;
+    std::expected<VirtualDisplaySetup, std::string> virtual_display_;
+    mutable std::mutex mutex_;
+    CaptureMode capture_;
+    std::shared_ptr<browser::BrowserServer> server_;
+};
+
+class VncProvider {
+  public:
+    explicit VncProvider(vnc::RfbOptions options)
+        : server_({},
+                  vnc::password_fn([passwords = passwords_](std::string_view endpoint) -> std::optional<std::string> {
+                      std::lock_guard lock(passwords->mutex);
+                      const auto it = passwords->by_endpoint.find(std::string(endpoint));
+                      if (it == passwords->by_endpoint.end()) return std::nullopt;
+                      return it->second;
+                  }),
+                  options) {}
+
+    Awaitable<std::vector<Listed>> list() {
+        auto infos = co_await server_.list();
+        std::vector<Listed> listed;
+        if (infos) {
+            for (auto& info : *infos) listed.push_back(Listed{std::move(info), Origin::vm(), false});
+        }
+        co_return listed;
+    }
+
+    Awaitable<Result<Opened>> open(const open_request::Vm& vm) {
+        const std::string address(trim(vm.address));
+        const auto colon = address.rfind(':');
+        const std::string_view host = colon == std::string::npos ? std::string_view() : std::string_view(address).substr(0, colon);
+        const std::string_view port = colon == std::string::npos ? std::string_view() : std::string_view(address).substr(colon + 1);
+        if (host.empty() || host.find('/') != std::string_view::npos || !is_port(port)) {
+            co_return std::unexpected(HubError::address(address));
+        }
+        {
+            std::lock_guard lock(passwords_->mutex);
+            if (vm.password && !vm.password->empty()) {
+                passwords_->by_endpoint.insert_or_assign(address, *vm.password);
+            } else {
+                passwords_->by_endpoint.erase(address);
+            }
+        }
+        auto added = server_.add_endpoint(vnc::RfbEndpoint{address, address});
+        if (!added) co_return std::unexpected(HubError::surface(std::move(added.error())));
+        co_return co_await open(std::move(*added));
+    }
+
+    Awaitable<Result<Opened>> open(cs::SurfaceUri uri) {
+        auto surface = co_await server_.open_rfb(std::move(uri));
+        if (!surface) co_return std::unexpected(HubError::surface(std::move(surface.error())));
+        co_return Opened::make(std::move(*surface), Origin::vm());
+    }
+
+  private:
+    struct Passwords {
+        std::mutex mutex;
+        std::map<std::string, std::string> by_endpoint;
+    };
+    std::shared_ptr<Passwords> passwords_ = std::make_shared<Passwords>();
+    vnc::RfbServer server_;
+};
+
+class McpDeclared {
+  public:
+    std::map<std::string, std::vector<cs::SurfaceInfo>> declared() const {
+        std::lock_guard lock(mutex_);
+        return declared_;
+    }
+
+    Awaitable<std::vector<std::pair<std::string, std::string>>> refresh(mcp::Manager manager) {
+        {
+            std::lock_guard lock(mutex_);
+            manager_ = manager;
+        }
+        using Declared = std::map<std::string, std::vector<cs::SurfaceInfo>>;
+        using Failed = std::vector<std::pair<std::string, std::string>>;
+        auto [declared, failed] = co_await loa::runtime::offload([manager = std::move(manager)] {
+            Declared declared;
+            Failed failed;
+            for (auto& view : manager.view(mcp::AllowAll{})) {
+                if (view.status.kind != mcp::Status::Kind::Running) continue;
+                auto name = view.spec.name;
+                auto surfaces = manager.surfaces(name);
+                if (!surfaces) {
+                    failed.emplace_back(std::move(name), surfaces.error().to_string());
+                    continue;
+                }
+                std::vector<cs::SurfaceInfo> infos;
+                for (auto& [uri, resource] : *surfaces) infos.push_back(declared_info(std::move(uri), resource));
+                if (!infos.empty()) declared.emplace(std::move(name), std::move(infos));
+            }
+            return std::pair{std::move(declared), std::move(failed)};
+        });
+        std::lock_guard lock(mutex_);
+        declared_ = std::move(declared);
+        co_return failed;
+    }
+
+    std::vector<Listed> listed() const {
+        std::lock_guard lock(mutex_);
+        std::vector<Listed> all;
+        for (const auto& [server, infos] : declared_) {
+            for (const auto& info : infos) all.push_back(Listed{info, Origin::mcp(server), false});
+        }
+        return all;
+    }
+
+    Awaitable<Result<Opened>> open(const Listed& found) {
+        const std::string server(found.origin.server());
+        std::optional<mcp::Manager> manager;
+        {
+            std::lock_guard lock(mutex_);
+            manager = manager_;
+        }
+        if (!manager) co_return std::unexpected(HubError::no_mcp());
+        const auto executor = co_await asio::this_coro::executor;
+        auto surface = std::make_shared<McpSurface>(std::move(*manager), server, found.info, executor);
+        co_return Opened::make(std::move(surface), Origin::mcp(server));
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::map<std::string, std::vector<cs::SurfaceInfo>> declared_;
+    std::optional<mcp::Manager> manager_;
+};
 
 SurfaceHub::SurfaceHub(HubConfig config) : config_(std::move(config)) {
     browser_ = std::make_shared<BrowserProvider>(config_.browser, config_.virtual_display, config_.capture);
-    docs_ = std::make_shared<DocsProvider>(config_.fonts);
+    docs_ = std::make_shared<docs::DocsServer>(config_.fonts);
+    vnc_ = std::make_shared<VncProvider>(config_.rfb);
     mcp_ = std::make_shared<McpDeclared>();
-    const std::shared_ptr<SurfaceProvider> all[] = {browser_, docs_, mcp_, std::make_shared<VncProvider>(config_.rfb)};
-    for (const auto& provider : all) providers_.insert(std::string(provider->name()), provider);
 #ifdef LOA_SURFACES_REMOTE_VIDEO
     video_ = std::make_unique<RemoteVideo>(config_.video);
 #endif
@@ -230,29 +471,27 @@ void SurfaceHub::emit(const HubEvent& event) {
             if (auto state = weak.lock()) live.push_back(std::move(state));
         }
     }
-    // No receiver is fine: nobody is watching yet.
     for (const auto& state : live) state->push(event);
 }
 
 Awaitable<Result<Opened>> SurfaceHub::open_request(OpenRequest req) {
-    std::string_view provider;
-    if (std::holds_alternative<open_request::Url>(req)) {
-        provider = browser::SERVER_NAME;
-    } else if (std::holds_alternative<open_request::File>(req)) {
-        provider = docs::SERVER_NAME;
-    } else if (std::holds_alternative<open_request::Vm>(req)) {
-        provider = vnc::SERVER_NAME;
+    Result<Opened> opened = std::unexpected(HubError::no_mcp());
+    if (const auto* url = std::get_if<open_request::Url>(&req)) {
+        opened = co_await browser_->open(url->url);
+    } else if (const auto* file = std::get_if<open_request::File>(&req)) {
+        auto surface = co_await docs_->open_file(file->path);
+        if (!surface) co_return std::unexpected(HubError::other(surface.error().message()));
+        opened = Opened::make(std::move(*surface), Origin::document());
+    } else if (const auto* vm = std::get_if<open_request::Vm>(&req)) {
+        opened = co_await vnc_->open(*vm);
     } else {
         const auto& uri = std::get<open_request::Uri>(req).uri;
-        if (auto found = opened(uri)) co_return std::move(*found);
+        if (auto found = this->opened(uri)) co_return std::move(*found);
         const auto listed = co_await this->listed();
         const auto it = std::ranges::find_if(listed, [&](const Listed& l) { return l.info.uri == uri; });
         if (it == listed.end()) co_return std::unexpected(HubError::not_found(uri));
-        provider = it->origin.provider();
+        opened = it->origin.kind() == Origin::Kind::Vm ? co_await vnc_->open(uri) : co_await mcp_->open(*it);
     }
-    auto found = providers_.get(provider);
-    if (!found) co_return std::unexpected(HubError::unsupported(std::string(provider)));
-    auto opened = co_await found->open(std::move(req));
     if (!opened) co_return std::unexpected(std::move(opened.error()));
     co_return register_opened(std::move(*opened));
 }
@@ -283,7 +522,11 @@ bool SurfaceHub::capture_pending() const { return browser_->capture_pending(); }
 
 Awaitable<Result<std::shared_ptr<browser::Tab>>> SurfaceHub::tab(cs::SurfaceUri uri) { co_return browser_->tab(uri); }
 
-Result<std::shared_ptr<docs::DocSurface>> SurfaceHub::document(const cs::SurfaceUri& uri) const { return docs_->document(uri); }
+Result<std::shared_ptr<docs::DocSurface>> SurfaceHub::document(const cs::SurfaceUri& uri) const {
+    auto surface = docs_->surface(uri);
+    if (!surface) return std::unexpected(HubError::not_found(uri));
+    return std::move(*surface);
+}
 
 Opened SurfaceHub::register_opened(Opened opened) {
     {
@@ -322,20 +565,19 @@ Awaitable<Result<void>> SurfaceHub::close(cs::SurfaceUri uri) {
 #ifdef LOA_SURFACES_REMOTE_VIDEO
     video_->forget(&uri);
 #endif
-    if (auto provider = providers_.get(closed->origin.provider())) {
-        auto done = co_await provider->close(uri);
-        if (!done) co_return std::unexpected(std::move(done.error()));
+    if (closed->origin.kind() == Origin::Kind::Browser) {
+        if (auto done = co_await browser_->close(uri); !done) co_return std::unexpected(std::move(done.error()));
+    } else if (closed->origin.kind() == Origin::Kind::Document) {
+        docs_->close(uri);
     }
     emit(hub_event::Closed{std::move(uri)});
     co_return Result<void>{};
 }
 
 Awaitable<std::vector<Listed>> SurfaceHub::listed() {
-    std::vector<Listed> listed;
-    for (const auto& [_, provider] : providers_) {
-        auto more = co_await provider->list();
-        std::ranges::move(more, std::back_inserter(listed));
-    }
+    std::vector<Listed> listed = mcp_->listed();
+    auto vms = co_await vnc_->list();
+    std::ranges::move(vms, std::back_inserter(listed));
     co_return listed;
 }
 
@@ -367,13 +609,11 @@ Awaitable<void> SurfaceHub::shutdown() {
 #ifdef LOA_SURFACES_REMOTE_VIDEO
     video_->forget(nullptr);
 #endif
-    for (const auto& [_, provider] : providers_) co_await provider->shutdown();
+    co_await browser_->shutdown();
 }
 
 std::string normalize_url(std::string_view url) {
-    const auto first = url.find_first_not_of(" \t\r\n\f\v");
-    const auto last = url.find_last_not_of(" \t\r\n\f\v");
-    url = first == std::string_view::npos ? std::string_view() : url.substr(first, last - first + 1);
+    url = trim(url);
     const bool has_scheme = url.find("://") != std::string_view::npos ||
                             std::ranges::any_of(std::array<std::string_view, 4>{"about:", "data:", "file:", "chrome:"},
                                                 [&](std::string_view s) { return url.starts_with(s); });

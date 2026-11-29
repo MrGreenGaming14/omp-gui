@@ -36,7 +36,9 @@ void put_fixed64(Bytes& out, std::uint64_t v);
 void put_tag(Bytes& out, std::uint32_t field, WireType type);
 // Length prefix followed by the bytes.
 void put_len(Bytes& out, std::span<const std::uint8_t> bytes);
-void put_len(Bytes& out, std::string_view bytes);
+inline void put_len(Bytes& out, std::string_view bytes) {
+    put_len(out, std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+}
 [[nodiscard]] std::size_t varint_size(std::uint64_t v) noexcept;
 
 // Proto3 field writers, as prost: a scalar at its default value is omitted.
@@ -71,8 +73,10 @@ class Reader {
     [[nodiscard]] std::size_t position() const noexcept { return pos_; }
 
     [[nodiscard]] std::expected<std::uint64_t, loa::Error> varint();
-    [[nodiscard]] std::expected<std::uint32_t, loa::Error> fixed32();
-    [[nodiscard]] std::expected<std::uint64_t, loa::Error> fixed64();
+    [[nodiscard]] std::expected<std::uint32_t, loa::Error> fixed32() {
+        return fixed(4, "fixed32").transform([](std::uint64_t v) { return static_cast<std::uint32_t>(v); });
+    }
+    [[nodiscard]] std::expected<std::uint64_t, loa::Error> fixed64() { return fixed(8, "fixed64"); }
     [[nodiscard]] std::expected<Tag, loa::Error> tag();
     // Length-delimited payload; the span borrows the reader's buffer.
     [[nodiscard]] std::expected<std::span<const std::uint8_t>, loa::Error> len();
@@ -80,6 +84,7 @@ class Reader {
     [[nodiscard]] std::expected<void, loa::Error> skip(Tag tag);
 
   private:
+    std::expected<std::uint64_t, loa::Error> fixed(int bytes, std::string_view what);
     std::span<const std::uint8_t> data_;
     std::size_t pos_ = 0;
 };

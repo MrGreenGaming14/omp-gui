@@ -8,12 +8,7 @@
 #include <filesystem>
 #include <set>
 
-#include "loa/projects/context.hpp"
-#include "loa/projects/digester.hpp"
-#include "loa/projects/links.hpp"
-#include "loa/projects/settings.hpp"
-#include "loa/projects/text.hpp"
-#include "loa/projects/tools.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "testing.hpp"

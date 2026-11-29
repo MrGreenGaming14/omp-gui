@@ -1,8 +1,5 @@
 #pragma once
 
-// Where the node's seed lives between runs: the KeyStore port, memory, OS
-// keychain and file adapters, and the FallbackStore migration policy.
-
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -19,16 +16,19 @@
 
 namespace loa::trust {
 
-// Secret bytes read from a KeyStore; wiped from memory when destroyed.
+// Secret bytes read from a KeyStore; wiped from memory when destroyed or overwritten.
 class SecretBytes {
   public:
     SecretBytes() = default;
     explicit SecretBytes(std::span<const std::uint8_t> bytes) : bytes_(bytes.begin(), bytes.end()) {}
     SecretBytes(const SecretBytes&) = default;
     SecretBytes(SecretBytes&& other) noexcept : bytes_(std::exchange(other.bytes_, {})) {}
-    SecretBytes& operator=(const SecretBytes& other);
-    SecretBytes& operator=(SecretBytes&& other) noexcept;
-    ~SecretBytes();
+    SecretBytes& operator=(SecretBytes other) noexcept {
+        wipe();
+        bytes_ = std::exchange(other.bytes_, {});
+        return *this;
+    }
+    ~SecretBytes() { wipe(); }
 
     [[nodiscard]] std::span<const std::uint8_t> bytes() const noexcept { return bytes_; }
     [[nodiscard]] std::size_t size() const noexcept { return bytes_.size(); }
@@ -45,7 +45,7 @@ class KeyStore {
     // The stored secret, none before the first store.
     [[nodiscard]] virtual Result<std::optional<SecretBytes>> load() const = 0;
     [[nodiscard]] virtual Result<void> store(std::span<const std::uint8_t> secret) const = 0;
-    // Removes the secret; removing nothing succeeds (Rust `delete`).
+    // Removing nothing succeeds.
     [[nodiscard]] virtual Result<void> remove() const = 0;
     // The file holding the secret, for stores that have one.
     [[nodiscard]] virtual std::optional<std::filesystem::path> path() const { return std::nullopt; }
@@ -56,20 +56,33 @@ class MemoryKeyStore final : public KeyStore {
   public:
     MemoryKeyStore() = default;
     // A store already holding `secret`, of any length.
-    [[nodiscard]] static MemoryKeyStore with_secret(std::span<const std::uint8_t> secret);
+    [[nodiscard]] static MemoryKeyStore with_secret(std::span<const std::uint8_t> secret) {
+        MemoryKeyStore store;
+        store.secret_ = SecretBytes(secret);
+        return store;
+    }
     MemoryKeyStore(MemoryKeyStore&& other) noexcept : secret_(std::move(other.secret_)) {}
 
-    Result<std::optional<SecretBytes>> load() const override;
-    Result<void> store(std::span<const std::uint8_t> secret) const override;
-    Result<void> remove() const override;
+    Result<std::optional<SecretBytes>> load() const override {
+        std::lock_guard lock(mutex_);
+        return secret_;
+    }
+    Result<void> store(std::span<const std::uint8_t> secret) const override {
+        std::lock_guard lock(mutex_);
+        secret_ = SecretBytes(secret);
+        return {};
+    }
+    Result<void> remove() const override {
+        std::lock_guard lock(mutex_);
+        secret_.reset();
+        return {};
+    }
 
   private:
     mutable std::mutex mutex_;
     mutable std::optional<SecretBytes> secret_;
 };
 
-// The OS credential store (Secret Service via libsecret, Keychain Services,
-// Credential Manager): the app's `loa`/`node-key` entry.
 class OsKeychain final : public KeyStore {
   public:
     static constexpr const char* SERVICE = "loa";
@@ -80,8 +93,6 @@ class OsKeychain final : public KeyStore {
     Result<void> remove() const override;
 };
 
-// `node.key` in the data directory, readable only by the user (0600 on Unix,
-// a protected owner-only DACL on Windows).
 class FileKeyStore final : public KeyStore {
   public:
     [[nodiscard]] static FileKeyStore in_dir(const std::filesystem::path& dir) { return FileKeyStore(dir / "node.key"); }
@@ -115,10 +126,7 @@ struct Memory {
 } // namespace key_source
 using KeySource = std::variant<key_source::Keychain, key_source::File, key_source::Memory>;
 
-// The migration policy as a decorator: `primary` unless it is `unavailable`,
-// then `fallback`. A key left in `fallback` moves into `primary` once that
-// works, so the address stays. Other primary errors (a malformed value) never
-// switch stores.
+// `primary`, moving to `fallback` for good once `primary` is unavailable.
 class FallbackStore final : public KeyStore {
   public:
     FallbackStore(std::shared_ptr<const KeyStore> primary, std::shared_ptr<const KeyStore> fallback)
@@ -128,11 +136,14 @@ class FallbackStore final : public KeyStore {
     [[nodiscard]] KeySource source() const;
 
     Result<std::optional<SecretBytes>> load() const override;
-    Result<void> store(std::span<const std::uint8_t> secret) const override;
-    Result<void> remove() const override;
+    Result<void> store(std::span<const std::uint8_t> secret) const override { return active().store(secret); }
+    Result<void> remove() const override { return active().remove(); }
 
   private:
-    [[nodiscard]] const KeyStore& active() const;
+    [[nodiscard]] const KeyStore& active() const {
+        std::lock_guard lock(mutex_);
+        return fell_back_ ? *fallback_ : *primary_;
+    }
 
     std::shared_ptr<const KeyStore> primary_;
     std::shared_ptr<const KeyStore> fallback_;

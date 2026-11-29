@@ -8,7 +8,7 @@
 #include <variant>
 #include <vector>
 
-#include "loa/harness/omp/rpc/command.hpp"
+#include "loa/harness/omp/rpc/event.hpp"
 
 namespace loa::harness::omp::rpc {
 
@@ -17,74 +17,43 @@ struct AskAnswer {
     std::string id;
     std::vector<std::string> selected_options;
     std::optional<std::string> custom_input;
-    friend bool operator==(const AskAnswer&, const AskAnswer&) = default;
+    LOA_OMP_EQ(AskAnswer);
 };
 
-// An `extension_ui_response`.
+// An `extension_ui_response`: `Value` answers `select`, `input` or `editor`, `Confirmed`
+// answers `confirm`, `Cancelled` dismisses any dialog (`timed_out`: the host's own deadline),
+// `Answers` answers `ask`, one entry per question in request order.
 namespace ui_response {
-// Answers `select`, `input` or `editor`.
-struct Value {
-    std::string id;
-    std::string value;
-    friend bool operator==(const Value&, const Value&) = default;
-};
-// Answers `confirm`.
-struct Confirmed {
-    std::string id;
-    bool confirmed = false;
-    friend bool operator==(const Confirmed&, const Confirmed&) = default;
-};
-// Dismisses any dialog. `timed_out` reports the host's own deadline.
-struct Cancelled {
-    std::string id;
-    bool timed_out = false;
-    friend bool operator==(const Cancelled&, const Cancelled&) = default;
-};
-// Answers `ask`, one entry per question in request order.
-struct Answers {
-    std::string id;
-    std::vector<AskAnswer> answers;
-    friend bool operator==(const Answers&, const Answers&) = default;
-};
+struct Value { std::string id; std::string value; LOA_OMP_EQ(Value); };
+struct Confirmed { std::string id; bool confirmed = false; LOA_OMP_EQ(Confirmed); };
+struct Cancelled { std::string id; bool timed_out = false; LOA_OMP_EQ(Cancelled); };
+struct Answers { std::string id; std::vector<AskAnswer> answers; LOA_OMP_EQ(Answers); };
 } // namespace ui_response
 
 using UiResponse = std::variant<ui_response::Value, ui_response::Confirmed, ui_response::Cancelled, ui_response::Answers>;
 
-// The `extension_ui_response` frame.
 [[nodiscard]] Json to_json(const UiResponse& response);
 
-struct TextContent {
-    std::string text;
-    friend bool operator==(const TextContent&, const TextContent&) = default;
-};
+struct TextContent { std::string text; LOA_OMP_EQ(TextContent); };
 
-// One block of a host tool result, what the model sees: `{"type":"text","text":…}` or
-// `{"type":"image","data":<base64>,"mimeType":…}`.
+// One block of a host tool result, what the model sees: `{"type":"text","text":…}` or an image.
 using ToolContent = std::variant<TextContent, ImageContent>;
 
 [[nodiscard]] inline ToolContent text_content(std::string text) { return TextContent{std::move(text)}; }
 
-// Outcome of a host tool call.
+// Outcome of a host tool call; `is_error` surfaces the text blocks as a tool error.
 struct HostToolOutput {
-    // The result blocks shown to the model.
     std::vector<ToolContent> content;
-    // Surfaces the text blocks as a tool error.
     bool is_error = false;
-    // Optional structured details kept with the result.
     std::optional<Json> details;
 
     [[nodiscard]] static HostToolOutput ok(std::string text) { return blocks({text_content(std::move(text))}); }
-    [[nodiscard]] static HostToolOutput error(std::string text) {
-        return HostToolOutput{{text_content(std::move(text))}, true, std::nullopt};
-    }
-    // A successful result of text and image blocks.
-    [[nodiscard]] static HostToolOutput blocks(std::vector<ToolContent> content) {
-        return HostToolOutput{std::move(content), false, std::nullopt};
-    }
+    [[nodiscard]] static HostToolOutput error(std::string text) { return {{text_content(std::move(text))}, true, std::nullopt}; }
+    [[nodiscard]] static HostToolOutput blocks(std::vector<ToolContent> content) { return {std::move(content), false, std::nullopt}; }
 
     // The `host_tool_result` frame answering callback `id`.
     [[nodiscard]] Json result_json(std::string_view id) const;
-    friend bool operator==(const HostToolOutput&, const HostToolOutput&) = default;
+    LOA_OMP_EQ(HostToolOutput);
 };
 
 } // namespace loa::harness::omp::rpc

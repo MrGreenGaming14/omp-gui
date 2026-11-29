@@ -16,7 +16,7 @@
 
 #include "loa/contracts/harness.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/updater/gates.hpp"
+#include "loa/updater/updater.hpp"
 
 namespace loa::runtime {
 class Executor;

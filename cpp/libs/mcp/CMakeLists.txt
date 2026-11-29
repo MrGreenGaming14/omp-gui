@@ -4,21 +4,15 @@ pkg_check_modules(LOA_MCP_HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
 
 add_library(loa_mcp STATIC
   src/bridge.cpp
-  src/central.cpp
-  src/connect.cpp
-  src/error.cpp
   src/host_tools.cpp
-  src/http.cpp
   src/httpd.cpp
   src/import.cpp
   src/manager.cpp
-  src/model.cpp
-  src/protocol.cpp
-  src/provider.cpp
   src/registry.cpp
+  src/rpc.cpp
   src/spec.cpp
-  src/stdio.cpp
-  src/toolkit.cpp)
+  src/toolkit.cpp
+  src/transport.cpp)
 add_library(loa::mcp ALIAS loa_mcp)
 target_include_directories(loa_mcp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_mcp

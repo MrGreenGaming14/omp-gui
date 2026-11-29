@@ -26,6 +26,7 @@ using loa::runtime::json::Object;
 using loa::runtime::json::Value;
 
 const kit::JsonRpc2 FRAMES(false);
+Result<> done(const Result<Value>& r) { return r ? Result<>{} : Result<>(std::unexpected(r.error())); }
 
 const Value* member(const Value& value, std::string_view key) { return value.find(key); }
 const Value* nested(const Value& value, std::string_view a, std::string_view b) {
@@ -345,18 +346,15 @@ loa::contracts::Awaitable<Result<>> CodexSession::send(loa::contracts::Prompt pr
     co_return Result<>{};
 }
 loa::contracts::Awaitable<Result<>> CodexSession::interrupt() const {
-    auto current = [](Mapper& mapper, const loa::core::DomWriter&) -> Result<std::optional<std::string>> {
-        const auto id = mapper.turn_id();
-        if (!id) return std::optional<std::string>{};
-        return std::optional<std::string>(std::string(*id));
-    };
-    auto turn = shared_->mapped<std::optional<std::string>>(current);
+    auto turn = shared_->mapped<std::optional<std::string>>(
+        [](Mapper& mapper, const loa::core::DomWriter&) -> Result<std::optional<std::string>> {
+            if (auto id = mapper.turn_id()) return std::optional<std::string>(std::string(*id));
+            return std::optional<std::string>{};
+        });
     if (!turn) co_return std::unexpected(std::move(turn).error());
     if (!*turn) co_return Result<>{};
     Value params = Object{{"threadId", thread_id_}, {"turnId", **turn}};
-    auto result = co_await request("turn/interrupt", std::move(params));
-    if (!result) co_return std::unexpected(std::move(result).error());
-    co_return Result<>{};
+    co_return done(co_await request("turn/interrupt", std::move(params)));
 }
 loa::contracts::Awaitable<Result<>> CodexSession::answer(loa::core::NodeId decision, loa::contracts::Answer answer) const {
     auto reply = shared_->mapped<std::optional<Reply>>([&](Mapper& mapper, const loa::core::DomWriter& writer) {
@@ -368,19 +366,11 @@ loa::contracts::Awaitable<Result<>> CodexSession::answer(loa::core::NodeId decis
 }
 loa::contracts::Awaitable<Result<>> CodexSession::set_model(loa::contracts::ModelSelection selection) const {
     if (selection.role) co_return std::unexpected(AdapterError::Unsupported{HARNESS, "model roles"});
-    {
-        std::scoped_lock lock(settings_mutex_);
-        settings_.model = selection.model;
-    }
-    co_return shared_->mapped<void>([&](Mapper& mapper, const loa::core::DomWriter& w) {
-        return mapper.set_model(selection.model, w);
-    });
+    remember([&](TurnSettings& s) { s.model = selection.model; });
+    co_return shared_->mapped<void>([&](Mapper& mapper, const loa::core::DomWriter& w) { return mapper.set_model(selection.model, w); });
 }
 loa::contracts::Awaitable<Result<>> CodexSession::set_mode(loa::core::SessionMode mode) const {
-    {
-        std::scoped_lock lock(settings_mutex_);
-        settings_.mode = mode;
-    }
+    remember([&](TurnSettings& s) { s.mode = mode; });
     co_return shared_->mapped<void>([&](Mapper& mapper, const loa::core::DomWriter& w) { return mapper.set_mode(mode, w); });
 }
 loa::contracts::Awaitable<Result<std::vector<loa::contracts::HarnessModel>>> CodexSession::models() const {
@@ -401,18 +391,13 @@ loa::contracts::Awaitable<Result<std::vector<loa::contracts::HarnessModel>>> Cod
     co_return Result<std::vector<loa::contracts::HarnessModel>>(std::move(models));
 }
 loa::contracts::Awaitable<Result<>> CodexSession::set_effort(std::string effort) const {
-    {
-        std::scoped_lock lock(settings_mutex_);
-        settings_.effort = effort;
-    }
+    remember([&](TurnSettings& s) { s.effort = effort; });
     co_return shared_->mapped<void>([&](Mapper& mapper, const loa::core::DomWriter& w) { return mapper.set_effort(effort, w); });
 }
 loa::contracts::Awaitable<Result<>> CodexSession::compact(std::optional<std::string> instructions) const {
     if (instructions) co_return std::unexpected(AdapterError::Unsupported{HARNESS, "compaction instructions"});
     Value params = Object{{"threadId", thread_id_}};
-    auto result = co_await request("thread/compact/start", std::move(params));
-    if (!result) co_return std::unexpected(std::move(result).error());
-    co_return Result<>{};
+    co_return done(co_await request("thread/compact/start", std::move(params)));
 }
 std::string_view CodexSession::harness() const { return HARNESS; }
 SessionState CodexSession::state() const { return shared_->state.get(); }

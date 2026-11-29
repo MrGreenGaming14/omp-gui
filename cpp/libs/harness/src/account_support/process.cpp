@@ -8,7 +8,7 @@
 #include <chrono>
 #include <fcntl.h>
 #include <format>
-#include <map>
+#include <algorithm>
 #include <spawn.h>
 #include <system_error>
 #include <unistd.h>
@@ -17,8 +17,7 @@
 #include "../kit/utf8.hpp"
 #include "loa/harness/kit/proc.hpp"
 #include "loa/runtime/exec.hpp"
-
-extern char** environ;
+#include "../kit/try.hpp"
 
 namespace loa::harness::account_support {
 
@@ -73,25 +72,6 @@ class PipeWriter final : public ProcessWriter {
     asio::posix::stream_descriptor pipe_;
 };
 
-// The app's environment with `overrides` on top.
-std::vector<std::string> environment(const std::vector<std::pair<std::string, std::string>>& overrides) {
-    std::map<std::string, std::string> vars;
-    std::vector<std::string> order;
-    for (char** e = environ; e && *e; ++e) {
-        std::string_view kv(*e);
-        const auto eq = kv.find('=');
-        if (eq == std::string_view::npos) continue;
-        std::string key(kv.substr(0, eq));
-        if (vars.emplace(key, std::string(kv.substr(eq + 1))).second) order.push_back(std::move(key));
-    }
-    for (const auto& [k, v] : overrides)
-        if (vars.insert_or_assign(k, v).second) order.push_back(k);
-    std::vector<std::string> out;
-    out.reserve(order.size());
-    for (const auto& k : order) out.push_back(k + "=" + vars[k]);
-    return out;
-}
-
 std::expected<std::pair<Fd, Fd>, std::error_code> make_pipe() {
     int fds[2];
     if (::pipe2(fds, O_CLOEXEC) != 0) return std::unexpected(std::error_code(errno, std::system_category()));
@@ -111,28 +91,23 @@ std::expected<Spawned, std::error_code> start(const CommandSpec& spec, bool pipe
     Fd null_in;
     std::pair<Fd, Fd> in;
     if (pipe_stdin) {
-        auto p = make_pipe();
-        if (!p) return std::unexpected(p.error());
+        LOA_BIND(p, make_pipe());
         in = std::move(*p);
     } else {
         null_in = Fd(::open("/dev/null", O_RDONLY | O_CLOEXEC));
         if (null_in.get() < 0) return std::unexpected(std::error_code(errno, std::system_category()));
     }
-    auto out = make_pipe();
-    if (!out) return std::unexpected(out.error());
-    auto err = make_pipe();
-    if (!err) return std::unexpected(err.error());
+    LOA_BIND(out, make_pipe());
+    LOA_BIND(err, make_pipe());
 
     const std::string program = cmd.program.string();
     std::vector<std::string> args{program};
     args.insert(args.end(), cmd.args.begin(), cmd.args.end());
-    std::vector<char*> argv;
-    for (auto& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    std::vector<std::string> env = environment(cmd.env);
-    std::vector<char*> envp;
-    for (auto& e : env) envp.push_back(e.data());
-    envp.push_back(nullptr);
+    auto argv = exec::c_strings(args);
+    // The app's environment with `cmd.env` on top.
+    std::vector<std::string> env = exec::child_env(
+        [&](std::string_view name) { return std::ranges::any_of(cmd.env, [&](const auto& kv) { return kv.first == name; }); }, cmd.env);
+    auto envp = exec::c_strings(env);
     const int child_in = pipe_stdin ? in.first.get() : null_in.get();
 
     auto spawned = exec::retry_busy([&]() -> std::expected<pid_t, std::error_code> {

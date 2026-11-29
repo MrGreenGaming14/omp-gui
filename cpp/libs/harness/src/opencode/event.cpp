@@ -6,14 +6,11 @@
 namespace loa::harness::opencode {
 namespace {
 const json::Value* member(const json::Value& v, std::string_view key) { return v.find(key); }
-std::string text(const json::Value& v, std::string_view key) {
-    const auto* f = member(v, key);
-    return f && f->as_string() ? *f->as_string() : std::string{};
-}
 bool has_text(const json::Value& v, std::string_view key) {
     const auto* f = member(v, key);
     return f && f->as_string();
 }
+std::string text(const json::Value& v, std::string_view key) { return has_text(v, key) ? *v.find(key)->as_string() : std::string{}; }
 json::Value field(const json::Value& v, std::string_view key) {
     const auto* f = member(v, key);
     return f ? *f : json::Value{};
@@ -74,16 +71,13 @@ std::optional<Known> known(std::string_view type, const json::Value& p) {
         Known result{kind};
         result.at = ref(p);
         switch (kind) {
-        case K::SessionCreated: case K::SessionUpdated:
+        case K::SessionCreated: case K::SessionUpdated: case K::MessageUpdated:
             if (!member(p, "info")) return std::nullopt;
             result.info = field(p, "info"); break;
         case K::SessionStatus:
             if (!member(p, "status")) return std::nullopt;
             result.status = field(p, "status"); break;
         case K::SessionError: result.error = field(p, "error"); break;
-        case K::MessageUpdated:
-            if (!member(p, "info")) return std::nullopt;
-            result.info = field(p, "info"); break;
         case K::PartUpdated:
             if (!member(p, "part")) return std::nullopt;
             result.part = field(p, "part"); break;

@@ -8,15 +8,7 @@
 
 #include "loa/runtime/tempfile.hpp"
 
-#include "loa/projects/context.hpp"
-#include "loa/projects/digest.hpp"
-#include "loa/projects/digester.hpp"
-#include "loa/projects/rank.hpp"
-#include "loa/projects/read.hpp"
-#include "loa/projects/rebuild.hpp"
-#include "loa/projects/search.hpp"
-#include "loa/projects/settings.hpp"
-#include "loa/projects/tools.hpp"
+#include "loa/projects/service.hpp"
 #include "loa/runtime/json.hpp"
 #include "testing.hpp"
 
@@ -240,13 +232,10 @@ TEST_CASE("rank_cases") {
     CHECK(order("iroh", 0.0, 10000) == std::vector<std::string>{"new", "old"});
     CHECK(order("", 0.7, 10000) == std::vector<std::string>{"new", "old"});
     CHECK(order("iroh", 1.0, 1).empty());
-    const auto c = candidate("x", "iroh", 0, false);
-    const std::vector<std::string> q{"iroh"};
-    std::vector<std::pair<double, std::unique_ptr<Scorer>>> parts;
-    parts.emplace_back(0.5, std::make_unique<Bm25>(Bm25::fit({c}, q)));
-    parts.emplace_back(0.5, std::make_unique<Recency>(day, day));
-    const Weighted mix(std::move(parts));
-    CHECK(std::abs(mix.score(q, c) - 0.75) < 1e-9);
+    // Half BM25 (the only candidate scores 1) and half recency a half life ago (0.5).
+    const auto ranked = rank_and_pack({candidate("x", "iroh", 0, false)}, "iroh", RankParams{day, day, 0.5, SIZE_MAX});
+    REQUIRE(ranked.size() == 1);
+    CHECK(std::abs(ranked[0].score - 0.75) < 1e-9);
 }
 
 TEST_CASE("bm25_orders_multiple_terms_across_sessions") {

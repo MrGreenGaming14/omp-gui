@@ -19,8 +19,7 @@
 #include "loa/app/view/settings/projects.hpp"
 #include "loa/app/watch.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/projects/settings.hpp"
-#include "loa/projects/source.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/ui/settings/projects/view.hpp"
 #include "loa/ui/shell/sidebar.hpp"
 
@@ -140,7 +139,7 @@ std::pair<std::unique_ptr<State>, Task> State::with(Ctx& ctx, std::shared_ptr<co
     auto [service, outcomes] = lp::ProjectService::start(sessions, settings, std::make_shared<lp::LocalOnly>(),
                                                          std::move(summarizer), config, executor->context());
     auto tools = service.host_tools();
-    for (const auto& spec : tools.first) ctx.set_app_tool(loa::view::panel::ToolInfo::from(spec));
+    for (const auto& spec : tools.first) ctx.set_app_tool({spec.name, spec.description, {}});
     std::unique_ptr<State> state(
         new State(std::move(executor), std::move(service), std::move(sessions), std::move(outcomes), std::move(tools)));
     std::vector<Task> tasks;

@@ -46,7 +46,6 @@ class Error {
     [[nodiscard]] const contracts::AdapterError* adapter_error() const noexcept {
         return adapter_ ? &*adapter_ : nullptr;
     }
-    // Same text as the Rust `Display`.
     [[nodiscard]] std::string to_string() const;
 
   private:

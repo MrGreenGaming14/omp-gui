@@ -5,7 +5,6 @@
 
 #include <doctest/doctest.h>
 
-#include <asio.hpp>
 
 #include <chrono>
 #include <filesystem>
@@ -305,27 +304,18 @@ TEST_CASE("grants renew over control and stop after revocation") {
     const auto first = (**held).expires_ms;
     std::this_thread::sleep_for(5ms);
 
-    control::RenewVia via(guest);
-    asio::io_context io;
-    std::optional<std::expected<std::vector<std::uint8_t>, trust::RenewFailure>> renewed;
-    asio::co_spawn(io, [&]() -> asio::awaitable<void> { renewed = co_await via.renew(owner->key(), id); }, asio::detached);
-    io.run();
-    REQUIRE(renewed);
-    REQUIRE_MESSAGE(*renewed, renewed->error().to_string());
-    auto stored = guest->grants().store->receive_renewal(guest->key(), owner->key(), id, **renewed);
+    auto renewed = control::renew(*guest, owner->key(), id);
+    REQUIRE_MESSAGE(renewed, renewed.error().to_string());
+    auto stored = guest->grants().store->receive_renewal(guest->key(), owner->key(), id, *renewed);
     REQUIRE(stored);
     CHECK(stored->expires_ms > first);
 
     owner->revoke(*guest, id);
     CHECK(guest->grants().infos().at(0).ended);
     CHECK_FALSE(guest->grants().holds_from(owner->key()));
-    io.restart();
-    renewed.reset();
-    asio::co_spawn(io, [&]() -> asio::awaitable<void> { renewed = co_await via.renew(owner->key(), id); }, asio::detached);
-    io.run();
-    REQUIRE(renewed);
-    REQUIRE_FALSE(*renewed);
-    CHECK(renewed->error().kind == trust::RenewFailure::Kind::refused);
+    renewed = control::renew(*guest, owner->key(), id);
+    REQUIRE_FALSE(renewed);
+    CHECK(renewed.error().kind == trust::RenewFailure::Kind::refused);
 }
 
 TEST_CASE("only a grant's issuer may deliver or revoke it") {
@@ -352,6 +342,5 @@ TEST_CASE("only a grant's issuer may deliver or revoke it") {
     CHECK(revoked.error().to_string() == "the peer refused: the peer refused: only a grant's issuer may revoke it");
     CHECK(guest->grants().holds_from(owner->key()));
 
-    control::Probe probe(guest);
-    CHECK(probe.probe(owner->address()) == owner->key());
+    CHECK(control::prober(guest)(owner->address()) == owner->key());
 }

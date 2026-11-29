@@ -1,4 +1,4 @@
-#include "loa/surfaces/proto/wire.hpp"
+#include "proto/codec.hpp"
 
 #include <doctest/doctest.h>
 
@@ -10,6 +10,7 @@
 #include "loa/runtime/proto.hpp"
 
 using namespace loa::surfaces::proto;
+namespace pb = loa::surfaces::pb;
 namespace cs = loa::contracts::surface;
 
 namespace {
@@ -21,11 +22,11 @@ Bytes golden(const std::string& name) {
 }
 
 // One length delimited message from the front of `bytes`, advancing it.
-StreamMessage take_delimited(std::span<const std::uint8_t>& bytes) {
+pb::StreamMessage take_delimited(std::span<const std::uint8_t>& bytes) {
     loa::runtime::proto::Reader r(bytes);
     auto body = r.len();
     REQUIRE(body);
-    auto msg = decode_stream_message(*body);
+    auto msg = decode<pb::StreamMessage>(*body);
     REQUIRE(msg);
     bytes = bytes.subspan(r.position());
     return *msg;
@@ -45,16 +46,17 @@ TEST_CASE("inputs round trip and unknown bodies decode as none") {
     };
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         const cs::InputEvent event{.seq = i + 1, .sent_us = 42, .input = inputs[i]};
-        const auto bytes = encode_to_vec(InputMsg::from(event));
-        auto decoded = decode_input_msg(bytes);
+        pb::InputMsg msg;
+        input_msg(msg, event);
+        auto decoded = decode<pb::InputMsg>(encode_to_vec(msg));
         REQUIRE(decoded);
-        CHECK(decoded->into_event() == event);
+        CHECK(into_event(*decoded) == event);
     }
     // Field 15, length delimited, 2 bytes: a body this version has no tag for.
     const Bytes unknown{15 << 3 | 2, 2, 0xAA, 0xBB};
-    auto msg = decode_stream_message(unknown);
+    auto msg = decode<pb::StreamMessage>(unknown);
     REQUIRE(msg);
-    CHECK_FALSE(msg->body.has_value());
+    CHECK(msg->body_case() == pb::StreamMessage::BODY_NOT_SET);
 }
 
 TEST_CASE("every golden stream message and the datagram round trip byte for byte") {
@@ -69,8 +71,7 @@ TEST_CASE("every golden stream message and the datagram round trip byte for byte
         std::span<const std::uint8_t> rest(bytes);
         auto msg = take_delimited(rest);
         CHECK(rest.empty());
-        REQUIRE(msg.body);
-        CHECK(msg.body->index() == body_index[i]);
+        CHECK(static_cast<std::size_t>(msg.body_case()) == body_index[i] + 1);
         Bytes again;
         encode_length_delimited(again, msg);
         CHECK(again == bytes);
@@ -78,27 +79,28 @@ TEST_CASE("every golden stream message and the datagram round trip byte for byte
 
     const auto open = golden("stream-open.bin");
     std::span<const std::uint8_t> rest(open);
-    const auto o = std::get<Open>(*take_delimited(rest).body);
-    CHECK(o.uri == "x11://:0/0x1");
-    CHECK(o.encodings == std::vector<std::int32_t>{4, 2, 1});
+    const auto o = take_delimited(rest).open();
+    CHECK(o.uri() == "x11://:0/0x1");
+    CHECK(std::vector<std::int32_t>(o.encodings().begin(), o.encodings().end()) == std::vector<std::int32_t>{4, 2, 1});
 
     const auto key = golden("stream-input-mouse-button.bin");
     rest = key;
-    const auto input = std::get<InputMsg>(*take_delimited(rest).body);
-    const auto& button = std::get<MouseButtonMsg>(*input.kind);
-    CHECK(button.button == static_cast<std::int32_t>(WireButton::Forward));
-    CHECK(button.modifiers == 0b1011);
+    const auto input = take_delimited(rest).input();
+    REQUIRE(input.has_mouse_button());
+    CHECK(input.mouse_button().button() == 5); // WireButton::Forward
+    CHECK(input.mouse_button().modifiers() == 0b1011);
 
     const auto dg = golden("datagram-fragment.bin");
-    auto datagram = decode_datagram(dg);
+    auto datagram = decode<pb::Datagram>(dg);
     REQUIRE(datagram);
-    const auto& f = std::get<Fragment>(*datagram->kind);
-    CHECK(f.seq == 7);
-    CHECK(f.count == 2);
-    REQUIRE(f.header);
-    CHECK(f.header->captured_us == 1'700'000'000'000'000ULL);
-    CHECK(f.header->encoding == static_cast<std::int32_t>(WireEncoding::H264));
-    CHECK(f.data == Bytes{0xde, 0xad, 0xbe, 0xef});
+    REQUIRE(datagram->has_fragment());
+    const auto& f = datagram->fragment();
+    CHECK(f.seq() == 7);
+    CHECK(f.count() == 2);
+    REQUIRE(f.has_header());
+    CHECK(f.header().captured_us() == 1'700'000'000'000'000ULL);
+    CHECK(f.header().encoding() == 4); // WireEncoding::H264
+    CHECK(f.data() == "\xde\xad\xbe\xef");
     CHECK(encode_to_vec(*datagram) == dg);
 }
 
@@ -106,8 +108,8 @@ TEST_CASE("the golden unknown body follows a Close and decodes as none") {
     const auto bytes = golden("stream-unknown-body.bin");
     std::span<const std::uint8_t> rest(bytes);
     const auto first = take_delimited(rest);
-    REQUIRE(first.body);
-    CHECK(std::get<Close>(*first.body).reason == "bye");
-    CHECK_FALSE(take_delimited(rest).body.has_value());
+    REQUIRE(first.has_close());
+    CHECK(first.close().reason() == "bye");
+    CHECK(take_delimited(rest).body_case() == pb::StreamMessage::BODY_NOT_SET);
     CHECK(rest.empty());
 }
