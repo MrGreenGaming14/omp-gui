@@ -40,10 +40,7 @@ using Icon = loa::view::theme::Icon;
 // An object, not a function, so argument-dependent lookup can't pick `kit::theme::sp` instead.
 constexpr auto sp = [](th::SpaceRole r) { return static_cast<int>(std::lround(th::sp(r))); };
 
-// iced's default line height, relative to the text size.
-constexpr float ICED_LINE_HEIGHT = 1.3F;
-// The height of one line of `role` text as iced lays it out.
-int line_height(th::TextRole role) { return static_cast<int>(std::lround(ICED_LINE_HEIGHT * th::text_size(role))); }
+using kit::qt::line_height;
 
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 

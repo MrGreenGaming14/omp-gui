@@ -76,11 +76,7 @@ std::string css(theme::Color c) {
     return std::format("rgba({}, {}, {}, {})", b(c.r), b(c.g), b(c.b), b(c.a));
 }
 
-QFont font(theme::TextRole r, const TokenSet& t) {
-    QFont f = t.font(r) == theme::Font::Monospace ? QFontDatabase::systemFont(QFontDatabase::FixedFont) : QFont();
-    f.setPixelSize(std::max(1, px(t.text_size(r))));
-    return f;
-}
+QFont font(theme::TextRole r, const TokenSet& t) { return family_font(t.font(r), t.text_size(r)); }
 
 QFont font(theme::TextRole r) { return font(r, *theme::tokens()); }
 
@@ -113,8 +109,22 @@ QPalette palette(const TokenSet& t) {
 }
 
 namespace {
+// The app stylesheet's input border, and the text margins QLineEdit adds inside its padding.
+constexpr int INPUT_BORDER = 1;
+constexpr int QLINEEDIT_MARGIN_Y = 1;
+constexpr int QLINEEDIT_MARGIN_X = 2;
+} // namespace
+
+std::string line_edit_padding(float y, float x, int border) {
+    return std::format("padding: {}px {}px; ", std::max(0, px(y) - border - QLINEEDIT_MARGIN_Y),
+                       std::max(0, px(x) - border - QLINEEDIT_MARGIN_X));
+}
+
+namespace {
 std::string padded_button_qss(ButtonKind k, const std::string& sel, const TokenSet& t, theme::SpaceRole y, theme::SpaceRole x) {
-    const auto pad = std::format("padding: {}px {}px; ", px(t.spacing(y)), px(t.spacing(x)));
+    // iced draws a button's border inside its padding; Qt's box model puts it outside.
+    const int border = px(button(k, ButtonStatus::Active, t).border.width);
+    const auto pad = std::format("padding: {}px {}px; ", std::max(0, px(t.spacing(y)) - border), std::max(0, px(t.spacing(x)) - border));
     auto at = [&](ButtonStatus s, const std::string& suffix, const std::string& extra) {
         const auto b = button(k, s, t);
         return rule(sel + suffix, b.background, b.text_color, b.border, extra);
@@ -153,6 +163,10 @@ std::string app_qss(const TokenSet& t) {
     q += std::format("QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {}; color: {}; border: 1px solid {}; "
                      "border-radius: {}px; padding: {}px; selection-background-color: {}; }}\n",
                      side, text, line, chip, pad, selection);
+    q += "QLineEdit { " + line_edit_padding(static_cast<float>(pad), static_cast<float>(pad)) + "}\n";
+    // The same for pick lists: QComboBox adds 1px above and below its text line.
+    constexpr int QCOMBOBOX_MARGIN_Y = 1;
+    q += std::format("QComboBox {{ padding-top: {0}px; padding-bottom: {0}px; }}\n", std::max(0, pad - INPUT_BORDER - QCOMBOBOX_MARGIN_Y));
     q += std::format("QLineEdit:hover, QTextEdit:hover, QPlainTextEdit:hover, QComboBox:hover {{ border-color: {}; }}\n", strong);
     q += std::format("QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:on {{ border-color: {}; }}\n", accent);
     q += std::format("QCheckBox::indicator {{ border: 1px solid {}; border-radius: {}px; background: transparent; }}\n", strong, chip);

@@ -23,8 +23,6 @@ namespace theme = kit::theme;
 
 constexpr std::string_view USAGE = "usage: loa-qt [--smoke <screen>]\n";
 
-int px(float v) { return static_cast<int>(std::lround(v)); }
-
 } // namespace
 
 Options parse_args(std::span<const std::string_view> args) {
@@ -57,9 +55,7 @@ Application::Application(int& argc, char** argv)
     for (int i = 0; i < argc; ++i) args_.emplace_back(argv[i]);
     QApplication::setApplicationName(QStringLiteral("Loa"));
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-    QFont font(QStringLiteral("Noto Sans"));
-    font.setPixelSize(px(theme::text_size(theme::TextRole::Body)));
-    QApplication::setFont(font);
+    QApplication::setFont(kit::qt::font(theme::TextRole::Body));
     // No stated preference follows the dark variant, as Rust's `Mode::None` does.
     apply_theme(theme::Appearance{}, kit::qt::desktop_variant().value_or(theme::Variant::Dark));
 }

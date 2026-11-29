@@ -7,13 +7,16 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "loa/ui/kit/style.hpp"
 #include "loa/ui/kit/theme.hpp"
 
+class QByteArray;
 class QColor;
 class QFont;
+class QString;
 class QPalette;
 class QObject;
 class QWidget;
@@ -23,6 +26,29 @@ namespace loa::ui::kit::qt {
 [[nodiscard]] QColor qcolor(theme::Color c);
 // `rgba(r, g, b, a)` for stylesheets.
 [[nodiscard]] std::string css(theme::Color c);
+
+// iced's default `LineHeight::Relative(1.3)`: a line box is this multiple of the text size.
+inline constexpr float LINE_HEIGHT = 1.3F;
+// One line of role `r` text as iced lays it out, in whole pixels.
+[[nodiscard]] int line_height(theme::TextRole r);
+// The stylesheet `padding` that gives a QLineEdit with a `border`-pixel stylesheet border (the
+// app's inputs have 1) iced's text_input padding `[y, x]`: iced draws the border inside its
+// padding, Qt outside, and QLineEdit adds its own text margins (1px above and below, 2px at the
+// sides).
+[[nodiscard]] std::string line_edit_padding(float y, float x, int border = 1);
+
+// The UI font family for `f`: a copy of iced's family (Noto Sans, or fontconfig's `monospace`)
+// whose ascent + descent is iced's line box, `LineHeight::Relative(1.3)`, with the baseline
+// centred as cosmic-text centres it. Qt sizes every line by the font, so this makes labels,
+// inputs and text documents lay lines out as iced does. Registered on first use.
+[[nodiscard]] QString family(theme::Font f);
+// `family(f)` at `size` pixels.
+[[nodiscard]] QFont family_font(theme::Font f, float size);
+// `source` (a TrueType/OpenType file) with its vertical metrics set to the 1.3 em line box and
+// its family renamed to `prefix` + " " + family; empty when `source` is not a usable font. The
+// baseline sits as cosmic-text centres it, nudged (by at most 0.05 em) so that Qt's whole-pixel
+// ascent + descent rounds to iced's line box at each of `sizes`.
+[[nodiscard]] QByteArray line_box_font(const QByteArray& source, const QString& prefix, std::span<const float> sizes);
 
 // The font of text role `r`: its size in pixels and family (monospace for `Mono`).
 [[nodiscard]] QFont font(theme::TextRole r, const theme::TokenSet& t);

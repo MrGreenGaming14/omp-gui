@@ -38,17 +38,11 @@ namespace {
 constexpr int CONTROL_WIDTH = 240;
 constexpr int TIMEOUT_WIDTH = 96;
 constexpr int PLAN_EDITOR_HEIGHT = 320;
-// iced's default `LineHeight::Relative(1.3)`, and the side margin QLineEdit adds inside its padding.
-constexpr float ICED_LINE_HEIGHT = 1.3f;
-constexpr int QLINEEDIT_SIDE_MARGIN = 2;
-
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 // Rust's card fields: Label text padded [S, M] around one line of iced's default line height.
 void pad_field(QLineEdit& input) {
     input.setFont(kit::qt::font(TextRole::Label));
-    input.setStyleSheet(QStringLiteral("padding: 0px %1px;").arg(static_cast<int>(kit::theme::sp(SpaceRole::M)) - QLINEEDIT_SIDE_MARGIN));
-    const int pad = 2 * static_cast<int>(kit::theme::sp(SpaceRole::S));
-    input.setFixedHeight(pad + qRound(kit::theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
+    input.setStyleSheet(QString::fromStdString(kit::qt::line_edit_padding(kit::theme::sp(SpaceRole::S), kit::theme::sp(SpaceRole::M))));
 }
 
 // iced's `pick_list` at Label size: default padding 5 around one line of the default line height.
@@ -56,7 +50,7 @@ constexpr int ICED_PICK_PADDING = 5;
 void size_pick(QComboBox& pick) {
     pick.setFont(kit::qt::font(TextRole::Label));
     const int pad = 2 * ICED_PICK_PADDING;
-    pick.setFixedHeight(pad + qRound(kit::theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
+    pick.setFixedHeight(pad + kit::qt::line_height(TextRole::Label));
 }
 
 int px(SpaceRole r) { return static_cast<int>(kit::theme::sp(r)); }
@@ -568,9 +562,7 @@ void UnattendedSettingsView::render(const Unattended& policy) {
             input->setFixedWidth(CONTROL_WIDTH);
             // Rust pads it [Xs, S].
             input->setFont(kit::qt::font(TextRole::Label));
-            input->setStyleSheet(QStringLiteral("padding: 0px %1px;").arg(px(SpaceRole::S) - QLINEEDIT_SIDE_MARGIN));
-            const int pad = 2 * px(SpaceRole::Xs);
-            input->setFixedHeight(pad + qRound(kit::theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
+            input->setStyleSheet(QString::fromStdString(kit::qt::line_edit_padding(kit::theme::sp(SpaceRole::Xs), kit::theme::sp(SpaceRole::S))));
             connect(input, &QLineEdit::textEdited, this, [this, kind](const QString& t) {
                 const auto typed = t.toStdString();
                 const bool blank = t.trimmed().isEmpty();

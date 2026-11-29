@@ -341,6 +341,9 @@ ShellView::ShellView(QWidget* parent) : QWidget(parent) {
     search_->setPlaceholderText(QStringLiteral("Search"));
     search_->addAction(kit::qicon(Icon::Search, TextRole::Caption, Tone::Faint), QLineEdit::LeadingPosition);
     search_->setFont(kit::qt::font(TextRole::Body));
+    // Rust: `text_input(…).padding(row_pad())`.
+    search_->setStyleSheet(QString::fromStdString(
+        "QLineEdit { " + kit::qt::line_edit_padding(static_cast<float>(row_pad_y()), static_cast<float>(row_pad_x())) + "}"));
     connect(search_, &QLineEdit::textEdited, this, [this](const QString& t) { send_sidebar(sidebar::msg::Search{t.toStdString()}); });
 }
 
@@ -793,7 +796,9 @@ PaletteView::PaletteView(QWidget* parent) : QWidget(parent) {
     input_->setAccessibleName(QStringLiteral("Type a command"));
     input_->setFrame(false);
     input_->setFont(kit::qt::font(TextRole::Body));
-    input_->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; padding: %1px 0; }").arg(spx(SpaceRole::S)));
+    // Rust: a borderless `text_input(…).padding(pad_y(S))`.
+    input_->setStyleSheet(QString::fromStdString("QLineEdit { background: transparent; border: none; " +
+                                                 kit::qt::line_edit_padding(kit::theme::sp(SpaceRole::S), 0, 0) + "}"));
     input_->installEventFilter(this);
     connect(input_, &QLineEdit::textEdited, this, [this](const QString& t) { emit message(palette::msg::QueryChanged{t.toStdString()}); });
     sl->addWidget(input_, 1);
