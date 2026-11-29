@@ -100,7 +100,10 @@ struct Scoped {
         const json::Value id = *message.find("id");
         if (method == "resources/list") co_return co_await list_resources(id);
         if (method == "resources/read") co_return co_await read_resource(id, message.find("params"));
-        auto answer = co_await tools.handle(std::move(message), CallCtx{});
+        // Each POST stands alone: `initialize` opens the session, the rest run inside one.
+        mcp::McpLifecycle lifecycle;
+        if (method != "initialize") lifecycle.phase = mcp::McpLifecycle::Phase::Session;
+        auto answer = co_await tools.handle(std::move(message), CallCtx{}, lifecycle);
         json::Value out = answer ? std::move(*answer) : failure(id, INTERNAL_ERROR, "no answer");
         if (method == "initialize") {
             // The tool server declares tools; this one also declares resources.

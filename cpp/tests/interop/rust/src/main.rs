@@ -1,8 +1,10 @@
 //! Rust side of the C++/Rust interop suite. `loa_interop_tests` (C++) runs
 //! this binary: one-shot subcommands write or read files with the Rust crates,
-//! and `peer` runs a Rust `loa_p2p::Node` driven by line commands on stdin.
+//! `peer` runs a Rust `loa_p2p::Node` driven by line commands on stdin, and
+//! `mcp-*` runs the Rust MCP client and servers.
 
 mod files;
+mod mcp;
 mod peer;
 
 fn main() {
@@ -13,6 +15,8 @@ fn main() {
     };
     if command == "peer" {
         peer::run(rest);
+    } else if command.starts_with("mcp-") {
+        mcp::run(command, rest);
     } else {
         files::run(command, rest);
     }

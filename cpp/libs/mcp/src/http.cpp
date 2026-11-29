@@ -12,8 +12,11 @@
 #include <thread>
 
 #include "connect.hpp"
+#include "loa/mcp/protocol.hpp"
 
 namespace loa::mcp::detail {
+
+namespace json = runtime::json;
 
 namespace {
 
@@ -149,8 +152,15 @@ class HttpTransport final : public Transport {
         exchange.abort = [&] { return closing_.load() || cancel.expired(); };
         std::unique_ptr<CURL, EasyDeleter> easy(curl_easy_init());
         if (!easy) return std::unexpected(std::string("curl_easy_init failed"));
-        auto headers = base_headers("application/json, text/event-stream");
+        auto headers = base_headers("text/event-stream, application/json");
         headers.reset(curl_slist_append(headers.release(), "Content-Type: application/json"));
+        // From 2026-07-28 on a request also names its method (and target) in headers (SEP-2243).
+        if (std::string version = this->version(); !version.empty() && version >= protocol::STANDARD_HEADERS) {
+            if (auto parsed = json::parse(message)) {
+                for (const auto& [name, value] : protocol::standard_request_headers(*parsed))
+                    headers.reset(curl_slist_append(headers.release(), (name + ": " + value).c_str()));
+            }
+        }
         configure(easy.get(), headers.get(), exchange);
         curl_easy_setopt(easy.get(), CURLOPT_POST, 1L);
         curl_easy_setopt(easy.get(), CURLOPT_POSTFIELDS, message.c_str());
@@ -187,7 +197,8 @@ class HttpTransport final : public Transport {
             Exchange exchange;
             std::unique_ptr<CURL, EasyDeleter> easy(curl_easy_init());
             if (easy) {
-                auto headers = base_headers("application/json, text/event-stream");
+                // curl's default `Accept: */*`, as reqwest sends it.
+                auto headers = base_headers({});
                 configure(easy.get(), headers.get(), exchange);
                 curl_easy_setopt(easy.get(), CURLOPT_CUSTOMREQUEST, "DELETE");
                 curl_easy_setopt(easy.get(), CURLOPT_TIMEOUT_MS, 2000L);
@@ -199,15 +210,22 @@ class HttpTransport final : public Transport {
     }
 
   private:
-    std::unique_ptr<curl_slist, SlistDeleter> base_headers(std::string_view accept) {
+    std::string version() {
+        std::lock_guard lock(mutex_);
+        return protocol_version_;
+    }
+
+    // User headers, `Accept` (none leaves curl's `*/*`), the session and the agreed version; the GET
+    // stream (`resume`) also names the last event it saw.
+    std::unique_ptr<curl_slist, SlistDeleter> base_headers(std::string_view accept, bool resume = false) {
         curl_slist* list = nullptr;
         // User headers first; the four the client owns were refused by `HttpSpec::validate`.
         for (const auto& [name, value] : spec_.headers) list = curl_slist_append(list, (name + ": " + value).c_str());
-        list = curl_slist_append(list, ("Accept: " + std::string(accept)).c_str());
+        if (!accept.empty()) list = curl_slist_append(list, ("Accept: " + std::string(accept)).c_str());
         std::lock_guard lock(mutex_);
         if (!session_id_.empty()) list = curl_slist_append(list, ("Mcp-Session-Id: " + session_id_).c_str());
         if (!protocol_version_.empty()) list = curl_slist_append(list, ("Mcp-Protocol-Version: " + protocol_version_).c_str());
-        if (!last_event_id_.empty()) list = curl_slist_append(list, ("Last-Event-Id: " + last_event_id_).c_str());
+        if (resume && !last_event_id_.empty()) list = curl_slist_append(list, ("Last-Event-Id: " + last_event_id_).c_str());
         return std::unique_ptr<curl_slist, SlistDeleter>(list);
     }
 
@@ -241,7 +259,7 @@ class HttpTransport final : public Transport {
             };
             std::unique_ptr<CURL, EasyDeleter> easy(curl_easy_init());
             if (!easy) return;
-            auto headers = base_headers("text/event-stream");
+            auto headers = base_headers("text/event-stream", true);
             configure(easy.get(), headers.get(), exchange);
             curl_easy_setopt(easy.get(), CURLOPT_HTTPGET, 1L);
             (void)curl_easy_perform(easy.get());

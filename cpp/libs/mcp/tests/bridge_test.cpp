@@ -166,10 +166,12 @@ TEST_CASE("bridge: an MCP tools/call runs through omp's prompt and returns tool_
         auto mcp = ToolSetMcp((*executor)->tool_set(), SERVER_NAME).with_instructions(INSTRUCTIONS);
         json::Value call = json::Object{{"jsonrpc", "2.0"}, {"id", 7}, {"method", "tools/call"},
                                         {"params", json::Object{{"name", "read"}, {"arguments", json::Object{{"path", "a.txt"}}}}}};
-        auto answer = block_on(exec, mcp.handle(std::move(call), {}));
+        // The session omp's `initialize` opened.
+        McpLifecycle session{McpLifecycle::Phase::Session, "2025-11-25"};
+        auto answer = block_on(exec, mcp.handle(std::move(call), {}, session));
         REQUIRE(answer);
         CHECK(json::dump(*answer) == R"({"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"hello"}],"isError":false}})");
-        auto list = block_on(exec, mcp.handle(*json::parse(R"({"jsonrpc":"2.0","id":8,"method":"tools/list"})"), {}));
+        auto list = block_on(exec, mcp.handle(*json::parse(R"({"jsonrpc":"2.0","id":8,"method":"tools/list"})"), {}, session));
         REQUIRE(list);
         CHECK(json::dump(*list).find(R"("annotations")") == std::string::npos);
     }

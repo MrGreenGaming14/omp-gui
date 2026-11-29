@@ -8,7 +8,9 @@ publish = false
 
 [dependencies]
 loa-bus = { path = "../rust-src/crates/loa-bus" }
+loa-contracts = { path = "../rust-src/crates/loa-contracts" }
 loa-core = { path = "../rust-src/crates/loa-core" }
+loa-mcp = { path = "../rust-src/crates/loa-mcp" }
 loa-p2p = { path = "../rust-src/crates/loa-p2p" }
 loa-remote = { path = "../rust-src/crates/loa-remote" }
 loa-settings = { path = "../rust-src/crates/loa-settings" }
@@ -17,6 +19,10 @@ loa-util = { path = "../rust-src/crates/loa-util" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["full"] }
 tempfile = "3"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+http = "1"
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 
 [workspace]

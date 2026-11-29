@@ -1,5 +1,7 @@
 #include "connect.hpp"
 
+#include "loa/mcp/protocol.hpp"
+
 #include <format>
 
 namespace loa::mcp::detail {
@@ -59,9 +61,10 @@ Result<std::shared_ptr<Connection>> Connection::open(const ServerSpec& spec, std
     }
 
     const Cancel cancel{stop, Clock::now() + timeout};
+    // rmcp's legacy startup: `initialize` naming the newest version, without `_meta`.
     json::Object client_info{{"name", "loa"}, {"version", "0.1.0"}};
-    json::Object params{{"protocolVersion", std::string(PROTOCOL_VERSION)}, {"capabilities", json::Object{}}, {"clientInfo", std::move(client_info)}};
-    auto result = connection->request("initialize", std::move(params), cancel);
+    json::Object params{{"protocolVersion", std::string(protocol::LATEST)}, {"capabilities", json::Object{}}, {"clientInfo", client_info}};
+    auto result = connection->exchange("initialize", std::move(params), cancel);
     if (!result) {
         const bool timed_out = !stop.stop_requested() && cancel.expired();
         std::string message = timed_out ? "no handshake within " + duration_text(timeout) : result.error();
@@ -72,8 +75,15 @@ Result<std::shared_ptr<Connection>> Connection::open(const ServerSpec& spec, std
         return failed(std::move(message));
     }
     if (const auto* caps = result->find("capabilities")) connection->capabilities_ = *caps;
-    std::string version(PROTOCOL_VERSION);
+    std::string version(protocol::LATEST_WITH_INITIALIZE);
     if (const auto* v = result->find("protocolVersion"); v && v->as_string()) version = *v->as_string();
+    // A server that answered with a version past the handshake runs the per-request lifecycle:
+    // from here every request names the version and the client in `_meta`.
+    if (!protocol::has_initialize(version)) {
+        connection->client_meta_ = json::Object{{std::string(protocol::META_PROTOCOL_VERSION), version},
+                                                {std::string(protocol::META_CLIENT_INFO), std::move(client_info)},
+                                                {std::string(protocol::META_CLIENT_CAPABILITIES), json::Object{}}};
+    }
     connection->transport_->initialized(version);
     connection->notify("notifications/initialized");
     return connection;
@@ -105,7 +115,25 @@ void Connection::on_closed() {
     changed_.notify_all();
 }
 
+json::Value Connection::with_meta(json::Value params) {
+    json::Object meta;
+    {
+        std::lock_guard lock(mutex_);
+        if (client_meta_) meta = *client_meta_;
+        meta.emplace_back("progressToken", next_progress_token_++);
+    }
+    json::Object out{{"_meta", std::move(meta)}};
+    if (auto* fields = params.as_object()) {
+        for (auto& field : *fields) out.push_back(std::move(field));
+    }
+    return out;
+}
+
 std::expected<json::Value, std::string> Connection::request(std::string_view method, json::Value params, const Cancel& cancel) {
+    return exchange(method, with_meta(std::move(params)), cancel);
+}
+
+std::expected<json::Value, std::string> Connection::exchange(std::string_view method, json::Value params, const Cancel& cancel) {
     auto slot = std::make_shared<Pending>();
     std::int64_t id = 0;
     {

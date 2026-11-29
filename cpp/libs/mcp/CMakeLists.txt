@@ -13,6 +13,7 @@ add_library(loa_mcp STATIC
   src/import.cpp
   src/manager.cpp
   src/model.cpp
+  src/protocol.cpp
   src/provider.cpp
   src/registry.cpp
   src/spec.cpp
@@ -36,6 +37,7 @@ loa_add_test(mcp
     tests/client_test.cpp
     tests/fake.cpp
     tests/format_golden_test.cpp
+    tests/handshake_test.cpp
     tests/import_test.cpp
     tests/spec_test.cpp
     tests/toolkit_test.cpp
