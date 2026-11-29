@@ -22,8 +22,6 @@ namespace log = loa::runtime::log;
 using detail::Signal;
 using detail::WaitList;
 
-// ---- RpcError ------------------------------------------------------------------------
-
 std::string duration_debug(std::chrono::nanoseconds d) {
     const auto total = static_cast<std::uint64_t>(d.count() < 0 ? 0 : d.count());
     auto decimal = [](std::uint64_t integer, std::uint64_t frac, int width, std::string_view unit) {
@@ -95,8 +93,6 @@ Json decode(Json data) {
 
 Awaitable<void> Inbound::on_deferred(Json, std::string, Json) const { co_return; }
 Awaitable<void> Inbound::on_response(std::string, const RpcResult<Json>&) const { co_return; }
-
-// ---- Core ----------------------------------------------------------------------------
 
 namespace detail {
 
@@ -420,8 +416,6 @@ asio::awaitable<void> read_loop(std::shared_ptr<RpcCore> core, ChildProcess chil
 }
 
 } // namespace
-
-// ---- Writer / StdioRpcBase -----------------------------------------------------------
 
 RpcResult<void> Writer::send(const Json& frame) const {
     auto core = core_.lock();

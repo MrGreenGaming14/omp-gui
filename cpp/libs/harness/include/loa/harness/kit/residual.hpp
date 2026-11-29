@@ -1,8 +1,7 @@
 #pragma once
 
-// Lossless round trips of native records: the fields the DOM models are taken out, the
-// rest is kept as residual JSON on the node and merged back on export. Multi-part text is
-// joined for the DOM with its part lengths recorded, so export can split it again.
+// Lossless native round trips: unmodelled fields stay as residual JSON on the node; multi-part
+// text is joined with its part lengths recorded so export can split it again.
 
 #include <optional>
 #include <span>
@@ -17,7 +16,6 @@
 
 namespace loa::harness::kit::residual {
 
-// The attribute holding `harness`'s residual JSON.
 [[nodiscard]] std::string attr_name(std::string_view harness);
 
 // Moves every field of `obj` not named in `keep` into the returned residual.
@@ -26,7 +24,6 @@ namespace loa::harness::kit::residual {
 // The residual `harness` stored on `node`; empty when none or malformed.
 [[nodiscard]] loa::runtime::json::Object restore(const loa::core::Node& node, std::string_view harness);
 
-// Joins `parts` with `separator`; the lengths let `split_parts` undo it.
 [[nodiscard]] std::pair<std::string, std::vector<loa::core::Value>> join_parts(std::span<const std::string_view> parts,
                                                                                std::string_view separator);
 

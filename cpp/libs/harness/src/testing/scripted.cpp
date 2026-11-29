@@ -64,8 +64,8 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
         auto turn = sink_->commit(Draft::insert(root_, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Running}, {attr::STARTED, now_ms()}})));
         if (!turn) co_return std::unexpected(commit_error(turn.error()));
         const NodeId t = turn->node;
-        auto user = sink_->commit(Draft::insert(t, ElementKind::Message, attrs({{attr::ROLE, Role::User}, {attr::BY, prompt.by}}), prompt.text));
-        if (!user) co_return std::unexpected(commit_error(user.error()));
+        if (auto r = commit({Draft::insert(t, ElementKind::Message, attrs({{attr::ROLE, Role::User}, {attr::BY, prompt.by}}), prompt.text)}); !r)
+            co_return r;
         const std::string_view text = prompt.text;
         if (text.starts_with("ask")) co_return ask(t, trim(text.substr(3)));
         if (text.starts_with("work ")) co_return work(t, text.substr(5));
@@ -96,10 +96,8 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
         }
         if (working) {
             const auto [turn, call] = *working;
-            for (auto [node, status] : {std::pair{call, Value(CallStatus::Cancelled)}, std::pair{turn, Value(TurnStatus::Cancelled)}}) {
-                if (auto r = sink_->commit(Draft::set(node, std::string(attr::ENDED), now_ms())); !r) co_return std::unexpected(commit_error(r.error()));
-                if (auto r = sink_->commit(Draft::set(node, std::string(attr::STATUS), status)); !r) co_return std::unexpected(commit_error(r.error()));
-            }
+            co_return commit({Draft::set(call, std::string(attr::ENDED), now_ms()), Draft::set(call, std::string(attr::STATUS), CallStatus::Cancelled),
+                              Draft::set(turn, std::string(attr::ENDED), now_ms()), Draft::set(turn, std::string(attr::STATUS), TurnStatus::Cancelled)});
         }
         co_return Result<>{};
     }
@@ -117,24 +115,21 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
         if (answer.reason) drafts.push_back(Draft::set(decision, std::string(attr::REASON), *answer.reason));
         drafts.push_back(Draft::set(decision, std::string(attr::STATUS), DecisionStatus::Answered));
         drafts.push_back(Draft::set(*turn, std::string(attr::STATUS), TurnStatus::Running));
-        for (auto& d : drafts)
-            if (auto r = sink_->commit(std::move(d)); !r) co_return std::unexpected(commit_error(r.error()));
+        if (auto r = commit(std::move(drafts)); !r) co_return r;
         co_return end(*turn, "ok");
     }
 
     Awaitable<Result<>> set_model(loa::contracts::ModelSelection selection) const override {
         if (std::ranges::none_of(adapter_.models_, [&](const auto& m) { return m.id == selection.model; }))
             co_return std::unexpected(AdapterError(AdapterError::Protocol{"unknown model " + selection.model}));
-        if (auto r = sink_->commit(Draft::set(root_, std::string(attr::MODEL), selection.model)); !r)
-            co_return std::unexpected(commit_error(r.error()));
+        if (auto r = commit({Draft::set(root_, std::string(attr::MODEL), selection.model)}); !r) co_return r;
         std::scoped_lock lock(adapter_.shared_->mutex);
         adapter_.shared_->seen.models.push_back(std::move(selection.model));
         co_return Result<>{};
     }
 
     Awaitable<Result<>> set_mode(SessionMode mode) const override {
-        if (auto r = sink_->commit(Draft::set(root_, std::string(attr::MODE), as_str(mode))); !r)
-            co_return std::unexpected(commit_error(r.error()));
+        if (auto r = commit({Draft::set(root_, std::string(attr::MODE), as_str(mode))}); !r) co_return r;
         std::scoped_lock lock(adapter_.shared_->mutex);
         adapter_.shared_->seen.modes.push_back(mode);
         co_return Result<>{};
@@ -148,8 +143,7 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
 
     Awaitable<Result<>> set_effort(std::string effort) const override {
         if (!adapter_.effort_) co_return std::unexpected(AdapterError(AdapterError::Unsupported{adapter_.harness(), "set_effort"}));
-        if (auto r = sink_->commit(Draft::set(root_, std::string(attr::EFFORT), effort)); !r)
-            co_return std::unexpected(commit_error(r.error()));
+        if (auto r = commit({Draft::set(root_, std::string(attr::EFFORT), effort)}); !r) co_return r;
         std::scoped_lock lock(adapter_.shared_->mutex);
         adapter_.shared_->seen.efforts.push_back(std::move(effort));
         co_return Result<>{};
@@ -184,13 +178,14 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
     Awaitable<Result<>> shutdown() const override { co_return Result<>{}; }
 
   private:
-    Result<> end(NodeId turn, std::string_view reply) const {
-        if (auto r = sink_->commit(Draft::insert(turn, ElementKind::Message, attrs({{attr::ROLE, Role::Assistant}}), std::string(reply))); !r)
-            return std::unexpected(commit_error(r.error()));
-        if (auto r = sink_->commit(Draft::set(turn, std::string(attr::ENDED), now_ms())); !r) return std::unexpected(commit_error(r.error()));
-        if (auto r = sink_->commit(Draft::set(turn, std::string(attr::STATUS), TurnStatus::Done)); !r)
-            return std::unexpected(commit_error(r.error()));
+    Result<> commit(std::vector<Draft> drafts) const {
+        for (auto& d : drafts) LOA_CHECK_COMMIT(sink_->commit(std::move(d)));
         return {};
+    }
+
+    Result<> end(NodeId turn, std::string_view reply) const {
+        return commit({Draft::insert(turn, ElementKind::Message, attrs({{attr::ROLE, Role::Assistant}}), std::string(reply)),
+                       Draft::set(turn, std::string(attr::ENDED), now_ms()), Draft::set(turn, std::string(attr::STATUS), TurnStatus::Done)});
     }
 
     Result<> ask(NodeId turn, std::string_view kind) const {
@@ -220,10 +215,8 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
         pairs.emplace_back(attr::KIND, decision);
         pairs.emplace_back(attr::STATUS, DecisionStatus::Waiting);
         pairs.emplace_back(attr::TITLE, title);
-        if (auto r = sink_->commit(Draft::insert(turn, ElementKind::Decision, attrs(std::move(pairs)), std::string(body))); !r)
-            return std::unexpected(commit_error(r.error()));
-        if (auto r = sink_->commit(Draft::set(turn, std::string(attr::STATUS), TurnStatus::Waiting)); !r)
-            return std::unexpected(commit_error(r.error()));
+        LOA_CHECK(commit({Draft::insert(turn, ElementKind::Decision, attrs(std::move(pairs)), std::string(body)),
+                          Draft::set(turn, std::string(attr::STATUS), TurnStatus::Waiting)}));
         std::scoped_lock lock(mutex_);
         waiting_ = turn;
         return {};

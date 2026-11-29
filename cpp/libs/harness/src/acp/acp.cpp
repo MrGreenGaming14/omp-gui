@@ -28,6 +28,7 @@ using kit::RpcError;
 using kit::RpcResult;
 using loa::runtime::json::Array;
 using loa::runtime::json::Object;
+using kit::attrs_of;
 
 // `clientInfo.version`: the workspace version of the Rust app.
 constexpr std::string_view CLIENT_VERSION = "0.1.0";
@@ -512,10 +513,8 @@ Awaitable<Availability> AcpAdapter::availability() const {
     if (ec) config.cwd = "/";
     auto sink = std::make_shared<MemorySink>();
     auto probe = [this, config, sink]() -> Awaitable<Result<>> {
-        Attrs attrs{{std::string(attr::ID), Value("availability-probe")},
-                    {std::string(attr::HARNESS), Value(HARNESS)},
-                    {std::string(attr::NODE), Value("")},
-                    {std::string(attr::CREATED), Value(now_ms())}};
+        Attrs attrs = attrs_of({{attr::ID, Value("availability-probe")}, {attr::HARNESS, Value(HARNESS)},
+                                {attr::NODE, Value("")}, {attr::CREATED, Value(now_ms())}});
         auto root = sink->commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), ""));
         if (!root) co_return std::unexpected(kit::commit_error(std::move(root).error()));
         auto session = co_await Ops{*this}.connect(config, sink, root->node, std::nullopt);

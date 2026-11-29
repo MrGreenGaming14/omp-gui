@@ -1,11 +1,9 @@
 #pragma once
 
-// OpenCode server events (and export files) onto the session DOM: one `<turn id=<user message
-// id>>` per user message; text and reasoning parts as `<message id=<part id>>`; tool parts as
-// `<call>` (the task tool's child session as `<job kind="subagent">`); assistant message info
-// and every other part as `<ext>`; permission and question requests as `<decision>`; the todo
-// list as `<todo>`; a finished summary message as `<compaction>`. Native fields no attribute
-// holds are kept as JSON in `x-oc` for the export.
+// OpenCode server events (and export files) onto the session DOM: a `<turn>` per user message,
+// text/reasoning parts as `<message>`, tool parts as `<call>` (task child sessions as `<job>`),
+// other parts and assistant info as `<ext>`, permissions/questions as `<decision>`, todos and
+// summaries as `<todo>`/`<compaction>`. Unmodelled native fields stay as JSON in `x-oc`.
 
 #include <cstdint>
 #include <map>
@@ -24,40 +22,8 @@
 
 namespace loa::harness::opencode {
 
-// Harness id written to `<session harness>` and `<ext harness>`.
 inline constexpr std::string_view HARNESS = "opencode";
 
-// Extension attributes this adapter writes.
-namespace xattr {
-// Compact JSON of the native object's fields no other attribute holds.
-inline constexpr std::string_view OC = "x-oc";
-// Native id of the message an element belongs to.
-inline constexpr std::string_view MESSAGE = "x-message";
-// Native part id of a `<call>` or `<ext type="part">`.
-inline constexpr std::string_view PART = "x-part";
-// Native id of a subagent's child session, on its `<job>`.
-inline constexpr std::string_view NATIVE_SESSION = "x-native-session";
-inline constexpr std::string_view PRIORITY = "x-priority";
-// Todo status that isn't one of the schema states.
-inline constexpr std::string_view STATUS = "x-status";
-// Position of a question within its request.
-inline constexpr std::string_view INDEX = "x-index";
-// A question that accepts typed answers.
-inline constexpr std::string_view CUSTOM = "x-custom";
-// JSON of the session's pending revert.
-inline constexpr std::string_view REVERT = "x-revert";
-inline constexpr std::string_view REASONING_TOKENS = "x-reasoning-tokens";
-} // namespace xattr
-
-// `<ext type>` values this adapter writes.
-namespace ext {
-inline constexpr std::string_view MESSAGE = "message", PART = "part", ERROR = "error";
-}
-
-// Session fields the root's own attributes hold.
-inline constexpr std::string_view SESSION_FIELDS[] = {"/id", "/title", "/directory", "/time/created"};
-
-// What goes on the `<session>` root.
 struct RootInfo {
     std::string session_id, node;
     std::optional<std::string> cwd, project, model, model_role, effort;
@@ -66,53 +32,45 @@ struct RootInfo {
     json::Value native;
 };
 
-// The request answering a decision: `POST path` with `body`.
+// `POST path` with `body`.
 struct Reply {
     std::string path;
     std::optional<json::Value> body;
     friend bool operator==(const Reply&, const Reply&) = default;
 };
 
-// Maps one native session (and its subagent children) onto one DOM.
+// One native session (and its subagent children) onto one DOM.
 class Mapper final : public kit::EventMapper<Event, Reply> {
   public:
     using NodeId = loa::core::NodeId;
     using Result = loa::contracts::Result<>;
 
-    // Inserts the `<session>` root into an empty DOM.
     [[nodiscard]] static loa::contracts::Result<Mapper> start(const loa::core::DomWriter& w, RootInfo info);
     // Rebuilds the mapper's view of a session from its DOM (resume, fork).
     [[nodiscard]] static loa::contracts::Result<Mapper> from_dom(const loa::core::Dom& dom);
 
     [[nodiscard]] NodeId root() const { return root_; }
-    // The native session id events are matched against.
     [[nodiscard]] const std::string& native_id() const { return native_id_; }
-    // Points the mapper at another native session (after a native fork).
+    // After a native fork.
     [[nodiscard]] Result set_native_id(const loa::core::DomWriter& w, std::string_view id);
-    // The model of the latest assistant message or selection, `provider/model`.
+    // `provider/model` of the latest assistant message or selection.
     [[nodiscard]] const std::optional<std::string>& model() const { return model_; }
     [[nodiscard]] Result set_model(const loa::core::DomWriter& w, std::string_view model);
     [[nodiscard]] loa::contracts::SessionState state() const { return ledger_.state(); }
 
-    // Inserts the `<turn>` and user `<message>` of a prompt the app sends as native message `message_id`.
+    // The `<turn>` and user `<message>` of a prompt sent as native message `message_id`.
     [[nodiscard]] loa::contracts::Result<NodeId> begin_turn(const loa::core::DomWriter& w, std::string_view message_id,
                                                             std::string_view text, std::string_view by);
-    // Ends the open turn as failed, keeping `message` in `<ext type="error">`.
     [[nodiscard]] Result fail_turn(const loa::core::DomWriter& w, NodeId turn, std::string_view message);
-    // The interrupt: streaming messages, running calls and jobs and waiting decisions are cancelled, then the turn.
     [[nodiscard]] Result cancel_turn(const loa::core::DomWriter& w);
-    // Ends the open turn as the harness reported it (an import reached the end of the file).
+    // An import reached the end of the file.
     [[nodiscard]] Result finish(const loa::core::DomWriter& w);
-    // Feeds one server event.
     [[nodiscard]] Result apply_event(const loa::core::DomWriter& w, const Event& event);
-    // A user or assistant message was created or changed.
     [[nodiscard]] Result message_updated(const loa::core::DomWriter& w, const json::Value& info);
-    // A part was created or changed (always the full part).
     [[nodiscard]] Result part_updated(const loa::core::DomWriter& w, const json::Value& part);
     // The request answering `decision`; `nullopt` while other questions of the request still wait.
     [[nodiscard]] loa::contracts::Result<std::optional<Reply>> plan_reply(NodeId decision,
                                                                           const loa::contracts::Answer& answer) const;
-    // Records `answer` on `decision`; the turn runs again once nothing waits.
     [[nodiscard]] Result record_answer(const loa::core::DomWriter& w, NodeId decision, const loa::contracts::Answer& answer);
 
     loa::contracts::Result<std::vector<Reply>> apply(Event ev, const loa::core::DomWriter& w) override;

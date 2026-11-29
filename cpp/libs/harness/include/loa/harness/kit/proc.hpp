@@ -1,7 +1,6 @@
 #pragma once
 
-// Harness processes: piped spawn that survives `ETXTBSY`, a stderr tail, and the error
-// mapping every adapter shares.
+// Harness processes: piped spawn that survives `ETXTBSY`, and a bounded output tail.
 
 #include <cstddef>
 #include <optional>
@@ -15,10 +14,6 @@
 
 namespace loa::harness::kit {
 
-// Lines of stderr kept for error reports.
-inline constexpr std::size_t STDERR_LINES = 64;
-
-// An owned file descriptor, closed on destruction.
 class Fd {
   public:
     Fd() = default;
@@ -49,18 +44,15 @@ class ChildProcess {
     ~ChildProcess();
 
     [[nodiscard]] int pid() const noexcept { return pid_; }
-    // The exit status once the child exited, without blocking; reaps it.
+    // Reaps the child if it exited, without blocking.
     [[nodiscard]] std::optional<ExitStatus> try_wait();
-    // Sends SIGKILL (a no-op once reaped).
     void kill() noexcept;
-    // Blocks until the child exits and reaps it; `nullopt` when it can't be waited for.
     [[nodiscard]] std::optional<ExitStatus> wait();
 
   private:
     int pid_ = -1;
 };
 
-// A spawned child with its pipes taken.
 struct Piped {
     ChildProcess child;
     Fd stdin_fd;
@@ -68,9 +60,7 @@ struct Piped {
     loa::runtime::exec::StderrTail stderr;
 };
 
-// Spawns `cmd` with piped stdio, killed on destruction. A freshly written executable (a
-// staged update, a test fake) can still be open for writing in a child another thread
-// forked; that clears once it execs, so a busy executable is retried briefly.
+// Spawns `cmd` with piped stdio; a just-written executable busy in another fork is retried briefly.
 [[nodiscard]] RpcResult<Piped> spawn_piped(const loa::runtime::exec::Command& cmd);
 
 // A missing executable is `RpcError::NotFound`; anything else is i/o.
@@ -82,10 +72,9 @@ class TailBuffer {
     explicit TailBuffer(std::optional<std::size_t> limit = std::nullopt) : limit_(limit) {}
 
     void push(std::string_view chunk);
-    // The bytes, invalid UTF-8 replaced by U+FFFD.
+    // Invalid UTF-8 replaced by U+FFFD.
     [[nodiscard]] std::string text() const;
     [[nodiscard]] const std::string& bytes() const noexcept { return bytes_; }
-    // Whether bytes were cut.
     [[nodiscard]] bool truncated() const noexcept { return truncated_; }
 
   private:

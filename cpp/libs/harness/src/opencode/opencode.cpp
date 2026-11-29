@@ -98,6 +98,14 @@ struct OpenCodeSession::Impl {
         });
     }
     ~Impl() { stop(); }
+    // Runs `f(mapper, writer)` under the lock and wakes waiters.
+    template <typename F>
+    auto edit(F&& f) {
+        std::lock_guard lock(mutex);
+        auto result = f(mapper, DomWriter(*sink));
+        changed.notify_all();
+        return result;
+    }
     void stop() {
         {
             std::lock_guard lock(mutex);
@@ -149,12 +157,8 @@ Awaitable<Result<>> OpenCodeSession::send(Prompt prompt) const {
     }
     auto response = inner.client.request("POST", "/session/" + native_id + "/prompt_async", std::move(body));
     if (!response) {
-        std::lock_guard lock(inner.mutex);
-        DomWriter writer(*inner.sink);
-        auto failed = inner.mapper.fail_turn(writer, turn, response.error().message());
-        inner.changed.notify_all();
-        if (!failed) co_return std::unexpected(failed.error());
-        co_return std::unexpected(response.error());
+        auto failed = inner.edit([&](Mapper& m, const DomWriter& w) { return m.fail_turn(w, turn, response.error().message()); });
+        co_return std::unexpected(failed ? response.error() : failed.error());
     }
     co_return Result<>{};
 }
@@ -170,11 +174,7 @@ Awaitable<Result<>> OpenCodeSession::interrupt() const {
     }
     auto response = inner.client.request("POST", "/session/" + id + "/abort");
     if (!response) co_return std::unexpected(response.error());
-    std::lock_guard lock(inner.mutex);
-    DomWriter writer(*inner.sink);
-    auto result = inner.mapper.cancel_turn(writer);
-    inner.changed.notify_all();
-    co_return result;
+    co_return inner.edit([](Mapper& m, const DomWriter& w) { return m.cancel_turn(w); });
 }
 
 Awaitable<Result<>> OpenCodeSession::answer(loa::core::NodeId decision, Answer answer) const {
@@ -191,11 +191,7 @@ Awaitable<Result<>> OpenCodeSession::answer(loa::core::NodeId decision, Answer a
         auto response = inner.client.request("POST", reply.path, reply.body);
         if (!response) co_return std::unexpected(response.error());
     }
-    std::lock_guard lock(inner.mutex);
-    DomWriter writer(*inner.sink);
-    auto result = inner.mapper.record_answer(writer, decision, answer);
-    inner.changed.notify_all();
-    co_return result;
+    co_return inner.edit([&](Mapper& m, const DomWriter& w) { return m.record_answer(w, decision, answer); });
 }
 
 Awaitable<Result<>> OpenCodeSession::set_model(ModelSelection selection) const {

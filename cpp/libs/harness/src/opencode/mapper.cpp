@@ -35,8 +35,20 @@ using loa::core::Attrs;
 using json::Value;
 using json_util::int_at;
 using json_util::is_true;
+using kit::attrs_of;
 
+// `x-oc` holds the native object's fields no other attribute does; `x-revert` the pending revert.
+namespace xattr {
+constexpr std::string_view OC = "x-oc", MESSAGE = "x-message", PART = "x-part", NATIVE_SESSION = "x-native-session",
+                           PRIORITY = "x-priority", STATUS = "x-status", INDEX = "x-index", CUSTOM = "x-custom",
+                           REVERT = "x-revert", REASONING_TOKENS = "x-reasoning-tokens";
+} // namespace xattr
+namespace ext {
+constexpr std::string_view MESSAGE = "message", PART = "part", ERROR = "error";
+}
 
+// Session fields the root's own attributes hold.
+constexpr std::string_view SESSION_FIELDS[] = {"/id", "/title", "/directory", "/time/created"};
 
 constexpr std::string_view TEXT_FIELDS[] = {"/id", "/sessionID", "/messageID", "/type", "/text"};
 constexpr std::string_view EXT_FIELDS[] = {"/id", "/sessionID", "/messageID"};
@@ -215,13 +227,11 @@ loa::contracts::Result<NodeId> Mapper::begin_turn(const DomWriter& w, std::strin
     if (active()) return std::unexpected(AdapterError::Busy{});
     const auto ts = w.now();
     LOA_COMMIT(turn, w.insert(root_, K::Turn,
-                         Attrs{{std::string(attr::ID), CValue(message_id)},
-                               {std::string(attr::STATUS), CValue(TurnStatus::Running)},
-                               {std::string(attr::STARTED), CValue(ts)}},
+                         attrs_of({{attr::ID, CValue(message_id)}, {attr::STATUS, CValue(TurnStatus::Running)},
+                                   {attr::STARTED, CValue(ts)}}),
                          ""));
-    Attrs attrs{{std::string(attr::ROLE), CValue(Role::User)},
-                {std::string(attr::STATUS), CValue(MessageStatus::Done)},
-                {std::string(xattr::MESSAGE), CValue(message_id)}};
+    Attrs attrs = attrs_of({{attr::ROLE, CValue(Role::User)}, {attr::STATUS, CValue(MessageStatus::Done)},
+                            {xattr::MESSAGE, CValue(message_id)}});
     if (!by.empty()) attrs.insert_or_assign(std::string(attr::BY), CValue(by));
     LOA_COMMIT(message, w.insert(*turn, K::Message, std::move(attrs), std::string(text)));
     open_turn(message_id, *turn, ts);
@@ -362,9 +372,8 @@ Mapper::Result Mapper::user_message(const DomWriter& w, const std::string& id, c
         LOA_CHECK(close_active(w.at(current_.last_ts), std::nullopt));
         const auto started = created.value_or(w.now());
         LOA_COMMIT(inserted, w.at(started).insert(root_, K::Turn,
-                                             Attrs{{std::string(attr::ID), CValue(id)},
-                                                   {std::string(attr::STATUS), CValue(TurnStatus::Running)},
-                                                   {std::string(attr::STARTED), CValue(started)}},
+                                             attrs_of({{attr::ID, CValue(id)}, {attr::STATUS, CValue(TurnStatus::Running)},
+                                                       {attr::STARTED, CValue(started)}}),
                                              ""));
         turn = *inserted;
         open_turn(id, turn, started);
@@ -401,17 +410,15 @@ Mapper::Result Mapper::assistant_message(const DomWriter& w, const std::string& 
         } else {
             // No prompt in view: the user message was removed or predates a fork.
             LOA_COMMIT(inserted, w.insert(root_, K::Turn,
-                                     Attrs{{std::string(attr::STATUS), CValue(TurnStatus::Running)},
-                                           {std::string(attr::STARTED), CValue(w.now())}},
+                                     attrs_of({{attr::STATUS, CValue(TurnStatus::Running)}, {attr::STARTED, CValue(w.now())}}),
                                      ""));
             turn = *inserted;
             adopt(turn, w.now(), std::nullopt);
         }
         LOA_COMMIT(ext_node, w.at(int_at(info, "/time/created").value_or(w.now()))
                             .insert(turn, K::Ext,
-                                    Attrs{{std::string(attr::HARNESS), CValue(HARNESS)},
-                                          {std::string(attr::TYPE), CValue(ext::MESSAGE)},
-                                          {std::string(xattr::MESSAGE), CValue(id)}},
+                                    attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::MESSAGE)},
+                                              {xattr::MESSAGE, CValue(id)}}),
                                     text));
         messages_.insert_or_assign(id, Msg{turn, false, *ext_node, text, model, summary, false});
     }
@@ -449,7 +456,7 @@ Mapper::Result Mapper::record_compaction(const DomWriter& w, const std::string& 
     CValue::List covers;
     for (std::size_t i = std::min(covered_, at); i < at; ++i) covers.emplace_back(turn_seq_[i]);
     covered_ = at;
-    Attrs attrs{{std::string(attr::COVERS), CValue(std::move(covers))}, {std::string(attr::CREATED), CValue(w.now())}};
+    Attrs attrs = attrs_of({{attr::COVERS, CValue(std::move(covers))}, {attr::CREATED, CValue(w.now())}});
     if (model) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*model));
     LOA_CHECK_COMMIT(w.insert(root_, K::Compaction, std::move(attrs), std::move(summary)));
     return {};
@@ -551,10 +558,9 @@ loa::contracts::Result<NodeId> Mapper::new_text(const DomWriter& w, const std::s
         LOA_CHECK_COMMIT(sync_text(w, bound.node, bound.text, full));
         return bound.node;
     }
-    Attrs attrs{{std::string(attr::ROLE), CValue(owner.user ? Role::User : Role::Assistant)},
-                {std::string(attr::ID), CValue(str_or(part, "/id"))},
-                {std::string(attr::STATUS), CValue(status)},
-                {std::string(xattr::MESSAGE), CValue(message)}};
+    Attrs attrs = attrs_of({{attr::ROLE, CValue(owner.user ? Role::User : Role::Assistant)},
+                            {attr::ID, CValue(str_or(part, "/id"))}, {attr::STATUS, CValue(status)},
+                            {xattr::MESSAGE, CValue(message)}});
     if (thinking) attrs.insert_or_assign(std::string(attr::KIND), CValue(MessageKind::Thinking));
     if (owner.model && !owner.user) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*owner.model));
     if (!oc.empty()) attrs.insert_or_assign(std::string(xattr::OC), CValue(oc));
@@ -589,12 +595,9 @@ Mapper::Result Mapper::tool_part(const DomWriter& w, const std::string& id, cons
         }
     } else {
         const auto at = tool.started.value_or(w.now());
-        Attrs attrs{{std::string(attr::TOOL), CValue(tool.tool)},
-                    {std::string(attr::CALL_ID), CValue(tool.call_id)},
-                    {std::string(attr::STATUS), CValue(tool.status)},
-                    {std::string(attr::STARTED), CValue(at)},
-                    {std::string(xattr::PART), CValue(id)},
-                    {std::string(xattr::MESSAGE), CValue(message)}};
+        Attrs attrs = attrs_of({{attr::TOOL, CValue(tool.tool)}, {attr::CALL_ID, CValue(tool.call_id)},
+                                {attr::STATUS, CValue(tool.status)}, {attr::STARTED, CValue(at)}, {xattr::PART, CValue(id)},
+                                {xattr::MESSAGE, CValue(message)}});
         if (tool.title) attrs.insert_or_assign(std::string(attr::TITLE), CValue(*tool.title));
         if (tool.ended) attrs.insert_or_assign(std::string(attr::ENDED), CValue(*tool.ended));
         if (!tool.oc.empty()) attrs.insert_or_assign(std::string(xattr::OC), CValue(tool.oc));
@@ -633,11 +636,9 @@ Mapper::Result Mapper::task_job(const DomWriter& w, const std::string& part, Nod
         auto child = str_at(state, "/metadata/sessionId");
         if (!child) return {};
         const auto started = call->started.value_or(w.now());
-        Attrs attrs{{std::string(attr::KIND), CValue(JobKind::Subagent)},
-                    {std::string(attr::STATUS), CValue(JobStatus::Running)},
-                    {std::string(attr::CALL), CValue(call->node)},
-                    {std::string(attr::STARTED), CValue(started)},
-                    {std::string(xattr::NATIVE_SESSION), CValue(*child)}};
+        Attrs attrs = attrs_of({{attr::KIND, CValue(JobKind::Subagent)}, {attr::STATUS, CValue(JobStatus::Running)},
+                                {attr::CALL, CValue(call->node)}, {attr::STARTED, CValue(started)},
+                                {xattr::NATIVE_SESSION, CValue(*child)}});
         auto title = str_at(state, "/title");
         if (!title) title = str_at(state, "/input/description");
         if (title) attrs.insert_or_assign(std::string(attr::TITLE), CValue(*title));
@@ -687,10 +688,8 @@ Mapper::Result Mapper::ext_part(const DomWriter& w, const std::string& id, const
         return {};
     }
     LOA_COMMIT(node, w.insert(turn, K::Ext,
-                         Attrs{{std::string(attr::HARNESS), CValue(HARNESS)},
-                               {std::string(attr::TYPE), CValue(ext::PART)},
-                               {std::string(xattr::PART), CValue(id)},
-                               {std::string(xattr::MESSAGE), CValue(message)}},
+                         attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::PART)},
+                                   {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}),
                          text));
     parts_.insert_or_assign(id, Part{turn, message, std::string(), ExtPart{*node, std::move(text)}});
     return {};
@@ -742,12 +741,10 @@ Mapper::Result Mapper::close_active(const DomWriter& w, std::optional<TurnStatus
             u.cache_write += s.cache_write;
             u.cost += s.cost;
         }
-        Attrs attrs{{std::string(attr::INPUT_TOKENS), CValue(u.input)},
-                    {std::string(attr::OUTPUT_TOKENS), CValue(u.output)},
-                    {std::string(attr::CACHE_READ_TOKENS), CValue(u.cache_read)},
-                    {std::string(attr::CACHE_WRITE_TOKENS), CValue(u.cache_write)},
-                    {std::string(attr::COST), CValue(u.cost)},
-                    {std::string(xattr::REASONING_TOKENS), CValue(u.reasoning)}};
+        Attrs attrs = attrs_of({{attr::INPUT_TOKENS, CValue(u.input)}, {attr::OUTPUT_TOKENS, CValue(u.output)},
+                                {attr::CACHE_READ_TOKENS, CValue(u.cache_read)},
+                                {attr::CACHE_WRITE_TOKENS, CValue(u.cache_write)}, {attr::COST, CValue(u.cost)},
+                                {xattr::REASONING_TOKENS, CValue(u.reasoning)}});
         if (st.model) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*st.model));
         LOA_CHECK_COMMIT(w.insert(*turn, K::Usage, std::move(attrs), ""));
     }
@@ -762,7 +759,7 @@ Mapper::Result Mapper::sync_todos(const DomWriter& w, const std::vector<Todo>& t
         const Todo& todo = todos[i];
         const auto state = todo_state(todo.status);
         if (i >= todos_.size()) {
-            Attrs attrs{{std::string(attr::STATE), CValue(state.value_or(TodoState::Pending))}};
+            Attrs attrs = attrs_of({{attr::STATE, CValue(state.value_or(TodoState::Pending))}});
             if (!state) attrs.insert_or_assign(std::string(xattr::STATUS), CValue(todo.status));
             if (!todo.priority.empty()) attrs.insert_or_assign(std::string(xattr::PRIORITY), CValue(todo.priority));
             LOA_COMMIT(node, w.insert(root_, K::Todo, std::move(attrs), todo.content));
@@ -843,15 +840,11 @@ Mapper::Result Mapper::permission_asked(const DomWriter& w, const PermissionRequ
                                 {"patterns", std::move(pats)},
                                 {"always", std::move(always)},
                                 {"metadata", request.metadata}});
-    Attrs attrs{{std::string(attr::KIND), CValue(DecisionKind::Approval)},
-                {std::string(attr::STATUS), CValue(DecisionStatus::Waiting)},
-                {std::string(attr::REQUEST_ID), CValue(request.id)},
-                {std::string(attr::TITLE), CValue(title)},
-                {std::string(attr::OPTIONS),
-                 CValue(CValue::List{CValue(loa::core::answer::ALLOW_ONCE), CValue(loa::core::answer::ALLOW_SESSION),
-                                     CValue(loa::core::answer::DENY)})},
-                {std::string(attr::CREATED), CValue(w.now())},
-                {std::string(xattr::OC), CValue(json::dump(oc))}};
+    Attrs attrs = attrs_of({{attr::KIND, CValue(DecisionKind::Approval)}, {attr::STATUS, CValue(DecisionStatus::Waiting)},
+                            {attr::REQUEST_ID, CValue(request.id)}, {attr::TITLE, CValue(title)},
+                            {attr::OPTIONS, CValue(CValue::List{CValue(loa::core::answer::ALLOW_ONCE),
+                                                             CValue(loa::core::answer::ALLOW_SESSION), CValue(loa::core::answer::DENY)})},
+                            {attr::CREATED, CValue(w.now())}, {xattr::OC, CValue(json::dump(oc))}});
     if (place.call) attrs.insert_or_assign(std::string(attr::CALL), CValue(*place.call));
     LOA_COMMIT(node, w.insert(place.parent, K::Decision, std::move(attrs), std::move(body)));
     return waiting(w, *node, request.id, Pending{.turn = place.turn});
@@ -867,13 +860,10 @@ Mapper::Result Mapper::question_asked(const DomWriter& w, const QuestionRequest&
         const QuestionInfo& q = request.questions[index];
         CValue::List options;
         for (const auto& o : q.options) options.emplace_back(o.label);
-        Attrs attrs{{std::string(attr::KIND), CValue(DecisionKind::Question)},
-                    {std::string(attr::STATUS), CValue(DecisionStatus::Waiting)},
-                    {std::string(attr::REQUEST_ID), CValue(request.id)},
-                    {std::string(attr::OPTIONS), CValue(std::move(options))},
-                    {std::string(attr::MULTI), CValue(q.multiple.value_or(false))},
-                    {std::string(attr::CREATED), CValue(w.now())},
-                    {std::string(xattr::INDEX), CValue(static_cast<std::int64_t>(index))}};
+        Attrs attrs = attrs_of({{attr::KIND, CValue(DecisionKind::Question)}, {attr::STATUS, CValue(DecisionStatus::Waiting)},
+                                {attr::REQUEST_ID, CValue(request.id)}, {attr::OPTIONS, CValue(std::move(options))},
+                                {attr::MULTI, CValue(q.multiple.value_or(false))}, {attr::CREATED, CValue(w.now())},
+                                {xattr::INDEX, CValue(static_cast<std::int64_t>(index))}});
         if (!q.header.empty()) attrs.insert_or_assign(std::string(attr::TITLE), CValue(q.header));
         if (q.custom) attrs.insert_or_assign(std::string(xattr::CUSTOM), CValue(*q.custom));
         if (place.call) attrs.insert_or_assign(std::string(attr::CALL), CValue(*place.call));

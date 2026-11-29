@@ -1,8 +1,10 @@
 #pragma once
 
-// Private: early-return error propagation for `std::expected` results.
+// Private: early-return error propagation for `std::expected` results, and `Attrs` literals.
 
 #include <expected>
+#include <initializer_list>
+#include <string_view>
 #include <utility>
 
 #include "loa/contracts/harness.hpp"
@@ -14,6 +16,11 @@ inline loa::contracts::AdapterError commit_error(loa::core::CommitError e) {
     return loa::contracts::AdapterError::Commit{std::move(e)};
 }
 inline loa::contracts::AdapterError commit_error(loa::contracts::AdapterError e) { return e; }
+
+// `Attrs` from `(name, value)` pairs.
+inline loa::core::Attrs attrs_of(std::initializer_list<std::pair<std::string_view, loa::core::Value>> pairs) {
+    return loa::core::into_attrs(pairs);
+}
 
 } // namespace loa::harness::kit
 

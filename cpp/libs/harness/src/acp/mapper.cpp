@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "loa/core/schema.hpp"
+#include "../kit/json_util.hpp"
 #include "../kit/try.hpp"
 #include "wire.hpp"
 
@@ -17,6 +18,7 @@ namespace {
 using namespace loa::core;
 using loa::contracts::AdapterError;
 using loa::runtime::json::Object;
+using kit::attrs_of;
 namespace json = loa::runtime::json;
 using Out = std::expected<void, CommitError>;
 using Replies = std::expected<std::vector<Reply>, CommitError>;
@@ -32,20 +34,9 @@ const std::string* str_of(const Json& v, std::string_view key) {
 
 bool is_str(const Json* v, std::string_view s) { return v && v->as_string() && *v->as_string() == s; }
 
-// `value` with every object's keys sorted, recursively (serde's `sort_all_objects`).
-void sort_all_objects(Json& value) {
-    if (auto* array = value.as_array()) {
-        for (auto& item : *array) sort_all_objects(item);
-    } else if (auto* object = value.as_object()) {
-        for (auto& [key, item] : *object) sort_all_objects(item);
-        std::ranges::stable_sort(*object, {}, [](const auto& field) -> const std::string& { return field.first; });
-    }
-}
-
 Out ext_contents(const DomWriter& w, NodeId node, std::vector<Json>& items) {
     for (auto& item : items) {
-        sort_all_objects(item);
-        LOA_CHECK(w.ext(node, HARNESS, "tool_call_content", json::dump(item)));
+        LOA_CHECK(w.ext(node, HARNESS, "tool_call_content", kit::jx::canonical(std::move(item))));
     }
     return {};
 }
@@ -67,7 +58,7 @@ Out finish_call(const DomWriter& w, NodeId node, CallStatus status, std::vector<
             other.push_back(std::move(item));
         }
     }
-    Attrs attrs{{std::string(attr::IS_ERROR), Value(status == CallStatus::Error)}};
+    Attrs attrs = attrs_of({{attr::IS_ERROR, Value(status == CallStatus::Error)}});
     if (raw_output && text.empty()) {
         if (raw_output->as_string()) {
             text = *raw_output->as_string();
@@ -286,7 +277,7 @@ struct AcpMapper::Impl {
             if (open_kind == kind && (!message_id || !open_id || *open_id == *message_id)) return w.append(node, *text);
         }
         LOA_CHECK(close_message(w));
-        Attrs attrs{{std::string(attr::ROLE), Value(Role::Assistant)}, {std::string(attr::STATUS), Value(MessageStatus::Streaming)}};
+        Attrs attrs = attrs_of({{attr::ROLE, Value(Role::Assistant)}, {attr::STATUS, Value(MessageStatus::Streaming)}});
         if (kind == MessageKind::Thinking) attrs.insert_or_assign(std::string(attr::KIND), Value(kind));
         if (model) attrs.insert_or_assign(std::string(attr::MODEL), Value(*model));
         if (message_id) attrs.insert_or_assign(std::string(attr::ID), Value(*message_id));
@@ -307,11 +298,9 @@ struct AcpMapper::Impl {
             if (tool) LOA_CHECK(w.set(node, attr::TOOL, Value(*tool)));
         } else {
             LOA_CHECK(close_message(w));
-            Attrs attrs{{std::string(attr::TOOL), Value(tool.value_or("other"))},
-                        {std::string(attr::CALL_ID), Value(id)},
-                        {std::string(attr::TITLE), Value(fields.title.value_or(id))},
-                        {std::string(attr::STATUS), Value(CallStatus::Pending)},
-                        {std::string(attr::STARTED), Value(w.now())}};
+            Attrs attrs = attrs_of({{attr::TOOL, Value(tool.value_or("other"))}, {attr::CALL_ID, Value(id)},
+                                    {attr::TITLE, Value(fields.title.value_or(id))},
+                                    {attr::STATUS, Value(CallStatus::Pending)}, {attr::STARTED, Value(w.now())}});
             LOA_BIND(inserted, w.insert(*t, ElementKind::Call, std::move(attrs), ""));
             node = *inserted;
             turn.calls.emplace_back(id, Call{node, std::nullopt, CallStatus::Pending, {}, std::nullopt});
@@ -322,7 +311,7 @@ struct AcpMapper::Impl {
             if (call.input) {
                 LOA_CHECK(w.set_text(*call.input, std::move(input)));
             } else {
-                LOA_BIND(inserted, w.insert(node, ElementKind::Input, Attrs{{std::string(attr::FORMAT), Value("json")}}, std::move(input)));
+                LOA_BIND(inserted, w.insert(node, ElementKind::Input, attrs_of({{attr::FORMAT, Value("json")}}), std::move(input)));
                 call.input = *inserted;
             }
         }
@@ -346,7 +335,7 @@ struct AcpMapper::Impl {
                                     : entry.status == wire::PlanEntryStatus::Completed ? TodoState::Done
                                                                                        : TodoState::Pending;
             if (index >= todos.size()) {
-                Attrs attrs{{std::string(attr::STATE), Value(state)}};
+                Attrs attrs = attrs_of({{attr::STATE, Value(state)}});
                 if (entry.priority) attrs.insert_or_assign(std::string(X_PRIORITY), Value(*entry.priority));
                 LOA_BIND(node, w.insert(root(), ElementKind::Todo, std::move(attrs), entry.content));
                 todos.push_back({*node, std::move(entry.content), state, std::move(entry.priority)});
@@ -389,13 +378,10 @@ struct AcpMapper::Impl {
         if (offers(OptionKind::AllowOnce)) options.emplace_back(answer::ALLOW_ONCE);
         if (offers(OptionKind::AllowAlways)) options.emplace_back(answer::ALLOW_SESSION);
         if (offers(OptionKind::RejectOnce, OptionKind::RejectAlways)) options.emplace_back(answer::DENY);
-        Attrs attrs{{std::string(attr::KIND), Value(DecisionKind::Approval)},
-                    {std::string(attr::STATUS), Value(DecisionStatus::Waiting)},
-                    {std::string(attr::OPTIONS), Value(options)},
-                    {std::string(X_OPTION_IDS), Value(ids)},
-                    {std::string(X_OPTION_KINDS), Value(kinds)},
-                    {std::string(attr::REQUEST_ID), Value(rpc_id.as_string() ? *rpc_id.as_string() : json::dump(rpc_id))},
-                    {std::string(attr::CREATED), Value(w.now())}};
+        Attrs attrs = attrs_of({{attr::KIND, Value(DecisionKind::Approval)}, {attr::STATUS, Value(DecisionStatus::Waiting)},
+                                {attr::OPTIONS, Value(options)}, {X_OPTION_IDS, Value(ids)}, {X_OPTION_KINDS, Value(kinds)},
+                                {attr::REQUEST_ID, Value(rpc_id.as_string() ? *rpc_id.as_string() : json::dump(rpc_id))},
+                                {attr::CREATED, Value(w.now())}});
         if (call) attrs.insert_or_assign(std::string(attr::CALL), Value(*call));
         if (title) attrs.insert_or_assign(std::string(attr::TITLE), Value(*title));
         LOA_BIND(node, w.insert(call ? *call : turn_node().value_or(root()), ElementKind::Decision, std::move(attrs), input.value_or("")));
