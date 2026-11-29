@@ -11,10 +11,8 @@
 
 #include "loa/contracts/surface_channel.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/mcp/host_tools.hpp"
-#include "loa/mcp/manager.hpp"
-#include "loa/mcp/tool_filter.hpp"
-#include "loa/mcp/toolkit.hpp"
+#include "loa/mcp/mcp.hpp"
+#include "loa/mcp/server.hpp"
 #include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/log.hpp"

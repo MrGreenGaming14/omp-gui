@@ -95,7 +95,7 @@ TEST_CASE("Manager over HTTP and persisted") {
     REQUIRE(served);
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
-    auto store = loa::settings::app::ConfigStore::in_dir(dir->path());
+    auto store = loa::settings::Store::in_dir(dir->path());
     {
         auto manager = Manager::make(fast, store);
         auto installed = manager.install({"web", true, HttpSpec{served->url(), {}}});

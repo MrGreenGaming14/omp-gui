@@ -26,7 +26,7 @@
 #include "loa/contracts/tools.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/settings/app/schema.hpp"
+#include "loa/settings/settings.hpp"
 
 namespace loa::runtime {
 class Executor;
@@ -39,7 +39,7 @@ class ToolSetMcpHttp;
 namespace loa::remote {
 
 namespace fs = std::filesystem;
-using RemoteHost = settings::app::RemoteHost;
+using RemoteHost = settings::RemoteHost;
 
 inline constexpr std::string_view SERVER_NAME = "remote"; // MCP server name
 inline constexpr std::string_view REMOTE_BASH = "remote_bash";

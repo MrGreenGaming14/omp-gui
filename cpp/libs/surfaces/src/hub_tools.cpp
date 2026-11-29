@@ -11,8 +11,8 @@
 
 #include "loa/core/base64.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/mcp/httpd.hpp"
-#include "loa/mcp/toolkit.hpp"
+#include "loa/mcp/mcp.hpp"
+#include "loa/mcp/server.hpp"
 #include "loa/runtime/text.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/surfaces/hub.hpp"

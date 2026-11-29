@@ -9,7 +9,7 @@
 
 #include "internal.hpp"
 #include "loa/core/dom.hpp"
-#include "loa/mcp/toolkit.hpp"
+#include "loa/mcp/server.hpp"
 #include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/text.hpp"

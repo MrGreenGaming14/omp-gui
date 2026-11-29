@@ -701,7 +701,7 @@ std::chrono::milliseconds Backoff::delay(std::uint32_t attempt) const {
 
 struct Manager::Inner {
     Options options;
-    std::optional<settings::app::ConfigStore> store;
+    std::optional<settings::Store> store;
     std::mutex mutex;
     std::map<std::string, std::shared_ptr<Server>, std::less<>> servers;
     // Everything stored, including entries that don't validate, so a save never drops them.
@@ -730,9 +730,9 @@ struct Manager::Inner {
         auto next = stored;
         if (auto ok = change(next); !ok) return ok;
         if (store) {
-            std::map<std::string, settings::app::McpServer> table;
+            std::map<std::string, settings::McpServer> table;
             for (const auto& spec : next) table.insert_or_assign(spec.name, spec.to_config());
-            auto saved = store->edit([&](settings::app::Config& config) { config.mcp_servers = std::move(table); });
+            auto saved = store->edit([&](settings::Config& config) { config.mcp_servers = std::move(table); });
             if (!saved) return fail(Errc::io, "saving the MCP servers: " + saved.error().to_string());
         }
         stored = std::move(next);
@@ -762,7 +762,7 @@ struct Manager::Inner {
     }
 };
 
-Manager Manager::make(Options options, std::optional<settings::app::ConfigStore> store) {
+Manager Manager::make(Options options, std::optional<settings::Store> store) {
     static const bool curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     if (!curl_ready) runtime::log::warn("loa_mcp", "curl_global_init failed; HTTP servers won't connect");
     auto inner = std::make_shared<Inner>();
