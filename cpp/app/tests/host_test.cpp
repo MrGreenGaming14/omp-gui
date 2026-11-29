@@ -18,6 +18,8 @@
 #include "loa/settings/app/store.hpp"
 #include "loa/ui/app/asio_bridge.hpp"
 
+#include "areas/harness/harness.hpp"
+
 namespace {
 
 QApplication& qt_app() {
@@ -64,6 +66,8 @@ struct Hosted {
             REQUIRE(config);
             config->network.discovery.mdns = false;
             config->network.discovery.tailscale = false;
+            // No relay: a relay connect reports node changes at its own pace.
+            config->network.relay.value = loa::settings::app::Relay::Off{};
             REQUIRE(store.save(*config));
         }
         auto loaded = loa::app::Services::load_in(dir.path() / "loa", memory_key, dir.path().string(), loa::app::Host::system());
@@ -100,7 +104,11 @@ Hosted* hosted() {
 TEST_CASE("host: an idle app dispatches nothing and renders nothing") {
     auto h = hosted();
     // Startup jobs (one probe per harness runs its CLI) finish at their own pace on a loaded
-    // machine: wait for a quiet 1.5 s first.
+    // machine: wait until every probe answered, then for a quiet 1.5 s.
+    const auto* harness = h->host->app().areas.get<loa::app::areas::harness::State>();
+    REQUIRE(harness != nullptr);
+    for (int i = 0; i < 600 && !harness->probing().empty(); ++i) spin(100);
+    REQUIRE(harness->probing().empty());
     for (int i = 0; i < 40; ++i) {
         const auto d = h->host->stats().dispatches;
         spin(1500);
