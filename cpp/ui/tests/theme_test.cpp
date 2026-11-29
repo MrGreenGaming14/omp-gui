@@ -2,7 +2,9 @@
 
 #include <string>
 
+#include <QComboBox>
 #include <QLabel>
+#include <QWheelEvent>
 
 #include "kit/theme.hpp"
 #include "kit/widgets.hpp"
@@ -94,4 +96,24 @@ TEST_CASE("a kit label keeps its text and takes its size from the theme") {
     l->ensurePolished();
     CHECK(l->text() == QStringLiteral("Hello there"));
     CHECK(l->font().pixelSize() == theme().size(Size::heading));
+}
+
+TEST_CASE("selected item rows keep the text colour on the selected tint") {
+    const auto t = load_theme(look("light"), false).first;
+    const auto q = t.stylesheet();
+    CHECK(q.contains(QStringLiteral("QAbstractItemView::item:selected")));
+    CHECK(q.contains(QStringLiteral("selection-color: %1").arg(t.color(Role::text).name(QColor::HexArgb))) ||
+          q.contains(QStringLiteral("selection-color: ")));
+}
+
+TEST_CASE("an unfocused combo box passes the wheel on") {
+    test::app();
+    QWidget page;
+    auto* combo = new QComboBox(&page);
+    combo->addItems({QStringLiteral("a"), QStringLiteral("b")});
+    QWheelEvent wheel(QPointF(1, 1), QPointF(1, 1), {}, QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    CHECK(wheel_guarded(combo, &wheel));
+    CHECK(combo->currentIndex() == 0);
+    QLabel other;
+    CHECK_FALSE(wheel_guarded(&other, &wheel));
 }

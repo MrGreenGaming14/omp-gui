@@ -20,7 +20,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
-class QTabWidget;
+class QStackedWidget;
 class QVBoxLayout;
 
 namespace loa::ui {
@@ -45,6 +45,7 @@ class SandboxTab final : public QWidget {
     [[nodiscard]] loa::sandbox::Config draft() const;
     void fill_settings();
     void serve_peers();
+    void show_page(bool settings);
 
     struct PeerNode;
     std::shared_ptr<PeerNode> node_;
@@ -62,7 +63,8 @@ class SandboxTab final : public QWidget {
     std::optional<std::uint64_t> selected_, applying_;
     bool probing_ = false;
 
-    QTabWidget* tabs_ = nullptr;
+    QStackedWidget* tabs_ = nullptr;
+    QPushButton* pills_[2] = {};
     QListWidget* runs_ = nullptr;
     QLabel* empty_ = nullptr;
     QWidget* detail_ = nullptr;

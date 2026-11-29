@@ -115,8 +115,11 @@ struct Workbench {
     Tools* tools = nullptr;
 };
 
-// A one-line notice under the center content (the main window's), e.g. a failed save.
+// A one-line notice under the center content (the main window's), e.g. a failed save. It clears
+// after a few seconds or when the next notice replaces it.
 void notify(const QString& text);
+// The same notice in the ok tone, for a completed action ("Added echo with 2 tools").
+void notify_ok(const QString& text);
 // Shows a desktop notification (libnotify on Linux); the error says why it could not. Blocks briefly:
 // call it off the GUI thread.
 Result<> desktop_notify(const std::string& heading, const std::string& summary);

@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -165,8 +166,9 @@ class SessionRuntime : public QObject {
     // Sends to the shown session, resuming it on a fresh harness when none runs it.
     void send(contracts::Prompt prompt);
     void interrupt();
-    // Closes session `id` and stops its harness; `remove` deletes its journal too.
-    void close(const SessionId& id, bool remove = false);
+    // Closes session `id` and stops its harness; `remove` deletes its journal too once the harness
+    // is down, then calls `removed` with the outcome.
+    void close(const SessionId& id, bool remove = false, std::function<void(const Result<>&)> removed = {});
     void spawn(Spawn spawn);
     // Runs `call` on session `id`'s harness on the thread pool; a failure becomes a notice naming `what`.
     void call(const SessionId& id, const char* what, std::function<Result<>(harness::Engine&)> call,
@@ -204,7 +206,7 @@ class SessionRuntime : public QObject {
     void pump();
     void feed(LiveSession& s);
     void set_busy(LiveSession& s, bool busy);
-    void release(HarnessPtr harness);
+    void release(HarnessPtr harness, std::function<void()> done = {});
     void restart();
 
     Services& services_;
@@ -216,6 +218,9 @@ class SessionRuntime : public QObject {
     std::optional<std::string> access_;
     bool restart_for_access_ = false;
     std::map<SessionId, LiveSession, std::less<>> open_;
+    // Sessions whose harness is stopping for a restart, and the prompt each waits to send.
+    std::set<std::string, std::less<>> releasing_;
+    std::map<std::string, contracts::Prompt, std::less<>> held_;
     std::optional<SessionId> active_, starting_;
     QTimer frame_;
 };

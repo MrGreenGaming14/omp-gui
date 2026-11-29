@@ -1,10 +1,15 @@
 #include "core/main_window.hpp"
 
+#include <QApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QStyle>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
@@ -40,6 +45,10 @@ void notify(const QString& text) {
     if (g_window) g_window->notify(text);
 }
 
+void notify_ok(const QString& text) {
+    if (g_window) g_window->notify(text, "ok");
+}
+
 void report(QStringView what, const Error& error) {
     notify(QStringLiteral("%1: %2").arg(what, QString::fromStdString(error.msg)));
 }
@@ -60,8 +69,15 @@ Sidebar::Sidebar(Workbench& wb) : wb_(wb) {
     box->addWidget(start);
     search_ = new QLineEdit;
     search_->setPlaceholderText(QStringLiteral("Search sessions"));
-    search_->setClearButtonEnabled(true);
-    connect(search_, &QLineEdit::textChanged, this, [this] { recent_pages_ = 1, refresh(); });
+    // A themed clear button, shown while there is text.
+    auto* clear_search = search_->addAction(qicon(Icon::X, Size::caption), QLineEdit::TrailingPosition);
+    clear_search->setToolTip(QStringLiteral("Clear search"));
+    clear_search->setVisible(false);
+    connect(clear_search, &QAction::triggered, search_, &QLineEdit::clear);
+    connect(search_, &QLineEdit::textChanged, this, [this, clear_search](const QString& text) {
+        clear_search->setVisible(!text.isEmpty());
+        recent_pages_ = 1, refresh();
+    });
     box->addWidget(search_);
     auto* list = new QWidget;
     rows_ = column(list, Size::xs, Size::xs);
@@ -172,7 +188,9 @@ void Sidebar::refresh() {
 }
 
 void Sidebar::add_session_row(QVBoxLayout* box, const contracts::SessionSummary& s, bool indent) {
-    const bool active = wb_.runtime.active_id() && wb_.runtime.active_id()->as_str() == s.id;
+    // One highlighted row: the active session's first listing, unless a project page is shown.
+    const bool active = !shown_project && !marked_ && wb_.runtime.active_id() && wb_.runtime.active_id()->as_str() == s.id;
+    marked_ = marked_ || active;
     const bool running = !s.waiting && wb_.runtime.running(s.id);
     auto* row = button(qs(s.title.empty() ? s.id : s.title), "row", [this, id = s.id] { wb_.sessions->open(id); });
     row->setCheckable(true);
@@ -211,6 +229,7 @@ void Sidebar::machine_menu() {
 
 void Sidebar::rebuild() {
     clear(rows_);
+    marked_ = false;
     QString machine = QStringLiteral("This computer");
     if (machine_ && machine_->empty()) machine = QStringLiteral("All machines");
     for (const auto& n : nodes_)
@@ -229,13 +248,17 @@ void Sidebar::rebuild() {
         if (std::ranges::find(projects_, p) != projects_.end()) projects.push_back(p);
     for (const auto& p : projects_)
         if (!pinned_projects_.contains(p)) projects.push_back(p);
-    std::optional<std::string> highlighted = shown_project ? shown_project : wb_.runtime.project();
+    // The expanded project: the shown project page, else the active session's, else the current one.
+    const auto* live = wb_.runtime.active();
+    std::optional<std::string> active_project = live && live->summary ? live->summary->project : std::nullopt;
+    std::optional<std::string> highlighted = shown_project ? shown_project : live ? active_project : wb_.runtime.project();
     const auto order = this->order();
     for (const auto& p : projects) {
         if (!query.isEmpty() && !qs(p).toLower().contains(query)) continue;
         auto* row = button(qs(p), "row", [this, p] { wb_.projects->open(p); });
         row->setCheckable(true);
-        row->setChecked(highlighted == p);
+        // A project row is highlighted only as the shown page, or when no session is open.
+        row->setChecked(shown_project ? shown_project == p : !live && highlighted == p);
         row->setIcon(qicon(pinned_projects_.contains(p) ? Icon::Pin : Icon::Folder, Size::caption));
         row->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(row, &QWidget::customContextMenuRequested, this, [this, p] {
@@ -278,7 +301,8 @@ MainWindow::MainWindow(Workbench& wb, QWidget* session_page) : wb_(wb), session_
     setWindowTitle(QStringLiteral("Loa"));
     setAccessibleName(QStringLiteral("main window"));
     resize(theme().size(Size::window_width), theme().size(Size::window_height));
-    setMinimumSize(theme().size(Size::min_width), theme().size(Size::min_height));
+    setMinimumSize(std::max(theme().size(Size::min_width), 720), std::max(theme().size(Size::min_height), 480));
+    qApp->installEventFilter(this);
     auto* root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     split_ = new QSplitter;
@@ -301,20 +325,49 @@ MainWindow::MainWindow(Workbench& wb, QWidget* session_page) : wb_(wb), session_
     notice_ = label({}, "label", "warn");
     notice_->setWordWrap(true);
     notice_->hide();
+    notice_timer_ = new QTimer(this);
+    notice_timer_->setSingleShot(true);
+    connect(notice_timer_, &QTimer::timeout, this, [this] { notify({}); });
     center->addWidget(notice_);
     split_->addWidget(center_);
     panel_ = new QWidget;
     look(panel_, "side");
     auto* panel = column(panel_, Size::xs, Size::xs);
     panel->setContentsMargins(0, 0, 0, 0);
-    tab_strip_ = new QHBoxLayout;
-    tab_strip_->setContentsMargins(theme().size(Size::s), theme().size(Size::xs), theme().size(Size::s), 0);
-    panel->addLayout(tab_strip_);
+    auto* strip = new QHBoxLayout;
+    strip->setContentsMargins(theme().size(Size::s), theme().size(Size::xs), theme().size(Size::s), 0);
+    // Tabs keep their labels and scroll sideways when the panel is narrow.
+    auto* tabs = new QWidget;
+    tab_strip_ = new QHBoxLayout(tabs);
+    tab_strip_->setContentsMargins(0, 0, 0, 0);
+    auto* scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setWidget(tabs);
+    tab_scroll_ = scroll;
+    strip->addWidget(scroll, 1);
+    tab_tools_ = new QHBoxLayout;
+    strip->addLayout(tab_tools_);
+    panel->addLayout(strip);
     tab_stack_ = new QStackedWidget;
     panel->addWidget(tab_stack_, 1);
     split_->addWidget(panel_);
     split_->setStretchFactor(1, 1);
-    split_->setSizes({theme().size(Size::nav_width), theme().size(Size::window_width), theme().size(Size::panel_width)});
+    split_->setChildrenCollapsible(false);
+    // The sidebar keeps its width; the chat and panel give way first.
+    sidebar_->setMinimumWidth(theme().size(Size::nav_width) * 3 / 4);
+    split_->setStretchFactor(0, 0);
+    split_->setStretchFactor(2, 0);
+    // The panel keeps the width it was dragged to across restarts.
+    const auto layout_file = QString::fromStdString((wb.services.data / "window.ini").string());
+    const int panel_width = QSettings(layout_file, QSettings::IniFormat).value(QStringLiteral("panel_width"), theme().size(Size::panel_width)).toInt();
+    split_->setSizes({theme().size(Size::nav_width), theme().size(Size::window_width), panel_width});
+    connect(split_, &QSplitter::splitterMoved, this, [this, layout_file] {
+        if (panel_->isVisible() && split_->sizes().size() == 3)
+            QSettings(layout_file, QSettings::IniFormat).setValue(QStringLiteral("panel_width"), split_->sizes()[2]);
+    });
     palette_ = new Palette(wb.commands, this);
     const auto config = wb.services.read_config();
     set_project_tabs(config.project_tabs);
@@ -323,9 +376,9 @@ MainWindow::MainWindow(Workbench& wb, QWidget* session_page) : wb_(wb), session_
         if (e.kind == SessionEvent::Kind::Activated || e.kind == SessionEvent::Kind::Busy || e.kind == SessionEvent::Kind::TurnEnded ||
             e.kind == SessionEvent::Kind::Summary)
             rebuild_topbar(), sidebar_->refresh();
-        if (e.kind == SessionEvent::Kind::Activated) rebuild_project_tabs();
+        if (e.kind == SessionEvent::Kind::Activated || e.kind == SessionEvent::Kind::Summary) rebuild_project_tabs();
     });
-    connect(&wb.runtime, &SessionRuntime::notice, this, &MainWindow::notify);
+    connect(&wb.runtime, &SessionRuntime::notice, this, [this](const QString& text) { notify(text); });
     register_commands();
     rebuild_topbar();
 }
@@ -334,9 +387,41 @@ MainWindow::~MainWindow() {
     if (g_window == this) g_window = nullptr;
 }
 
-void MainWindow::notify(const QString& text) {
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::ShortcutOverride) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        // Left unaccepted so the window shortcut fires instead of the focused field taking the key.
+        if (key->modifiers() == Qt::ControlModifier && (key->key() == Qt::Key_PageUp || key->key() == Qt::Key_PageDown))
+            return key->ignore(), true;
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+std::optional<std::string> MainWindow::current_project() const {
+    if (const auto* s = wb_.runtime.active(); screen_id_ != QStringLiteral("project") && s && s->summary && s->summary->project)
+        return s->summary->project;
+    return wb_.runtime.project();
+}
+
+void MainWindow::full_screen(const QString& what) {
+    if (full_.isEmpty()) panel_was_ = panel_->isVisible();
+    full_ = full_ == what ? QString() : what;
+    sidebar_->setVisible(full_.isEmpty());
+    center_->setVisible(full_ != QStringLiteral("panel"));
+    panel_->setVisible(full_.isEmpty() ? panel_was_ : full_ == QStringLiteral("panel"));
+    rebuild_topbar();
+    rebuild_tabs();
+}
+
+void MainWindow::notify(const QString& text, const char* tone) {
     notice_->setText(text);
+    notice_->setProperty("tone", QString::fromLatin1(tone));
+    notice_->style()->unpolish(notice_);
+    notice_->style()->polish(notice_);
     notice_->setVisible(!text.isEmpty());
+    // A notice goes stale: it clears after a while unless a newer one replaced it.
+    if (text.isEmpty()) notice_timer_->stop();
+    else notice_timer_->start(8000);
 }
 
 void MainWindow::show_screen(const QString& id, QWidget* screen) {
@@ -345,6 +430,7 @@ void MainWindow::show_screen(const QString& id, QWidget* screen) {
     screen_ = screen;
     if (pages_->indexOf(screen) < 0) pages_->addWidget(screen);
     pages_->setCurrentWidget(screen);
+    screen->show();
     if (id == QStringLiteral("project")) rebuild_project_tabs();
 }
 
@@ -393,11 +479,18 @@ void MainWindow::rebuild_tabs() {
         b->setIcon(qicon(tab.icon, Size::caption));
         b->setCheckable(true);
         b->setChecked(id == current_tab_);
+        // Never squeezed below the label; the strip scrolls instead.
+        b->setMinimumWidth(b->sizeHint().width());
         tab_strip_->addWidget(b);
     }
     tab_strip_->addStretch(1);
-    tab_strip_->addWidget(icon_button(Icon::ExternalLink, QStringLiteral("Open in a window"), [this] { detach_tab(current_tab_); }));
-    tab_strip_->addWidget(icon_button(Icon::PanelRightClose, QStringLiteral("Hide panel"), [this] { toggle_panel(); }));
+    tab_scroll_->setFixedHeight(tab_strip_->sizeHint().height() + style()->pixelMetric(QStyle::PM_ScrollBarExtent));
+    clear(tab_tools_);
+    const bool full = full_ == QStringLiteral("panel");
+    tab_tools_->addWidget(icon_button(full ? Icon::Minimize : Icon::Maximize, full ? QStringLiteral("Exit full screen") : QStringLiteral("Full-screen panel"),
+                                      [this] { full_screen(QStringLiteral("panel")); }));
+    tab_tools_->addWidget(icon_button(Icon::ExternalLink, QStringLiteral("Open in a window"), [this] { detach_tab(current_tab_); }));
+    tab_tools_->addWidget(icon_button(Icon::PanelRightClose, QStringLiteral("Hide panel"), [this] { toggle_panel(); }));
     if (const auto it = tabs_.find(current_tab_); it != tabs_.end() && !it->second.window) tab_stack_->setCurrentWidget(it->second.body);
 }
 
@@ -439,6 +532,9 @@ void MainWindow::rebuild_topbar() {
     if (wb_.runtime.project()) topbar_->addWidget(label(qs(*wb_.runtime.project()), "label", "faint"));
     topbar_->addStretch(1);
     topbar_->addWidget(icon_button(Icon::Search, QStringLiteral("Command palette"), [this] { palette_->toggle(); }));
+    const bool full = full_ == QStringLiteral("chat");
+    topbar_->addWidget(icon_button(full ? Icon::Minimize : Icon::Maximize, full ? QStringLiteral("Exit full screen") : QStringLiteral("Full-screen chat"),
+                                   [this] { full_screen(QStringLiteral("chat")); }));
     topbar_->addWidget(icon_button(Icon::PanelRight, QStringLiteral("Toggle right panel"), [this] { toggle_panel(); }));
 }
 
@@ -458,7 +554,7 @@ void MainWindow::rebuild_project_tabs() {
     for (const auto& p : open_projects_) {
         auto* b = button(qs(p), "tab", [this, p] { wb_.projects->open(p); });
         b->setCheckable(true);
-        b->setChecked(wb_.runtime.project() == p);
+        b->setChecked(current_project() == p);
         project_strip_->addWidget(b);
         project_strip_->addWidget(icon_button(Icon::X, QStringLiteral("Close project tab"), [this, p] {
             std::erase(open_projects_, p);
@@ -470,7 +566,7 @@ void MainWindow::rebuild_project_tabs() {
 
 void MainWindow::step_project_tab(bool forward) {
     if (open_projects_.empty()) return notify(QStringLiteral("No project tabs"));
-    const auto& current = wb_.runtime.project();
+    const auto current = current_project();
     auto it = current ? std::ranges::find(open_projects_, *current) : open_projects_.end();
     const auto n = std::ptrdiff_t(open_projects_.size());
     std::ptrdiff_t at = it == open_projects_.end() ? (forward ? 0 : n - 1) : ((it - open_projects_.begin()) + (forward ? 1 : n - 1)) % n;
@@ -481,6 +577,7 @@ void MainWindow::escape() {
     if (palette_->isVisible()) return palette_->hide();
     if (wb_.decisions && wb_.decisions->dismiss()) return;
     if (!screen_id_.isEmpty()) return close_screen();
+    if (!full_.isEmpty()) return full_screen(full_);
     wb_.runtime.interrupt();
 }
 
@@ -507,6 +604,8 @@ void MainWindow::register_commands() {
     add("keymap.show", "Keyboard shortcuts", QKeySequence(QStringLiteral("Ctrl+/")), [this] { palette_->open(true); });
     add("panel.toggle", "Toggle right panel", QKeySequence(QStringLiteral("Ctrl+B")), [this] { toggle_panel(); });
     add("panel.agents", "Open Agents tab", QKeySequence(QStringLiteral("Alt+A")), [this] { open_tab(QStringLiteral("agents")); });
+    add("view.chat.full", "Toggle full-screen chat", QKeySequence(QStringLiteral("Ctrl+Shift+M")), [this] { full_screen(QStringLiteral("chat")); });
+    add("view.panel.full", "Toggle full-screen panel", QKeySequence(QStringLiteral("Ctrl+Shift+B")), [this] { full_screen(QStringLiteral("panel")); });
     add("session.interrupt", "Interrupt session", QKeySequence(Qt::Key_Escape), [this] { escape(); });
     add("session.next", "Next session", QKeySequence(QStringLiteral("Ctrl+Tab")), [step] { step(true); });
     add("session.previous", "Previous session", QKeySequence(QStringLiteral("Ctrl+Shift+Tab")), [step] { step(false); });
@@ -569,8 +668,10 @@ void MainWindow::register_commands() {
     t.add({QStringLiteral("tab"), {}, QStringLiteral("Commands"), {}, {}, {}, {}, {}, [this] {
                std::vector<Command> out;
                for (const auto& [id, tab] : tabs_)
-                   out.push_back({QStringLiteral("tab.") + id, QStringLiteral("Open %1 tab").arg(tab.title), QStringLiteral("Commands"), {}, {}, {}, {},
-                                  [this, id](const QString&) { open_tab(id); }, {}});
+                   // Agents has its own keyed command above.
+                   if (id != QStringLiteral("agents"))
+                       out.push_back({QStringLiteral("tab.") + id, QStringLiteral("Open %1 tab").arg(tab.title), QStringLiteral("Commands"), {}, {}, {}, {},
+                                      [this, id](const QString&) { open_tab(id); }, {}});
                return out;
            }});
 }

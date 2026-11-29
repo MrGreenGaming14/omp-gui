@@ -66,7 +66,9 @@ struct Report {
 } // namespace usage
 
 // The Usage screen; also feeds `Sidebar::set_usage`. Lives as long as the main window.
+// Q_OBJECT: `start_usage` finds it with `findChild<Usage*>`, which without it matches any widget.
 class Usage : public QWidget {
+    Q_OBJECT
   public:
     explicit Usage(Workbench& wb);
     void refresh();

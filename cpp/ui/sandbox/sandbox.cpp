@@ -16,7 +16,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSplitter>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QVBoxLayout>
 
 #include "core/async.hpp"
@@ -126,13 +126,20 @@ SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTIN
     wb.runtime.contribute.push_back(
         [this](contracts::SessionConfig& c, const Target& t) { contribute(c, t); });
 
-    tabs_ = new QTabWidget(this);
-    tabs_->setDocumentMode(true);
-    tabs_->addTab(build_runs(), QStringLiteral("Runs"));
-    tabs_->addTab(build_settings(), QStringLiteral("Settings"));
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(tabs_);
+    // Runs and Settings switch with the kit's pill tabs, like the other panel tabs.
+    tabs_ = new QStackedWidget;
+    tabs_->addWidget(build_runs());
+    tabs_->addWidget(build_settings());
+    auto* layout = column(this, Size::xs, Size::xs);
+    std::vector<QWidget*> pills;
+    for (int i = 0; i < 2; ++i) {
+        pills_[i] = button(i ? QStringLiteral("Settings") : QStringLiteral("Runs"), "tab", [this, i] { open(i == 1); });
+        pills_[i]->setCheckable(true);
+        pills.push_back(pills_[i]);
+    }
+    layout->addWidget(row(std::move(pills)));
+    layout->addWidget(tabs_, 1);
+    show_page(false);
 
     wb.commands.add({.id = QStringLiteral("sandbox.refresh"), .title = QStringLiteral("Recheck sandbox availability"),
                      .section = QStringLiteral("Sandbox"), .run = [this](const QString&) {
@@ -201,8 +208,13 @@ void SandboxTab::serve_peers() {
 }
 
 void SandboxTab::open(bool settings) {
-    tabs_->setCurrentIndex(settings ? 1 : 0);
+    show_page(settings);
     if (wb_.window) wb_.window->open_tab(QString::fromLatin1(TAB));
+}
+
+void SandboxTab::show_page(bool settings) {
+    tabs_->setCurrentIndex(settings ? 1 : 0);
+    for (int i = 0; i < 2; ++i) pills_[i]->setChecked(i == int(settings));
 }
 
 void SandboxTab::contribute(contracts::SessionConfig& config, const Target& target) const {
@@ -280,6 +292,7 @@ QWidget* SandboxTab::build_runs() {
     layout->addWidget(runs_, 1);
     layout->addWidget(detail_);
     diff_ = new DiffPane;
+    diff_->set_empty(Icon::Shield, QStringLiteral("Select a run to see its patch"));
     split->addWidget(top);
     split->addWidget(diff_);
     split->setStretchFactor(1, 1);

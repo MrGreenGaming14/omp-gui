@@ -183,9 +183,8 @@ GeneralSection::GeneralSection(Workbench& wb) : wb_(wb) {
     auto* box = column(this, Size::m, Size::m);
     box->addWidget(section_header(QStringLiteral("Appearance")));
     theme_ = new QComboBox;
-    theme_->setEditable(true);
     for (auto name : theme_names()) theme_->addItem(q(name));
-    theme_->setToolTip(QStringLiteral("A built-in theme, or the path of a theme file"));
+    theme_->setToolTip(QStringLiteral("A built-in theme, or a theme file set in the config"));
     overrides_ = new QPlainTextEdit;
     overrides_->setPlaceholderText(QStringLiteral("Overrides, one per line: color.<role>, size.<role> or alpha.<name> = value"));
     overrides_->setMinimumHeight(theme().size(Size::list_width) / 2);
@@ -217,8 +216,8 @@ GeneralSection::GeneralSection(Workbench& wb) : wb_(wb) {
         wb_.services.edit_config("surface settings",
                                  [&](auto& c) { c.surfaces.browser_capture = static_cast<settings::BrowserCapture>(i); });
     });
+    box->addWidget(video_);
     auto* surfaces = new QFormLayout;
-    surfaces->addRow(QString(), video_);
     surfaces->addRow(QStringLiteral("Browser capture"), capture_);
     box->addLayout(surfaces);
     box->addStretch(1);
@@ -228,7 +227,9 @@ GeneralSection::GeneralSection(Workbench& wb) : wb_(wb) {
 void GeneralSection::load() {
     const auto config = wb_.services.read_config();
     const QSignalBlocker a(tabs_), b(video_), c(capture_);
-    theme_->setCurrentText(q(config.appearance.theme));
+    const auto theme = q(config.appearance.theme);
+    if (!theme.isEmpty() && theme_->findText(theme) < 0) theme_->addItem(theme); // a theme file path
+    theme_->setCurrentText(theme);
     overrides_->setPlainText(q(config.appearance.overrides));
     tabs_->setChecked(config.project_tabs);
     video_->setChecked(config.surfaces.video);
@@ -1356,7 +1357,7 @@ QWidget* UpdatesSection::product(const up::ProductStatus& p) {
     const QString versions = !p.current ? QStringLiteral("not installed")
                              : p.offer  ? QStringLiteral("%1 → %2").arg(q(p.current->to_string()), q(p.offer->version.to_string()))
                                         : q(p.current->to_string());
-    col->addWidget(hrow({name, label(QLatin1String(kind), "caption", "muted"), label(versions, "mono"), nullptr, actions(p)}));
+    col->addWidget(hrow({name, label(QLatin1String(kind), "caption", "muted"), label(versions, "mono"), nullptr}));
     auto [role, tone, text] = p.error              ? std::tuple{Role::danger, "danger", QStringLiteral("The feed couldn't be read")}
                               : p.held             ? std::tuple{Role::warn, "warn", QStringLiteral("Held: gate checks found harmful changes")}
                               : p.pending_swap     ? std::tuple{Role::accent, "accent", running_ ? QStringLiteral("Swaps in once the running turn ends")
@@ -1365,7 +1366,8 @@ QWidget* UpdatesSection::product(const up::ProductStatus& p) {
                               : p.offer            ? std::tuple{Role::accent, "accent", QStringLiteral("Update available")}
                               : !p.current         ? std::tuple{Role::text3, "muted", QStringLiteral("Not installed")}
                                                    : std::tuple{Role::ok, "ok", QStringLiteral("Up to date")};
-    col->addWidget(hrow({dot(role), label(text, "label", tone), nullptr}));
+    // Actions share the status line, so the title line never overflows a narrow pane.
+    col->addWidget(hrow({dot(role), label(text, "label", tone), nullptr, actions(p)}));
     if (p.error) col->addWidget(note(q(*p.error), "danger"));
     if (open) col->addWidget(details(p));
     return card(w);
@@ -1611,6 +1613,8 @@ SettingsHost::SettingsHost(Workbench& wb) : wb_(wb) {
                                                                 })}));
     nav_ = new QListWidget;
     nav_->setFixedWidth(theme().size(Size::nav_width));
+    nav_->setFrameShape(QFrame::NoFrame);
+    look(nav_, "side");
     sbox->addWidget(nav_, 1);
     stack_ = new QStackedWidget;
     box->addWidget(side);

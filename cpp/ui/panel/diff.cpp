@@ -2,10 +2,12 @@
 
 #include <charconv>
 
+#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QListWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QUrl>
 
 #include "core/async.hpp"
 #include "kit/widgets.hpp"
@@ -202,8 +204,20 @@ DiffPane::DiffPane(QWidget* parent) : QWidget(parent) {
 
 void DiffPane::refresh(const std::filesystem::path& dir) {
     note_ = QStringLiteral("Reading changes\u2026");
-    async(this, [dir] {
-        return runtime::run({.program = "git", .args = {"diff", "--no-color", "--no-ext-diff", "HEAD"}, .cwd = dir});
+    async(this, [dir]() -> Result<runtime::ProcOutput> {
+        auto out = runtime::run({.program = "git", .args = {"diff", "--no-color", "--no-ext-diff", "HEAD"}, .cwd = dir});
+        if (!out || !out->status.ok()) return out;
+        // Untracked files show as added ones.
+        auto others = runtime::run({.program = "git", .args = {"ls-files", "--others", "--exclude-standard", "-z"}, .cwd = dir});
+        if (!others || !others->status.ok()) return out;
+        for (std::size_t at = 0; at < others->out.size();) {
+            auto end = others->out.find('\0', at);
+            if (end == std::string::npos) end = others->out.size();
+            if (auto added = runtime::run({.program = "git", .args = {"diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", others->out.substr(at, end - at)}, .cwd = dir}))
+                out->out += added->out;
+            at = end + 1;
+        }
+        return out;
     }, [this](Result<runtime::ProcOutput> out) {
         if (!out || !out->status.ok()) return note_ = QStringLiteral("Not a git repository with commits"), files_.clear(), rebuild();
         show_diff(parse_unified(out->out));
@@ -228,7 +242,7 @@ void DiffPane::show_diff(Result<std::vector<FileDiff>> files) {
 void DiffPane::rebuild() {
     auto* box = static_cast<QVBoxLayout*>(body_->layout());
     clear(box);
-    if (files_.empty()) return box->addWidget(empty_state(Icon::GitCompare, note_, QStringLiteral("Changes in the folder show here"))), void();
+    if (files_.empty()) return box->addWidget(empty_state(empty_icon_, note_, empty_hint_)), void();
     const auto& f = files_[selected_];
     auto* bar = new QHBoxLayout;
     bar->addWidget(button(qs(f.path()), "row", [this, p = f.path()] { Q_EMIT openFile(qs(p)); }), 1);
@@ -283,8 +297,10 @@ FilesPane::FilesPane(QWidget* parent) : QWidget(parent) {
     tree_->setFrameShape(QFrame::NoFrame);
     box->addWidget(tree_);
     connect(tree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) { load(item); });
+    // Double-click (or Enter) opens a file with the system's opener.
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
-        if (item->childIndicatorPolicy() != QTreeWidgetItem::ShowIndicator) Q_EMIT openFile(item->data(0, Qt::UserRole).toString());
+        if (item->childIndicatorPolicy() != QTreeWidgetItem::ShowIndicator)
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString((root_ / item->data(0, Qt::UserRole).toString().toStdString()).string())));
     });
 }
 

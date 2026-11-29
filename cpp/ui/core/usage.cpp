@@ -275,7 +275,8 @@ QWidget* Usage::account_view(const usage::Account& account) {
 }
 
 Usage& start_usage(Workbench& wb) {
-    if (auto* existing = wb.window->findChild<Usage*>(QString(), Qt::FindDirectChildrenOnly)) return *existing;
+    // `show_screen` reparents the screen into the window's page stack, so search the whole tree.
+    if (auto* existing = wb.window->findChild<Usage*>()) return *existing;
     return *new Usage(wb);
 }
 

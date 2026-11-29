@@ -71,6 +71,21 @@ TEST_CASE("library lifecycle") {
     CHECK_FALSE(f.lib.open("a"));
 }
 
+TEST_CASE("a seeded fork carries the history it continues") {
+    Fixture f;
+    f.seed("a");
+    contracts::SessionConfig config;
+    auto branch = f.lib.fork("a", 5, "c", false, config).value();
+    REQUIRE(branch.history.root());
+    core::DomWriter dw(*branch.writer);
+    auto root = dw.insert(NodeId::DOCUMENT, core::ElementKind::Session, {{"id", "c"}, {"harness", "omp"}, {"node", "k"}, {"created", 1}}).value();
+    REQUIRE(copy_history(branch.history, *branch.writer, root));
+    const auto dom = branch.writer->with_dom([](const core::Dom& d) { return d; });
+    const auto turns = dom.children_of_kind(root, core::ElementKind::Turn);
+    REQUIRE(turns.size() == 2);
+    CHECK(dom.children(turns[0]->id).front()->text == "first");
+}
+
 TEST_CASE("plan gate and plan review") {
     Fixture f;
     auto w = f.seed("p");

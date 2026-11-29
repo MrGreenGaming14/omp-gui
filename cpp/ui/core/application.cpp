@@ -45,11 +45,13 @@ fs::path data_dir() {
     return fs::temp_directory_path() / "loa";
 }
 
-// The launch folder when it is a directory, else the temp folder.
+// The launch folder when it is a directory, else the current directory, else the temp folder.
 fs::path starting_folder(const std::optional<std::string>& arg) {
     std::error_code ec;
     if (arg && fs::is_directory(*arg, ec))
         if (auto canonical = fs::canonical(*arg, ec); !ec) return canonical;
+    if (!arg)
+        if (auto cwd = fs::current_path(ec); !ec) return cwd;
     return fs::temp_directory_path();
 }
 
@@ -213,6 +215,10 @@ QWidget* Application::session_page() {
     box->addWidget(new Composer(*wb_));
     new Decisions(*wb_);
     wb_->decisions->setParent(page);
+    transcript->decision_card = [this](const core::Dom& dom, core::NodeId id) { return wb_->decisions->card(dom, id); };
+    connect(transcript, &Transcript::rewindRequested, this, [this](core::NodeId message) {
+        if (const auto& id = runtime_->active_id(); id && wb_->sessions) wb_->sessions->rewind(std::string(id->as_str()), message);
+    });
     return page;
 }
 

@@ -23,6 +23,7 @@ class QLineEdit;
 class QPushButton;
 class QSplitter;
 class QStackedWidget;
+class QTimer;
 class QVBoxLayout;
 
 namespace loa::ui {
@@ -76,6 +77,8 @@ class Sidebar : public QWidget {
     std::optional<std::string> machine_;
     int recent_pages_ = 1;
     bool queued_ = false;
+    // Set once a rebuild highlighted the active session, so it shows as one row.
+    bool marked_ = false;
     QPushButton* machine_button_;
     QLineEdit* search_;
     QVBoxLayout* rows_;
@@ -92,7 +95,8 @@ class MainWindow : public QWidget {
 
     [[nodiscard]] Sidebar& sidebar() { return *sidebar_; }
     [[nodiscard]] Palette& palette() { return *palette_; }
-    void notify(const QString& text);
+    // `tone`: the label tone ("warn", "ok"); the notice clears itself after a few seconds.
+    void notify(const QString& text, const char* tone = "warn");
 
     // A feature's screen replaces the chat until `close_screen`, Esc, or a session opens.
     void show_screen(const QString& id, QWidget* screen);
@@ -114,6 +118,12 @@ class MainWindow : public QWidget {
     [[nodiscard]] bool project_tabs() const { return project_tabs_; }
     // Activates the project tab after (or before) the active project's.
     void step_project_tab(bool forward);
+    // Toggles `what` ("chat" or "panel") filling the window; the same `what` again restores.
+    void full_screen(const QString& what);
+
+  protected:
+    // Ctrl+PgUp/PgDn switch project tabs even while a text field has focus.
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
     struct Tab {
@@ -127,8 +137,11 @@ class MainWindow : public QWidget {
     void rebuild_topbar();
     void rebuild_project_tabs();
     void register_commands();
+    // The shown session's project, else the project new sessions start in.
+    [[nodiscard]] std::optional<std::string> current_project() const;
 
     Workbench& wb_;
+    QTimer* notice_timer_;
     Sidebar* sidebar_;
     Palette* palette_;
     QSplitter* split_;
@@ -145,6 +158,10 @@ class MainWindow : public QWidget {
     std::vector<std::string> open_projects_;
     QWidget* panel_;
     QHBoxLayout* tab_strip_;
+    QHBoxLayout* tab_tools_;
+    QWidget* tab_scroll_;
+    QString full_;
+    bool panel_was_ = true;
     QStackedWidget* tab_stack_;
     std::map<QString, Tab> tabs_;
     QStringList order_;

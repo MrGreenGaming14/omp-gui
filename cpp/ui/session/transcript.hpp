@@ -68,7 +68,6 @@ class Transcript : public QScrollArea {
     void rebuild(const core::Dom& dom, std::optional<core::NodeId> top);
     QWidget* view(const core::Dom& dom, const Row& row);
     QWidget* foldable(const QString& title, const std::vector<QWidget*>& parts, core::NodeId key, QWidget* body);
-    void follow_after();
     void place_jump();
     void resizeEvent(QResizeEvent* e) override;
 
@@ -80,6 +79,7 @@ class Transcript : public QScrollArea {
     QVBoxLayout* column_;
     bool read_only_ = false;
     QPushButton* jump_;
+    bool following_ = true;
 };
 
 } // namespace loa::ui

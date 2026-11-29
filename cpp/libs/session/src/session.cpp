@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -189,7 +190,9 @@ Result<Branch> Library::fork(std::string_view source, std::uint64_t seq, std::st
         if (!dom) return std::unexpected(dom.error());
         auto history = translated_history(*dom);
         if (!history) return std::unexpected(history.error());
-        return linked(source, seq, new_id, *history, config);
+        auto branch = linked(source, seq, new_id, *history, config);
+        if (branch) branch->history = std::move(*dom);
+        return branch;
     }
     auto writer = open(source);
     if (!writer) return std::unexpected(writer.error());
@@ -202,6 +205,23 @@ Result<Branch> Library::fork(std::string_view source, std::uint64_t seq, std::st
     auto attached = attach(new_id, std::move(*forked), *dom);
     if (!attached) return std::unexpected(attached.error());
     return Branch{std::move(*attached), std::move(*dom), contracts::Mode::fork};
+}
+
+Result<> copy_history(const core::Dom& from, core::PatchSink& to, NodeId to_root) {
+    const core::Node* root = from.root();
+    if (!root) return {};
+    // (source node, parent in `to`), parents before children.
+    std::vector<std::pair<NodeId, NodeId>> stack;
+    for (const auto* c : std::views::reverse(from.children(root->id))) stack.emplace_back(c->id, to_root);
+    while (!stack.empty()) {
+        const auto [id, parent] = stack.back();
+        stack.pop_back();
+        const core::Node* n = from.get(id);
+        auto patch = to.commit(Draft::insert(parent, n->kind, n->attrs, n->text));
+        if (!patch) return std::unexpected(patch.error());
+        for (const auto* c : std::views::reverse(from.children(id))) stack.emplace_back(c->id, patch->node);
+    }
+    return {};
 }
 
 Result<Writer> Library::truncate(std::string_view id, std::uint64_t seq) const {

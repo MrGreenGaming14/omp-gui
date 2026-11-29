@@ -72,6 +72,8 @@ struct Branch {
     Writer writer;
     core::Dom dom;
     contracts::Mode mode = contracts::Mode::start; // `fork`: journal fork; `start`: seeded with history
+    // A linked fork: the source as forked, its turns copied under the new root by `copy_history`.
+    core::Dom history;
 };
 
 class Library {
@@ -151,6 +153,9 @@ class Library {
 
 // The visible history as text (compactions replace the turns they cover), to seed a session.
 [[nodiscard]] Result<std::string> translated_history(const core::Dom& dom);
+// Copies the children of `from`'s root (turns, compactions, …) under `to_root` in `to`, so a linked
+// fork shows the history it continues.
+[[nodiscard]] Result<> copy_history(const core::Dom& from, core::PatchSink& to, core::NodeId to_root);
 // The visible text of one `<turn>`: messages (no thinking) and tool calls with input and result.
 [[nodiscard]] std::string turn_transcript(const core::Dom& dom, core::NodeId turn);
 // What the small model is asked when the app compacts a session.

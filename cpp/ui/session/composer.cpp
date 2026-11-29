@@ -19,8 +19,10 @@
 #include <QSyntaxHighlighter>
 #include <QVBoxLayout>
 
+#include "core/async.hpp"
 #include "core/commands.hpp"
 #include "kit/text.hpp"
+#include "loa/runtime/fs.hpp"
 #include "kit/theme.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/value.hpp"
@@ -72,6 +74,25 @@ class Highlighter final : public QSyntaxHighlighter {
         }
     }
 };
+
+// Files under `folder` the ignore files keep, relative to it, breadth first and capped.
+QStringList list_files(const std::filesystem::path& folder) {
+    constexpr qsizetype CAP = 5000;
+    QStringList out;
+    std::deque<std::filesystem::path> dirs{std::filesystem::path()};
+    while (!dirs.empty() && out.size() < CAP) {
+        const auto rel = std::move(dirs.front());
+        dirs.pop_front();
+        auto entries = runtime::gitignore::list_dir(folder / rel);
+        if (!entries) continue;
+        for (const auto& e : *entries) {
+            if (e.name == ".git") continue;
+            if (e.is_dir) dirs.push_back(rel / e.name);
+            else if (out.size() < CAP) out << qs((rel / e.name).generic_string());
+        }
+    }
+    return out;
+}
 
 } // namespace
 
@@ -130,7 +151,16 @@ Composer::Composer(Workbench& wb, QWidget* parent) : QWidget(parent), wb_(wb) {
     wb.composer = this;
     setAccessibleName(QStringLiteral("composer"));
     setAcceptDrops(true);
-    auto* box = column(this, Size::s, Size::xs);
+    auto* outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    // The composer fills the chat column up to its max width, centered; its controls don't size it.
+    auto* body = new QWidget;
+    body->setMaximumWidth(theme().size(Size::composer_width));
+    body->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    outer->addStretch(1);
+    outer->addWidget(body, 100);
+    outer->addStretch(1);
+    auto* box = column(body, Size::s, Size::xs);
     indicator_ = label({}, "label", "accent");
     indicator_->hide();
     box->addWidget(indicator_);
@@ -138,12 +168,12 @@ Composer::Composer(Workbench& wb, QWidget* parent) : QWidget(parent), wb_(wb) {
     box->addLayout(queued_);
     bar_ = new QHBoxLayout;
     box->addLayout(bar_);
-    cards_ = new QHBoxLayout;
-    box->addLayout(cards_);
     auto* frame = new QFrame;
     look(frame, "raised");
-    frame->setMaximumWidth(theme().size(Size::composer_width));
     auto* inner = column(frame, Size::s, Size::xs);
+    // Pasted images sit inside the card, above the text that names them.
+    cards_ = new QHBoxLayout;
+    inner->addLayout(cards_);
     editor_ = new QPlainTextEdit;
     editor_->setAccessibleName(QStringLiteral("message"));
     editor_->setFrameShape(QFrame::NoFrame);
@@ -160,11 +190,15 @@ Composer::Composer(Workbench& wb, QWidget* parent) : QWidget(parent), wb_(wb) {
     inner->addWidget(editor_);
     controls_ = new QHBoxLayout;
     inner->addLayout(controls_);
-    box->addWidget(frame, 0, Qt::AlignHCenter);
+    box->addWidget(frame);
     popup_ = new QListWidget(this);
     popup_->setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
     popup_->setFocusPolicy(Qt::NoFocus);
     look(popup_, "popup");
+    popup_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    popup_->setTextElideMode(Qt::ElideRight);
+    popup_->setUniformItemSizes(true);
+    popup_->viewport()->setAutoFillBackground(false);
     connect(popup_, &QListWidget::itemClicked, this, [this] { accept_popup(); });
     send_ = icon_button(Icon::ArrowUp, QStringLiteral("Send (Enter)"), [this] {
         if (wb_.runtime.running(shown_.value_or(""))) return wb_.runtime.interrupt();
@@ -180,8 +214,30 @@ Composer::Composer(Workbench& wb, QWidget* parent) : QWidget(parent), wb_(wb) {
         update_indicator();
     });
     connect(&wb.runtime, &SessionRuntime::harnessesChanged, this, &Composer::rebuild_chips);
-    connect(&wb.runtime, &SessionRuntime::cwdChanged, this, [this] { remember_folder(wb_.runtime.cwd()); });
+    connect(&wb.runtime, &SessionRuntime::cwdChanged, this, [this] {
+        remember_folder(wb_.runtime.cwd());
+        files_.clear(), files_for_.reset();
+    });
     remember_folder(wb.runtime.cwd());
+}
+
+std::filesystem::path Composer::folder() const {
+    const auto* s = wb_.runtime.active();
+    if (auto cwd = s ? session_cwd(s->dom) : std::nullopt) return *cwd;
+    return wb_.runtime.cwd();
+}
+
+void Composer::load_files() {
+    const auto dir = folder();
+    if (files_for_ == dir) return;
+    files_for_ = dir;
+    async(this, [dir] { return list_files(dir); }, [this, dir](QStringList found) {
+        if (files_for_ != dir) return;
+        for (const auto& f : files_)
+            if (!found.contains(f)) found << f; // dropped files mentioned meanwhile
+        files_ = std::move(found);
+        if (editor_->hasFocus()) update_popup();
+    });
 }
 
 QString Composer::text() const { return editor_->toPlainText(); }
@@ -234,18 +290,26 @@ QPushButton* Composer::chip(const PickerSpec& spec, Icon icon) {
     b->setEnabled(!spec.choices.empty() || !spec.actions.empty());
     b->setAccessibleName(spec.title);
     b->setToolTip(spec.title);
-    connect(b, &QPushButton::clicked, b, [b, spec] {
-        QMenu menu(b);
-        for (const auto& c : spec.choices) {
+    connect(b, &QPushButton::clicked, this, [b, spec] {
+        // A chip rebuild while the menu is open deletes `b` and this slot: work on copies.
+        const PickerSpec s = spec;
+        const QPoint at = b->mapToGlobal(QPoint(0, 0));
+        QMenu menu;
+        // Unavailable choices read as muted, not as the platform's disabled look.
+        menu.setStyleSheet(QStringLiteral("QMenu::item:disabled { color: %1; font-weight: normal; }").arg(theme().color(Role::text3).name(QColor::HexArgb)));
+        std::vector<std::pair<QAction*, QString>> ids;
+        for (const auto& c : s.choices) {
             auto* a = menu.addAction(c.detail.isEmpty() ? c.label : QStringLiteral("%1 \u00b7 %2").arg(c.label, c.detail));
             a->setCheckable(true);
-            a->setChecked(c.id == spec.current);
+            a->setChecked(c.id == s.current);
             a->setEnabled(c.enabled);
-            QObject::connect(a, &QAction::triggered, b, [spec, id = c.id] { spec.picked(id); });
+            ids.emplace_back(a, c.id);
         }
-        if (!spec.actions.empty() && !spec.choices.empty()) menu.addSeparator();
-        for (const auto& c : spec.actions) QObject::connect(menu.addAction(c.label), &QAction::triggered, b, [spec, id = c.id] { spec.picked(id); });
-        menu.exec(b->mapToGlobal(QPoint(0, 0)) - QPoint(0, menu.sizeHint().height()));
+        if (!s.actions.empty() && !s.choices.empty()) menu.addSeparator();
+        for (const auto& c : s.actions) ids.emplace_back(menu.addAction(c.label), c.id);
+        auto* chosen = menu.exec(at - QPoint(0, menu.sizeHint().height()));
+        for (const auto& [a, id] : ids)
+            if (a == chosen && s.picked) s.picked(id);
     });
     return b;
 }
@@ -366,11 +430,16 @@ void Composer::submit() {
     const auto message = text().trimmed();
     if (message.isEmpty()) return;
     popup_->hide();
-    editor_->clear();
-    if (wb_.commands.slash(message)) return;
+    {
+        // Clearing must not drop the images the message names before it is sent.
+        const QSignalBlocker quiet(editor_);
+        editor_->clear();
+    }
+    if (wb_.commands.slash(message)) return update_indicator();
     if (starting_ || wb_.runtime.running(shown_.value_or(""))) {
         queue_.push_back(message);
-        return rebuild_queue();
+        rebuild_queue();
+        return update_indicator();
     }
     send(message);
 }
@@ -402,6 +471,7 @@ void Composer::on_event(const SessionEvent& e) {
         queue_.clear();
         starting_ = false;
         rebuild_queue(), rebuild_cards(), rebuild_chips();
+        if (files_for_ != folder()) files_.clear(), files_for_.reset();
     }
     if (!e.id || e.id->str() != shown_) return update_indicator();
     if (e.kind == K::Started || e.kind == K::TurnStarted) starting_ = false;
@@ -457,7 +527,7 @@ void Composer::update_popup() {
     trigger_at_ = at;
     trigger_ = t[at];
     if (dismissed_) return;
-    if (mention && files_.isEmpty()) Q_EMIT filesRequested();
+    if (mention) load_files();
     const auto word = t.mid(at + 1, c.position() - at - 1);
     QStringList items, details;
     if (slash) {
@@ -475,8 +545,10 @@ void Composer::update_popup() {
     if (popup_->count() == 0) return popup_->hide();
     popup_->setCurrentRow(0);
     const int rows = std::min(popup_->count(), 8);
-    popup_->resize(editor_->width(), popup_->sizeHintForRow(0) * rows + theme().size(Size::s));
-    popup_->move(editor_->mapToGlobal(QPoint(0, -popup_->height())));
+    // As wide as the card, so descriptions have room.
+    const auto* card = editor_->parentWidget();
+    popup_->resize(card->width(), popup_->sizeHintForRow(0) * rows + 2 * popup_->frameWidth());
+    popup_->move(card->mapToGlobal(QPoint(0, -popup_->height())));
     popup_->show();
 }
 

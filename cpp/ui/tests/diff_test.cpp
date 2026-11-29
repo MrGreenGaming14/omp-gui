@@ -1,6 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <string>
+
+#include <QPushButton>
 
 #include "panel/diff.hpp"
 #include "support/fixtures.hpp"
@@ -109,4 +112,20 @@ TEST_CASE("DiffPane shows parsed files and errors offscreen") {
     pane.show_diff(parse_unified("@@ broken"));
     test::pump();
     CHECK(pane.isVisible());
+}
+
+TEST_CASE("DiffPane lists untracked files as added") {
+    test::app();
+    test::TempDir dir;
+    const auto q = "'" + dir.path.string() + "'";
+    REQUIRE(std::system(("cd " + q + " && git init -q && echo a > f.txt && git add f.txt && git -c user.name=t -c user.email=t@t commit -qm i"
+                         " && echo new > n.txt").c_str()) == 0);
+    DiffPane pane;
+    pane.refresh(dir.path);
+    bool listed = false;
+    for (int i = 0; i < 100 && !listed; ++i) {
+        test::pump(20);
+        for (auto* b : pane.findChildren<QPushButton*>()) listed = listed || b->text() == QStringLiteral("n.txt");
+    }
+    CHECK(listed);
 }

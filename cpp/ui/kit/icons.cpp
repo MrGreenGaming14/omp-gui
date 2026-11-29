@@ -44,7 +44,9 @@ QPixmap pixmap(Icon icon, Size size, Role role) {
 QIcon qicon(Icon icon, Size size, Role role) {
     const int px = theme().size(size);
     QIcon out;
-    out.addPixmap(QPixmap::fromImage(render_icon(icon, px, theme().color(role))), QIcon::Normal);
+    const auto normal = QPixmap::fromImage(render_icon(icon, px, theme().color(role)));
+    // Selected rows sit on the `selected` tint, not the accent: keep the icon as drawn.
+    for (const auto mode : {QIcon::Normal, QIcon::Active, QIcon::Selected}) out.addPixmap(normal, mode);
     out.addPixmap(QPixmap::fromImage(render_icon(icon, px, theme().color(role, Alpha::disabled))), QIcon::Disabled);
     return out;
 }

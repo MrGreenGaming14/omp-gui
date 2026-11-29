@@ -2,6 +2,7 @@
 
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QHBoxLayout>
 #include <QListWidget>
 #include <QShortcut>
 #include <QVBoxLayout>
@@ -109,11 +110,25 @@ void Palette::refill() {
     for (const auto& c : all) titles << c.title;
     for (const int i : fuzzy_filter(filter_->text(), titles, 200)) shown_.push_back(all[std::size_t(i)]);
     for (const auto& c : shown_) {
-        const auto keys = c.keys.toString(QKeySequence::NativeText);
-        auto* item = new QListWidgetItem(keys.isEmpty() ? c.title : QStringLiteral("%1\t%2").arg(c.title, keys), list_);
+        // Title left, keys right-aligned in their own column.
+        auto* item = new QListWidgetItem(list_);
+        item->setData(Qt::AccessibleTextRole, c.title);
         item->setToolTip(c.section);
+        auto* row = new QWidget;
+        row->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto* h = new QHBoxLayout(row);
+        h->setContentsMargins(theme().size(Size::xs), 0, theme().size(Size::xs), 0);
+        h->addWidget(label(c.title, "label"), 1);
+        if (const auto keys = c.keys.toString(QKeySequence::NativeText); !keys.isEmpty()) h->addWidget(label(keys, "caption", "faint"));
+        item->setSizeHint(row->sizeHint());
+        list_->setItemWidget(item, row);
     }
     list_->setCurrentRow(0);
+    // The popup fits its rows, up to a dozen; the list scrolls past that.
+    int height = 0;
+    for (int i = 0; i < std::min(list_->count(), 12); ++i) height += list_->sizeHintForRow(i);
+    list_->setFixedHeight(std::max(height, filter_->sizeHint().height()) + 2 * list_->frameWidth());
+    resize(width(), sizeHint().height());
 }
 
 void Palette::run_current() {

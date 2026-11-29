@@ -229,6 +229,8 @@ void SessionRuntime::set_access(const std::string& id) {
     const auto mode = std::ranges::find(ACCESS, id, &AccessMode::id);
     const auto label = qs(mode == ACCESS.end() ? std::string_view(id) : mode->label);
     access_ = id;
+    // The access chip shows the new mode now.
+    Q_EMIT harnessesChanged();
     const auto* shown = active();
     if (shown && shown->harness && shown->busy) {
         restart_for_access_ = true;
@@ -238,12 +240,24 @@ void SessionRuntime::set_access(const std::string& id) {
     if (shown && shown->harness) restart();
 }
 
-// The shown session's harness stops; the next send resumes it on the current access mode.
+// The shown session's harness stops; the next send resumes it on the current access mode once the
+// old one is down, so two harness processes never run one session.
 void SessionRuntime::restart() {
     restart_for_access_ = false;
     if (!active_) return;
     auto& s = open_.at(*active_);
-    if (auto h = std::exchange(s.harness, nullptr)) release(std::move(h));
+    if (auto h = std::exchange(s.harness, nullptr)) {
+        releasing_.insert(s.id.str());
+        release(std::move(h), [this, id = s.id] {
+            releasing_.erase(id.str());
+            auto it = held_.find(id.as_str());
+            if (it == held_.end()) return;
+            auto prompt = std::move(it->second);
+            held_.erase(it);
+            if (active_ == id) send(std::move(prompt));
+            else give_back(QStringLiteral("The session was left before its harness restarted"), prompt);
+        });
+    }
 }
 
 // ---- sessions -----------------------------------------------------------------------------------
@@ -350,6 +364,12 @@ void SessionRuntime::send(contracts::Prompt prompt) {
         return;
     }
     if (starting_) return give_back(QStringLiteral("A session is already starting"), prompt);
+    if (releasing_.contains(s.id.as_str())) {
+        // The old harness is still stopping: the prompt goes out once it is down.
+        if (held_.contains(s.id.as_str())) return give_back(QStringLiteral("The session is restarting; send again in a moment"), prompt);
+        held_.insert_or_assign(s.id.str(), std::move(prompt));
+        return;
+    }
     const auto id = s.harness_id();
     const auto* h = id ? harness(*id) : nullptr;
     if (!h || !h->available) {
@@ -463,26 +483,39 @@ void SessionRuntime::command(const SessionId& id, const char* what, contracts::C
 }
 
 // Stops `h` off the GUI thread; the engine (and the writer it holds) goes with the last reference.
-void SessionRuntime::release(HarnessPtr h) {
+void SessionRuntime::release(HarnessPtr h, std::function<void()> done) {
     async(this, [h = std::move(h)]() mutable {
         h->shutdown();
         h.reset();
-    }, [] {});
+    }, [done = std::move(done)] {
+        if (done) done();
+    });
 }
 
-void SessionRuntime::close(const SessionId& id, bool remove) {
+void SessionRuntime::close(const SessionId& id, bool remove, std::function<void(const Result<>&)> removed) {
     auto it = open_.find(id.as_str());
     const bool was_active = active_ == id;
     if (starting_ == id) starting_.reset();
     std::optional<LiveSession> s;
     if (it != open_.end()) s.emplace(std::move(it->second)), open_.erase(it);
+    if (auto held = held_.find(id.as_str()); held != held_.end()) held_.erase(held);
     if (!remove) (void)services_.library->close(id.as_str());
-    else if (auto r = services_.library->remove(id.as_str()); !r)
-        Q_EMIT notice(QStringLiteral("Can't delete session %1: %2").arg(qs(id.as_str()), qs(r.error().to_string())));
     if (was_active) active_.reset(), emit_event(SessionEvent::Kind::Activated, std::nullopt);
-    if (!s) return;
-    emit_event(SessionEvent::Kind::Closed, id);
-    if (s->harness) release(std::move(s->harness));
+    if (s) emit_event(SessionEvent::Kind::Closed, id);
+    HarnessPtr harness = s ? std::exchange(s->harness, nullptr) : nullptr;
+    s.reset(); // drops this copy of the writer and its feed
+    if (!remove) {
+        if (harness) release(std::move(harness));
+        return;
+    }
+    // The journal is deleted once the harness, and the writer it holds, are gone.
+    auto drop = [this, id, removed = std::move(removed)] {
+        auto r = services_.library->remove(id.as_str());
+        if (!r) Q_EMIT notice(QStringLiteral("Can't delete session %1: %2").arg(qs(id.as_str()), qs(r.error().to_string())));
+        if (removed) removed(r);
+    };
+    if (harness) release(std::move(harness), std::move(drop));
+    else drop();
 }
 
 void SessionRuntime::shutdown() {

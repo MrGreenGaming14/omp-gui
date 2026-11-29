@@ -80,3 +80,16 @@ TEST_CASE("palette lists commands and filters them") {
     p.toggle();
     CHECK_FALSE(p.isVisible());
 }
+
+TEST_CASE("palette fits a single result instead of a tall empty popup") {
+    test::app();
+    CommandTable t;
+    t.add({.id = "only", .title = "Only command", .keys = QKeySequence("Ctrl+Shift+F11"), .run = [](const QString&) {}});
+    QWidget host;
+    host.resize(800, 600);
+    host.show();
+    Palette p(t, &host);
+    p.open();
+    test::pump();
+    CHECK(p.height() < 200);
+}

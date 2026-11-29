@@ -48,6 +48,11 @@ class Sessions : public QObject {
   private:
     void on_event(const SessionEvent& e);
     void reload_shown();
+    // The mode chip from the shown session's mode, app plan mode included.
+    void refresh_mode();
+    // The Session tab's family tree around `id`.
+    void refresh_tree(const std::string& id);
+    void apply_mode(core::SessionMode mode);
     // Branches `source` at `target` (its state after some patch) into a new session titled `title`;
     // `compaction` summarizes it with the small model instead (following `instructions`).
     void spawn_branch(const std::string& source, const core::Dom& target, std::string title, const char* verb,
