@@ -13,7 +13,6 @@ add_library(loa_harness STATIC
   src/omp2/mapper.cpp
   src/omp2/omp2.cpp
   src/omp2/wire.cpp
-  src/account_support/account_support.cpp
   src/account_support/cli.cpp
   src/account_support/configdoc.cpp
   src/account_support/opener.cpp
