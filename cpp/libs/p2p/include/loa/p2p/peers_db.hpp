@@ -1,9 +1,5 @@
 #pragma once
 
-// The `PeerDirectory` (Rust `loa_p2p::peers_db`): saved peers in
-// `peers.sqlite` and what this node saw of every node it met. A sighting is a
-// hint; transports prove the key.
-
 #include <cstdint>
 #include <filesystem>
 #include <map>

@@ -1,12 +1,5 @@
 #pragma once
 
-// What the node protocols need from the node that serves them (the Rust
-// protocols reach into `Node` directly). The node facade implements `NodeHost`
-// and wires each protocol's `serve` into its `Router` through `served`.
-//
-// Like the transports, every protocol call blocks; servers run one thread per
-// accepted stream.
-
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -69,8 +62,6 @@ class NodeHost {
 // Serves one accepted stream of a protocol.
 using ServeStream = std::function<Result<>(NodeHost& host, const Connection& conn, Stream stream)>;
 
-// A handler that runs `serve` on its own thread for every stream accepted on
-// a connection, while `host` lives (Rust `protocols::Served`).
 [[nodiscard]] std::shared_ptr<ProtocolHandler> served(std::weak_ptr<NodeHost> host, ServeStream serve);
 
 } // namespace loa::p2p

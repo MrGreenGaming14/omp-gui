@@ -25,8 +25,6 @@ struct Chain {
     [[nodiscard]] static std::expected<Chain, Denied> parse(std::span<const std::uint8_t> token, const PublicKey& root);
 };
 
-// Builds the original token: the scopes as right facts, an expiry check and
-// the chain context, signed by `issuer`.
 [[nodiscard]] Result<std::vector<std::uint8_t>> mint(const NodeIdentity& issuer, const GrantId& grant,
                                                      const PublicKey& holder, std::span<const Scope> scopes,
                                                      std::int64_t expires_ms, bool reshare);

@@ -1,8 +1,5 @@
 #pragma once
 
-// Where the node's seed lives between runs: the KeyStore port, memory, OS
-// keychain and file adapters, and the FallbackStore migration policy.
-
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -68,8 +65,6 @@ class MemoryKeyStore final : public KeyStore {
     mutable std::optional<SecretBytes> secret_;
 };
 
-// The OS credential store (Secret Service via libsecret, Keychain Services,
-// Credential Manager): the app's `loa`/`node-key` entry.
 class OsKeychain final : public KeyStore {
   public:
     static constexpr const char* SERVICE = "loa";
@@ -80,8 +75,6 @@ class OsKeychain final : public KeyStore {
     Result<void> remove() const override;
 };
 
-// `node.key` in the data directory, readable only by the user (0600 on Unix,
-// a protected owner-only DACL on Windows).
 class FileKeyStore final : public KeyStore {
   public:
     [[nodiscard]] static FileKeyStore in_dir(const std::filesystem::path& dir) { return FileKeyStore(dir / "node.key"); }
@@ -115,10 +108,6 @@ struct Memory {
 } // namespace key_source
 using KeySource = std::variant<key_source::Keychain, key_source::File, key_source::Memory>;
 
-// The migration policy as a decorator: `primary` unless it is `unavailable`,
-// then `fallback`. A key left in `fallback` moves into `primary` once that
-// works, so the address stays. Other primary errors (a malformed value) never
-// switch stores.
 class FallbackStore final : public KeyStore {
   public:
     FallbackStore(std::shared_ptr<const KeyStore> primary, std::shared_ptr<const KeyStore> fallback)

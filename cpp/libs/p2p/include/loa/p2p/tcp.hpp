@@ -1,9 +1,5 @@
 #pragma once
 
-// The TCP adapter (Rust `transport::tcp`): mutually authenticated TLS 1.3 with
-// the node's Ed25519 key as a self-signed `localhost` certificate, and yamux
-// streams. Every call blocks and is thread-safe.
-
 #include <array>
 #include <cstddef>
 #include <cstdint>

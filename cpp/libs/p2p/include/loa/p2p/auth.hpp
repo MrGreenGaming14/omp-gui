@@ -1,9 +1,5 @@
 #pragma once
 
-// Grants on this node (Rust `loa_p2p::auth`): the `GrantGate` every protocol
-// checks, the shared challenge/present handshake, and `GrantService` over the
-// grant store.
-
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -39,8 +35,6 @@ class GrantGate {
 inline constexpr trust::Action SESSION_ACTIONS[4] = {trust::Action::view, trust::Action::fork, trust::Action::suggest,
                                                      trust::Action::drive};
 
-// The grants each peer last proved, checked again on every use. It backs the
-// session `Access` and the `bus::Authorize` of every session writer.
 class GrantAccess final : public GrantGate, public Access, public bus::Authorize {
   public:
     explicit GrantAccess(std::shared_ptr<const trust::GrantStore> store) : store_(std::move(store)) {}

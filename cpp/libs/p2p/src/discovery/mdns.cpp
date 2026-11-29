@@ -1,5 +1,3 @@
-// The mDNS adapter: announces this node and browses for others on the LAN
-// (Rust `loa_p2p::discovery::mdns`, on mjansson/mdns instead of mdns-sd).
 
 #include "loa/p2p/discovery.hpp"
 
@@ -33,14 +31,12 @@ namespace {
 constexpr std::string_view KEY = "node";
 constexpr std::string_view TCP = "tcp";
 constexpr std::string_view NAME = "name";
-// DNS labels hold 63 bytes: labels carry a key prefix, TXT the whole key.
 constexpr std::size_t LABEL_KEY_CHARS = 16;
 constexpr std::uint32_t TTL = 120;
 constexpr auto BROWSE_EVERY = std::chrono::seconds(10);
 constexpr int POLL_MS = 200;
 constexpr std::size_t BUFFER_WORDS = 2048; // 8 KiB, 32-bit aligned as mdns.h requires
 
-// An IP ordered like Rust `IpAddr`: every V4 before every V6, then by octets.
 struct Ip {
     bool v6 = false;
     std::array<std::uint8_t, 16> bytes{};
@@ -88,7 +84,6 @@ std::string lowered(std::string text) {
 
 mdns_string_t view(const std::string& text) { return {text.data(), text.size()}; }
 
-// The non-loopback addresses of this machine's interfaces that are up.
 void local_addresses(std::vector<sockaddr_in>& v4, std::vector<sockaddr_in6>& v6) {
     v4.clear();
     v6.clear();
@@ -109,7 +104,6 @@ void local_addresses(std::vector<sockaddr_in>& v4, std::vector<sockaddr_in6>& v6
     freeifaddrs(list);
 }
 
-// What a browse has heard about one instance so far.
 struct Heard {
     std::optional<std::uint16_t> port;
     std::string target;
@@ -117,8 +111,6 @@ struct Heard {
 };
 
 } // namespace
-
-// ---- record and parsing ----
 
 const std::string* ServiceRecord::property(std::string_view key) const {
     for (const auto& [k, v] : txt)
@@ -166,18 +158,14 @@ std::optional<NearbyPeer> parse_service(const ServiceRecord& service) {
     return NearbyPeer::make(*node, NearbySource::mdns, std::move(name), std::move(addresses));
 }
 
-// ---- the socket thread ----
-
 struct Mdns::Impl {
     ServiceRecord own;
     NodeId own_node;
     std::vector<int> sockets;
 
-    // Our addresses; the records' `mdns_string_t`s point into `own`.
     std::vector<sockaddr_in> local_v4;
     std::vector<sockaddr_in6> local_v6;
 
-    // Browse state, touched only by the thread.
     std::map<std::string, Heard> heard;                         // fullname (lowered) -> what's known
     std::map<std::string, std::set<std::string>> host_ips;      // hostname (lowered) -> IPs
     std::map<std::string, NearbyPeer> sent;                     // fullname -> last pushed
@@ -195,7 +183,6 @@ struct Mdns::Impl {
         for (int sock : sockets) mdns_socket_close(sock);
     }
 
-    // PTR answer plus SRV, TXT and address records as additionals.
     void records(std::uint32_t ttl, mdns_record_t& answer, std::vector<mdns_record_t>& extra) {
         local_addresses(local_v4, local_v6);
         answer = {};
@@ -365,7 +352,6 @@ struct Mdns::Impl {
             if (entry.target == host) update(fullname);
     }
 
-    // Pushes the instance once it has a port, TXT and an address, unless unchanged.
     void update(const std::string& fullname) {
         auto it = heard.find(fullname);
         if (it == heard.end() || !it->second.port || !it->second.txt) return;

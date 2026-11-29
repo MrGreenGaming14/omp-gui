@@ -1,10 +1,5 @@
 #pragma once
 
-// `omp/control/1` (Rust `protocols::control`): both sides send a hello, then
-// the dialer sends one request (presence, grant delivery, renewal or
-// revocation) and the listener answers it. Any node may open it; a connection
-// never makes it a peer.
-
 #include <chrono>
 #include <memory>
 #include <optional>

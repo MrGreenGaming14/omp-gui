@@ -36,8 +36,6 @@ void SecretBytes::wipe() noexcept {
     bytes_.clear();
 }
 
-// ---------------------------------------------------------------- memory
-
 MemoryKeyStore MemoryKeyStore::with_secret(std::span<const std::uint8_t> secret) {
     MemoryKeyStore store;
     store.secret_ = SecretBytes(secret);
@@ -61,8 +59,6 @@ Result<void> MemoryKeyStore::remove() const {
     return {};
 }
 
-// ---------------------------------------------------------------- file
-
 namespace {
 
 TrustError file_error(const std::filesystem::path& path, const std::string& e) {
@@ -70,8 +66,6 @@ TrustError file_error(const std::filesystem::path& path, const std::string& e) {
 }
 
 #if defined(_WIN32)
-// Publishes only a fully written, synced key. The file gets its private DACL
-// before another process can open it.
 Result<void> store_private(const std::filesystem::path& path, std::span<const std::uint8_t> secret) {
     if (auto r = detail::store_private_windows(path, secret); !r) return std::unexpected(file_error(path, r.error()));
     return {};
@@ -104,8 +98,6 @@ Result<void> FileKeyStore::remove() const {
     if (ec && ec != std::errc::no_such_file_or_directory) return std::unexpected(file_error(path_, ec.message()));
     return {};
 }
-
-// ---------------------------------------------------------------- fallback
 
 KeySource FallbackStore::source() const {
     std::lock_guard lock(mutex_);

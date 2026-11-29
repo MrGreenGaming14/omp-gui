@@ -81,8 +81,6 @@ class Renewer {
 
     // When the next renewal is due; none when nothing needs renewing.
     [[nodiscard]] Result<std::optional<std::int64_t>> next_due(const GrantStore& store) const;
-    // Renews every held grant due at `now_ms` through `transport`. `store` and
-    // `transport` must outlive the coroutine.
     [[nodiscard]] Awaitable<Result<std::vector<RenewOutcome>>> renew_due(const GrantStore& store,
                                                                           const RenewTransport& transport,
                                                                           std::int64_t now_ms) const;

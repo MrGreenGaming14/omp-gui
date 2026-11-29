@@ -25,11 +25,9 @@ Result<bsc::KeyPair> key_pair(const NodeIdentity& identity) {
 
 bsc::Result<bsc::PublicKey> biscuit_key(const PublicKey& key) { return bsc::PublicKey::from_bytes(key.as_bytes()); }
 
-// Its kind and the values of its right fact.
 std::vector<bsc::Term> right_values(const Resource& resource) {
     struct Visit {
         std::vector<bsc::Term> operator()(const resource::Session& r) const { return {bsc::Term::string(r.id)}; }
-        // `validate` checked the id fits an i64.
         std::vector<bsc::Term> operator()(const resource::Prompt& r) const {
             return {bsc::Term::string(r.session), bsc::Term::integer(static_cast<std::int64_t>(r.turn.value))};
         }
@@ -51,7 +49,6 @@ const std::int64_t* number(std::span<const bsc::Term> values, std::size_t i) {
     return i < values.size() ? std::get_if<std::int64_t>(&values[i].value) : nullptr;
 }
 
-// The resource of kind `index` from its right's values; none when they don't fit.
 std::optional<Resource> build_resource(std::size_t index, std::span<const bsc::Term> v) {
     switch (index) {
         case 0:
@@ -129,8 +126,6 @@ std::optional<BlockContext> parse_context(const std::optional<std::string>& text
     return BlockContext{GrantId{*g->as_string()}, *h->as_string(), *e->as_i64(), *r->as_bool()};
 }
 
-// One check that passes when the request falls in any of `scopes`. Values go
-// in as parameters, so names can't inject Datalog.
 std::pair<std::string, bsc::Params> narrowing_check(std::span<const Scope> scopes) {
     bsc::Params params;
     std::vector<std::string> bodies;
@@ -346,7 +341,6 @@ std::expected<void, Denied> VerifiedGrant::authorize(const Request& request, std
         facts.push_back({"created", {bsc::Term::integer(s->session->created_ms)}});
         if (s->session->project) facts.push_back({"project", {str(*s->session->project)}});
         if (s->turn) {
-            // Ids above i64::MAX are in no grant (see `Scope::make`).
             if (s->turn->value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
                 return std::unexpected(not_granted);
             facts.push_back({"turn", {bsc::Term::integer(static_cast<std::int64_t>(s->turn->value))}});
@@ -358,7 +352,6 @@ std::expected<void, Denied> VerifiedGrant::authorize(const Request& request, std
     } else if (std::holds_alternative<target::Sandbox>(request.target)) {
         facts.push_back({"sandbox", {str(SANDBOX)}});
     } else {
-        // The folder and every folder above it: a grant on any covers it.
         const auto ancestors = folder_ancestors(std::get<target::Folder>(request.target).path);
         if (!ancestors) return std::unexpected(not_granted);
         for (const auto& folder : *ancestors) facts.push_back({"folder", {str(folder)}});
@@ -375,10 +368,7 @@ std::expected<void, Denied> VerifiedGrant::authorize(const Request& request, std
     auto result = authorizer->authorize();
     if (result) return {};
     const auto& error = result.error();
-    // The allow policy didn't match: the original grant lacks the right.
     if (error.status == bsc::Status::no_matching_policy) return std::unexpected(not_granted);
-    // Expiry was checked above, so a failed re-share block check is its
-    // narrowing; a failed authority check is expiry.
     if (error.status == bsc::Status::unauthorized) {
         for (const auto& check : error.checks)
             if (check.is_block && check.block_id > 0) return std::unexpected(Denied::narrowed(action, resource, check.block_id));

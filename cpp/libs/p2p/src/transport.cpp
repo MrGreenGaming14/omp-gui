@@ -36,8 +36,6 @@ Result<> RecvHalf::read_exact(std::span<std::uint8_t> buf) {
     return {};
 }
 
-// ---- in-memory duplex ----
-
 namespace {
 
 struct Pipe {
@@ -114,8 +112,6 @@ std::pair<Stream, Stream> duplex(std::size_t capacity) {
     return {std::move(a), std::move(b)};
 }
 
-// ---- router ----
-
 Router& Router::handler(std::string_view alpn, std::shared_ptr<ProtocolHandler> handler) {
     handlers_.insert_or_assign(std::string(alpn), std::move(handler));
     return *this;
@@ -143,8 +139,6 @@ Result<> check_alpn(const NodeId& peer, std::string_view asked, const Bytes* got
     return fail(NodeError::Kind::connect, std::format("connecting to {}: the peer doesn't serve {}", peer.to_string(), asked));
 }
 
-// ---- fallback ----
-
 namespace {
 
 using Attempt = std::function<Result<Connection>(Transport&)>;
@@ -155,7 +149,6 @@ Result<Connection> each(const FallbackDialer& dialer, const std::string& target,
         const auto& transport = dialer.transports[i];
         Result<Connection> result = fail(NodeError::Kind::timeout, "the first transport");
         if (i == 0) {
-            // The attempt keeps running detached past the deadline; it owns what it touches.
             auto done = std::make_shared<std::promise<Result<Connection>>>();
             auto future = done->get_future();
             std::thread([transport, attempt, done] { done->set_value(attempt(*transport)); }).detach();

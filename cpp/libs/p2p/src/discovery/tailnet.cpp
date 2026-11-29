@@ -34,7 +34,6 @@ std::optional<std::string> dns_name(std::string_view raw) {
     return out;
 }
 
-// Every resolved address of `host` at `port`, in resolver order (Rust `lookup_host`).
 std::vector<SocketAddr> lookup_host(const std::string& host, std::uint16_t port) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;

@@ -1,8 +1,5 @@
 #pragma once
 
-// Everything that can go wrong with keys and grants (Rust `loa_trust::TrustError`).
-// No error carries secret bytes, so all are safe to log.
-
 #include <cstddef>
 #include <cstdint>
 #include <expected>

@@ -22,7 +22,6 @@ using trust::Action;
 
 enum class Op { list, read, write };
 
-// Rust `std::io::Error` display.
 std::string io_text(const std::error_code& ec) { return std::format("{} (os error {})", ec.message(), ec.value()); }
 
 std::string too_big(std::string_view verb) {
@@ -42,8 +41,6 @@ wire::FolderReply done(std::vector<wire::WireEntry> entries, Bytes data) {
 template <class T>
 using Checked = std::expected<T, std::string>;
 
-// The real path an op acts on: the folder must be covered as asked and once
-// links are resolved, and the path must stay inside it.
 Checked<stdfs::path> resolve(const std::function<bool(std::string_view)>& covered, bool write, const std::string& folder,
                              const std::string& path) {
     const std::string_view verb = write ? "write to" : "read";
@@ -83,7 +80,6 @@ Checked<std::vector<wire::WireEntry>> list(const stdfs::path& dir) {
     if (ec) return std::unexpected(io_text(ec));
     std::vector<wire::WireEntry> entries;
     for (const auto& entry : it) {
-        // Names that aren't valid text couldn't be asked for again.
         auto name = entry.path().filename().string();
         std::error_code mec;
         auto status = stdfs::status(entry.path(), mec);
@@ -117,7 +113,6 @@ Checked<Bytes> read(const stdfs::path& path) {
     return Bytes(std::istreambuf_iterator<char>(in), {});
 }
 
-// The requester side: one op on a fresh stream; `on_reply` takes each reply until it says done.
 Result<> request(NodeHost& host, const NodeId& peer, std::string_view op, std::string_view folder, std::string_view path,
                  std::span<const std::uint8_t> upload, const std::function<Result<bool>(wire::FolderReply)>& on_reply) {
     auto conn = host.dial(peer, wire::FOLDER);

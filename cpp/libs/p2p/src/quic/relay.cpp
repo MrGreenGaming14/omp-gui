@@ -27,11 +27,9 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// iroh-relay `protos/handshake.rs` DOMAIN_SEP_CHALLENGE.
 constexpr char DOMAIN_SEP_CHALLENGE[] = "iroh-relay handshake v1 challenge signature";
 constexpr char WS_GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 constexpr std::size_t MAX_QUEUE = 1024;
-// iroh-relay `MAX_FRAME_SIZE`.
 constexpr std::size_t MAX_MESSAGE = 1024 * 1024;
 constexpr int IO_TIMEOUT_MS = 10'000;
 
@@ -46,7 +44,6 @@ std::string base64(std::span<const std::uint8_t> data) {
     return out;
 }
 
-// Sec-WebSocket-Accept for `key` (RFC 6455 4.2.2).
 std::string ws_accept(const std::string& key) {
     const std::string joined = key + WS_GUID;
     unsigned char digest[EVP_MAX_MD_SIZE];
@@ -55,7 +52,6 @@ std::string ws_accept(const std::string& key) {
     return base64({digest, len});
 }
 
-// QUIC varint (relay frame types).
 std::optional<std::uint64_t> read_varint(std::span<const std::uint8_t>& in) {
     if (in.empty()) return std::nullopt;
     const std::size_t len = std::size_t{1} << (in[0] >> 6);
@@ -72,7 +68,6 @@ std::string lower(std::string_view s) {
     return out;
 }
 
-// The value of header `name` (lowercase) in an HTTP head, trimmed.
 std::optional<std::string> header(std::string_view head, std::string_view name) {
     std::size_t pos = head.find("\r\n");
     while (pos != std::string_view::npos && pos + 2 < head.size()) {
@@ -162,7 +157,6 @@ std::vector<std::uint8_t> datagram(const RelayClient::NodeKey& to, std::span<con
 
 } // namespace relay_frame
 
-// One relay connection: TCP (plus TLS for https), WebSocket framing, the relay handshake.
 struct RelayClient::Session {
     RelayClient& client;
     int fd = -1;
@@ -181,7 +175,6 @@ struct RelayClient::Session {
         if (fd >= 0) ::close(fd);
     }
 
-    // 1 readable, 2 woken (queued sends), 0 timed out, -1 stopping.
     int wait_readable(int timeout_ms) {
         if (tls && gnutls_record_check_pending(tls) > 0) return 1;
         pollfd fds[2] = {{fd, POLLIN, 0}, {client.wake_, POLLIN, 0}};
@@ -194,7 +187,6 @@ struct RelayClient::Session {
         return 2;
     }
 
-    // Waits for a non-blocking connect on `s`: 0 or the errno; queued-send wakeups are drained.
     int await_connected(int s) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(IO_TIMEOUT_MS);
         for (;;) {
@@ -233,7 +225,6 @@ struct RelayClient::Session {
         return {};
     }
 
-    // Appends what the socket has; false at the end of the stream or on an error.
     bool read_some() {
         char buf[16384];
         for (;;) {
@@ -245,7 +236,6 @@ struct RelayClient::Session {
         }
     }
 
-    // Blocks until `rx` holds `want` (a predicate over `rx`), the timeout or stop.
     template <class Want>
     Result<> fill_until(Want want) {
         while (!want()) {
@@ -358,7 +348,6 @@ Result<> RelayClient::Session::send_ws(std::uint8_t opcode, std::span<const std:
     return write_all(frame);
 }
 
-// The next complete message already in `rx` (control frames included), if any.
 Result<std::optional<WsMessage>> RelayClient::Session::next_message() {
     for (;;) {
         if (rx.size() < 2) return std::nullopt;
@@ -390,7 +379,6 @@ Result<std::optional<WsMessage>> RelayClient::Session::next_message() {
     }
 }
 
-// The next binary message, answering WebSocket pings on the way (handshake only).
 Result<WsMessage> RelayClient::Session::read_binary() {
     for (;;) {
         std::optional<WsMessage> message;
@@ -533,7 +521,6 @@ void RelayClient::run() {
         }
         if (stopping_.load()) return;
         if (!result) runtime::log::debug("p2p", result.error().message());
-        // Back off; queued sends signal `wake_` too, so drain it and keep waiting.
         const auto until = std::chrono::steady_clock::now() + delay;
         while (!stopping_.load()) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now());

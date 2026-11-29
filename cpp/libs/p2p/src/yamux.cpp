@@ -73,7 +73,6 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
     bool ended = false;
     std::string reason;
 
-    // Callers hold `m`.
     void enqueue(Bytes bytes) {
         out.push_back(std::move(bytes));
         cv.notify_all();
@@ -171,7 +170,6 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
         }
     }
 
-    // Holds `m`; false once the connection ended.
     bool on_frame(const Header& h, Bytes body) {
         switch (h.tag) {
         case Tag::go_away: end("connection is closed"); return false;
@@ -222,7 +220,6 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
             st->recv_closed = fin;
             streams.emplace(id, st);
             inbound.push_back(st);
-            // Acknowledge at once so the peer's backlog of unacknowledged streams drains.
             enqueue(frame(Header::window_update(id, 0, ACK)));
             cv.notify_all();
             return true;
@@ -254,7 +251,6 @@ namespace {
 
 using Impl = Session::Impl;
 
-// Both halves of one stream; the last half dropped closes what is still open.
 struct Handle {
     Handle(std::shared_ptr<Impl> s, std::shared_ptr<StreamState> t) : session(std::move(s)), st(std::move(t)) {}
     ~Handle() {

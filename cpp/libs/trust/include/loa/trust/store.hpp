@@ -1,9 +1,5 @@
 #pragma once
 
-// Grant definitions in SQLite: grants issued, grants received, revocations.
-// Tokens live minutes; the issuer keeps each definition and mints a fresh
-// token whenever the holder asks while it is active. Revoking stops renewal.
-
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -37,8 +33,6 @@ struct GrantSpec {
     friend bool operator==(const GrantSpec&, const GrantSpec&) = default;
 };
 
-// How a holder narrows a grant it re-shares: rights are the intersection of
-// the parent's and these, so a re-share never widens.
 struct Narrowing {
     // Restrict to these scopes; none keeps the parent's.
     std::optional<std::vector<Scope>> scopes;
@@ -131,27 +125,17 @@ class GrantStore final : public Revocations {
     // Mints a fresh token for an active grant this node issued, for its holder only.
     [[nodiscard]] Result<IssuedGrant> renew(const NodeIdentity& issuer, const GrantId& id, const PublicKey& requester,
                                             std::int64_t now_ms) const;
-    // Moves the end of a root grant to `until_ms` (none: until revoked) and
-    // mints a token at once, so the holder sees the change before its next renewal.
     [[nodiscard]] Result<IssuedGrant> extend(const NodeIdentity& issuer, const GrantId& id,
                                              std::optional<std::int64_t> until_ms, std::int64_t now_ms) const;
-    // Re-shares a held grant to `new_holder`, narrowed. Works offline: the new
-    // token carries a block signed by this node. The definition is stored so
-    // the new holder can renew through us.
     [[nodiscard]] Result<IssuedGrant> reshare(const NodeIdentity& holder, const GrantId& parent,
                                               const PublicKey& new_holder, Narrowing narrowing,
                                               std::int64_t now_ms) const;
-    // Revokes a grant this node issued: renewal is refused and this node's
-    // verifier denies its tokens at once.
     Result<void> revoke(const PublicKey& issuer, const GrantId& id, std::int64_t now_ms) const;
     // Records a revocation notice from a peer, so this node denies re-shares of it at once.
     Result<void> record_revocation(const GrantId& id, const PublicKey& issuer, std::int64_t revoked_ms) const;
     // Every grant this node issued, oldest first (by `created_ms`, then id).
     [[nodiscard]] Result<std::vector<IssuedRecord>> issued() const;
 
-    // Stores a token issued (or renewed) to `own` once its chain from `root`
-    // checks out and ends at `own`. An existing row is replaced only when its
-    // issuer and root match.
     Result<ReceivedGrant> receive(const PublicKey& own, const PublicKey& root, std::span<const std::uint8_t> token) const;
     // `receive`, accepting only a fresher token for `expected` from the same issuer.
     Result<ReceivedGrant> receive_renewal(const PublicKey& own, const PublicKey& root, const GrantId& expected,

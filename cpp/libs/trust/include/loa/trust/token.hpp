@@ -1,14 +1,5 @@
 #pragma once
 
-// Grant tokens: minting, attenuating, verifying and authorizing. The Datalog is
-// generated from `KINDS`.
-//
-// The authority block, signed by the issuer, holds the rights as facts and an
-// expiry check on `time_ms`. Every re-share appends a third party block signed
-// by the previous holder's key that holds only checks: the narrowed scopes and
-// its own expiry. Each block's context is JSON `{g, h, e, r}`: grant id, holder
-// (hex), expiry (unix ms) and whether that holder may re-share.
-
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -133,8 +124,6 @@ class VerifiedGrant {
     [[nodiscard]] const std::vector<Link>& chain() const noexcept;
     // When the token stops working: the earliest expiry in the chain.
     [[nodiscard]] std::int64_t expires_ms() const noexcept;
-    // Allows or denies `request` at `now_ms`. Runs with 1000 facts, 100
-    // iterations and 250 ms at most.
     [[nodiscard]] std::expected<void, Denied> authorize(const Request& request, std::int64_t now_ms) const;
 
     explicit VerifiedGrant(std::shared_ptr<const detail::Chain> chain) : chain_(std::move(chain)) {}
@@ -144,15 +133,10 @@ class VerifiedGrant {
     std::shared_ptr<const detail::Chain> chain_;
 };
 
-// Checks tokens presented to the node that issued them (the root). Keeps a
-// reference to `revocations`, which must outlive it.
 class Verifier {
   public:
     Verifier(PublicKey root, const Revocations& revocations) : root_(root), revocations_(&revocations) {}
 
-    // Checks signatures, the holder chain, that `requester` is the last holder
-    // and signed `challenge`, revocation and expiry. Once per connection; then
-    // `VerifiedGrant::authorize` per request.
     [[nodiscard]] std::expected<VerifiedGrant, Denied> verify(Presented presented, const PublicKey& requester,
                                                               const Challenge& challenge, std::int64_t now_ms) const;
 
@@ -161,9 +145,6 @@ class Verifier {
     const Revocations* revocations_;
 };
 
-// The rights a token's root signed into its first block, as scopes. Re-share
-// blocks only narrow these and are not reflected. For display; authorization
-// goes through `Verifier`.
 [[nodiscard]] Result<std::vector<Scope>> token_scopes(std::span<const std::uint8_t> token, const PublicKey& root);
 
 // The verifier's rules: which request facts each kind of right covers.

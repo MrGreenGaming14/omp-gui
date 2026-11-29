@@ -1,12 +1,5 @@
 #pragma once
 
-// Authenticated connections: the `Transport` port, the ALPN `Router` and the
-// `FallbackDialer` (Rust `loa_p2p::transport`).
-//
-// Every call here blocks the calling thread (each transport runs its own I/O
-// thread) and is thread-safe; async callers run them off the executor (e.g.
-// `asio::post` to a blocking pool) the way the Rust code awaits them.
-
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -56,8 +49,6 @@ struct Stream {
     std::unique_ptr<RecvHalf> recv;
 };
 
-// Two connected in-memory streams (Rust `tokio::io::duplex`), each direction
-// buffering at most `capacity` bytes.
 [[nodiscard]] std::pair<Stream, Stream> duplex(std::size_t capacity);
 
 // A connection to one peer on one protocol label.

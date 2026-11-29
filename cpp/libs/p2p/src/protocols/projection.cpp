@@ -24,7 +24,6 @@ NodeError sequence_error(std::uint64_t last, std::uint64_t got) {
     return NodeError(NodeError::Kind::sequence, std::format("patch {} is not next after {}", got, last));
 }
 
-// Root attributes a peer sees: provenance always, the title with a whole-session grant.
 bool root_attr_visible(std::string_view name, bool whole_session) {
     return name == attr::ID || name == attr::SCHEMA || name == attr::HARNESS || name == attr::NODE ||
            name == attr::CREATED || (whole_session && name == attr::TITLE);
@@ -79,8 +78,6 @@ std::optional<Draft> Projection::source_draft(Draft draft) const {
             if constexpr (std::is_same_v<D, Draft::Insert>) {
                 auto parent = source_node(d.parent);
                 if (!parent) return std::nullopt;
-                // The peer counts only the children it sees; place the new
-                // node after the source child it would follow.
                 std::optional<std::uint32_t> index;
                 if (d.index && *d.index == 0) index = 0;
                 else if (d.index) {
@@ -129,8 +126,6 @@ Result<Update> Projection::accept(const core::Patch& source_patch, const Access&
         if (!allowed && insert->kind != ElementKind::Session) return update;
         Draft::Insert draft;
         if (insert->kind == ElementKind::Session) {
-            // A turn-only grant must not reveal project paths, digest,
-            // pre-existing context, or arbitrary root extension data.
             const bool whole = access.allows(peer_, source_, Action::view, std::nullopt);
             draft = {NodeId::DOCUMENT, std::nullopt, insert->kind, root_attrs(insert->attrs, whole), {}};
         } else {
@@ -197,7 +192,6 @@ Result<bus::Journal> fork_mirror_to_own_node(const bus::Store& store, std::span<
                                              std::string_view local_node) {
     auto created = store.create(new_id);
     if (!created) {
-        // A store that refuses the id (already present, invalid) is left untouched by `create` itself.
         const bool untouched = std::holds_alternative<bus::journal_error::InvalidSessionId>(created.error()) ||
                                std::holds_alternative<bus::journal_error::Exists>(created.error());
         if (!untouched) (void)store.remove(new_id);
@@ -235,7 +229,6 @@ Result<bus::Journal> fork_mirror_to_own_node(const bus::Store& store, std::span<
         return {};
     }();
     if (!built) {
-        // Leave no half made session behind.
         { auto drop = std::move(*created); }
         (void)store.remove(new_id);
         return std::unexpected(built.error());

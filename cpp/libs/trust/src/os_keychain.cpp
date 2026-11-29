@@ -1,13 +1,3 @@
-// OsKeychain: the `loa`/`node-key` entry exactly as the Rust `keyring` 4.2
-// stores write it, so either app reads the other's key.
-//   Linux/BSD: Secret Service item in the `default` collection, attributes
-//     `service`=loa and `username`=node-key, label `keyring:node-key@loa`,
-//     content type `application/octet-stream`.
-//   macOS: generic password, service `loa`, account `node-key`.
-//   Windows: generic credential, target `node-key.loa`, user `node-key`,
-//     enterprise persistence.
-// Errors map like Rust `keychain_error`: no entry is none; no store, no access
-// or a platform failure is `unavailable`; anything else is `store`.
 
 #include "loa/trust/keystore.hpp"
 
@@ -43,8 +33,6 @@ TrustError keychain_error(OSStatus status) {
         if (CFStringGetCString(message, buf, sizeof buf, kCFStringEncodingUTF8)) text = buf;
         CFRelease(message);
     }
-    // No storage access (-61, -25244, -25291, -25292, -25294, -25295) and every
-    // other platform failure: the keychain can't be used.
     return TrustError::unavailable(text);
 }
 
@@ -107,7 +95,6 @@ constexpr const wchar_t* TARGET = L"node-key.loa";
 constexpr const wchar_t* USER_W = L"node-key";
 
 TrustError keychain_error(DWORD code) {
-    // ERROR_NO_SUCH_LOGON_SESSION is no storage access; the rest platform failures.
     return TrustError::unavailable("Windows error " + std::to_string(code));
 }
 
@@ -151,8 +138,6 @@ Result<void> OsKeychain::remove() const {
 namespace {
 
 const SecretSchema* schema() {
-    // Items are matched on `service` and `username` only, like keyring's
-    // search; DONT_MATCH_NAME keeps items without `xdg:schema` visible.
     static const SecretSchema s = {
         "org.freedesktop.Secret.Generic",
         SECRET_SCHEMA_DONT_MATCH_NAME,
@@ -170,8 +155,6 @@ struct Attributes {
     ~Attributes() { g_hash_table_unref(table); }
 };
 
-// Every Secret Service failure is a lost connection, a locked collection or a
-// dismissed prompt: the store can't be used.
 TrustError keychain_error(GError* error) {
     std::string text = error && error->message ? error->message : "secret service failure";
     if (error) g_error_free(error);
@@ -183,7 +166,6 @@ struct Items {
     ~Items() { g_list_free_full(list, g_object_unref); }
 };
 
-// The matching items; more than one is keyring's `Ambiguous`.
 Result<GList*> find(Items& items, bool load) {
     GError* error = nullptr;
     int flags = SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK;

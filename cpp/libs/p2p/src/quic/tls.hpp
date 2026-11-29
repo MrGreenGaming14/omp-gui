@@ -1,8 +1,5 @@
 #pragma once
 
-// GnuTLS for iroh-compatible QUIC: TLS 1.3, RFC 7250 raw ed25519 public keys
-// both ways, no SNI (iroh 1.5 `tls.rs`, `tls/verifier.rs`).
-
 #include <gnutls/gnutls.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 
@@ -18,8 +15,6 @@ namespace loa::p2p::quic {
 
 using Key = std::array<std::uint8_t, 32>;
 
-// The session pointer of every QUIC TLS session: ngtcp2 reads `ref`, the
-// verify callback fills `proved` and checks `expected`.
 struct SessionRef {
     ngtcp2_crypto_conn_ref ref{};
     // The dialer's expectation: the server key must equal it byte for byte.

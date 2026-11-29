@@ -1,9 +1,5 @@
 #pragma once
 
-// Owner-ordered patch sharing (Rust `protocols::projection`): a peer sees an
-// independently numbered projection of the owner's journal, never the patches
-// its grant hides.
-
 #include <cstdint>
 #include <memory>
 #include <optional>

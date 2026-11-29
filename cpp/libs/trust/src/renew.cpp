@@ -38,7 +38,6 @@ Result<std::optional<std::int64_t>> Renewer::next_due(const GrantStore& store) c
 
 Awaitable<Result<std::vector<RenewOutcome>>> Renewer::renew_due(const GrantStore& store, const RenewTransport& transport,
                                                                 std::int64_t now_ms) const {
-    // Copied so the coroutine doesn't depend on `this` across suspensions.
     const auto own = own_;
     auto all = store.received_all();
     if (!all) co_return std::unexpected(all.error());

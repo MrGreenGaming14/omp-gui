@@ -24,7 +24,6 @@ void g(std::array<std::uint32_t, 16>& s, int a, int b, int c, int d, std::uint32
     s[b] = std::rotr(s[b] ^ s[c], 7);
 }
 
-// The compression function, keeping the first 8 output words (the chaining value).
 Words compress(const Words& cv, const std::array<std::uint32_t, 16>& block, std::uint32_t len, std::uint32_t flags) {
     std::array<std::uint32_t, 16> s{cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
                                     IV[0], IV[1], IV[2], IV[3], 0,     0,     len,   flags};
@@ -47,7 +46,6 @@ Words compress(const Words& cv, const std::array<std::uint32_t, 16>& block, std:
     return out;
 }
 
-// One chunk (counter 0) under `key` with `flags`, as the root.
 Words chunk(const Words& key, std::span<const std::uint8_t> input, std::uint32_t flags) {
     assert(input.size() <= 1024);
     Words cv = key;

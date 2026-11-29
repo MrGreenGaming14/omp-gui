@@ -96,7 +96,6 @@ Result<void> Scope::validate() const {
     return {};
 }
 
-// Mirrors Rust `Path::components`: repeated separators and inner `.` vanish, `..` fails.
 std::optional<std::vector<std::string>> folder_ancestors(std::string_view path) {
 #ifdef _WIN32
     const auto is_sep = [](char c) { return c == '\\' || c == '/'; };
@@ -104,7 +103,6 @@ std::optional<std::vector<std::string>> folder_ancestors(std::string_view path) 
     std::string current;
     std::vector<std::string> out;
     std::size_t pos = 0;
-    // A drive prefix comes before its root: the first folder is both.
     if (path.size() >= 2 && path[1] == ':' && std::isalpha(static_cast<unsigned char>(path[0]))) {
         current.assign(path.substr(0, 2));
         pos = 2;
@@ -136,7 +134,6 @@ std::optional<std::vector<std::string>> folder_ancestors(std::string_view path) 
         const auto part = path.substr(pos, end - pos);
         pos = end;
         if (part == "..") return std::nullopt;
-        // A `.` counts only at the start of a relative path.
         if (part == ".") {
             if (first && !rooted) return std::nullopt;
             first = false;

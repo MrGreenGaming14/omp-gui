@@ -1,8 +1,5 @@
 #pragma once
 
-// The QUIC transport (Rust `transport::quic`), wire-compatible with iroh 1.5 on
-// direct paths and through a self-hosted iroh relay, with an explicit relay policy.
-
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -40,8 +37,6 @@ struct QuicOptions {
 // One UDP endpoint serving every label of its router.
 class Quic final : public Transport {
   public:
-    // `seed` is the node secret; `bind` an IPv4 "ip:port" (port `DEFAULT_PORT` in the app).
-    // With a self-hosted relay, the endpoint also serves and dials through it.
     static Result<std::shared_ptr<Quic>> bind(const std::array<std::uint8_t, 32>& seed, const SocketAddr& bind,
                                               const RelayConfig& relay, Router router, QuicOptions options = {});
     ~Quic() override;

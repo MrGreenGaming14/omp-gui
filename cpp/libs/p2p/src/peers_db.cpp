@@ -24,7 +24,6 @@ constexpr std::string_view COLUMNS =
 
 NodeError db_error(sqlite3* db) { return NodeError(NodeError::Kind::io, std::string("sqlite: ") + sqlite3_errmsg(db)); }
 
-// A prepared statement, finalized on scope exit.
 struct Statement {
     sqlite3_stmt* stmt = nullptr;
     Statement(sqlite3* db, std::string_view sql) {
@@ -48,7 +47,6 @@ std::optional<std::string> text_column(sqlite3_stmt* stmt, int i) {
     return std::string(text, static_cast<std::size_t>(sqlite3_column_bytes(stmt, i)));
 }
 
-// One `COLUMNS` row; none when a column doesn't parse (Rust skips such rows).
 std::optional<PeerInfo> row(sqlite3_stmt* stmt) {
     auto key_text = text_column(stmt, 0);
     auto addresses_text = text_column(stmt, 2);

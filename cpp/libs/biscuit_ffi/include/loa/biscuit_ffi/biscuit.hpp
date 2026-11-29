@@ -1,5 +1,3 @@
-// C++ wrapper over the loa biscuit-capi fork: the biscuit-auth 6.0 surface
-// crates/loa-trust/src/token.rs uses. Tokens are byte-compatible with it.
 #pragma once
 
 #include <array>
@@ -52,8 +50,6 @@ enum class Status : int {
   execution = 19,
 };
 
-/// A check that failed during authorization. Authorizer checks have
-/// `is_block == false` and `block_id == 0`.
 struct FailedCheck {
   bool is_block = false;
   std::uint32_t block_id = 0;

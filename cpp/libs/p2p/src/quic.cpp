@@ -15,7 +15,6 @@ using quic::StreamState;
 class QuicSend final : public SendHalf {
   public:
     QuicSend(std::shared_ptr<Conn> c, std::shared_ptr<StreamState> s) : c_(std::move(c)), s_(std::move(s)) {}
-    // Like a dropped noq `SendStream`: the stream finishes.
     ~QuicSend() override { (void)c_->finish(*s_); }
     Result<> write_all(std::span<const std::uint8_t> data) override { return c_->write(*s_, data); }
     Result<> shutdown() override { return c_->finish(*s_); }
@@ -28,7 +27,6 @@ class QuicSend final : public SendHalf {
 class QuicRecv final : public RecvHalf {
   public:
     QuicRecv(std::shared_ptr<Conn> c, std::shared_ptr<StreamState> s) : c_(std::move(c)), s_(std::move(s)) {}
-    // Like a dropped noq `RecvStream`: STOP_SENDING unless the stream ended.
     ~QuicRecv() override { c_->drop_recv(*s_); }
     Result<std::size_t> read(std::span<std::uint8_t> buf) override { return c_->read(*s_, buf); }
 
@@ -70,7 +68,6 @@ class QuicConnection final : public PeerConnection {
     Bytes alpn_;
 };
 
-// "ip:port" or "[ip]:port".
 std::optional<asio::ip::udp::endpoint> parse_socket_addr(std::string_view text) {
     const auto colon = text.rfind(':');
     if (colon == std::string_view::npos) return std::nullopt;

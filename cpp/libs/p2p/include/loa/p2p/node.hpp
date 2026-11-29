@@ -1,10 +1,5 @@
 #pragma once
 
-// `Node` (Rust `loa_p2p::node`): the facade the app drives. It owns the
-// transports and composes a `PeerDirectory`, a `GrantService` and the session
-// share. Like the transports and protocols, every call blocks; background work
-// (presence, renewal, mDNS) runs on the node's own threads.
-
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -202,12 +197,8 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
 
     // Probes every saved peer, refreshing what each shares and delivering waiting grants.
     void refresh_presence();
-    // Probes every online tailnet machine on this node's port; those that answer
-    // show up in `nearby`. Returns how many answered.
     Result<std::size_t> scan_tailscale();
 
-    // Grants a peer `scopes` until `until_ms` (none: until revoked) and sends
-    // it the token; an offline holder gets it when it answers.
     Result<trust::GrantId> issue_grant(std::string_view holder, std::vector<trust::Scope> scopes,
                                        std::optional<std::int64_t> until_ms, bool reshare);
     // Moves the end of a grant this node issued and sends the holder a fresh token.
@@ -221,8 +212,6 @@ class Node final : public NodeHost, public std::enable_shared_from_this<Node> {
 
     // Resources the app adds to grant pickers: SSH hosts, surfaces.
     void set_resources(std::vector<std::pair<trust::Resource, std::string>> resources);
-    // What grants can name here, labelled: future sessions, projects, sessions
-    // and prompts, the sandbox, granted folders, then extra resources.
     [[nodiscard]] std::vector<std::pair<trust::Resource, std::string>> resources() const;
 
     // Serves `name/version` from the next `start` to requesters proving a grant for `required`.

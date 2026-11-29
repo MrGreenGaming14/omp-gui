@@ -31,7 +31,6 @@ Result<void> fill_random(std::span<std::uint8_t> out) {
     return {};
 }
 
-// Rust `{text:?}` for the error text: quoted, with quotes and backslashes escaped.
 std::string quoted(std::string_view text) {
     std::string out = "\"";
     for (const char c : text) {
@@ -50,7 +49,6 @@ int hex_digit(char c) {
     return -1;
 }
 
-// data-encoding BASE32_NOPAD: RFC 4648 alphabet, no padding, trailing bits zero.
 std::optional<std::vector<std::uint8_t>> base32_decode(std::string_view text) {
     switch (text.size() % 8) {
         case 1: case 3: case 6: return std::nullopt;
@@ -79,16 +77,12 @@ std::optional<std::vector<std::uint8_t>> base32_decode(std::string_view text) {
 using Bn = std::unique_ptr<BIGNUM, decltype(&BN_free)>;
 Bn bn() { return Bn(BN_new(), &BN_free); }
 
-// True when `bytes` decompresses to a point on edwards25519, as
-// curve25519-dalek's `CompressedEdwardsY::decompress`: y is taken mod p with
-// the sign bit cleared, and x² = (y² - 1) / (d y² + 1) must have a root.
 bool on_curve(const std::array<std::uint8_t, 32>& bytes) {
     std::array<std::uint8_t, 32> le = bytes;
     le[31] &= 0x7f;
     std::unique_ptr<BN_CTX, decltype(&BN_CTX_free)> ctx(BN_CTX_new(), &BN_CTX_free);
     Bn p = bn(), d = bn(), y = bn(), y2 = bn(), u = bn(), v = bn(), w = bn(), e = bn(), t = bn(), one = bn();
     if (!ctx || !p || !d || !y || !y2 || !u || !v || !w || !e || !t || !one) return false;
-    // p = 2^255 - 19; d = -121665 / 121666 mod p.
     BN_set_bit(p.get(), 255);
     BN_sub_word(p.get(), 19);
     BN_one(one.get());
@@ -106,16 +100,12 @@ bool on_curve(const std::array<std::uint8_t, 32>& bytes) {
     if (BN_is_zero(u.get())) return true;
     if (!BN_mod_inverse(t.get(), v.get(), p.get(), ctx.get())) return false;
     BN_mod_mul(w.get(), u.get(), t.get(), p.get(), ctx.get());
-    // Euler's criterion: w^((p-1)/2) == 1.
     BN_sub(e.get(), p.get(), one.get());
     BN_rshift1(e.get(), e.get());
     BN_mod_exp(t.get(), w.get(), e.get(), p.get(), ctx.get());
     return BN_is_one(t.get());
 }
 
-// The encodings of the small order points, canonical or not, compared with the
-// sign bit cleared (libsodium's blocklist). `verify_strict` rejects these as
-// key or R.
 bool small_order(std::span<const std::uint8_t, 32> point) {
     static constexpr std::uint8_t blocked[7][32] = {
         {0},
@@ -224,7 +214,6 @@ Result<NodeIdentity> NodeIdentity::generate() {
 NodeIdentity NodeIdentity::from_secret_bytes(std::span<const std::uint8_t, SECRET_KEY_LENGTH> seed) {
     NodeIdentity identity;
     std::ranges::copy(seed, identity.seed_.begin());
-    // Deriving an ed25519 public key fails only when OpenSSL can't allocate.
     auto key = bus::NodeKey::from_seed(seed);
     if (!key) std::abort();
     identity.public_ = from_bus(*key);
@@ -234,7 +223,6 @@ NodeIdentity NodeIdentity::from_secret_bytes(std::span<const std::uint8_t, SECRE
 NodeIdentity::~NodeIdentity() { OPENSSL_cleanse(seed_.data(), seed_.size()); }
 
 Signature NodeIdentity::sign(std::span<const std::uint8_t> message) const {
-    // Signing fails only when OpenSSL can't allocate.
     auto signature = bus::NodeKey::sign(seed_, message);
     if (!signature) std::abort();
     return *signature;

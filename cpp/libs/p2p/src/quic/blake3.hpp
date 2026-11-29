@@ -1,8 +1,5 @@
 #pragma once
 
-// BLAKE3 for single-chunk inputs (at most 1024 bytes): all the iroh relay
-// handshake needs (`blake3::derive_key` over a 16-byte challenge).
-
 #include <array>
 #include <cstdint>
 #include <span>

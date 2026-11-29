@@ -1,9 +1,5 @@
 #pragma once
 
-// In-house yamux, wire-compatible with Rust `yamux` 0.14 under its default
-// `Config`: 12-byte big-endian frame headers, per-stream credit windows of
-// 256 KiB, ping answers and go-away. Every call blocks and is thread-safe.
-
 #include <array>
 #include <cstddef>
 #include <cstdint>

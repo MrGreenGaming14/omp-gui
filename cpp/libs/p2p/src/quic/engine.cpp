@@ -1,5 +1,3 @@
-// The QUIC endpoint: the UDP socket and relay path, packet routing by
-// connection id, accepting, and dialing with staggered attempts.
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -26,15 +24,12 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr std::array<std::uint8_t, 6> RELAY_PREFIX{0xfd, 0x15, 0x7e, 0x1a, 0x7b, 0x0e};
-// Direct hints start this far apart (happy eyeballs); the relay follows them.
 constexpr auto STAGGER = 250ms;
 constexpr auto RELAY_AFTER = 500ms;
 
 constexpr int SOCKET_BUFFER = 4 << 20;
 constexpr int RECV_BATCH = 64;
 } // namespace
-
-// ---- addresses ----
 
 Address Address::of(const asio::ip::udp::endpoint& ep) {
     Address a;
@@ -78,8 +73,6 @@ asio::ip::udp::endpoint Address::endpoint() const {
     return ep;
 }
 
-// ---- lifecycle ----
-
 Engine::Engine(Config c, TlsCredentials t, Key key)
     : config(std::move(c)), tls(std::move(t)), public_key(key), socket_(io), work_(asio::make_work_guard(io)) {}
 
@@ -95,7 +88,6 @@ Result<std::shared_ptr<Engine>> Engine::start(Config config) {
     engine->socket_.open(bind.protocol(), ec);
     if (!ec) engine->socket_.bind(bind, ec);
     if (ec) return fail(NodeError::Kind::net, std::format("binding {}:{}: {}", bind.address().to_string(), bind.port(), ec.message()));
-    // Bursts of a full congestion window must not overflow the default 208 KiB.
     engine->socket_.set_option(asio::socket_base::receive_buffer_size(SOCKET_BUFFER), ec);
     engine->socket_.set_option(asio::socket_base::send_buffer_size(SOCKET_BUFFER), ec);
     engine->socket_.non_blocking(true, ec);
@@ -145,19 +137,15 @@ void Engine::close_all() {
 
 void Engine::post(std::function<void()> work) { asio::post(io, std::move(work)); }
 
-// ---- packets ----
-
 void Engine::receive() {
     socket_.async_wait(asio::socket_base::wait_read, [this](const std::error_code& ec) {
         if (ec == asio::error::operation_aborted || !socket_.is_open()) return;
-        // Drain a batch, then send once per touched connection (ACKs coalesce).
         std::vector<std::shared_ptr<Conn>> touched;
         for (int i = 0; i < RECV_BATCH; ++i) {
             Address from;
             std::size_t segment = 0;
             const auto n = receive_one(from, segment);
             if (n < 0) break;
-            // GRO may coalesce packets of one sender: `segment` bytes each.
             for (std::size_t at = 0; at < static_cast<std::size_t>(n); at += segment) {
                 const auto len = std::min(segment, static_cast<std::size_t>(n) - at);
                 auto conn = on_datagram(local_, from, {rx_buffer_.data() + at, len});
@@ -299,11 +287,8 @@ Address Engine::relay_address(const Key& peer) {
     return Address::relay(it->second);
 }
 
-// ---- dialing ----
-
 namespace {
 
-// Attempts racing for one dial; the first finished handshake wins.
 struct Race {
     std::mutex mutex;
     std::condition_variable cv;

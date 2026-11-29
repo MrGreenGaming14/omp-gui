@@ -1,5 +1,3 @@
-// One QUIC connection on ngtcp2: callbacks, the packet write loop, timers and
-// the blocking stream operations user threads call.
 
 #include <gnutls/crypto.h>
 #include <ngtcp2/ngtcp2_crypto.h>
@@ -16,17 +14,13 @@
 namespace loa::p2p::quic {
 namespace {
 
-// noq `STREAM_RWND` (iroh's per-stream receive window); the connection window is 16 MiB.
 constexpr std::uint64_t STREAM_WINDOW = 1'250'000;
 constexpr std::uint64_t CONN_WINDOW = 16 * 1024 * 1024;
-// Unacknowledged bytes a stream buffers before `write` blocks.
 constexpr std::uint64_t MAX_BUFFERED = 1024 * 1024;
-// Receive credit announced at once (a flush per read otherwise).
 constexpr std::size_t CREDIT_BATCH = 64 * 1024;
 constexpr std::size_t CHUNK = 64 * 1024;
 constexpr std::size_t MAX_VECS = 16;
 constexpr std::size_t MAX_PACKET = 1500;
-// Packets per GSO send.
 constexpr std::size_t MAX_BATCH = 64;
 
 Conn& self(void* user_data) { return *static_cast<Conn*>(user_data); }
@@ -80,7 +74,6 @@ int recv_stream_data_cb(ngtcp2_conn* conn, std::uint32_t flags, std::int64_t id,
         ngtcp2_conn_extend_max_offset(conn, len);
         return 0;
     }
-    // A reader waits only on an empty buffer.
     const bool wake = s->rx_read == s->rx.size() || (flags & NGTCP2_STREAM_DATA_FLAG_FIN);
     s->rx.append(reinterpret_cast<const char*>(data), len);
     if (flags & NGTCP2_STREAM_DATA_FLAG_FIN) s->rx_fin = true;
@@ -93,7 +86,6 @@ int acked_cb(ngtcp2_conn*, std::int64_t id, std::uint64_t offset, std::uint64_t 
     auto* s = stream_of(c, id);
     if (!s) return 0;
     const std::uint64_t acked = offset + len;
-    // A writer waits only while more than `MAX_BUFFERED` is unacknowledged.
     const bool full = s->tx_end - s->tx_acked > MAX_BUFFERED;
     while (!s->tx.empty() && s->tx_acked + s->tx.front().size() <= acked) {
         s->tx_acked += s->tx.front().size();
@@ -148,7 +140,6 @@ ngtcp2_cid random_cid(std::size_t len) {
     return cid;
 }
 
-// The peer's CONNECTION_CLOSE, worded like noq's `ConnectionError`.
 std::string peer_reason(ngtcp2_conn* conn) {
     const ngtcp2_ccerr* e = ngtcp2_conn_get_ccerr(conn);
     const std::string reason(reinterpret_cast<const char*>(e->reason), e->reasonlen);
@@ -380,7 +371,6 @@ void Conn::report(std::unique_lock<std::mutex>& lock) {
 
 namespace {
 
-// The stream's unsent bytes as iovecs; true when they reach its end.
 bool gather(StreamState& s, std::array<ngtcp2_vec, MAX_VECS>& vec, std::size_t& count) {
     count = 0;
     std::uint64_t offset = s.tx_acked;
@@ -402,8 +392,6 @@ bool same_address(const Address& a, const Address& b) {
     return a.len == b.len && std::memcmp(&a.storage, &b.storage, a.len) == 0;
 }
 
-// Consecutive packets to one address, of one size but a shorter last, sent
-// with one GSO syscall (`Engine::send_batch`).
 class TxBatch {
   public:
     TxBatch(Engine& engine, std::size_t max_packets) : engine_(engine), max_(max_packets) {}
@@ -411,7 +399,6 @@ class TxBatch {
     TxBatch& operator=(const TxBatch&) = delete;
     ~TxBatch() { send(); }
 
-    // Where the next packet goes; `MAX_PACKET` bytes.
     std::uint8_t* room() { return buffer().data() + used_; }
     void commit(const Address& to, std::size_t n) {
         auto& buf = buffer();
@@ -435,7 +422,6 @@ class TxBatch {
     }
 
   private:
-    // The I/O thread's one batch buffer.
     static std::vector<std::uint8_t>& buffer() {
         thread_local std::vector<std::uint8_t> buf(MAX_PACKET * MAX_BATCH);
         return buf;
@@ -459,7 +445,6 @@ void Conn::flush_locked() {
     const auto ts = now_ts();
     std::size_t next = 0;
     for (;;) {
-        // Held: a callback inside ngtcp2 may drop the stream from the map.
         std::shared_ptr<StreamState> hold;
         for (; next < ready.size() && !hold; ++next)
             if (auto it = streams.find(ready[next]); it != streams.end() && pending(*it->second)) hold = it->second;
@@ -536,8 +521,6 @@ std::unexpected<NodeError> Conn::lost_locked() const {
     return fail(NodeError::Kind::net, "connection lost: " + (close_reason.empty() ? std::string("closed") : close_reason));
 }
 
-// ---- user threads ----
-
 Result<std::shared_ptr<StreamState>> Conn::open_bi() {
     std::unique_lock lock(mutex);
     for (;;) {
@@ -612,7 +595,6 @@ Result<std::size_t> Conn::read(StreamState& s, std::span<std::uint8_t> buf) {
         if (conn && state != State::closed) {
             if (streams.contains(s.id)) ngtcp2_conn_extend_max_stream_offset(conn, s.id, n);
             ngtcp2_conn_extend_max_offset(conn, n);
-            // Announce new credit in batches, or once the buffer drained (the peer may be blocked).
             credit_ += n;
             if (credit_ >= CREDIT_BATCH || s.rx.empty()) {
                 credit_ = 0;

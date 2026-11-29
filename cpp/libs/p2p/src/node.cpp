@@ -34,14 +34,12 @@ std::optional<std::uint16_t> parse_port(std::string_view text) {
     return port;
 }
 
-// The port of a socket address in display form.
 std::uint16_t port_of(const SocketAddr& addr) {
     auto colon = addr.rfind(':');
     if (colon == std::string::npos) return 0;
     return parse_port(std::string_view(addr).substr(colon + 1)).value_or(0);
 }
 
-// Resolves `host[:port]`; the port defaults to `DEFAULT_PORT`.
 Result<std::vector<SocketAddr>> resolve(std::string_view address) {
     const auto invalid = [&](std::string reason) {
         return fail(NodeError::Kind::invalid_address, std::format("invalid address \"{}\": {}", address, reason));
@@ -81,8 +79,6 @@ Result<std::vector<SocketAddr>> resolve(std::string_view address) {
     return out;
 }
 
-// Runs `work` on its own thread and waits at most `timeout`; a late result is
-// handed to `late` (e.g. to close a connection nobody waits for any more).
 template <class T, class Work, class Late>
 Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work work, Late late) {
     struct Shared {
@@ -133,8 +129,6 @@ template <class F> auto with_key(std::string_view peer, F then) -> decltype(then
 
 } // namespace
 
-// ---- events ----
-
 std::optional<std::expected<NodeEvent, std::uint64_t>> NodeEvents::recv(std::chrono::milliseconds timeout) {
     std::unique_lock lock(queue_->mutex);
     if (!queue_->ready.wait_for(lock, timeout, [&] { return queue_->lagged != 0 || !queue_->events.empty(); }))
@@ -148,8 +142,6 @@ std::optional<std::expected<NodeEvent, std::uint64_t>> NodeEvents::recv(std::chr
 std::optional<std::expected<NodeEvent, std::uint64_t>> NodeEvents::try_recv() {
     return recv(std::chrono::milliseconds(0));
 }
-
-// ---- config ----
 
 std::vector<std::string> local_protocols() {
     std::vector<std::string> out;
@@ -171,8 +163,6 @@ NodeConfig NodeConfig::make(std::filesystem::path data_dir, std::string name, st
     return config;
 }
 
-// ---- node ----
-
 struct Node::Tasks {
     std::mutex mutex;
     std::condition_variable wake;
@@ -181,7 +171,6 @@ struct Node::Tasks {
     std::unique_ptr<Mdns> mdns;
     std::thread discover;
 
-    // Stops and joins every thread; one running on the calling thread is detached.
     void stop() {
         {
             std::scoped_lock lock(mutex);
@@ -194,7 +183,6 @@ struct Node::Tasks {
             if (thread->get_id() == std::this_thread::get_id()) thread->detach();
             else thread->join();
         }
-        // The Mdns goes with the last owner: a detached thread may still be in `next`.
     }
 };
 
@@ -509,7 +497,6 @@ void Node::probe(const NodeId& peer) {
         std::scoped_lock lock(remote_mutex_);
         removed = remote_.erase(peer) != 0;
     }
-    // Its grants ended: its sessions leave Recents.
     if (removed) changed();
 }
 
@@ -669,7 +656,6 @@ std::vector<std::pair<trust::Resource, std::string>> Node::resources() const {
             return std::holds_alternative<trust::resource::Sandbox>(protocol.required.first);
         }))
         out.emplace_back(trust::resource::Sandbox{}, std::string(SANDBOX_LABEL));
-    // Folders already granted, to grant again; others are typed into the panel.
     std::vector<std::string> folders;
     if (auto issued = grants_->store->issued()) {
         for (const auto& record : *issued) {

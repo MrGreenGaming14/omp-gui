@@ -5,7 +5,6 @@
 namespace loa::trust {
 namespace {
 
-// Rust `{:?}` of a string: quoted, with quotes, backslashes and controls escaped.
 std::string debug_quoted(const std::string& text) {
     std::string out = "\"";
     for (const char c : text) {

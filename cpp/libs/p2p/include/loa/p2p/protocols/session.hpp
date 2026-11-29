@@ -1,8 +1,5 @@
 #pragma once
 
-// `omp/session/1` (Rust `protocols::session`): peers list, view, drive and
-// prompt the sessions their grants reach; this node stays their single writer.
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -62,9 +59,6 @@ using DriveOutcome = std::variant<drive_outcome::Applied, drive_outcome::Conflic
 // Action names to actions, skipping unknown ones (Rust `wire::actions`).
 [[nodiscard]] std::vector<trust::Action> wire_actions(const std::vector<std::string>& names);
 
-// A live, read-only mirror of a peer's session. Changes go to the owner as
-// drive requests; this node never writes the session itself. Destroying it
-// closes the connection.
 class RemoteView {
   public:
     struct Shared;

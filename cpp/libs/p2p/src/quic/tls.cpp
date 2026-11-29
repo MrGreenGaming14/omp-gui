@@ -9,11 +9,9 @@
 namespace loa::p2p::quic {
 namespace {
 
-// DER prefixes for ed25519 keys: SubjectPublicKeyInfo (RFC 8410) and PKCS#8 OneAsymmetricKey.
 constexpr std::array<std::uint8_t, 12> SPKI_PREFIX{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
 constexpr std::array<std::uint8_t, 16> PKCS8_PREFIX{0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
                                                     0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20};
-// The cipher and group set rustls+ring offers; raw public keys only, both ways; TLS 1.3 only.
 constexpr char PRIORITY[] =
     "%DISABLE_TLS13_COMPAT_MODE:NORMAL:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-128-GCM:+AES-256-GCM:"
     "+CHACHA20-POLY1305:-GROUP-ALL:+GROUP-X25519:+GROUP-SECP256R1:+GROUP-SECP384R1:"
@@ -23,8 +21,6 @@ std::unexpected<NodeError> tls_error(std::string_view what, int rv) {
     return fail(NodeError::Kind::net, std::format("TLS {}: {}", what, gnutls_strerror(rv)));
 }
 
-// Exactly one ed25519 SPKI; a dialer also requires the dialed key (iroh `verifier.rs:41-72`,
-// `:192-208`). Possession is proven by the TLS 1.3 CertificateVerify.
 int verify_peer(gnutls_session_t s) {
     auto* ref = static_cast<SessionRef*>(gnutls_session_get_ptr(s));
     if (gnutls_certificate_type_get2(s, GNUTLS_CTYPE_PEERS) != GNUTLS_CRT_RAWPK) return -1;
@@ -85,7 +81,6 @@ Result<gnutls_session_t> TlsCredentials::session(bool server, const std::vector<
         if (int rv = gnutls_alpn_set_protocols(s, protocols.data(), static_cast<unsigned>(protocols.size()), GNUTLS_ALPN_MANDATORY);
             rv < 0)
             return failed("ALPN", rv);
-    // No SNI: iroh >= 1.0.4 clients send none and servers ignore it (iroh `tls.rs:91-94`).
     gnutls_session_set_ptr(s, ref);
     return s;
 }

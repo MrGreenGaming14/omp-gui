@@ -77,7 +77,6 @@ Result<> serve(NodeHost& host, const Connection& conn, Stream stream) {
     Result<> result;
     auto& body = *(*request)->body;
     if (std::holds_alternative<wire::Presence>(body)) {
-        // The hello already marked a saved peer online.
     } else if (auto* delivery = std::get_if<wire::GrantDelivery>(&body)) {
         result = grants.receive(peer, delivery->token, delivery->root);
     } else if (auto* revocation = std::get_if<wire::GrantRevocation>(&body)) {
@@ -109,13 +108,11 @@ std::optional<NodeId> Probe::probe(const SocketAddr& address) {
         }
         done->set_value(proven);
     }).detach();
-    // The dial and the call each get `wait_`; a probe still running past that is left to finish alone.
     if (answered.wait_for(wait_ * 2) != std::future_status::ready) return std::nullopt;
     return answered.get();
 }
 
 trust::Awaitable<RenewResult> RenewVia::renew(trust::PublicKey issuer, trust::GrantId grant) const {
-    // The control call blocks; it runs on its own thread and completes on the caller's executor.
     co_return co_await loa::runtime::offload([host = host_, issuer, grant = std::move(grant)] { return renew_blocking(*host, issuer, grant); });
 }
 

@@ -15,7 +15,6 @@ std::string_view trim(std::string_view s) {
     return s.substr(first, s.find_last_not_of(ws) - first + 1);
 }
 
-// The first `PREVIEW_CHARS` characters of the turn's user message, `…` when cut.
 std::string preview(const core::Dom& dom, core::NodeId turn) {
     std::string_view text;
     for (const auto& n : dom.descendants(turn))

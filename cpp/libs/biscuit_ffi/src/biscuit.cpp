@@ -68,7 +68,6 @@ class Bytes {
 
 TermHandle to_ffi(const Term& t) {
   if (auto* s = std::get_if<std::string>(&t.value)) {
-    // Interior NULs can't cross the C string boundary; Biscuit strings are UTF-8 text.
     return TermHandle(require(loa_bsc_term_string(s->c_str())));
   }
   if (auto* i = std::get_if<std::int64_t>(&t.value)) return TermHandle(require(loa_bsc_term_int(*i)));
@@ -146,8 +145,6 @@ Result<T> wrap(Raw* raw) {
 
 }  // namespace
 
-// ---- keys ----
-
 Result<PublicKey> PublicKey::from_bytes(std::span<const std::uint8_t> bytes) {
   return wrap<PublicKey>(loa_bsc_public_key_from_bytes(bytes.data(), bytes.size()));
 }
@@ -177,8 +174,6 @@ Result<std::array<std::uint8_t, 64>> KeyPair::sign(std::span<const std::uint8_t>
   return out;
 }
 
-// ---- builders ----
-
 BlockBuilder::BlockBuilder() : handle_(require(loa_bsc_block_builder_new())) {}
 Result<void> BlockBuilder::fact(const Fact& f) { return add_fact<LoaBscBlockBuilder, loa_bsc_block_builder_fact>(handle_.get(), f); }
 Result<void> BlockBuilder::code(std::string_view source, const Params& params) {
@@ -199,8 +194,6 @@ Result<void> BiscuitBuilder::context(std::string_view context) {
 Result<Biscuit> BiscuitBuilder::build(const KeyPair& root) const {
   return wrap<Biscuit>(loa_bsc_biscuit_builder_build(handle_.get(), root.raw()));
 }
-
-// ---- token ----
 
 Result<Biscuit> Biscuit::from(std::span<const std::uint8_t> token, const PublicKey& root) {
   return wrap<Biscuit>(loa_bsc_biscuit_from(token.data(), token.size(), root.raw()));
@@ -252,11 +245,8 @@ Result<Biscuit> Biscuit::append_third_party(const PublicKey& signer, const Third
 }
 
 Result<ThirdPartyBlock> ThirdPartyRequest::create_block(const KeyPair& signer, const BlockBuilder& block) && {
-  // The C call consumes the request whether or not it succeeds.
   return wrap<ThirdPartyBlock>(loa_bsc_third_party_request_create_block(handle_.release(), signer.raw(), block.raw()));
 }
-
-// ---- authorizer ----
 
 AuthorizerBuilder::AuthorizerBuilder() : handle_(require(loa_bsc_authorizer_builder_new())) {}
 Result<void> AuthorizerBuilder::code(std::string_view source, const Params& params) {

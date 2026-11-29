@@ -1,11 +1,5 @@
 #pragma once
 
-// The native QUIC endpoint behind `loa::p2p::Quic`: one UDP socket and an
-// optional relay path, driven by an Asio io_context on its own thread;
-// connections are ngtcp2 + GnuTLS (`tls.hpp`). Every ngtcp2 call on a
-// connection holds that connection's mutex; packets, timers and the
-// connection-id map live on the I/O thread only, and user threads post work there.
-
 #include <netinet/in.h>
 #include <ngtcp2/ngtcp2.h>
 #include <sys/socket.h>

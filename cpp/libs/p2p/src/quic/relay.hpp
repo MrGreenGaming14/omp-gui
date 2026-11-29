@@ -1,10 +1,5 @@
 #pragma once
 
-// Client of a self-hosted iroh relay (iroh-relay 1.5): an HTTP/1.1 WebSocket
-// upgrade on `<url>/relay` (subprotocol `iroh-relay-v2`/`-v1`), the signed
-// challenge handshake with the node key, then QUIC packets as datagram frames
-// addressed by node id. Runs on its own thread and reconnects until stopped.
-
 #include <array>
 #include <atomic>
 #include <cstdint>

@@ -62,7 +62,6 @@ struct Identity {
     Cert cert;
 };
 
-// rcgen's defaults: `CN=rcgen self signed cert`, valid 1975..4096, SAN `localhost`.
 Result<Identity> make_identity(const std::array<std::uint8_t, 32>& seed) {
     Pkey key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, seed.data(), seed.size()));
     if (!key) return net_error("ed25519 key");
@@ -119,13 +118,11 @@ Result<NodeId> id_of(X509* cert) {
     return *key;
 }
 
-// What the verifier of one handshake checks and found.
 struct Verify {
     std::optional<NodeId> expected;
     std::string error;
 };
 
-// The one verifier of both sides: a single Ed25519 leaf, of `expected` when set.
 int verify_node(X509_STORE_CTX* store, void*) {
     auto* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx()));
     auto* verify = ssl ? static_cast<Verify*>(SSL_get_app_data(ssl)) : nullptr;
@@ -177,8 +174,6 @@ Result<Ctx> make_ctx(const Identity& id) {
     SSL_CTX_set_mode(ctx.get(), SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     return ctx;
 }
-
-// ---- addresses ----
 
 struct Addr {
     sockaddr_storage storage{};
@@ -237,10 +232,6 @@ SocketAddr format_addr(const sockaddr_storage& s) {
 
 std::string errno_text() { return std::strerror(errno); }
 
-// ---- TLS byte stream ----
-
-// One TLS session shared by the mux's reader and writer threads; calls into
-// the SSL object are serialized, waits on the non-blocking socket are not.
 class TlsSocket final : public yamux::Socket {
   public:
     TlsSocket(Ssl ssl, int fd, std::unique_ptr<Verify> verify)
@@ -303,7 +294,6 @@ class TlsSocket final : public yamux::Socket {
     }
 
   private:
-    // A short poll: another thread's SSL call may have buffered what we wait for.
     void wait(short events) const {
         pollfd p{fd_, events, 0};
         ::poll(&p, 1, 50);
@@ -315,8 +305,6 @@ class TlsSocket final : public yamux::Socket {
     std::unique_ptr<Verify> verify_;
     bool down_ = false;
 };
-
-// ---- connection ----
 
 struct Inbound {
     std::mutex m;
@@ -331,7 +319,6 @@ class TcpConnection final : public PeerConnection {
   public:
     TcpConnection(std::shared_ptr<yamux::Session> session, NodeId peer, Bytes alpn)
         : session_(std::move(session)), peer_(peer), alpn_(std::move(alpn)), inbound_(std::make_shared<Inbound>()) {
-        // Hands out inbound streams once their first byte names an application stream.
         std::thread([session = session_, inbound = inbound_] {
             while (auto stream = session->accept()) {
                 std::thread([inbound, s = std::move(*stream)]() mutable {
@@ -392,7 +379,6 @@ struct Handshaken {
     Bytes alpn;
 };
 
-// Runs the TLS handshake on the connected socket `fd`, which it owns from here on.
 Result<Handshaken> handshake(SSL_CTX* ctx, int fd, std::optional<NodeId> expected, std::string_view alpn, bool client) {
     Ssl ssl(SSL_new(ctx));
     if (!ssl) {
@@ -477,7 +463,6 @@ struct Tcp::Impl {
                 auto session = yamux::Session::start(done->socket, yamux::Mode::server);
                 Connection conn = std::make_shared<TcpConnection>(session, done->peer, std::move(done->alpn));
                 self->router.dispatch(conn);
-                // Keep the mux alive until the peer closes, so queued answers are flushed.
                 conn->closed();
             }).detach();
         }
@@ -524,8 +509,6 @@ Tcp::Tcp(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Tcp::~Tcp() { impl_->shutdown(); }
 
 Result<std::shared_ptr<Tcp>> Tcp::bind(const std::array<std::uint8_t, 32>& seed, const SocketAddr& bind, Router router) {
-    // TLS writes to a peer that hung up must fail, not kill the process: ignore
-    // SIGPIPE as the Rust runtime does at startup.
     static std::once_flag sigpipe;
     std::call_once(sigpipe, [] { std::signal(SIGPIPE, SIG_IGN); });
     auto id = make_identity(seed);

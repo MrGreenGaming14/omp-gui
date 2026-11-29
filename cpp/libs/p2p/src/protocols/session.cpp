@@ -23,11 +23,8 @@ namespace json = runtime::json;
 using runtime::time::now_ms;
 using trust::Action;
 
-// ---- the serde form of drafts ----
-
 namespace {
 
-// Rust `ElementKind` variant names, in enumerator order.
 constexpr std::array<std::string_view, 14> KIND_NAMES = {"Session", "Turn",   "Message", "Call",    "Input",
                                                           "Result",  "Usage",  "Decision", "Job",    "Todo",
                                                           "Surface", "Compaction", "Digest", "Ext"};
@@ -57,7 +54,6 @@ json::Value value_to_json(const core::Value& value) {
 
 Result<> bad(std::string what) { return fail(NodeError::Kind::decode, std::move(what)); }
 
-// The one `{"Tag": inner}` member of an externally tagged enum.
 const std::pair<std::string, json::Value>* tag_of(const json::Value& value) {
     const auto* object = value.as_object();
     return object && object->size() == 1 ? &object->front() : nullptr;
@@ -201,7 +197,6 @@ std::vector<std::string> action_names(const std::vector<Action>& actions) {
     return out;
 }
 
-// Named apart from `wire::send`, which ADL would pick for a bare message.
 Result<> send_body(SendHalf& tx, wire::Body body) { return wire::send(tx, wire::Frame{std::move(body)}); }
 
 wire::Body refused(std::string error) { return wire::Ack{std::move(error)}; }
@@ -226,7 +221,6 @@ Result<> prompted(NodeHost& host, const NodeId& peer, wire::Prompt prompt) {
     return {};
 }
 
-// Checks a peer's answer to a waiting decision and hands it to the app.
 Result<> answered(NodeHost& host, const NodeId& peer, const std::string& session, const Projection& projection,
                   const bus::SessionWriter& writer, wire::Answer answer) {
     if (answer.session != session) return fail(NodeError::Kind::refused, "an answer on this stream must name its session");
@@ -264,7 +258,6 @@ wire::DriveResult driven(bus::SessionWriter& writer, const Projection& projectio
     return failed(bus::to_string(patch.error()));
 }
 
-// Requests and bus events of one subscription, in arrival order.
 struct Inbox {
     std::mutex mutex;
     std::condition_variable changed;
@@ -272,8 +265,6 @@ struct Inbox {
     bool requests_ended = false;
 };
 
-// Streams the requester's projection of a session and applies its requests
-// in order, until either side ends or its grants do.
 Result<> subscription(NodeHost& host, const NodeId& peer, const wire::Subscribe& subscribe, Stream stream) {
     auto& tx = *stream.send;
     auto access = host.grants().access;
@@ -299,7 +290,6 @@ Result<> subscription(NodeHost& host, const NodeId& peer, const wire::Subscribe&
     if (auto r = send_body(tx, std::move(message)); !r) return r;
     dom = core::Dom();
 
-    // Frames are read on their own thread: a blocked read can't be interrupted.
     auto inbox = std::make_shared<Inbox>();
     std::thread([inbox, rx = std::shared_ptr<RecvHalf>(std::move(stream.recv))] {
         while (true) {
@@ -340,7 +330,6 @@ Result<> subscription(NodeHost& host, const NodeId& peer, const wire::Subscribe&
         } else {
             std::unique_lock lock(inbox->mutex);
             if (inbox->requests.empty() && !inbox->requests_ended) {
-                // Bus events have no waker here; look again soon.
                 inbox->changed.wait_for(lock, std::chrono::milliseconds(5));
                 continue;
             }
@@ -365,7 +354,6 @@ Result<> subscription(NodeHost& host, const NodeId& peer, const wire::Subscribe&
     return {};
 }
 
-// The requester side: a stream with `request` sent and grants presented.
 Result<std::pair<Connection, Stream>> request(NodeHost& host, const NodeId& peer, wire::Body body) {
     auto conn = host.dial(peer, wire::SESSION);
     if (!conn) return std::unexpected(conn.error());
@@ -376,7 +364,6 @@ Result<std::pair<Connection, Stream>> request(NodeHost& host, const NodeId& peer
     return std::pair{std::move(*conn), std::move(*stream)};
 }
 
-// One request and its answer on a fresh stream.
 Result<std::optional<wire::Body>> once(NodeHost& host, const NodeId& peer, wire::Body body) {
     auto opened = request(host, peer, std::move(body));
     if (!opened) return std::unexpected(opened.error());
@@ -387,7 +374,6 @@ Result<std::optional<wire::Body>> once(NodeHost& host, const NodeId& peer, wire:
     return std::move(answer->body);
 }
 
-// Keeps the mirror's own patches, so a fork can copy them.
 class Recorder final : public bus::Persist {
   public:
     Recorder(std::shared_ptr<std::mutex> mutex, std::shared_ptr<std::vector<core::Patch>> patches)
@@ -405,16 +391,12 @@ class Recorder final : public bus::Persist {
 
 } // namespace
 
-// ---- RemoteView ----
-
 struct RemoteView::Shared {
     std::shared_ptr<std::mutex> patches_mutex = std::make_shared<std::mutex>();
     std::shared_ptr<std::vector<core::Patch>> patches = std::make_shared<std::vector<core::Patch>>();
     std::atomic<std::uint64_t> source_seq{0};
-    // Serializes requests so answers come back in order.
     std::mutex send_mutex;
     std::unique_ptr<SendHalf> send;
-    // Guards `pending` and `ended`.
     std::mutex mutex;
     std::deque<std::shared_ptr<std::promise<Result<wire::Body>>>> pending;
     std::optional<std::string> ended;
@@ -489,7 +471,6 @@ RemoteView::RemoteView(NodeId peer, std::string session, std::vector<Action> act
       shared_(std::move(shared)), conn_(std::move(conn)) {}
 
 RemoteView::~RemoteView() {
-    // The pump ends once the closed connection fails its read.
     conn_->close(0, "closed");
 }
 
@@ -575,8 +556,6 @@ Result<std::unique_ptr<RemoteView>> open_remote_view(NodeHost& host, const NodeI
     return std::unique_ptr<RemoteView>(
         new RemoteView(peer, std::string(session), std::move(actions), std::move(writer), std::move(shared), std::move(conn)));
 }
-
-// ---- protocol ----
 
 namespace session {
 

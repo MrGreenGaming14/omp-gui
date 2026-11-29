@@ -1,8 +1,5 @@
 #pragma once
 
-// What a grant covers and what a peer asks for. `KINDS` describes every
-// resource kind once; scope checks and the token Datalog are generated from it.
-
 #include <array>
 #include <cstdint>
 #include <initializer_list>
@@ -23,8 +20,6 @@ class Dom;
 
 namespace loa::trust {
 
-// One permission; `ResourceKind::actions` says which a kind takes. Ordered as
-// in Rust, which is the order sets of actions sort and serialize in.
 enum class Action : std::uint8_t {
     view,    // read the session or watch the surface
     suggest, // send prompts or edits the owner applies after review
@@ -117,8 +112,6 @@ struct ResourceKind {
     [[nodiscard]] bool takes(Action action) const noexcept;
 };
 
-// Every resource kind, in `Resource` alternative order. The fact names are the
-// token format: existing grants verify only while they stay the same.
 extern const std::array<ResourceKind, 8> KINDS;
 
 // The one value sandbox facts carry: the issuing node's sandbox.
@@ -143,12 +136,8 @@ struct Scope {
     friend bool operator==(const Scope&, const Scope&) = default;
 };
 
-// Every folder from the root down to `path` (`/`, `/a`, `/a/b`); none when
-// `path` isn't absolute or has `..` (or a leading `.`).
 [[nodiscard]] std::optional<std::vector<std::string>> folder_ancestors(std::string_view path);
 
-// The facts about a session grant checks need, read by the owner from its own
-// DOM so a peer can't forge them.
 struct SessionFacts {
     std::string id;
     std::int64_t created_ms = 0;

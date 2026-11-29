@@ -1,9 +1,5 @@
 #pragma once
 
-// Finding nodes: the `Discoverer` port with mDNS and tailnet adapters (Rust
-// `loa_p2p::discovery`). A discovery is a hint; the transport proves the key
-// on every connection.
-
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -95,8 +91,6 @@ struct Announce {
 // A resolved announcement as a nearby node; `nullopt` when incomplete.
 [[nodiscard]] std::optional<NearbyPeer> parse_service(const ServiceRecord& service);
 
-// Announces this node and browses for others on the LAN (mjansson/mdns).
-// Destruction unregisters (goodbye) and stops the socket thread.
 class Mdns final : public Discoverer {
   public:
     static Result<std::unique_ptr<Mdns>> start(const Announce& announce);

@@ -30,8 +30,6 @@ constexpr std::string_view ISSUED = "SELECT id, holder, spec, parent, created_ms
 constexpr std::string_view RECEIVED =
     "SELECT id, issuer, root, token, expires_ms, reshare, refused_ms FROM grants_received";
 
-// ---- JSON forms ------------------------------------------------------------
-
 TrustError missing(std::string_view field) { return TrustError::json(std::format("missing field `{}`", field)); }
 
 Result<std::string> str_field(const json::Value& v, std::string_view name) {
@@ -119,8 +117,6 @@ Result<std::vector<Scope>> scopes_from_json(const json::Value& v) {
     return out;
 }
 
-// ---- SQLite ----------------------------------------------------------------
-
 TrustError sql_error(sqlite3* db) { return TrustError::sql(sqlite3_errmsg(db)); }
 
 using sqlite::Bind;
@@ -132,12 +128,10 @@ Result<PublicKey> row_key(const Row& r, int i) {
     return *key;
 }
 
-// Runs `sql` to completion; the number of rows changed.
 Result<int> execute(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds) {
     return sqlite::execute(db, sql, {binds.begin(), binds.size()}, sql_error);
 }
 
-// Calls `each` per row; stops at its first error.
 Result<void> query(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds,
                    const std::function<Result<void>(const Row&)>& each) {
     return sqlite::query(db, sql, {binds.begin(), binds.size()}, sql_error, each);
@@ -151,7 +145,6 @@ Result<ReceivedGrant> received_from_row(const Row& r) {
     return ReceivedGrant{GrantId{r.text(0)}, *issuer, *root, r.blob(3), r.integer(4), r.integer(5) != 0, r.opt_integer(6)};
 }
 
-// One `grants_issued` row.
 struct IssuedRow {
     GrantId id;
     PublicKey holder;
@@ -334,7 +327,6 @@ Result<IssuedGrant> GrantStore::issue(const NodeIdentity& issuer, const PublicKe
 
 namespace {
 
-// The holder, definition and parent of an active grant this node issued.
 Result<IssuedRow> active(sqlite3* db, std::mutex& lock, const GrantId& id) {
     std::optional<IssuedRow> row;
     {

@@ -22,15 +22,12 @@ struct Handle {
     }
 };
 
-// Creates `path` (never an existing file) readable and writable only by the
-// current user, through a protected DACL, on a volume that enforces ACLs.
 std::expected<Handle, std::string> create(const std::filesystem::path& path) {
     Handle token;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.h)) return std::unexpected(last_error());
     DWORD needed = 0;
     GetTokenInformation(token.h, TokenUser, nullptr, 0, &needed);
     if (needed == 0) return std::unexpected(last_error());
-    // A TOKEN_USER and its SID must be aligned and stay alive until the ACL is built.
     std::vector<std::uintptr_t> buffer((needed + sizeof(std::uintptr_t) - 1) / sizeof(std::uintptr_t));
     if (!GetTokenInformation(token.h, TokenUser, buffer.data(), needed, &needed)) return std::unexpected(last_error());
     PSID sid = reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid;
@@ -55,11 +52,9 @@ std::expected<Handle, std::string> create(const std::filesystem::path& path) {
         !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
         return std::unexpected(last_error());
     SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), &descriptor, FALSE};
-    // CREATE_NEW won't open a pre-existing path; share-delete allows the atomic publish.
     Handle file;
     file.h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_DELETE, &attrs, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file.h == INVALID_HANDLE_VALUE) return std::unexpected(last_error());
-    // FAT and exFAT ignore the DACL; never write a key that anyone can read.
     DWORD flags = 0;
     const BOOL queried = GetVolumeInformationByHandleW(file.h, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0);
     if (!queried || !(flags & FILE_PERSISTENT_ACLS)) {

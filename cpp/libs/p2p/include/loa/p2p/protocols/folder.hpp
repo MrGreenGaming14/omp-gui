@@ -1,10 +1,5 @@
 #pragma once
 
-// `omp/folder/1` (Rust `protocols::folder`): folders shared through folder
-// grants. A read grant lists and reads, a write grant also writes; every path
-// stays inside the folder. One request per stream: the request, the grant
-// challenge, the owner's go-ahead, then a write's bytes or a read's chunks.
-
 #include <cstddef>
 #include <cstdint>
 #include <span>

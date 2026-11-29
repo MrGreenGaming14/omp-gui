@@ -10,7 +10,6 @@ std::string protocol_label(std::string_view name, std::uint32_t version) { retur
 
 namespace {
 
-// Stream halves that hold their connection open while they live.
 class HeldSend final : public SendHalf {
   public:
     HeldSend(std::unique_ptr<SendHalf> half, Connection conn) : half_(std::move(half)), conn_(std::move(conn)) {}
@@ -38,7 +37,6 @@ namespace extra {
 
 Result<> serve(NodeHost& host, const Connection& conn, Stream stream, const AddedProtocol& protocol) {
     const auto peer = conn->remote();
-    // The requester's opening frame makes the stream visible here.
     if (auto opening = wire::expect<wire::Frame>(*stream.recv); !opening) return std::unexpected(opening.error());
     if (auto r = host.grants().challenge(peer, stream); !r) return r;
     const auto& [resource, action] = protocol.required;

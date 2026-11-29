@@ -15,8 +15,6 @@ namespace pb = loa::runtime::proto;
 using pb::WireType;
 using Span = std::span<const std::uint8_t>;
 
-// ---- encoding (prost: proto3 defaults are skipped, optionals and oneof members are not) ----
-
 void put_str(Bytes& out, std::uint32_t field, std::string_view s) {
     pb::put_tag(out, field, WireType::len);
     pb::put_len(out, s);
@@ -55,14 +53,11 @@ void messages(Bytes& out, std::uint32_t field, const std::vector<M>& v) {
 }
 void patch(Bytes& out, std::uint32_t field, const WirePatch& p) { put_bytes(out, field, p); }
 
-// ---- decoding ----
-
 std::unexpected<NodeError> decode_error(const loa::Error& e) { return fail(NodeError::Kind::decode, e.message()); }
 std::unexpected<NodeError> bad_wire(std::uint32_t field) {
     return fail(NodeError::Kind::decode, std::format("invalid wire type for field {}", field));
 }
 
-// Reads every field, calling `on(tag, reader)` → Result<bool> (false = unknown, skipped).
 template <class F>
 Result<> fields(Span bytes, F&& on) {
     pb::Reader r(bytes);
@@ -127,10 +122,7 @@ Result<> read(pb::Tag tag, pb::Reader& r, std::vector<T>& out) {
     }
     return {};
 }
-// A singular message field: prost merges repeats into the existing value; wire
-// patches are opaque, so the last occurrence wins (prost would merge them).
 
-// Field dispatch helper: `F(n, member)` arms in a switch.
 #define F(n, member)                                                                                                   \
     case n: {                                                                                                          \
         if (auto ok = read(tag, r, m.member); !ok) return std::unexpected(ok.error());                                 \
@@ -149,7 +141,6 @@ Result<> read(pb::Tag tag, pb::Reader& r, std::vector<T>& out) {
         });                                                                                                            \
     }
 
-// Oneof bodies: each tag decodes its variant alternative.
 template <class Variant, std::size_t I = 0>
 Result<bool> oneof(pb::Tag tag, pb::Reader& r, std::optional<Variant>& body) {
     if constexpr (I == std::variant_size_v<Variant>) {
@@ -159,7 +150,6 @@ Result<bool> oneof(pb::Tag tag, pb::Reader& r, std::optional<Variant>& body) {
         using Alt = std::variant_alternative_t<I, Variant>;
         Span s;
         if (auto ok = read_len(tag, r, s); !ok) return std::unexpected(ok.error());
-        // prost merges into the same variant, replaces a different one.
         Alt value;
         if (body && body->index() == I) value = std::get<I>(*body);
         Bytes merged;
@@ -172,8 +162,6 @@ Result<bool> oneof(pb::Tag tag, pb::Reader& r, std::optional<Variant>& body) {
 }
 
 } // namespace
-
-// ---- encode ----
 
 void encode(const Ack& m, Bytes& out) { str(out, 1, m.error); }
 void encode(const ProtocolVersion& m, Bytes& out) {
@@ -276,8 +264,6 @@ template <class M> void encode_oneof(const M& m, Bytes& out) {
 void encode(const ControlFrame& m, Bytes& out) { encode_oneof(m, out); }
 void encode(const Frame& m, Bytes& out) { encode_oneof(m, out); }
 
-// ---- decode ----
-
 DECODE(Ack, F(1, error))
 DECODE(ProtocolVersion, F(1, name) F(2, version))
 DECODE(Hello, F(1, app_version) F(2, protocols) F(3, name))
@@ -314,8 +300,6 @@ Result<> decode(Span bytes, Frame& m) {
     return fields(bytes, [&](pb::Tag tag, pb::Reader& r) { return oneof(tag, r, m.body); });
 }
 
-// ---- framing ----
-
 Result<> send_frame(SendHalf& tx, Span body) {
     if (body.empty() || body.size() > MAX_FRAME_SIZE)
         return fail(NodeError::Kind::protocol,
@@ -344,8 +328,6 @@ Result<std::optional<Bytes>> recv_frame(RecvHalf& rx) {
     if (auto body = rx.read_exact(data); !body) return std::unexpected(body.error());
     return std::optional<Bytes>(std::move(data));
 }
-
-// ---- envelopes ----
 
 ControlFrame make_ack(std::type_identity<ControlFrame>, std::optional<std::string> error) {
     return ControlFrame{Control(std::in_place_type<Ack>, Ack{error.value_or("")})};
@@ -377,8 +359,6 @@ Result<FolderReply> into_ack(FolderReply message) {
     if (!message.error.empty()) return fail(NodeError::Kind::refused, message.error);
     return message;
 }
-
-// ---- patches ----
 
 WirePatch to_wire(const loa::core::Patch& patch) { return loa::bus::proto::encode_patch(patch); }
 
