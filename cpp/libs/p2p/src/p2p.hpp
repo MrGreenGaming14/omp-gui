@@ -2,6 +2,7 @@
 
 // The node's private parts: transports, peers, discovery, grant checks and the protocol handlers.
 
+#include <algorithm>
 #include <set>
 #include <thread>
 #include <type_traits>
@@ -9,6 +10,7 @@
 #include "loa/bus/bus.hpp"
 #include "loa/p2p/node.hpp"
 #include "loa/runtime/db.hpp"
+#include "loa/runtime/time.hpp"
 
 namespace loa::p2p {
 
@@ -37,7 +39,7 @@ auto guard(F&& f) -> Result<std::invoke_result_t<F>> {
     }
 }
 
-// ---- transports (transport.cpp, quic.cpp, relay.cpp, mux.cpp) ----
+// ---- transports (transport.cpp, quic.cpp, relay.cpp) ----
 
 // A connection to one peer on one protocol label.
 class Conn {
@@ -49,7 +51,6 @@ class Conn {
     virtual Result<Stream> open_stream() = 0;
     virtual Result<Stream> accept_stream() = 0;
     virtual void close(std::uint32_t code, std::string_view reason) = 0;
-    virtual std::string closed() = 0; // blocks until either side closed; the reason
 };
 using Connection = std::shared_ptr<Conn>;
 
@@ -59,7 +60,9 @@ inline constexpr std::uint32_t CLOSE_NO_HANDLER = 0x404; // no handler serves th
 // Accepted connections, on their own thread.
 using Accept = std::function<void(Connection)>;
 
-class Quic;
+namespace quic {
+class Engine;
+}
 class Tcp;
 // One UDP endpoint (QUIC, through the relay when configured) and one TCP+TLS listener, keyed by the node seed.
 class Net {
@@ -77,43 +80,14 @@ class Net {
     void close();
 
   private:
-    Net(std::shared_ptr<Quic> quic, std::shared_ptr<Tcp> tcp) : quic_(std::move(quic)), tcp_(std::move(tcp)) {}
-    std::shared_ptr<Quic> quic_;
+    Net(std::shared_ptr<quic::Engine> quic, std::shared_ptr<Tcp> tcp) : quic_(std::move(quic)), tcp_(std::move(tcp)) {}
+    std::shared_ptr<quic::Engine> quic_;
     std::shared_ptr<Tcp> tcp_;
 };
 [[nodiscard]] Result<> check_alpn(const NodeId& peer, std::string_view asked, std::string_view got);
 
-// A byte pipe yamux runs over (a TLS socket).
-class Socket {
-  public:
-    virtual ~Socket() = default;
-    virtual Result<std::size_t> read(std::span<std::uint8_t> buf) = 0; // 0 at end of stream
-    virtual Result<> write_all(std::span<const std::uint8_t> data) = 0;
-    virtual void shutdown() = 0; // ends both directions and wakes a blocked `read`
-};
-// One yamux session over `socket`: client streams odd, server even.
-class Mux {
-  public:
-    struct Impl;
-    static std::shared_ptr<Mux> start(std::shared_ptr<Socket> socket, bool client);
-    ~Mux();
-    Result<Stream> open();
-    Result<Stream> accept();      // fails once the connection ended
-    void close(std::string reason); // go-away, then shut the socket
-    std::string closed();
-
-  private:
-    explicit Mux(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
-    std::shared_ptr<Impl> impl_;
-};
-
 // ---- discovery (discovery.cpp) ----
 
-// `found` first, then the `old` ones it lacks unless `replace`; `old` when `found` is empty.
-[[nodiscard]] std::vector<SocketAddr> merge_addresses(std::span<const SocketAddr> old, std::vector<SocketAddr> found,
-                                                      bool replace);
-// Folds a later sighting in: mDNS replaces addresses, the others add to them.
-void merge(NearbyPeer& into, NearbyPeer seen);
 // `host[:port]` (port defaults to `DEFAULT_PORT`) resolved to distinct `ip:port` texts.
 [[nodiscard]] Result<std::vector<SocketAddr>> resolve(std::string_view address, std::uint16_t default_port = DEFAULT_PORT);
 [[nodiscard]] std::uint16_t port_of(std::string_view addr);
@@ -128,19 +102,14 @@ struct ServiceRecord {
 };
 // A resolved announcement as a nearby node; none when incomplete.
 [[nodiscard]] std::optional<NearbyPeer> parse_service(const ServiceRecord& service);
-// Announces this node and browses the LAN.
+// Announces this node and browses the LAN; the goodbye goes out on destruction.
 class Mdns {
   public:
-    struct Impl;
     static Result<std::unique_ptr<Mdns>> start(const NodeId& node, std::uint16_t udp_port, std::uint16_t tcp_port,
                                                const std::string& name);
-    ~Mdns();
-    std::optional<NearbyPeer> next(); // blocks for the next node found; none once stopped
-    void stop();                      // the goodbye goes out on destruction
-
-  private:
-    explicit Mdns(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> impl_;
+    virtual ~Mdns() = default;
+    virtual std::optional<NearbyPeer> next() = 0; // blocks for the next node found; none once stopped
+    virtual void stop() = 0;
 };
 // Proves which node answers at an address.
 using NodeProbe = std::function<std::optional<NodeId>(const SocketAddr& address)>;
@@ -192,27 +161,65 @@ inline constexpr trust::Action SESSION_ACTIONS[4] = {trust::Action::view, trust:
 class GrantAccess {
   public:
     explicit GrantAccess(std::shared_ptr<const trust::Store> store) : store_(std::move(store)) {}
+
     // Proven grants neither expired nor revoked at `now`.
-    [[nodiscard]] std::vector<trust::VerifiedGrant> live(const NodeId& peer, std::int64_t now) const;
-    [[nodiscard]] bool allows(const NodeId& peer, const trust::Request& request) const;
-    void set(const NodeId& peer, std::vector<trust::VerifiedGrant> grants);
-    [[nodiscard]] std::vector<trust::Action> session_actions(const NodeId& peer, const trust::SessionFacts& facts) const;
+    [[nodiscard]] std::vector<trust::VerifiedGrant> live(const NodeId& peer, std::int64_t now) const {
+        std::vector<trust::VerifiedGrant> held;
+        {
+            std::scoped_lock lock(mutex_);
+            if (auto it = held_.find(peer); it != held_.end()) held = it->second;
+        }
+        std::erase_if(held, [&](const trust::VerifiedGrant& g) {
+            return g.expires_ms() <= now ||
+                   std::ranges::any_of(g.chain(), [&](const trust::Link& link) { return store_->is_revoked(link.grant); });
+        });
+        return held;
+    }
+    [[nodiscard]] bool allows(const NodeId& peer, const trust::Request& request) const {
+        const auto now = runtime::time::now_ms();
+        return std::ranges::any_of(live(peer, now), [&](const auto& g) { return g.authorize(request, now).has_value(); });
+    }
+    void set(const NodeId& peer, std::vector<trust::VerifiedGrant> grants) {
+        std::scoped_lock lock(mutex_);
+        held_.insert_or_assign(peer, std::move(grants));
+    }
+    [[nodiscard]] std::vector<trust::Action> session_actions(const NodeId& peer, const trust::SessionFacts& facts) const {
+        std::vector<trust::Action> out;
+        for (const auto action : SESSION_ACTIONS)
+            if (allows(peer, trust::Request::session(action, facts))) out.push_back(action);
+        return out;
+    }
     // `action` on the session, or on the turn `node` is in.
-    [[nodiscard]] bool allows_in(const NodeId& peer, const core::Dom& dom, trust::Action action,
-                                 std::optional<core::NodeId> node) const;
+    [[nodiscard]] bool allows_in(const NodeId& peer, const core::Dom& dom, trust::Action action, std::optional<core::NodeId> node) const {
+        const auto facts = trust::SessionFacts::from_dom(dom);
+        const auto now = runtime::time::now_ms();
+        const auto turn = node ? trust::turn_of(dom, *node) : std::nullopt;
+        return facts && std::ranges::any_of(live(peer, now), [&](const trust::VerifiedGrant& grant) {
+                   return grant.authorize(trust::Request::session(action, *facts), now).has_value() ||
+                          (turn && grant.authorize(trust::Request::turn(action, *facts, *turn), now).has_value());
+               });
+    }
     // Whether `peer` proved `action` on a non-session `resource` (sandbox, SSH, surface, folder).
-    [[nodiscard]] bool covers(const NodeId& peer, const trust::Resource& resource, trust::Action action) const;
+    [[nodiscard]] bool covers(const NodeId& peer, const trust::Resource& resource, trust::Action action) const {
+        namespace r = trust::resource;
+        if (std::holds_alternative<r::Sandbox>(resource)) return allows(peer, trust::Request::sandbox(action));
+        if (const auto* ssh = std::get_if<r::Ssh>(&resource)) return allows(peer, trust::Request::ssh(action, ssh->host));
+        if (const auto* surface = std::get_if<r::Surface>(&resource)) return allows(peer, trust::Request::surface(action, surface->uri));
+        if (const auto* folder = std::get_if<r::Folder>(&resource)) return allows(peer, trust::Request::folder(action, folder->path));
+        return false;
+    }
     // `bus::Authorize`: drafts of peers holding a drive grant on the turn they touch.
     [[nodiscard]] Result<> authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
-                                     const core::Dom& dom) const;
+                                     const core::Dom& dom) const {
+        if (allows_in(trust::from_bus(requester), dom, trust::Action::drive, draft.node)) return {};
+        return fail(Errc::permission_denied, "no drive grant on " + session.str() + " for this peer");
+    }
 
   private:
     std::shared_ptr<const trust::Store> store_;
     mutable std::mutex mutex_;
     std::map<NodeId, std::vector<trust::VerifiedGrant>> held_;
 };
-// The element a draft acts on.
-[[nodiscard]] core::NodeId target(const core::Draft& draft);
 
 // ---- the node's state, shared with handlers and background threads ----
 
@@ -241,6 +248,7 @@ struct Parts {
     // A connection to `peer` on `alpn`, on its address hints, within `CALL_TIMEOUT`.
     Result<Connection> dial(const NodeId& peer, std::string_view alpn);
     Result<Connection> dial_any(const SocketAddr& addr, std::string_view alpn);
+    Result<std::shared_ptr<Net>> running();
 };
 
 // ---- protocols (protocols.cpp, session.cpp): owner side `serve_*`, requester side the rest ----
@@ -263,17 +271,14 @@ Result<Bytes> control_call_on(Parts& parts, const Connection& conn, ControlKind 
 Result<> challenge(Parts& parts, const NodeId& peer, Stream& stream);
 Result<> present(Parts& parts, const NodeId& peer, Stream& stream);
 
-Result<std::vector<FolderEntry>> folder_list(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path);
-Result<Bytes> folder_read(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path);
-Result<> folder_write(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path,
-                      std::span<const std::uint8_t> bytes);
-Result<Stream> open_added(Parts& parts, const NodeId& peer, std::string_view label);
-
 Result<> serve_session(Parts& parts, const Connection& conn, Stream stream);
-Result<std::vector<RemoteSession>> session_list(Parts& parts, const NodeId& peer);
-Result<> session_prompt(Parts& parts, const NodeId& peer, std::string_view session, std::string_view text);
-Result<std::unique_ptr<RemoteView>> session_open(Parts& parts, const NodeId& peer, std::string_view session);
-// Copies mirrored `patches` into a new journal in `config.sessions`, re-rooted as a fork owned by this node.
-Result<> fork_into_store(const Parts& parts, std::span<const core::Patch> patches, std::string_view new_id);
+
+// `f(key)` with `text` parsed as a node key.
+template <class F>
+auto with_key(std::string_view text, F f) -> decltype(f(NodeId{})) {
+    auto key = Node::parse_key(text);
+    if (!key) return std::unexpected(key.error());
+    return f(*key);
+}
 
 } // namespace loa::p2p

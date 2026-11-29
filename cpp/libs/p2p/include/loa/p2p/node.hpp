@@ -72,8 +72,7 @@ struct RelayConfig {
 
 // Whether an optional discovery source works here (`off`: turned off or not installed).
 struct Availability {
-    enum class State { off, active, failed };
-    State state = State::off;
+    enum class State { off, active, failed } state = State::off;
     std::string detail;
     friend bool operator==(const Availability&, const Availability&) = default;
 };
@@ -111,12 +110,8 @@ struct PeerInfo {
 // The protocol labels this node announces in its hello.
 [[nodiscard]] std::vector<std::string> local_protocols();
 
-// One prompt (`<turn>`) of a local session.
-struct LocalTurn {
-    core::NodeId id;
-    std::string preview; // the start of the user's message
-    friend bool operator==(const LocalTurn&, const LocalTurn&) = default;
-};
+// One prompt (`<turn>`) of a local session, previewed by the first line of the user's message.
+struct LocalTurn { core::NodeId id; std::string preview; friend bool operator==(const LocalTurn&, const LocalTurn&) = default; };
 // A session this node owns, as grants and peers see it.
 struct LocalSession {
     trust::SessionFacts facts;
@@ -168,19 +163,9 @@ struct GrantInfo {
     friend bool operator==(const GrantInfo&, const GrantInfo&) = default;
 };
 
-struct FolderEntry {
-    std::string name;
-    bool dir = false;
-    std::uint64_t size = 0;
-    friend bool operator==(const FolderEntry&, const FolderEntry&) = default;
-};
+struct FolderEntry { std::string name; bool dir = false; std::uint64_t size = 0; friend bool operator==(const FolderEntry&, const FolderEntry&) = default; };
 // A folder of a peer this node's grants reach; `path` is absolute on the peer.
-struct SharedFolder {
-    NodeId peer;
-    std::string path;
-    bool can_write = false;
-    friend bool operator==(const SharedFolder&, const SharedFolder&) = default;
-};
+struct SharedFolder { NodeId peer; std::string path; bool can_write = false; friend bool operator==(const SharedFolder&, const SharedFolder&) = default; };
 
 // A session of a peer that this node's grants reach.
 struct RemoteSession {
@@ -195,12 +180,9 @@ struct RemoteSession {
     friend bool operator==(const RemoteSession&, const RemoteSession&) = default;
 };
 
-// A drive request was applied as the owner's patch `source_seq`, or the owner moved past its base (`conflict`).
-struct DriveOutcome {
-    bool conflict = false;
-    std::uint64_t seq = 0; // applied: the patch; conflict: the owner's current seq
-    friend bool operator==(const DriveOutcome&, const DriveOutcome&) = default;
-};
+// A drive request was applied as the owner's patch `seq`, or the owner moved past its base (`conflict`; `seq` is the
+// owner's current one).
+struct DriveOutcome { bool conflict = false; std::uint64_t seq = 0; friend bool operator==(const DriveOutcome&, const DriveOutcome&) = default; };
 
 // A live, read-only mirror of a peer's session, following the owner until closed.
 class RemoteView {
@@ -251,18 +233,9 @@ struct AddedProtocol {
 };
 
 // A peer asked this node's harness to run a prompt, or answered a waiting decision, in one of its sessions.
-struct PromptRequested {
-    NodeId peer;
-    std::string session;
-    std::string text;
-    friend bool operator==(const PromptRequested&, const PromptRequested&) = default;
-};
+struct PromptRequested { NodeId peer; std::string session, text; friend bool operator==(const PromptRequested&, const PromptRequested&) = default; };
 struct AnswerRequested {
-    NodeId peer;
-    std::string session;
-    core::NodeId decision;
-    std::vector<std::string> values;
-    std::optional<std::string> reason;
+    NodeId peer; std::string session; core::NodeId decision; std::vector<std::string> values; std::optional<std::string> reason;
     friend bool operator==(const AnswerRequested&, const AnswerRequested&) = default;
 };
 namespace node_event {
@@ -310,11 +283,7 @@ struct NodeConfig {
 namespace endpoint {
 struct Stopped { friend bool operator==(const Stopped&, const Stopped&) = default; };
 struct Starting { friend bool operator==(const Starting&, const Starting&) = default; };
-struct Listening {
-    std::vector<SocketAddr> udp;
-    SocketAddr tcp;
-    friend bool operator==(const Listening&, const Listening&) = default;
-};
+struct Listening { std::vector<SocketAddr> udp; SocketAddr tcp; friend bool operator==(const Listening&, const Listening&) = default; };
 struct Failed { std::string error; friend bool operator==(const Failed&, const Failed&) = default; };
 } // namespace endpoint
 using Endpoint = std::variant<endpoint::Stopped, endpoint::Starting, endpoint::Listening, endpoint::Failed>;

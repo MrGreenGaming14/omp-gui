@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <future>
 
 #include "loa/runtime/fs.hpp"
@@ -30,8 +29,8 @@ bool fill(A& out, std::string_view in) {
 }
 
 // Runs `work` on its own thread for up to `timeout`; a later result goes to `late`.
-template <class T, class Work, class Late>
-Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work work, Late late) {
+template <class T, class Work, class Late = void (*)(Result<T>&)>
+Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work work, Late late = [](Result<T>&) {}) {
     struct Shared {
         std::mutex mutex;
         std::condition_variable done;
@@ -55,66 +54,6 @@ Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work
 }
 
 } // namespace
-
-// ---------------------------------------------------------------- grant checks
-
-std::vector<trust::VerifiedGrant> GrantAccess::live(const NodeId& peer, std::int64_t now) const {
-    std::vector<trust::VerifiedGrant> held;
-    {
-        std::scoped_lock lock(mutex_);
-        if (auto it = held_.find(peer); it != held_.end()) held = it->second;
-    }
-    std::erase_if(held, [&](const trust::VerifiedGrant& g) {
-        return g.expires_ms() <= now ||
-               std::ranges::any_of(g.chain(), [&](const trust::Link& link) { return store_->is_revoked(link.grant); });
-    });
-    return held;
-}
-
-bool GrantAccess::allows(const NodeId& peer, const Request& request) const {
-    const auto now = now_ms();
-    return std::ranges::any_of(live(peer, now), [&](const auto& g) { return g.authorize(request, now).has_value(); });
-}
-
-void GrantAccess::set(const NodeId& peer, std::vector<trust::VerifiedGrant> grants) {
-    std::scoped_lock lock(mutex_);
-    held_.insert_or_assign(peer, std::move(grants));
-}
-
-std::vector<Action> GrantAccess::session_actions(const NodeId& peer, const trust::SessionFacts& facts) const {
-    std::vector<Action> out;
-    for (Action action : SESSION_ACTIONS)
-        if (allows(peer, Request::session(action, facts))) out.push_back(action);
-    return out;
-}
-
-bool GrantAccess::allows_in(const NodeId& peer, const core::Dom& dom, Action action, std::optional<core::NodeId> node) const {
-    const auto facts = trust::SessionFacts::from_dom(dom);
-    if (!facts) return false;
-    const auto now = now_ms();
-    const auto turn = node ? trust::turn_of(dom, *node) : std::nullopt;
-    return std::ranges::any_of(live(peer, now), [&](const trust::VerifiedGrant& grant) {
-        return grant.authorize(Request::session(action, *facts), now).has_value() ||
-               (turn && grant.authorize(Request::turn(action, *facts, *turn), now).has_value());
-    });
-}
-
-bool GrantAccess::covers(const NodeId& peer, const trust::Resource& resource, Action action) const {
-    namespace r = trust::resource;
-    if (std::holds_alternative<r::Sandbox>(resource)) return allows(peer, Request::sandbox(action));
-    if (const auto* ssh = std::get_if<r::Ssh>(&resource)) return allows(peer, Request::ssh(action, ssh->host));
-    if (const auto* surface = std::get_if<r::Surface>(&resource)) return allows(peer, Request::surface(action, surface->uri));
-    if (const auto* folder = std::get_if<r::Folder>(&resource)) return allows(peer, Request::folder(action, folder->path));
-    return false;
-}
-
-core::NodeId target(const core::Draft& draft) { return draft.node; }
-
-Result<> GrantAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
-                                const core::Dom& dom) const {
-    if (allows_in(trust::from_bus(requester), dom, Action::drive, target(draft))) return {};
-    return fail(Errc::permission_denied, "no drive grant on " + session.str() + " for this peer");
-}
 
 // ---------------------------------------------------------------- grant handshake
 
@@ -262,8 +201,7 @@ Result<Bytes> control_call(Parts& parts, const NodeId& peer, ControlKind kind, B
     if (!conn) return std::unexpected(conn.error());
     auto answer = with_timeout<Bytes>(
         CALL_TIMEOUT, "the control request",
-        [&parts, conn = *conn, kind, payload = std::move(payload)] { return control_call_on(parts, conn, kind, payload); },
-        [](Result<Bytes>&) {});
+        [&parts, conn = *conn, kind, payload = std::move(payload)] { return control_call_on(parts, conn, kind, payload); });
     (*conn)->close(0, "done");
     return answer;
 }
@@ -281,35 +219,32 @@ NodeProbe prober(std::weak_ptr<Parts> weak) {
                 (*conn)->close(0, "done");
                 if (!answered) return std::unexpected(answered.error());
                 return (*conn)->remote();
-            },
-            [](Result<NodeId>&) {});
+            });
         return proven ? std::optional(*proven) : std::nullopt;
     };
 }
 
+Result<std::shared_ptr<Net>> Parts::running() {
+    std::scoped_lock lock(mutex);
+    if (!net) return fail(Errc::closed, "the peer endpoint is not running");
+    return net;
+}
+
 Result<Connection> Parts::dial(const NodeId& peer, std::string_view alpn) {
-    std::shared_ptr<Net> current;
-    {
-        std::scoped_lock lock(mutex);
-        current = net;
-    }
-    if (!current) return fail(Errc::closed, "the peer endpoint is not running");
+    auto current = running();
+    if (!current) return std::unexpected(current.error());
     return with_timeout<Connection>(
         CALL_TIMEOUT, "dialing the peer",
-        [current, peer, hints = peers->hints(peer), alpn = std::string(alpn)] { return current->dial(peer, hints, alpn); },
+        [current = *current, peer, hints = peers->hints(peer), alpn = std::string(alpn)] { return current->dial(peer, hints, alpn); },
         [](Result<Connection>& late) {
             if (late) (*late)->close(0, "timed out");
         });
 }
 
 Result<Connection> Parts::dial_any(const SocketAddr& addr, std::string_view alpn) {
-    std::shared_ptr<Net> current;
-    {
-        std::scoped_lock lock(mutex);
-        current = net;
-    }
-    if (!current) return fail(Errc::closed, "the peer endpoint is not running");
-    return current->dial_any(addr, alpn);
+    auto current = running();
+    if (!current) return std::unexpected(current.error());
+    return (*current)->dial_any(addr, alpn);
 }
 
 // ---------------------------------------------------------------- folders
@@ -319,9 +254,7 @@ namespace {
 constexpr std::size_t CHUNK = 512 * 1024; // file bytes per frame, well under the frame limit
 
 // A refusal sent to the requester as the reply's error.
-struct Refusal {
-    std::string text;
-};
+struct Refusal { std::string text; };
 [[noreturn]] void refuse(std::string text) { throw Refusal{std::move(text)}; }
 
 std::string io_text(const std::error_code& ec) { return std::format("{} (os error {})", ec.message(), ec.value()); }
@@ -329,9 +262,10 @@ std::string too_big(std::string_view verb) {
     return std::format("files over {} MiB can't be {} over the peer link", MAX_FOLDER_FILE >> 20, verb);
 }
 
-pb::FolderReply done() {
+// A reply with only `done` or `ready` set.
+pb::FolderReply flagged(bool ready) {
     pb::FolderReply reply;
-    reply.set_done(true);
+    ready ? reply.set_ready(true) : reply.set_done(true);
     return reply;
 }
 
@@ -372,14 +306,11 @@ pb::FolderReply list_dir(const stdfs::path& dir) {
         const auto size = !is_dir && stdfs::is_regular_file(status) ? stdfs::file_size(entry.path(), ec) : 0;
         entries.push_back({entry.path().filename().string(), is_dir, ec ? 0 : size});
     }
-    const auto lower = [](std::string s) {
-        std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return s;
-    };
+    const auto lower = [](unsigned char c) { return std::tolower(c); };
     std::ranges::sort(entries, [&](const FolderEntry& a, const FolderEntry& b) {
-        return a.dir != b.dir ? a.dir : lower(a.name) < lower(b.name);
+        return a.dir != b.dir ? a.dir : std::ranges::lexicographical_compare(a.name, b.name, {}, lower, lower);
     });
-    auto reply = done();
+    auto reply = flagged(false);
     for (const auto& e : entries) {
         auto* out = reply.add_entries();
         out->set_name(e.name);
@@ -393,10 +324,10 @@ void send_file(SendHalf& tx, const stdfs::path& path) {
     std::error_code ec;
     if (!stdfs::is_regular_file(path, ec)) refuse(ec ? io_text(ec) : "not a file");
     if (stdfs::file_size(path, ec) > MAX_FOLDER_FILE) refuse(too_big("opened"));
-    std::ifstream in(path, std::ios::binary);
-    if (!in) refuse(io_text(std::error_code(errno, std::generic_category())));
-    const std::string data(std::istreambuf_iterator<char>(in), {});
-    if (data.empty()) must(wire::send(tx, done()));
+    auto read = runtime::fs::read_optional(path);
+    if (!read || !*read) refuse(read ? "not a file" : read.error().msg);
+    const auto& data = **read;
+    if (data.empty()) must(wire::send(tx, flagged(false)));
     for (std::size_t at = 0; at < data.size(); at += CHUNK) {
         pb::FolderReply reply;
         reply.set_data(data.substr(at, CHUNK));
@@ -415,9 +346,7 @@ void answer_folder(Parts& parts, const NodeId& peer, Stream& stream, const pb::F
         return parts.access->allows(peer, Request::folder(write ? Action::write : Action::read, path));
     };
     const auto target = resolve_in(covered, write, request.folder(), request.path());
-    pb::FolderReply ready;
-    ready.set_ready(true);
-    must(wire::send(tx, ready));
+    must(wire::send(tx, flagged(true)));
     if (request.op() == "list") return must(wire::send(tx, list_dir(target)));
     if (!write) return send_file(tx, target);
     std::string data;
@@ -428,7 +357,7 @@ void answer_folder(Parts& parts, const NodeId& peer, Stream& stream, const pb::F
         data += chunk->data();
     }
     if (auto written = runtime::fs::write_atomic(target, data); !written) refuse(written.error().msg);
-    must(wire::send(tx, done()));
+    must(wire::send(tx, flagged(false)));
 }
 
 Result<> serve_folder(Parts& parts, const Connection& conn, Stream stream) {
@@ -451,17 +380,14 @@ Result<> serve_folder(Parts& parts, const Connection& conn, Stream stream) {
 Result<> folder_request(Parts& parts, const NodeId& peer, std::string_view op, std::string_view folder,
                         std::string_view path, std::span<const std::uint8_t> upload,
                         const std::function<bool(const pb::FolderReply&)>& on_reply) {
-    auto conn = parts.dial(peer, wire::FOLDER);
-    if (!conn) return std::unexpected(conn.error());
-    auto result = guard([&] {
-        auto stream = must((*conn)->open_stream());
+    return guard([&] {
         pb::FolderRequest request;
         request.set_op(std::string(op));
         request.set_folder(std::string(folder));
         request.set_path(std::string(path));
         request.set_size(upload.size());
-        must(wire::send(*stream.send, request));
-        must(present(parts, peer, stream));
+        auto opened = wire::open_gated(parts, peer, wire::FOLDER, request);
+        auto& stream = opened.stream;
         if (!must(wire::expect<pb::FolderReply>(*stream.recv)).ready()) raise(Errc::protocol, "expected the owner's go-ahead");
         for (std::size_t at = 0; at < upload.size(); at += CHUNK) {
             const auto part = upload.subspan(at, std::min(CHUNK, upload.size() - at));
@@ -472,64 +398,46 @@ Result<> folder_request(Parts& parts, const NodeId& peer, std::string_view op, s
         while (!on_reply(must(wire::expect<pb::FolderReply>(*stream.recv)))) {
         }
     });
-    (*conn)->close(0, "done");
-    return result;
 }
 
 } // namespace
 
-Result<std::vector<FolderEntry>> folder_list(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path) {
-    std::vector<FolderEntry> out;
-    auto r = folder_request(parts, peer, "list", folder, path, {}, [&](const pb::FolderReply& reply) {
-        for (const auto& e : reply.entries()) out.push_back({e.name(), e.dir(), e.size()});
-        return true;
+Result<std::vector<FolderEntry>> Node::list_folder(std::string_view peer, std::string_view folder, std::string_view path) {
+    return with_key(peer, [&](const NodeId& key) -> Result<std::vector<FolderEntry>> {
+        std::vector<FolderEntry> out;
+        auto r = folder_request(*parts_, key, "list", folder, path, {}, [&](const pb::FolderReply& reply) {
+            for (const auto& e : reply.entries()) out.push_back({e.name(), e.dir(), e.size()});
+            return true;
+        });
+        if (!r) return std::unexpected(r.error());
+        return out;
     });
-    if (!r) return std::unexpected(r.error());
-    return out;
 }
 
-Result<Bytes> folder_read(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path) {
-    Bytes data;
-    auto r = folder_request(parts, peer, "read", folder, path, {}, [&](const pb::FolderReply& reply) {
-        data.insert(data.end(), reply.data().begin(), reply.data().end());
-        if (data.size() > MAX_FOLDER_FILE) raise(Errc::protocol, "the file is larger than the owner said");
-        return reply.done();
+Result<Bytes> Node::read_folder_file(std::string_view peer, std::string_view folder, std::string_view path) {
+    return with_key(peer, [&](const NodeId& key) -> Result<Bytes> {
+        Bytes data;
+        auto r = folder_request(*parts_, key, "read", folder, path, {}, [&](const pb::FolderReply& reply) {
+            data.insert(data.end(), reply.data().begin(), reply.data().end());
+            if (data.size() > MAX_FOLDER_FILE) raise(Errc::protocol, "the file is larger than the owner said");
+            return reply.done();
+        });
+        if (!r) return std::unexpected(r.error());
+        return data;
     });
-    if (!r) return std::unexpected(r.error());
-    return data;
 }
 
-Result<> folder_write(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path,
-                      std::span<const std::uint8_t> data) {
-    if (data.size() > MAX_FOLDER_FILE) return fail(Errc::rejected, too_big("written"));
-    return folder_request(parts, peer, "write", folder, path, data, [](const pb::FolderReply&) { return true; });
+Result<> Node::write_folder_file(std::string_view peer, std::string_view folder, std::string_view path,
+                                 std::span<const std::uint8_t> bytes) {
+    if (bytes.size() > MAX_FOLDER_FILE) return fail(Errc::rejected, too_big("written"));
+    return with_key(peer, [&](const NodeId& key) {
+        return folder_request(*parts_, key, "write", folder, path, bytes, [](const pb::FolderReply&) { return true; });
+    });
 }
 
 // ---------------------------------------------------------------- app-added protocols
 
 namespace {
-
-// Stream halves that keep their connection open.
-class HeldSend final : public SendHalf {
-  public:
-    HeldSend(std::unique_ptr<SendHalf> half, Connection conn) : half_(std::move(half)), conn_(std::move(conn)) {}
-    Result<> write_all(std::span<const std::uint8_t> data) override { return half_->write_all(data); }
-    Result<> shutdown() override { return half_->shutdown(); }
-
-  private:
-    std::unique_ptr<SendHalf> half_;
-    Connection conn_;
-};
-
-class HeldRecv final : public RecvHalf {
-  public:
-    HeldRecv(std::unique_ptr<RecvHalf> half, Connection conn) : half_(std::move(half)), conn_(std::move(conn)) {}
-    Result<std::size_t> read(std::span<std::uint8_t> buf) override { return half_->read(buf); }
-
-  private:
-    std::unique_ptr<RecvHalf> half_;
-    Connection conn_;
-};
 
 Result<> serve_added(Parts& parts, const Connection& conn, Stream stream, const AddedProtocol& protocol) {
     return guard([&] {
@@ -549,15 +457,13 @@ Result<> serve_added(Parts& parts, const Connection& conn, Stream stream, const 
 
 } // namespace
 
-Result<Stream> open_added(Parts& parts, const NodeId& peer, std::string_view label) {
+// The stream's halves keep its transport open.
+Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
     return guard([&] {
-        auto conn = must(parts.dial(peer, label));
-        auto stream = must(conn->open_stream());
-        must(wire::send(*stream.send, wire::ack<pb::Frame>()));
-        must(present(parts, peer, stream));
-        must(wire::expect<pb::Frame>(*stream.recv));
-        return Stream{std::make_unique<HeldSend>(std::move(stream.send), conn),
-                      std::make_unique<HeldRecv>(std::move(stream.recv), conn)};
+        auto opened = wire::open_gated(*parts_, peer, std::format("{}/{}", name, version), wire::ack<pb::Frame>());
+        must(wire::expect<pb::Frame>(*opened.stream.recv));
+        opened.conn = nullptr;
+        return std::move(opened.stream);
     });
 }
 

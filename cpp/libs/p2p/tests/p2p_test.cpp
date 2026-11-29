@@ -1,7 +1,7 @@
 // The node itself: keys, pairing over each transport, peers persisted, mDNS records.
 
 #include "fixture.hpp"
-#include "p2p.hpp" // the mDNS record parser is internal; its table is the discovery boundary
+#include "quic.hpp" // the mDNS record and relay URL parsers are internal; their tables are the boundaries
 
 using namespace fixture;
 
@@ -40,7 +40,19 @@ TEST_CASE("pairing over each transport") {
         }
     }
     SUBCASE("relay") {
-        MESSAGE("SKIP: a relay needs an iroh relay server, which the tests don't run");
+        const char* url = std::getenv("LOA_TEST_RELAY_URL");
+        if (!url) {
+            MESSAGE("SKIP: set LOA_TEST_RELAY_URL to an iroh relay (`iroh-relay --dev`: http://127.0.0.1:3340)");
+            return;
+        }
+        Peer owner("owner", {}, url), guest("guest", {}, url);
+        REQUIRE(guest.node->add_peer(owner.key())); // no address: only the relay reaches it
+        bool relayed = false; // each probe waits up to CALL_TIMEOUT while the relay connects
+        for (int i = 0; i < 10 && !relayed; ++i, std::this_thread::sleep_for(100ms)) {
+            guest.node->refresh_presence();
+            relayed = guest.node->peers().at(0).online && guest.node->peers()[0].transport == TransportKind::relay;
+        }
+        CHECK(relayed);
     }
 }
 
@@ -98,4 +110,30 @@ TEST_CASE("mDNS records") {
         R"({"Peer": {"a": {"DNSName": "Box.tail.ts.net.", "Online": true}, "b": {"DNSName": "off.ts.net.", "Online": false},
                      "c": {"DNSName": "bad_name.ts.net."}}})");
     CHECK(names == std::vector<std::string>{"box.tail.ts.net"});
+}
+
+TEST_CASE("relay URLs") {
+    struct Case {
+        std::string_view text;
+        std::optional<quic::RelayUrl> url;
+    };
+    const Case cases[] = {
+        {"http://127.0.0.1:3340", quic::RelayUrl{false, "127.0.0.1", 3340, "/relay"}},
+        {"https://relay.example", quic::RelayUrl{true, "relay.example", 443, "/relay"}},
+        {"https://relay.example/base/x?y#z", quic::RelayUrl{true, "relay.example", 443, "/base/relay"}},
+        {"http://[::1]:5/", quic::RelayUrl{false, "::1", 5, "/relay"}},
+        {"ftp://relay.example", std::nullopt},
+        {"http://", std::nullopt},
+        {"relay.example", std::nullopt},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.text);
+        const auto url = quic::RelayUrl::parse(c.text);
+        REQUIRE(url.has_value() == c.url.has_value());
+        if (!url) continue;
+        CHECK(url->tls == c.url->tls);
+        CHECK(url->host == c.url->host);
+        CHECK(url->port == c.url->port);
+        CHECK(url->path == c.url->path);
+    }
 }

@@ -52,7 +52,7 @@ message Prompt { string session = 1; string text = 2; }
 message Answer { string session = 1; uint64 decision = 2; repeated string values = 3; optional string reason = 4; }
 message Subscribe { string session = 1; uint64 after_source_seq = 2; }
 message Update { uint64 source_seq = 1; optional bytes patch = 2; }
-// A draft (JSON) against the owner's `base_seq`.
+// A draft (a bus patch with seq 0) against the owner's `base_seq`.
 message Drive { string session = 1; uint64 base_seq = 2; bytes draft = 3; int64 ts = 4; }
 message Frame {
   oneof body {

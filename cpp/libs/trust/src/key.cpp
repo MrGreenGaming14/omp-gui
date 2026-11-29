@@ -5,6 +5,9 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <format>
 #include <cstdlib>
 #include <system_error>
 
@@ -36,13 +39,6 @@ Result<> fill_random(std::span<std::uint8_t> out) {
 
 std::unexpected<Error> not_a_key(std::string_view text) {
     return fail(Errc::invalid_argument, "not a public key: \"" + std::string(text) + '"');
-}
-
-int hex_digit(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
 }
 
 // RFC 4648 base32 (either case) without padding; trailing bits must be zero.
@@ -388,9 +384,9 @@ Result<PublicKey> PublicKey::from_hex(std::string_view text) {
     if (text.size() != 64) return not_a_key(text);
     PublicKey key;
     for (std::size_t i = 0; i < 32; ++i) {
-        const int hi = hex_digit(text[2 * i]), lo = hex_digit(text[2 * i + 1]);
-        if (hi < 0 || lo < 0) return not_a_key(text);
-        key.bytes[i] = static_cast<std::uint8_t>(hi << 4 | lo);
+        const char* at = text.data() + 2 * i;
+        if (!std::isxdigit(static_cast<unsigned char>(*at)) || std::from_chars(at, at + 2, key.bytes[i], 16).ptr != at + 2)
+            return not_a_key(text);
     }
     return key;
 }
@@ -420,12 +416,8 @@ bool PublicKey::verify(std::span<const std::uint8_t> message, std::span<const st
 }
 
 std::string PublicKey::to_string() const {
-    static constexpr char digits[] = "0123456789abcdef";
     std::string out;
-    for (const auto b : bytes) {
-        out += digits[b >> 4];
-        out += digits[b & 15];
-    }
+    for (const auto b : bytes) out += std::format("{:02x}", b);
     return out;
 }
 

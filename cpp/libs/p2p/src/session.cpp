@@ -8,196 +8,32 @@
 
 #include "loa/bus/bus.hpp"
 #include "loa/bus/journal.hpp"
-#include "loa/runtime/json.hpp"
 #include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "wire.hpp"
 
 namespace loa::p2p {
-namespace json = runtime::json;
 namespace attr = core::attr;
 using core::Draft;
 using core::ElementKind;
 using runtime::time::now_ms;
 using trust::Action;
 
-// ---------------------------------------------------------------- local sessions
-
 namespace {
 
+// The first line of the turn's user message.
 std::string preview(const core::Dom& dom, core::NodeId turn) {
-    std::string_view text;
     for (const auto& n : dom.descendants(turn))
-        if (n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == "user") {
-            text = n.text;
-            const auto first = text.find_first_not_of(" \t\n\r\f\v");
-            text = first == std::string_view::npos ? std::string_view() : text.substr(first, text.find_last_not_of(" \t\n\r\f\v") - first + 1);
-            break;
-        }
-    std::size_t chars = 0, end = 0;
-    for (; end < text.size() && chars < PREVIEW_CHARS; ++chars) {
-        const auto lead = static_cast<unsigned char>(text[end]);
-        end += lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
-    }
-    end = std::min(end, text.size());
-    return std::string(text.substr(0, end)) + (end < text.size() ? "\u2026" : "");
+        if (n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == "user") return runtime::text::first_line(n.text, PREVIEW_CHARS);
+    return {};
 }
 
-} // namespace
+// A drive request's draft travels as a bus patch with sequence 0.
+std::string draft_wire(const Draft& draft) { return wire::to_wire(core::Patch{0, draft.node, now_ms(), draft.op}); }
 
-std::optional<LocalSession> LocalSession::from_dom(const core::Dom& dom) {
-    auto facts = trust::SessionFacts::from_dom(dom);
-    const auto* root = dom.root();
-    if (!facts || !root) return std::nullopt;
-    LocalSession out{std::move(*facts), std::string(root->str_attr(attr::TITLE).value_or("")),
-                     std::string(root->str_attr(attr::HARNESS).value_or("")), dom.seq(), {}};
-    for (const auto* turn : dom.children_of_kind(root->id, ElementKind::Turn)) out.turns.push_back({turn->id, preview(dom, turn->id)});
-    return out;
-}
-
-std::string LocalSession::label() const {
-    if (!title.empty()) return title;
-    if (!turns.empty() && !turns.front().preview.empty()) return turns.front().preview;
-    return facts.id;
-}
-
-std::vector<LocalSession> BusSessions::sessions() const {
-    std::vector<LocalSession> out;
-    for (const auto& id : bus_->ids()) {
-        auto writer = bus_->get(id.as_str());
-        if (!writer || !writer->is_writer()) continue;
-        if (auto session = writer->with_dom([](const core::Dom& dom) { return LocalSession::from_dom(dom); }))
-            out.push_back(std::move(*session));
-    }
-    std::ranges::sort(out, [](const LocalSession& a, const LocalSession& b) {
-        return a.facts.created_ms != b.facts.created_ms ? a.facts.created_ms > b.facts.created_ms : a.facts.id < b.facts.id;
-    });
-    return out;
-}
-
-std::shared_ptr<bus::SessionWriter> BusSessions::writer(std::string_view id) const {
-    auto writer = bus_->get(id);
-    return writer && writer->is_writer() ? writer : nullptr;
-}
-
-namespace {
-
-// ---------------------------------------------------------------- drafts as JSON (the `Drive` payload)
-
-constexpr std::array<std::string_view, 14> KIND_NAMES = {"Session", "Turn",    "Message", "Call",    "Input",
-                                                          "Result",  "Usage",   "Decision", "Job",    "Todo",
-                                                          "Surface", "Compaction", "Digest", "Ext"};
-
-json::Value tagged(std::string_view tag, json::Value inner) { return json::Object{{std::string(tag), std::move(inner)}}; }
-
-json::Value value_json(const core::Value& value) {
-    return tagged(core::debug_name(value.type()), std::visit(
-        [](const auto& v) -> json::Value {
-            using V = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<V, core::Value::Bytes> || std::is_same_v<V, core::Value::List>) {
-                json::Array items;
-                for (const auto& item : v) {
-                    if constexpr (std::is_same_v<V, core::Value::Bytes>) items.emplace_back(std::int64_t{item});
-                    else items.push_back(value_json(item));
-                }
-                return items;
-            } else {
-                return v;
-            }
-        },
-        value.variant()));
-}
-
-json::Value draft_json(const Draft& draft) {
-    return std::visit(
-        [&](const auto& d) -> json::Value {
-            using D = std::decay_t<decltype(d)>;
-            if constexpr (std::is_same_v<D, core::op::Insert>) {
-                json::Object attrs;
-                for (const auto& [name, value] : d.attrs) attrs.emplace_back(name, value_json(value));
-                return tagged("Insert", json::Object{{"parent", d.parent.value},
-                                                     {"index", d.index ? json::Value(std::uint64_t{*d.index}) : json::Value()},
-                                                     {"kind", std::string(KIND_NAMES[static_cast<std::size_t>(d.kind)])},
-                                                     {"attrs", std::move(attrs)},
-                                                     {"text", d.text}});
-            } else if constexpr (std::is_same_v<D, core::op::Set>) {
-                return tagged("Set", json::Object{{"node", draft.node.value}, {"name", d.name},
-                                                  {"value", d.value ? value_json(*d.value) : json::Value()}});
-            } else if constexpr (std::is_same_v<D, core::op::Append>) {
-                return tagged("Append", json::Object{{"node", draft.node.value}, {"text", d.text}});
-            } else {
-                return tagged("Remove", json::Object{{"node", draft.node.value}});
-            }
-        },
-        draft.op);
-}
-
-[[noreturn]] void bad(std::string what) { raise(Errc::parse, std::move(what)); }
-
-const std::pair<std::string, json::Value>& tag_of(const json::Value& value) {
-    const auto* object = value.as_object();
-    if (!object || object->size() != 1) bad("expected a tagged value");
-    return object->front();
-}
-
-core::Value value_of(const json::Value& value) {
-    const auto& [name, inner] = tag_of(value);
-    if (name == "Bool" && inner.as_bool()) return core::Value(*inner.as_bool());
-    if (name == "Int" && inner.as_i64()) return core::Value(*inner.as_i64());
-    if (name == "Float" && inner.as_f64()) return core::Value(*inner.as_f64());
-    if (name == "Str" && inner.as_string()) return core::Value(*inner.as_string());
-    if ((name == "Bytes" || name == "List") && inner.as_array()) {
-        core::Value::Bytes raw;
-        core::Value::List items;
-        for (const auto& item : *inner.as_array()) {
-            if (name == "List") items.push_back(value_of(item));
-            else if (const auto n = item.as_u64(); n && *n < 256) raw.push_back(static_cast<std::uint8_t>(*n));
-            else bad("invalid byte");
-        }
-        return name == "List" ? core::Value(std::move(items)) : core::Value(std::move(raw));
-    }
-    bad("unknown variant `" + name + "`");
-}
-
-core::NodeId node_field(const json::Value& object, std::string_view field) {
-    const auto* v = object.find(field);
-    const auto n = v ? v->as_u64() : std::nullopt;
-    if (!n) bad(std::format("missing or invalid field `{}`", field));
-    return core::NodeId{*n};
-}
-
-std::string string_field(const json::Value& object, std::string_view field) {
-    const auto* v = object.find(field);
-    if (!v || !v->as_string()) bad(std::format("missing or invalid field `{}`", field));
-    return *v->as_string();
-}
-
-Draft draft_of(const json::Value& value) {
-    const auto& [name, body] = tag_of(value);
-    if (name == "Insert") {
-        core::op::Insert insert{node_field(body, "parent"), std::nullopt, ElementKind::Session, {}, string_field(body, "text")};
-        if (const auto* index = body.find("index"); index && !index->is_null()) {
-            const auto n = index->as_u64();
-            if (!n || *n > UINT32_MAX) bad("invalid field `index`");
-            insert.index = static_cast<std::uint32_t>(*n);
-        }
-        const auto kind = std::ranges::find(KIND_NAMES, string_field(body, "kind"));
-        if (kind == KIND_NAMES.end()) bad("unknown element kind");
-        insert.kind = static_cast<ElementKind>(kind - KIND_NAMES.begin());
-        const auto* attrs = body.find("attrs");
-        if (!attrs || !attrs->as_object()) bad("missing or invalid field `attrs`");
-        for (const auto& [attr_name, v] : *attrs->as_object()) insert.attrs.insert_or_assign(attr_name, value_of(v));
-        const auto parent = insert.parent;
-        return Draft{parent, std::move(insert)};
-    }
-    const auto node = node_field(body, "node");
-    if (name == "Set") {
-        std::optional<core::Value> v;
-        if (const auto* raw = body.find("value"); raw && !raw->is_null()) v = value_of(*raw);
-        return Draft{node, core::op::Set{string_field(body, "name"), std::move(v)}};
-    }
-    if (name == "Append") return Draft{node, core::op::Append{string_field(body, "text")}};
-    if (name == "Remove") return Draft{node, core::op::Remove{}};
-    bad("unknown variant `" + name + "`");
+Draft draft_of(std::string_view bytes) {
+    auto patch = must(wire::patch(bytes));
+    return Draft{patch.node, std::move(patch.op)};
 }
 
 // ---------------------------------------------------------------- projection: the owner's DOM as one peer may see it
@@ -235,11 +71,11 @@ class Projection {
         for (const auto& node : source.iter()) {
             Draft draft;
             if (node.kind == ElementKind::Session) {
-                draft = Draft{core::NodeId::DOCUMENT, core::op::Insert{core::NodeId::DOCUMENT, std::nullopt, node.kind, root_attrs(node.attrs, whole), {}}};
+                draft = Draft::insert(core::NodeId::DOCUMENT, node.kind, root_attrs(node.attrs, whole));
             } else {
                 const auto parent = ids_.find(node.parent);
                 if (parent == ids_.end() || !sees(node.id)) continue;
-                draft = Draft{parent->second, core::op::Insert{parent->second, std::nullopt, node.kind, node.attrs, node.text}};
+                draft = Draft::insert(parent->second, node.kind, node.attrs, node.text);
             }
             auto patch = applied(visible_.commit(std::move(draft), ts));
             ids_.insert_or_assign(node.id, patch.node);
@@ -294,8 +130,7 @@ class Projection {
         const auto commit = [&](Draft draft) { out = applied(visible_.commit(std::move(draft), patch.ts)); };
         if (const auto* insert = std::get_if<core::op::Insert>(&patch.op)) {
             if (insert->kind == ElementKind::Session) {
-                commit(Draft{core::NodeId::DOCUMENT, core::op::Insert{core::NodeId::DOCUMENT, std::nullopt, insert->kind,
-                                                                      root_attrs(insert->attrs, sees(std::nullopt)), {}}});
+                commit(Draft::insert(core::NodeId::DOCUMENT, insert->kind, root_attrs(insert->attrs, sees(std::nullopt))));
             } else {
                 const auto parent = ids_.find(insert->parent);
                 if (!allowed || parent == ids_.end()) return out;
@@ -304,7 +139,7 @@ class Projection {
                     if (child->id == patch.node) break;
                     preceding += ids_.contains(child->id) ? 1 : 0;
                 }
-                commit(Draft{parent->second, core::op::Insert{parent->second, preceding, insert->kind, insert->attrs, insert->text}});
+                commit(Draft::insert_at(parent->second, preceding, insert->kind, insert->attrs, insert->text));
             }
             ids_.insert_or_assign(patch.node, out->node);
         } else if (const auto* set = std::get_if<core::op::Set>(&patch.op)) {
@@ -371,13 +206,12 @@ pb::Frame driven(Parts& parts, bus::SessionWriter& writer, const Projection& pro
                  const pb::Drive& drive) {
     pb::Frame out;
     auto* result = out.mutable_drive_result();
-    auto source = guard([&] { return projection.source_draft(draft_of(must(json::parse(drive.draft())))); });
+    auto source = guard([&] { return projection.source_draft(draft_of(drive.draft())); });
     if (!source || !*source) {
         result->set_error(source ? "the change names a node outside the grant" : source.error().msg);
         return out;
     }
-    const auto target_node = target(**source);
-    if (!writer.with_dom([&](const core::Dom& dom) { return parts.access->allows_in(peer, dom, Action::drive, target_node); })) {
+    if (!writer.with_dom([&](const core::Dom& dom) { return parts.access->allows_in(peer, dom, Action::drive, (*source)->node); })) {
         result->set_error("no drive grant on " + writer.session().str());
         return out;
     }
@@ -404,6 +238,16 @@ struct Inbox {
     std::deque<pb::Frame> requests;
     bool ended = false;
 
+    // The next request; none when the subscriber is gone, `nullopt` inside when none waits yet.
+    std::optional<std::optional<pb::Frame>> take() {
+        std::unique_lock lock(mutex);
+        if (requests.empty() && !ended) changed.wait_for(lock, std::chrono::milliseconds(5));
+        if (requests.empty()) return ended ? std::nullopt : std::optional(std::optional<pb::Frame>());
+        auto request = std::move(requests.front());
+        requests.pop_front();
+        return std::optional(std::optional(std::move(request)));
+    }
+
     void read(std::shared_ptr<RecvHalf> rx) {
         for (;;) {
             auto frame = wire::recv<pb::Frame>(*rx);
@@ -417,19 +261,6 @@ struct Inbox {
         changed.notify_all();
     }
 };
-
-// The next request a subscriber sent; none when it is gone, `nullopt` inside when none waits yet.
-std::optional<std::optional<pb::Frame>> next_request(Inbox& inbox) {
-    std::unique_lock lock(inbox.mutex);
-    if (inbox.requests.empty() && !inbox.ended) {
-        inbox.changed.wait_for(lock, std::chrono::milliseconds(5));
-        return std::optional<pb::Frame>();
-    }
-    if (inbox.requests.empty()) return std::nullopt;
-    auto request = std::move(inbox.requests.front());
-    inbox.requests.pop_front();
-    return std::optional(std::move(request));
-}
 
 pb::Frame handle(Parts& parts, const NodeId& peer, const std::string& session, const Projection& projection,
                  bus::SessionWriter& writer, const pb::Frame& request) {
@@ -484,7 +315,7 @@ void subscription(Parts& parts, const NodeId& peer, const std::string& session, 
         } else if (events.ended()) {
             ended = "the session closed";
         } else {
-            auto request = next_request(*inbox);
+            auto request = inbox->take();
             if (!request) break;
             if (*request) answer = handle(parts, peer, session, projection, *writer, **request);
         }
@@ -522,29 +353,49 @@ pb::Frame visible_sessions(Parts& parts, const NodeId& peer) {
     return out;
 }
 
-// Dials `peer`, sends `request` and proves this node's grants.
-std::pair<Connection, Stream> request(Parts& parts, const NodeId& peer, const pb::Frame& request) {
-    auto conn = must(parts.dial(peer, wire::SESSION));
-    auto stream = must(conn->open_stream());
-    must(wire::send(*stream.send, request));
-    must(present(parts, peer, stream));
-    return {std::move(conn), std::move(stream)};
-}
-
 pb::Frame once(Parts& parts, const NodeId& peer, const pb::Frame& frame) {
-    auto [conn, stream] = request(parts, peer, frame);
-    auto answer = wire::expect<pb::Frame>(*stream.recv);
-    conn->close(0, "done");
-    return must(std::move(answer));
-}
-
-// Mirrors take no requests: the owner orders the session.
-Result<> refuse(const bus::SessionId&, const bus::NodeKey&, const core::Draft&, const core::Dom&) {
-    return fail(Errc::permission_denied, "this node does not own the session");
+    return must(wire::expect<pb::Frame>(*wire::open_gated(parts, peer, wire::SESSION, frame).stream.recv));
 }
 
 
 } // namespace
+
+// ---------------------------------------------------------------- local sessions
+
+std::optional<LocalSession> LocalSession::from_dom(const core::Dom& dom) {
+    auto facts = trust::SessionFacts::from_dom(dom);
+    const auto* root = dom.root();
+    if (!facts || !root) return std::nullopt;
+    LocalSession out{std::move(*facts), std::string(root->str_attr(attr::TITLE).value_or("")),
+                     std::string(root->str_attr(attr::HARNESS).value_or("")), dom.seq(), {}};
+    for (const auto* turn : dom.children_of_kind(root->id, ElementKind::Turn)) out.turns.push_back({turn->id, preview(dom, turn->id)});
+    return out;
+}
+
+std::string LocalSession::label() const {
+    if (!title.empty()) return title;
+    if (!turns.empty() && !turns.front().preview.empty()) return turns.front().preview;
+    return facts.id;
+}
+
+std::vector<LocalSession> BusSessions::sessions() const {
+    std::vector<LocalSession> out;
+    for (const auto& id : bus_->ids()) {
+        auto writer = bus_->get(id.as_str());
+        if (!writer || !writer->is_writer()) continue;
+        if (auto session = writer->with_dom([](const core::Dom& dom) { return LocalSession::from_dom(dom); }))
+            out.push_back(std::move(*session));
+    }
+    std::ranges::sort(out, [](const LocalSession& a, const LocalSession& b) {
+        return a.facts.created_ms != b.facts.created_ms ? a.facts.created_ms > b.facts.created_ms : a.facts.id < b.facts.id;
+    });
+    return out;
+}
+
+std::shared_ptr<bus::SessionWriter> BusSessions::writer(std::string_view id) const {
+    auto writer = bus_->get(id);
+    return writer && writer->is_writer() ? writer : nullptr;
+}
 
 Result<> serve_session(Parts& parts, const Connection& conn, Stream stream) {
     return guard([&] {
@@ -559,38 +410,46 @@ Result<> serve_session(Parts& parts, const Connection& conn, Stream stream) {
     });
 }
 
-Result<std::vector<RemoteSession>> session_list(Parts& parts, const NodeId& peer) {
-    return guard([&] {
-        pb::Frame frame;
-        frame.mutable_list();
-        const auto answer = once(parts, peer, frame);
-        if (!answer.has_sessions()) raise(Errc::protocol, "expected the session list");
-        std::vector<RemoteSession> out;
-        for (const auto& e : answer.sessions().sessions())
-            out.push_back({peer, e.id(), e.title(), e.harness(), e.created_ms(), wire_actions(e.actions()), e.partial(), e.last_seq()});
-        return out;
+Result<std::vector<RemoteSession>> Node::list_remote(std::string_view peer) {
+    return with_key(peer, [&](const NodeId& key) {
+        return guard([&] {
+            pb::Frame frame;
+            frame.mutable_list();
+            const auto answer = once(*parts_, key, frame);
+            if (!answer.has_sessions()) raise(Errc::protocol, "expected the session list");
+            std::vector<RemoteSession> out;
+            for (const auto& e : answer.sessions().sessions())
+                out.push_back({key, e.id(), e.title(), e.harness(), e.created_ms(), wire_actions(e.actions()), e.partial(), e.last_seq()});
+            {
+                std::scoped_lock lock(parts_->mutex);
+                parts_->remote[key] = out;
+            }
+            parts_->changed();
+            return out;
+        });
     });
 }
 
-Result<> session_prompt(Parts& parts, const NodeId& peer, std::string_view session, std::string_view text) {
-    return guard([&] {
-        pb::Frame frame;
-        frame.mutable_prompt()->set_session(std::string(session));
-        frame.mutable_prompt()->set_text(std::string(text));
-        once(parts, peer, frame);
+Result<> Node::prompt_remote(std::string_view peer, std::string_view session, std::string_view text) {
+    return with_key(peer, [&](const NodeId& key) {
+        return guard([&] {
+            pb::Frame frame;
+            frame.mutable_prompt()->set_session(std::string(session));
+            frame.mutable_prompt()->set_text(std::string(text));
+            once(*parts_, key, frame);
+        });
     });
 }
 
 // ---------------------------------------------------------------- requester side: the live mirror
 
 struct RemoteView::Shared {
-    std::shared_ptr<std::mutex> patches_mutex = std::make_shared<std::mutex>();
-    std::shared_ptr<std::vector<core::Patch>> patches = std::make_shared<std::vector<core::Patch>>();
     std::atomic<std::uint64_t> source_seq{0};
     Connection conn;
     std::mutex send_mutex;
     std::unique_ptr<SendHalf> send;
-    std::mutex mutex;
+    std::mutex mutex; // guards the rest
+    std::vector<core::Patch> patches;
     std::deque<std::shared_ptr<std::promise<Result<pb::Frame>>>> pending;
     std::optional<std::string> ended;
 };
@@ -600,8 +459,8 @@ namespace {
 // Mirrors `patch` and keeps it for forking.
 Result<> mirrored(RemoteView::Shared& shared, bus::SessionWriter& mirror, core::Patch patch) {
     {
-        std::scoped_lock lock(*shared.patches_mutex);
-        shared.patches->push_back(patch);
+        std::scoped_lock lock(shared.mutex);
+        shared.patches.push_back(patch);
     }
     return mirror.replicate(std::move(patch));
 }
@@ -682,8 +541,8 @@ std::optional<std::string> RemoteView::ended() const {
 }
 
 std::vector<core::Patch> RemoteView::patches() const {
-    std::scoped_lock lock(*shared_->patches_mutex);
-    return *shared_->patches;
+    std::scoped_lock lock(shared_->mutex);
+    return shared_->patches;
 }
 
 Result<DriveOutcome> RemoteView::drive(core::Draft draft, std::optional<std::uint64_t> base_seq) {
@@ -692,7 +551,7 @@ Result<DriveOutcome> RemoteView::drive(core::Draft draft, std::optional<std::uin
         auto* drive = frame.mutable_drive();
         drive->set_session(session_);
         drive->set_base_seq(base_seq.value_or(source_seq()));
-        drive->set_draft(json::dump(draft_json(draft)));
+        drive->set_draft(draft_wire(draft));
         drive->set_ts(now_ms());
         const auto answer = call(*shared_, frame);
         if (!answer.has_drive_result()) raise(Errc::protocol, "expected a drive result");
@@ -724,25 +583,28 @@ Result<> RemoteView::answer(core::NodeId decision, std::vector<std::string> valu
     });
 }
 
-Result<std::unique_ptr<RemoteView>> session_open(Parts& parts, const NodeId& peer, std::string_view session) {
-    return guard([&] {
+Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer_text, std::string_view session) {
+    auto& parts = *parts_;
+    return with_key(peer_text, [&](const NodeId& peer) { return guard([&] {
         pb::Frame frame;
         frame.mutable_subscribe()->set_session(std::string(session));
-        auto [conn, stream] = request(parts, peer, frame);
+        auto opened = wire::open_gated(parts, peer, wire::SESSION, frame);
+        auto& stream = opened.stream;
         const auto first = must(wire::expect<pb::Frame>(*stream.recv));
         if (!first.has_seed()) raise(Errc::protocol, "expected the session seed");
         auto shared = std::make_shared<RemoteView::Shared>();
         auto writer = std::make_shared<bus::SessionWriter>(
-            bus::WriterConfig{bus::SessionId(session), trust::to_bus(peer), trust::to_bus(parts.key()), core::Dom(), nullptr, refuse});
+            bus::WriterConfig{bus::SessionId(session), trust::to_bus(peer), trust::to_bus(parts.key()), core::Dom(), nullptr,
+                              [](auto&&...) -> Result<> { return fail(Errc::permission_denied, "this node does not own the session"); }});
         for (const auto& wire_patch : first.seed().patches())
             if (auto r = mirrored(*shared, *writer, must(wire::patch(wire_patch))); !r) raise(Errc::protocol, r.error().msg);
         shared->source_seq.store(first.seed().source_seq());
-        shared->conn = conn;
+        shared->conn = std::move(opened.conn);
         shared->send = std::move(stream.send);
         std::thread(pump, shared, std::move(stream.recv), writer).detach();
         return std::make_unique<RemoteView>(peer, std::string(session), wire_actions(first.seed().actions()), std::move(writer),
                                             std::move(shared));
-    });
+    }); });
 }
 
 // ---------------------------------------------------------------- forks
@@ -777,8 +639,7 @@ void build_fork(bus::Journal& journal, std::span<const core::Patch> patches, std
     journaled(journal.sync());
 }
 
-} // namespace
-
+// Copies mirrored `patches` into a new journal in `config.sessions`, re-rooted as a fork owned by this node.
 Result<> fork_into_store(const Parts& parts, std::span<const core::Patch> patches, std::string_view new_id) {
     if (auto valid = bus::Journal::validate_id(new_id); !valid) return valid;
     const auto dir = *parts.config.sessions / new_id;
@@ -791,6 +652,18 @@ Result<> fork_into_store(const Parts& parts, std::span<const core::Patch> patche
     { auto drop = std::move(*created); }
     if (!built) (void)bus::Journal::remove(dir);
     return built;
+}
+
+} // namespace
+
+Result<std::string> Node::fork_remote(std::string_view peer, std::string_view session) {
+    if (!parts_->config.sessions) return fail(Errc::unsupported, "this node has no session store to fork into");
+    auto view = open_remote(peer, session);
+    if (!view) return std::unexpected(view.error());
+    if (!(*view)->can(trust::Action::fork)) return fail(Errc::rejected, "the grant does not allow forking this session");
+    auto new_id = std::format("{}-fork-{}", session, now_ms());
+    if (auto forked = fork_into_store(*parts_, (*view)->patches(), new_id); !forked) return std::unexpected(forked.error());
+    return new_id;
 }
 
 } // namespace loa::p2p
