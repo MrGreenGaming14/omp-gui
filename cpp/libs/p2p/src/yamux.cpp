@@ -279,7 +279,8 @@ struct YamuxRecv final : RecvHalf {
 };
 
 Stream make_stream(std::shared_ptr<Impl> s, std::shared_ptr<StreamState> st) {
-    auto h = std::make_shared<Handle>(Handle{std::move(s), std::move(st)});
+    // In place: a temporary Handle's destructor would reset the stream.
+    auto h = std::make_shared<Handle>(std::move(s), std::move(st));
     return Stream{std::make_unique<YamuxSend>(h), std::make_unique<YamuxRecv>(h)};
 }
 
