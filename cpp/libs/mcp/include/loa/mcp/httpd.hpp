@@ -1,6 +1,6 @@
 #pragma once
 
-// A minimal HTTP/1.1 server on cpp-httplib (the one TU including it), private to loa::mcp.
+// A minimal HTTP/1.1 server on cpp-httplib (`httpd.cpp` is the one TU including it).
 
 #include <cstdint>
 #include <expected>

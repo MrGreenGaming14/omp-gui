@@ -21,6 +21,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -159,35 +160,24 @@ class StdioTransport final : public Transport {
     std::thread reader_;
 };
 
-// Forks `argv` with stdio on the pipes in its own process group; the exec errno comes back on a CLOEXEC pipe.
-std::expected<pid_t, std::error_code> fork_exec(std::vector<char*>& argv, std::vector<char*>& envp, const std::string& cwd, int in, int out,
-                                                int err) {
-    int status[2];
-    if (::pipe2(status, O_CLOEXEC) < 0) return std::unexpected(std::error_code(errno, std::generic_category()));
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        const int code = errno;
-        runtime::close_pair(status);
-        return std::unexpected(std::error_code(code, std::generic_category()));
-    }
-    if (pid == 0) {
-        ::setpgid(0, 0);
-        ::dup2(in, 0);
-        ::dup2(out, 1);
-        ::dup2(err, 2);
-        if (cwd.empty() || ::chdir(cwd.c_str()) == 0) ::execve(argv[0], argv.data(), envp.data());
-        const int code = errno;
-        (void)!::write(status[1], &code, sizeof code);
-        ::_exit(127);
-    }
-    ::close(status[1]);
-    int code = 0;
-    ssize_t got = 0;
-    while ((got = ::read(status[0], &code, sizeof code)) < 0 && errno == EINTR) {}
-    ::close(status[0]);
-    if (got != sizeof code) return pid;
-    while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
-    return std::unexpected(std::error_code(code, std::generic_category()));
+// Spawns `argv` with stdio on the pipes, in its own process group.
+std::expected<pid_t, std::error_code> spawn(std::vector<char*>& argv, std::vector<char*>& envp, const std::string& cwd, int in, int out, int err) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, in, 0);
+    posix_spawn_file_actions_adddup2(&actions, out, 1);
+    posix_spawn_file_actions_adddup2(&actions, err, 2);
+    if (!cwd.empty()) posix_spawn_file_actions_addchdir_np(&actions, cwd.c_str());
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+    pid_t pid = -1;
+    const int rc = ::posix_spawn(&pid, argv[0], &actions, &attr, argv.data(), envp.data());
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0) return std::unexpected(std::error_code(rc, std::generic_category()));
+    return pid;
 }
 
 } // namespace
@@ -217,7 +207,7 @@ std::expected<std::unique_ptr<Transport>, std::string> spawn_stdio(const StdioSp
         cleanup();
         return std::unexpected(os_error(code));
     }
-    auto pid = exec::retry_busy([&] { return fork_exec(argv, envp, cwd, in[0], out[1], err[1]); });
+    auto pid = exec::retry_busy([&] { return spawn(argv, envp, cwd, in[0], out[1], err[1]); });
     if (!pid) {
         cleanup();
         return std::unexpected(os_error(pid.error().value()));

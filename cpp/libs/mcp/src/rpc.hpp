@@ -1,7 +1,7 @@
 #pragma once
 
 // Private to loa::mcp: JSON-RPC 2.0 framing and MCP version rules (as rmcp 3.11 applies them),
-// shared by the server (`toolkit.cpp`) and the client connection (`client.cpp`).
+// shared by the server (`toolkit.cpp`) and the client connection (`rpc.cpp`, `transport.cpp`).
 
 #include <array>
 #include <chrono>
@@ -82,7 +82,7 @@ class Transport {
     explicit Transport(Sink sink) : sink(std::move(sink)) {}
     Sink sink;
     virtual ~Transport() = default;
-    // Sends one message; HTTP hands the reply to `deliver` before returning.
+    // Sends one message; HTTP hands the reply to the sink before returning.
     [[nodiscard]] virtual std::expected<void, std::string> send(const std::string& message, const Cancel& cancel) = 0;
     [[nodiscard]] virtual bool synchronous() const noexcept { return false; }
     // The handshake agreed on `version`.

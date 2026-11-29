@@ -87,6 +87,12 @@ struct Broadcast {
     }
 };
 
+// A connection's failure text as the server's service error.
+template <typename T>
+Result<T> service(std::string_view server, std::expected<T, std::string> result) {
+    return std::move(result).transform_error([&](const std::string& e) { return Error::service(std::string(server), e); });
+}
+
 void sleep_for(std::stop_token stop, std::chrono::milliseconds delay) {
     std::mutex m;
     std::unique_lock lock(m);
@@ -360,28 +366,18 @@ Result<std::vector<model::Tool>> Manager::tools(std::string_view name, const Too
 Result<model::CallToolResult> Manager::call_tool(std::string_view server, std::string_view tool, std::optional<model::JsonObject> arguments,
                                                  const ToolFilter& filter) const {
     if (!filter(server, tool)) return std::unexpected(Error::not_allowed(std::string(server), std::string(tool)));
-    auto c = inner_->connection(server);
-    if (!c) return std::unexpected(std::move(c.error()));
-    auto result = (*c)->call_tool(tool, std::move(arguments));
-    if (!result) return std::unexpected(Error::service(std::string(server), result.error()));
-    return std::move(*result);
+    return inner_->connection(server).and_then([&](const auto& c) { return service(server, c->call_tool(tool, std::move(arguments))); });
 }
 
 Result<std::vector<model::Resource>> Manager::list_resources(std::string_view server) const {
-    auto c = inner_->connection(server);
-    if (!c) return std::unexpected(std::move(c.error()));
-    if (!(*c)->capabilities().find("resources")) return std::vector<model::Resource>{};
-    auto resources = (*c)->list<model::Resource>("resources/list", "resources");
-    if (!resources) return std::unexpected(Error::service(std::string(server), resources.error()));
-    return std::move(*resources);
+    return inner_->connection(server).and_then([&](const auto& c) -> Result<std::vector<model::Resource>> {
+        if (!c->capabilities().find("resources")) return {};
+        return service(server, c->template list<model::Resource>("resources/list", "resources"));
+    });
 }
 
 Result<std::vector<model::ResourceContents>> Manager::read_resource(std::string_view server, std::string_view uri) const {
-    auto c = inner_->connection(server);
-    if (!c) return std::unexpected(std::move(c.error()));
-    auto contents = (*c)->read_resource(uri);
-    if (!contents) return std::unexpected(Error::service(std::string(server), contents.error()));
-    return std::move(*contents);
+    return inner_->connection(server).and_then([&](const auto& c) { return service(server, c->read_resource(uri)); });
 }
 
 Result<std::vector<std::pair<contracts::surface::SurfaceUri, model::Resource>>> Manager::surfaces(std::string_view server) const {
@@ -399,8 +395,7 @@ Result<std::vector<model::Tool>> Manager::probe(const ServerSpec& spec) const {
     if (!c) return std::unexpected(std::move(c.error()));
     auto tools = (*c)->list<model::Tool>("tools/list", "tools");
     (*c)->close();
-    if (!tools) return std::unexpected(Error::service(spec.name, tools.error()));
-    return std::move(*tools);
+    return service(spec.name, std::move(tools));
 }
 
 } // namespace loa::mcp

@@ -11,7 +11,7 @@
 #include <map>
 #include <mutex>
 
-#include "httpd.hpp"
+#include "loa/mcp/httpd.hpp"
 #include "loa/core/base64.hpp"
 #include "loa/harness/omp/rpc/frames.hpp"
 #include "loa/runtime/executor.hpp"

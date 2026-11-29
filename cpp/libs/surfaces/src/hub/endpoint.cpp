@@ -1,16 +1,14 @@
-// The one TU of loa_surfaces that includes cpp-httplib.
 #include "loa/surfaces/hub/endpoint.hpp"
 
 #include <asio.hpp>
 #include <asio/use_future.hpp>
-#include <httplib.h>
 
 #include <algorithm>
 #include <array>
 #include <optional>
-#include <thread>
 
 #include "loa/core/base64.hpp"
+#include "loa/mcp/httpd.hpp"
 #include "loa/mcp/toolkit.hpp"
 #include "loa/runtime/text.hpp"
 #include "loa/surfaces/browser/server.hpp"
@@ -110,13 +108,7 @@ struct Scoped {
 struct McpEndpoint::Impl {
     std::string base;
     std::string token;
-    httplib::Server server;
-    std::thread thread;
-
-    ~Impl() {
-        server.stop();
-        if (thread.joinable()) thread.join();
-    }
+    std::unique_ptr<mcp::detail::HttpServer> server;
 };
 
 McpEndpoint::McpEndpoint(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -125,6 +117,7 @@ McpEndpoint::McpEndpoint(McpEndpoint&&) noexcept = default;
 McpEndpoint& McpEndpoint::operator=(McpEndpoint&&) noexcept = default;
 
 Awaitable<std::expected<McpEndpoint, loa::Error>> McpEndpoint::start(std::shared_ptr<SurfaceTools> tools) {
+    using mcp::detail::HttpResponse;
     const auto executor = co_await asio::this_coro::executor;
     auto impl = std::make_unique<Impl>();
     impl->token = runtime::text::random_hex(24);
@@ -133,42 +126,30 @@ Awaitable<std::expected<McpEndpoint, loa::Error>> McpEndpoint::start(std::shared
     for (const auto scope : SERVERS)
         routes.emplace_back("/" + std::string(scope),
                             Scoped{mcp::ToolSetMcp(tool_set(hub, scope), std::string(SERVER_PREFIX) + std::string(scope)), hub, std::string(scope)});
-    auto serve = [routes = std::move(routes), expected = "Bearer " + impl->token, executor](const httplib::Request& req, httplib::Response& res) {
-        const auto [first, last] = req.headers.equal_range("Authorization"); // case-insensitive
+    auto serve = [routes = std::move(routes), expected = "Bearer " + impl->token, executor](const mcp::detail::HttpRequest& req) {
+        const auto* auth = req.header("Authorization");
+        if (!auth || *auth != expected) return HttpResponse{.status = 401};
         const auto route = std::ranges::find_if(routes, [&](const auto& r) { return r.first == req.path; });
+        if (route == routes.end()) return HttpResponse{.status = 404};
+        if (req.method == "DELETE") return HttpResponse{};
+        if (req.method != "POST") return HttpResponse{.status = 405, .headers = {{"Allow", "POST, DELETE"}}};
         auto message = json::parse(req.body);
-        if (std::none_of(first, last, [&](const auto& h) { return h.second == expected; })) res.status = 401;
-        else if (route == routes.end()) res.status = 404;
-        else if (req.method == "DELETE") res.status = 200;
-        else if (req.method != "POST") {
-            res.status = 405;
-            res.set_header("Allow", "POST, DELETE");
-        } else if (!message) {
-            res.status = 400;
-            res.set_content(json::dump(failure(nullptr, -32700, "Parse error")), "application/json");
-        } else if (!string_field(&*message, "method") || !message->find("id")) {
-            res.status = 202;
-        } else {
-            const bool initialize = *string_field(&*message, "method") == "initialize";
-            const json::Value id = *message->find("id");
-            json::Value answer;
-            try {
-                answer = asio::co_spawn(executor, route->second.handle(std::move(*message)), asio::use_future).get();
-            } catch (const std::exception& e) {
-                answer = failure(id, INTERNAL_ERROR, e.what());
-            }
-            res.status = 200;
-            if (initialize) res.set_header("Mcp-Session-Id", runtime::text::random_hex(16));
-            res.set_content(json::dump(answer), "application/json");
+        if (!message) return HttpResponse{.status = 400, .body = json::dump(failure(nullptr, -32700, "Parse error")), .content_type = "application/json"};
+        if (!string_field(&*message, "method") || !message->find("id")) return HttpResponse{.status = 202};
+        HttpResponse res{.content_type = "application/json"};
+        if (*string_field(&*message, "method") == "initialize") res.headers.emplace_back("Mcp-Session-Id", runtime::text::random_hex(16));
+        const json::Value id = *message->find("id");
+        try {
+            res.body = json::dump(asio::co_spawn(executor, route->second.handle(std::move(*message)), asio::use_future).get());
+        } catch (const std::exception& e) {
+            res.body = json::dump(failure(id, INTERNAL_ERROR, e.what()));
         }
+        return res;
     };
-    const std::string any = ".*";
-    impl->server.Get(any, serve).Post(any, serve).Put(any, serve).Delete(any, serve).Patch(any, serve).Options(any, serve);
-    const int port = impl->server.bind_to_any_port("127.0.0.1");
-    if (port <= 0) co_return std::unexpected(loa::Error(loa::ErrorCode::io, "cannot bind 127.0.0.1:0"));
-    impl->base = "http://127.0.0.1:" + std::to_string(port);
-    impl->thread = std::thread([server = &impl->server] { server->listen_after_bind(); });
-    impl->server.wait_until_ready();
+    auto server = mcp::detail::HttpServer::start("127.0.0.1", 0, std::move(serve));
+    if (!server) co_return std::unexpected(loa::Error(loa::ErrorCode::io, "cannot bind 127.0.0.1:0"));
+    impl->base = "http://127.0.0.1:" + std::to_string((*server)->port());
+    impl->server = std::move(*server);
     co_return McpEndpoint(std::move(impl));
 }
 

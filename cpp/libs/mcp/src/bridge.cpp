@@ -10,7 +10,7 @@
 #include <system_error>
 #include <variant>
 
-#include "httpd.hpp"
+#include "loa/mcp/httpd.hpp"
 #include "loa/harness/omp/rpc/rpc.hpp"
 #include "loa/harness/omp/rpc/typed.hpp"
 #include "loa/mcp/toolkit.hpp"
