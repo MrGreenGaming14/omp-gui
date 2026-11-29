@@ -110,8 +110,11 @@ Result<HarnessPtr> start_branch(const BranchJob& job, contracts::SessionConfig c
     if (!branch) return std::unexpected(branch.error());
     auto engine = harness::Engine::start(*job.row, std::move(config), branch->mode, *branch->writer, branch->dom);
     if (!engine) return std::unexpected(engine.error());
-    if (auto root = branch->writer->with_dom([](const core::Dom& d) { return d.root() ? std::optional(d.root()->id) : std::nullopt; }))
+    if (auto root = branch->writer->with_dom([](const core::Dom& d) { return d.root() ? std::optional(d.root()->id) : std::nullopt; })) {
+        // A linked fork shows the history it continues.
+        if (auto copied = session::copy_history(branch->history, *branch->writer, *root); !copied) return std::unexpected(copied.error());
         (void)branch->writer->commit(core::Draft::set(*root, std::string(attr::TITLE), job.title));
+    }
     return hold(std::move(*engine), branch->writer);
 }
 
@@ -123,7 +126,7 @@ Sessions::Sessions(Workbench& wb) : wb_(wb) {
     jobs_ = new AgentsPane(core::JobKind::Shell);
     tree_ = new SessionTree;
     wb.window->add_tab(QStringLiteral("agents"), QStringLiteral("Agents"), Icon::Bot, agents_);
-    wb.window->add_tab(QStringLiteral("jobs"), QStringLiteral("Jobs"), Icon::Terminal, jobs_);
+    wb.window->add_tab(QStringLiteral("jobs"), QStringLiteral("Jobs"), Icon::Cpu, jobs_);
     wb.window->add_tab(QStringLiteral("session"), QStringLiteral("Session"), Icon::GitFork, tree_);
     for (auto* pane : {agents_, jobs_}) {
         connect(pane, &AgentsPane::cancel, this, [this] { notify(QStringLiteral("Interrupting the turn that runs this job")), wb_.runtime.interrupt(); });
@@ -194,10 +197,12 @@ void Sessions::remove(const std::string& id) {
     if (open_remote && id.find(':') != std::string::npos && !wb_.runtime.get(id))
         return notify(QStringLiteral("A peer's session is deleted on its own node; revoke or let the grant end to hide it"));
     plans_.erase(id);
-    if (wb_.runtime.get(id)) wb_.runtime.close(SessionId(id), true);
-    else if (auto r = wb_.runtime.library().remove(id); !r) return notify(QStringLiteral("Can't delete session %1: %2").arg(qs(id), qs(r.error().to_string())));
-    wb_.window->sidebar().remove(id);
-    wb_.services.edit_config("pins", [&](settings::Config& c) { c.pinned.erase(id); });
+    // The runtime stops the harness first, then deletes; the row goes only once the journal is gone.
+    wb_.runtime.close(SessionId(id), true, [this, id](const Result<>& r) {
+        if (!r) return;
+        wb_.window->sidebar().remove(id);
+        wb_.services.edit_config("pins", [&](settings::Config& c) { c.pinned.erase(id); });
+    });
 }
 
 void Sessions::on_event(const SessionEvent& e) {
@@ -216,6 +221,8 @@ void Sessions::on_event(const SessionEvent& e) {
         return reload_shown();
     }
     const bool shown = wb_.runtime.active_id() == e.id;
+    // The mode lives on the root: keep the mode chip on it.
+    if (shown && s && e.kind == K::Patch && s->dom.root() && e.node == s->dom.root()->id) refresh_mode();
     if (shown && (e.kind == K::Patch || e.kind == K::Loaded)) {
         agents_->show_dom(&s->dom);
         jobs_->show_dom(&s->dom);
@@ -235,6 +242,7 @@ void Sessions::on_event(const SessionEvent& e) {
             switch_role(id, role);
         }
         const auto* turn = s->dom.get(e.node);
+        if (shown) refresh_tree(id);
         if (turn && turn->str_attr(attr::STATUS) == "done") {
             if (gate().active(id)) submit_plan(*e.id, e.node);
             advise(*e.id, e.node);
@@ -247,17 +255,27 @@ void Sessions::on_event(const SessionEvent& e) {
     }
 }
 
+void Sessions::refresh_mode() {
+    const auto* s = wb_.runtime.active();
+    const bool plan = s && (mode_of(s->dom) == core::SessionMode::Plan || plans_.contains(s->id.as_str()));
+    PickerSpec mode{QStringLiteral("Mode"), {}, plan ? QStringLiteral("plan") : QStringLiteral("normal"), {},
+                    [this](const QString& m) { set_mode(m == QStringLiteral("plan") ? core::SessionMode::Plan : core::SessionMode::Normal); }};
+    if (s) mode.choices = {{QStringLiteral("normal"), QStringLiteral("Normal")}, {QStringLiteral("plan"), QStringLiteral("Plan")}};
+    wb_.composer->set_picker(QStringLiteral("mode"), mode);
+}
+
+void Sessions::refresh_tree(const std::string& id) {
+    async(this, [&lib = wb_.runtime.library(), id] { return read_family(lib, id); },
+          [this, id](std::vector<TreeSession> fam) { tree_->show_family(fam, id); });
+}
+
 // The shown session changed: panes, composer mode and commands, plan mode, the session tree.
 void Sessions::reload_shown() {
     const auto* s = wb_.runtime.active();
     agents_->show_dom(s ? &s->dom : nullptr);
     jobs_->show_dom(s ? &s->dom : nullptr);
     wb_.composer->set_harness_commands(s ? harness_commands(s->dom) : std::vector<std::pair<QString, QString>>{});
-    PickerSpec mode{QStringLiteral("Mode"), {}, s && mode_of(s->dom) == core::SessionMode::Plan ? QStringLiteral("plan") : QStringLiteral("normal"), {},
-                    [this](const QString& m) { set_mode(m == QStringLiteral("plan") ? core::SessionMode::Plan : core::SessionMode::Normal); }};
-    if (s) mode.choices = {{QStringLiteral("normal"), QStringLiteral("Normal")}, {QStringLiteral("plan"), QStringLiteral("Plan")}};
-    wb_.composer->set_picker(QStringLiteral("mode"), mode);
-    if (!s) return tree_->show_family({}, {});
+    if (!s) return refresh_mode(), tree_->show_family({}, {});
     const std::string id = s->id.str();
     const auto harness = s->harness_id().value_or("");
     if (asks_first(harness)) gate().enforce_through_approvals(id);
@@ -265,8 +283,8 @@ void Sessions::reload_shown() {
         if (auto permit = gate().permit(id)) plans_.insert_or_assign(id, Plan{std::move(*permit), plan::open_step(s->dom)});
         else notify(QStringLiteral("Plan mode can't be enforced here: %1").arg(qs(permit.error().to_string())));
     }
-    async(this, [&lib = wb_.runtime.library(), id] { return read_family(lib, id); },
-          [this, id](std::vector<TreeSession> fam) { tree_->show_family(fam, id); });
+    refresh_mode();
+    refresh_tree(id);
 }
 
 void Sessions::spawn_branch(const std::string& source, const core::Dom& target, std::string title, const char* verb,
@@ -329,6 +347,11 @@ void Sessions::compact(const QString& instructions) {
 }
 
 void Sessions::set_mode(core::SessionMode mode) {
+    apply_mode(mode);
+    refresh_mode();
+}
+
+void Sessions::apply_mode(core::SessionMode mode) {
     const auto* s = wb_.runtime.active();
     if (!s) return;
     const auto id = s->id.str();
@@ -573,7 +596,8 @@ void Sessions::register_commands() {
     const auto session = [this] { return wb_.runtime.active() != nullptr; };
     const auto add = [&](const char* id, const char* title, const char* slash, const char* help, std::function<bool()> when,
                          std::function<void(const QString&)> run) {
-        t.add({QLatin1String(id), QLatin1String(title), QStringLiteral("Session"), {}, QLatin1String(slash), QLatin1String(help), std::move(when), std::move(run), {}});
+        t.add({QString::fromUtf8(id), QString::fromUtf8(title), QStringLiteral("Session"), {}, QString::fromUtf8(slash), QString::fromUtf8(help),
+               std::move(when), std::move(run), {}});
     };
     add("sessions.fork", "Fork session", "fork", "Fork the session into a new one", session, [this](const QString&) { fork_active(); });
     add("sessions.compact", "Compact session", "compact", "Summarize the session and continue with the summary", session,

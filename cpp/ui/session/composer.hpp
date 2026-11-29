@@ -69,7 +69,7 @@ class Composer : public QWidget {
     void set_picker(const QString& name, PickerSpec spec);
     // Opens the picker chip titled `title` (`Model`); false when it isn't shown.
     bool open_picker(const QString& title);
-    // Files the `@` popup offers, relative to the folder.
+    // Files the `@` popup offers, relative to the folder; listed from the folder on first `@`.
     void set_files(QStringList files) { files_ = std::move(files); }
     // `/` commands of the shown session's harness, besides the app's.
     void set_harness_commands(std::vector<std::pair<QString, QString>> commands) { harness_commands_ = std::move(commands); }
@@ -82,7 +82,6 @@ class Composer : public QWidget {
     void remember_folder(const std::filesystem::path& folder);
 
   Q_SIGNALS:
-    void filesRequested();
     void browseFolders();
     void showFiles();
 
@@ -110,6 +109,10 @@ class Composer : public QWidget {
     void update_popup();
     void accept_popup();
     void paste_image();
+    // The shown session's folder, else where new sessions run.
+    [[nodiscard]] std::filesystem::path folder() const;
+    // Lists `folder()` for the `@` popup in the background, once per folder.
+    void load_files();
     QPushButton* chip(const PickerSpec& spec, Icon icon);
 
     Workbench& wb_;
@@ -124,6 +127,7 @@ class Composer : public QWidget {
     QTimer clock_;
     std::map<QString, PickerSpec> pickers_;
     QStringList files_;
+    std::optional<std::filesystem::path> files_for_;
     std::vector<std::pair<QString, QString>> harness_commands_;
     std::vector<std::pair<int, std::filesystem::path>> images_;
     std::vector<std::filesystem::path> folders_;
