@@ -1,10 +1,8 @@
 #include "mapper.hpp"
 
-#include <algorithm>
 #include <limits>
 #include <sstream>
 #include <type_traits>
-#include <utility>
 
 #include "loa/core/schema.hpp"
 #include "native.hpp"
@@ -37,24 +35,15 @@ std::string join(const std::vector<std::string>& parts, std::string_view sep) {
 std::optional<std::string> opt(const J& j, std::string_view key) { auto* s = str(field(j, key)); return s ? std::optional(*s) : std::nullopt; }
 bool flag(const J& j, std::string_view key) { auto* v = field(j, key); return v && v->as_bool() && *v->as_bool(); }
 std::optional<std::uint64_t> count(const J& j, std::string_view key) { auto* v = field(j, key); return v ? v->as_u64() : std::nullopt; }
-const Array& items(const J& j, std::string_view key) {
-    static const Array none;
-    auto* v = field(j, key);
-    return v && v->as_array() ? *v->as_array() : none;
-}
+const Array& items(const J& j, std::string_view key) { static const Array none; auto* v = field(j, key); return v && v->as_array() ? *v->as_array() : none; }
 std::vector<std::string> strings(const J& j, std::string_view key) {
     std::vector<std::string> out;
     for (const auto& v : items(j, key)) if (auto* s = v.as_string()) out.push_back(*s);
     return out;
 }
 // An `ask` question.
-struct Question {
-    std::string id, question;
-    std::optional<std::string> header;
-    std::vector<std::string> labels;
-    bool multi = false;
-    std::optional<std::uint64_t> recommended;
-};
+struct Question { std::string id, question; std::optional<std::string> header; std::vector<std::string> labels; bool multi = false;
+    std::optional<std::uint64_t> recommended; };
 std::vector<Question> questions(const J& request) {
     std::vector<Question> out;
     for (const auto& q : items(request, "questions")) {
@@ -169,8 +158,7 @@ Result<NodeId> Mapper::open_turn(const Writer& w) {
     if (!t) return std::unexpected(::loa::Error(t.error()));
     LOA_CHECK_COMMIT(w.set(*t, attr::STARTED, w.now()));
     turns_.push_back(*t); open_.echo = p.has_value();
-    open_.prompt = p ? std::optional<std::string>(std::move(p->first)) : std::nullopt;
-    return *t;
+    open_.prompt = p ? std::optional<std::string>(std::move(p->first)) : std::nullopt; return *t;
 }
 Result<NodeId> Mapper::ensure_turn(const Writer& w) { return turn() ? loa::Result<NodeId>(*turn()) : open_turn(w); }
 Mapper::Result Mapper::close(const Writer& w, NodeId node, Value status) { open_.closed.insert(node); LOA_CHECK_COMMIT(w.set(node, attr::STATUS, std::move(status))); return {}; }
@@ -187,8 +175,7 @@ Mapper::Result Mapper::finish(const Writer& w, TurnStatus status) {
     }
     for (const auto& [id, _] : open.requests) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, DecisionStatus::Cancelled));
     LOA_CHECK_COMMIT(w.close(node, status));
-    ledger_ = kit::TurnLedger<std::string>(session());
-    return {};
+    ledger_ = kit::TurnLedger<std::string>(session()); return {};
 }
 Mapper::Result Mapper::ext(const Writer& w, std::string_view kind, const J& raw) {
     J sorted = raw; sort_json(sorted);
@@ -212,7 +199,6 @@ Mapper::Result Mapper::unknown(const Writer& w, const J& raw) {
     }
     return {};
 }
-
 Mapper::Result Mapper::todos(const Writer& w, const J& list) {
     std::size_t n = 0;
     static const Array none;
@@ -231,7 +217,6 @@ Mapper::Result Mapper::todos(const Writer& w, const J& list) {
     for (const auto& [key, node] : todos_) if (std::stoull(key) >= n) LOA_CHECK_COMMIT(w.set(node, attr::STATE, TodoState::Cancelled));
     return {};
 }
-
 Mapper::Result Mapper::assistant(const Writer& w, const J& e, const std::optional<std::string>& id) {
     std::string prefix = id ? *id : current_message_.value_or("assistant");
     const auto type = opt(e, "type").value_or("");
@@ -284,7 +269,6 @@ Mapper::Result Mapper::assistant(const Writer& w, const J& e, const std::optiona
     }
     return {};
 }
-
 Mapper::Result Mapper::event(const Writer& w, const J& e) {
     const auto type = opt(e, "type").value_or("");
     if (rename_ == Rename::Sent && type == "command_output" && opt(e, "text").value_or("").starts_with("Session renamed to ")) {
@@ -434,7 +418,6 @@ Mapper::Result Mapper::event(const Writer& w, const J& e) {
     } else if (type != "agent_start" && type != "turn_start") { LOA_CHECK(unknown(w, e)); }
     return {};
 }
-
 Mapper::Result Mapper::ui(const Writer& w, const J& r) {
     const auto method = opt(r, "method").value_or("");
     const auto id = opt(r, "id").value_or("");
@@ -469,9 +452,8 @@ Mapper::Result Mapper::ui(const Writer& w, const J& r) {
         kind = DecisionKind::Plan; body = opt(r, "prefill").value_or(""); timeout.reset();
     } else if (method == "ask") {
         auto qs = questions(r);
-        if (qs.size() == 1) {
-            const auto& q = qs.front(); title = q.header.value_or(q.question); body = q.question; options = q.labels; multi = q.multi;
-        } else {
+        if (qs.size() == 1) { const auto& q = qs.front(); title = q.header.value_or(q.question); body = q.question; options = q.labels; multi = q.multi; }
+        else {
             kind = DecisionKind::Form; title = "Questions"; body.clear();
             for (const auto& q : qs) { if (!body.empty()) body += '\n'; body += q.question; }
             fields = form_fields(qs);
@@ -487,10 +469,9 @@ Mapper::Result Mapper::ui(const Writer& w, const J& r) {
     open_.requests.emplace(*node, r); ledger_.wait(*node);
     LOA_CHECK_COMMIT(w.set(*t, attr::STATUS, TurnStatus::Waiting)); return {};
 }
-
 Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
     auto it = open_.requests.find(decision);
-    if (it == open_.requests.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+    if (it == open_.requests.end()) return kit::unknown_decision(decision);
     const J& req = it->second;
     const auto method = opt(req, "method").value_or("");
     const auto id = opt(req, "id").value_or("");
@@ -503,7 +484,7 @@ Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
             approval = true;
             if (first) {
                 auto label = a->label(*first);
-                if (!label) return std::unexpected(::loa::Error(::loa::Errc::protocol, "`" + *first + "` isn't an answer to this decision"));
+                if (!label) return kit::protocol("`" + *first + "` isn't an answer to this decision");
                 response = ui_response(id, "value", *label);
             }
         } else if (first) {
@@ -553,8 +534,7 @@ std::optional<J> Mapper::auto_reply(const J& request) {
 }
 Result<std::optional<Reply>> Mapper::answer(NodeId decision, const Answer& answer, const Writer& w) {
     auto r = reply(decision, answer); if (!r) return std::unexpected(r.error());
-    LOA_CHECK(answered(w, decision, answer));
-    return std::optional<Reply>(std::move(*r));
+    LOA_CHECK(answered(w, decision, answer)); return std::optional<Reply>(std::move(*r));
 }
 Mapper::Result Mapper::prompt_result(const Writer& w, const J& result) {
     const TurnStatus status = named<TurnStatus>(result, "status", {"completed", "aborted", "error"},
@@ -582,12 +562,7 @@ Mapper::Result Mapper::prompt_result(const Writer& w, const J& result) {
 Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
     std::vector<Reply> replies;
     if (auto* sent = std::get_if<Sent>(&input)) queued_.emplace_back(std::move(sent->id), std::move(sent->prompt));
-    else if (auto* answered_input = std::get_if<Answered>(&input)) {
-        auto it = open_.decisions.find(answered_input->request);
-        if (it == open_.decisions.end()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "no dialog `" + answered_input->request + "`"));
-        auto r = answer(it->second, answered_input->answer, w); if (!r) return std::unexpected(r.error());
-        if (*r) replies.push_back(std::move(**r));
-    } else if (auto* frame = std::get_if<InputFrame>(&input)) {
+    else if (auto* frame = std::get_if<InputFrame>(&input)) {
         const J& f = frame->frame;
         if (opt(f, "type") != "extension_ui_request") LOA_CHECK(event(w, f));
         else if (!str(field(f, "id")) || !str(field(f, "method"))) LOA_CHECK(unknown(w, f));
@@ -596,12 +571,4 @@ Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
     }
     return replies;
 }
-Input input_from_json(J raw) {
-    const auto tag = opt(raw, "$");
-    if (tag == "send") return Sent{opt(raw, "id").value_or(""), loa::contracts::Prompt{opt(raw, "text").value_or(""), {}, "owner"}};
-    if (tag == "answer")
-        return Answered{opt(raw, "request").value_or(""), loa::contracts::Answer{{}, strings(raw, "values"), opt(raw, "reason"), opt(raw, "by").value_or("owner")}};
-    return InputFrame{std::move(raw)};
-}
-
 } // namespace loa::harness::omp

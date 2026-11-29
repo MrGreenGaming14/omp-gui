@@ -1,14 +1,7 @@
 #pragma once
 
 // Ordered omp RPC frames and sent prompts mapped to session DOM writes.
-#include <deque>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <unordered_map>
 #include <unordered_set>
-#include <variant>
-#include <vector>
 
 #include "../kit.hpp"
 
@@ -16,30 +9,23 @@ namespace loa::harness::omp {
 
 inline constexpr std::string_view COMMANDS = "available_commands_update";
 inline constexpr std::string_view RENAME = "/rename";
-
 struct Sent { std::string id; loa::contracts::Prompt prompt; };
-struct Answered { std::string request; loa::contracts::Answer answer; };
 using Json = loa::runtime::json::Value;
 struct InputFrame { Json frame; };
-using Input = std::variant<Sent, Answered, InputFrame>;
+using Input = std::variant<Sent, InputFrame>;
 
-// Fixture lines: `{"$":"send","id","text"}`, `{"$":"answer","request","values","reason"?,"by"?}`
-// or an omp frame.
-[[nodiscard]] Input input_from_json(Json raw);
 
 struct Reply {
     Json response; // the `extension_ui_response` frame
     std::optional<std::string> steer;
     friend bool operator==(const Reply&, const Reply&) = default;
 };
-
 class Mapper {
   public:
     explicit Mapper(loa::core::NodeId session);
     Mapper& titled(bool value);
     [[nodiscard]] loa::Result<std::vector<Reply>> apply(Input input, const loa::core::DomWriter& w);
-    [[nodiscard]] loa::Result<std::optional<Reply>> answer(loa::core::NodeId decision,
-        const loa::contracts::Answer& answer, const loa::core::DomWriter& w);
+    [[nodiscard]] loa::Result<std::optional<Reply>> answer(loa::core::NodeId decision, const loa::contracts::Answer& answer, const loa::core::DomWriter& w);
     [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const { return ledger_; }
     kit::TurnLedger<std::string>& ledger_mut() { return ledger_; }
     [[nodiscard]] loa::contracts::SessionState state() const;
@@ -52,16 +38,10 @@ class Mapper {
     using NodeId = loa::core::NodeId;
     using Writer = loa::core::DomWriter;
     using Result = loa::Result<>;
-    struct Open {
-        std::optional<std::string> prompt;
-        bool echo = false;
-        std::unordered_map<std::string, NodeId> calls, messages, jobs, subagents, decisions, inputs;
-        std::unordered_map<NodeId, Json> requests;
-        std::unordered_map<std::uint32_t, std::string> blocks;
-        std::unordered_map<std::string, std::string> text, input_text;
-        std::unordered_set<NodeId> closed;
-        std::optional<std::string> typed;
-    };
+    struct Open { std::optional<std::string> prompt; bool echo = false;
+        std::unordered_map<std::string, NodeId> calls, messages, jobs, subagents, decisions, inputs; std::unordered_map<NodeId, Json> requests;
+        std::unordered_map<std::uint32_t, std::string> blocks; std::unordered_map<std::string, std::string> text, input_text;
+        std::unordered_set<NodeId> closed; std::optional<std::string> typed; };
     enum class Rename { Idle, Due, Sent, Done };
     [[nodiscard]] std::optional<NodeId> turn() const;
     loa::Result<NodeId> open_turn(const Writer& w);

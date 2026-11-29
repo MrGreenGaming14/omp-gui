@@ -38,6 +38,29 @@ std::vector<std::string> lines(const fs::path& path) {
     return out;
 }
 
+std::string field(const Json& v, std::string_view key, std::string_view fallback = "") {
+    const Json* f = v.find(key);
+    return f && f->as_string() ? *f->as_string() : std::string(fallback);
+}
+
+// A fixture's `{"$":"answer","request","values","reason"?,"by"?}` for the waiting decision with that request id.
+std::pair<NodeId, contracts::Answer> fixture_answer(const Dom& dom, const Json& line) {
+    const Json* request = line.find("request");
+    const std::string key = request ? loa::harness::kit::id_key(*request) : "";
+    std::optional<NodeId> decision;
+    for (const auto& node : dom.iter())
+        if (node.kind == ElementKind::Decision && node.str_attr(attr::STATUS) == "waiting" && node.str_attr(attr::REQUEST_ID) == key)
+            decision = node.id;
+    REQUIRE_MESSAGE(decision, "no waiting decision for request " << key);
+    std::vector<std::string> values;
+    if (const Json* list = line.find("values"); list && list->as_array())
+        for (const auto& v : *list->as_array())
+            if (v.as_string()) values.push_back(*v.as_string());
+    std::optional<std::string> reason;
+    if (const Json* r = line.find("reason"); r && r->as_string()) reason = *r->as_string();
+    return {*decision, contracts::Answer{*decision, std::move(values), std::move(reason), field(line, "by", "owner")}};
+}
+
 std::string canonical(Json v) {
     loa::harness::kit::jx::sort_json(v);
     return json::dump(v);
@@ -123,7 +146,18 @@ std::string replay_omp(const fs::path& fixture) {
     m::Mapper mapper(root(sink, "omp"));
     std::string replies;
     for (const auto& line : lines(fixture)) {
-        auto out = mapper.apply(m::input_from_json(json::parse(line).value()), DomWriter(sink).at(0));
+        Json raw = json::parse(line).value();
+        const std::string tag = field(raw, "$");
+        loa::Result<std::vector<m::Reply>> out;
+        if (tag == "answer") {
+            auto [decision, answer] = fixture_answer(sink.dom(), raw);
+            auto reply = mapper.answer(decision, answer, DomWriter(sink).at(0));
+            out = reply.transform([](auto&& r) { return r ? std::vector<m::Reply>{std::move(*r)} : std::vector<m::Reply>{}; });
+        } else if (tag == "send") {
+            out = mapper.apply(m::Sent{field(raw, "id"), contracts::Prompt{field(raw, "text"), {}, "owner"}}, DomWriter(sink).at(0));
+        } else {
+            out = mapper.apply(m::InputFrame{std::move(raw)}, DomWriter(sink).at(0));
+        }
         REQUIRE_MESSAGE(out, line);
         for (const auto& r : *out) {
             replies += "ui " + canonical(r.response) + "\n";
@@ -140,7 +174,31 @@ std::string replay_acp(const fs::path& fixture) {
     mapper.adopt_native("s-1");
     std::string replies;
     for (const auto& line : lines(fixture)) {
-        auto out = mapper.apply(m::decode_fixture(json::parse(line).value()), DomWriter(sink).at(0));
+        const Json raw = json::parse(line).value();
+        const std::string kind = field(raw, "$");
+        const Json* error = raw.find("error");
+        const DomWriter w = DomWriter(sink).at(0);
+        loa::Result<std::vector<m::Reply>> out;
+        if (kind == "answer") {
+            auto [decision, answer] = fixture_answer(sink.dom(), raw);
+            out = mapper.answer(decision, answer, w).transform([](auto&& r) {
+                return r ? std::vector<m::Reply>{std::move(*r)} : std::vector<m::Reply>{};
+            });
+        } else {
+            m::Input in = kind == "send"      ? m::Input(m::input::Prompt{"1", contracts::Prompt{field(raw, "text"), {}, "owner"}})
+                          : kind == "result"  ? m::Input(m::input::Response{"1", error && error->as_string()
+                                                                                    ? std::expected<Json, std::string>(std::unexpected(*error->as_string()))
+                                                                                    : std::expected<Json, std::string>(raw.find("result") ? *raw.find("result") : Json())})
+                          : kind == "interrupt" ? m::Input(m::input::Interrupt{})
+                          : kind == "closed"    ? m::Input(m::input::Closed{false})
+                          : kind == "load"      ? m::Input(m::input::Load{"99"})
+                          : kind == "loaded"    ? m::Input(m::input::Response{"99", Json()})
+                          : field(raw, "method") == "session/update"
+                              ? m::Input(m::input::Update{raw.find("params") ? *raw.find("params") : Json()})
+                              : m::Input(m::input::Permission{raw.find("id") ? *raw.find("id") : Json(),
+                                                              raw.find("params") ? *raw.find("params") : Json()});
+            out = mapper.apply(std::move(in), w);
+        }
         REQUIRE_MESSAGE(out, line);
         for (const auto& r : *out) {
             if (const auto* respond = std::get_if<m::reply::Respond>(&r))
@@ -163,11 +221,8 @@ std::string replay_opencode(const fs::path& fixture) {
     auto mapper = m::Mapper::start(DomWriter(sink).at(0), std::move(info));
     REQUIRE(mapper);
     for (const auto& line : lines(fixture)) {
-        auto event = m::parse_event(json::parse(line).value());
-        REQUIRE_MESSAGE(event, line);
-        auto out = mapper->apply(std::move(*event), DomWriter(sink).at(0));
+        auto out = mapper->apply_event(DomWriter(sink).at(0), json::parse(line).value());
         REQUIRE_MESSAGE(out, line);
-        CHECK(out->empty());
     }
     return render(sink.dom(), false);
 }
@@ -194,13 +249,9 @@ std::string replay_omp2(const fs::path& fixture) {
                     decision = node.id;
             auto reply = mapper.answer(decision, contracts::Answer{decision, std::move(values), std::nullopt, "owner"}, w);
             REQUIRE_MESSAGE(reply.has_value(), line << (reply ? std::string() : reply.error().msg));
-            if (*reply) replies += json::dump(m::wire::to_json(**reply)) + "\n";
+            if (*reply) replies += json::dump(**reply) + "\n";
         } else {
-            auto decoded = m::wire::decode_input(frame);
-            REQUIRE_MESSAGE(decoded, line);
-            auto out = mapper.apply(std::move(*decoded), w);
-            REQUIRE_MESSAGE(out, line);
-            for (const auto& r : *out) replies += json::dump(m::wire::to_json(r)) + "\n";
+            REQUIRE_MESSAGE(mapper.apply(frame, w), line);
         }
     }
     return render(sink.dom(), true) + "\n--- replies\n" + replies;

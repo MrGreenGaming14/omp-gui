@@ -5,8 +5,6 @@
 #include <limits>
 #include <ostream>
 #include <tuple>
-#include <unordered_map>
-#include <vector>
 
 #include "loa/runtime/time.hpp"
 
@@ -24,7 +22,6 @@ using Attrs = core::Attrs;
 constexpr std::string_view harness = "codex", x_line = "x-line", x_codex = "x-codex", x_parts = "x-codex-parts";
 constexpr std::string_view x_line_end = "x-line-end", x_codex_end = "x-codex-end", x_implicit = "x-codex-implicit";
 constexpr std::string_view x_raw = "x-codex-raw", x_raw_end = "x-codex-raw-end", reasoning_separator = "\n\n";
-
 [[noreturn]] void fail(std::string detail) { throw ::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + std::move(detail)); }
 template <typename T> T ok(loa::Result<T> r) {
     if (!r) throw ::loa::Error(r.error());
@@ -37,8 +34,7 @@ std::optional<J> take(Obj& obj, std::string_view key) {
     auto it = std::ranges::find_if(obj, [&](const auto& p) { return p.first == key; });
     if (it == obj.end()) return std::nullopt;
     J value = std::move(it->second);
-    obj.erase(it);
-    return value;
+    obj.erase(it); return value;
 }
 std::optional<std::string> take_str(Obj& obj, std::string_view key) {
     if (auto* v = member(obj, key); v && v->as_string()) return *take(obj, key)->as_string();
@@ -62,8 +58,7 @@ template <typename F> void each_text_part(Obj& obj, std::initializer_list<std::s
             if (auto* p = part.as_object(); p && is_text_part(*p)) f(*p);
     }
 }
-std::pair<std::string, std::vector<core::Value>> take_parts(Obj& obj, std::initializer_list<std::string_view> keys,
-                                                            std::string_view separator) {
+std::pair<std::string, std::vector<core::Value>> take_parts(Obj& obj, std::initializer_list<std::string_view> keys, std::string_view separator) {
     // Owned copies: views into erased values would dangle.
     std::vector<std::string> owned;
     each_text_part(obj, keys, [&](Obj& p) { if (auto text = take_str(p, "text")) owned.push_back(std::move(*text)); });
@@ -84,7 +79,6 @@ std::span<const core::Value> lengths_of(const core::Node& n) {
     auto list = lengths ? lengths->as_list() : std::nullopt;
     return list.value_or(std::span<const core::Value>{});
 }
-
 struct Line {
     std::int64_t at;
     Obj payload;
@@ -92,13 +86,7 @@ struct Line {
     std::string residual() && { set_key(rest, "payload", std::move(payload)); return canonical(J(std::move(rest))); }
 };
 enum class CallLine { Function, Custom, LocalShell };
-struct Turn {
-    NodeId node;
-    std::optional<std::string> id;
-    bool implicit = false, replied = false;
-    std::vector<NodeId> open_calls;
-};
-
+struct Turn { NodeId node; std::optional<std::string> id; bool implicit = false, replied = false; std::vector<NodeId> open_calls; };
 class Importer {
   public:
     Importer(core::PatchSink& sink, std::string_view node) : sink_(sink), node_(node) {}
@@ -119,17 +107,13 @@ class Importer {
         const std::string kind(str_of(member(rest, "type")).value_or(""));
         std::optional<std::string> sub;
         if (auto type = str_at(member(rest, "payload"), "type")) sub = std::string(*type);
-        const auto at = static_cast<std::int64_t>(
-            std::min<std::size_t>(index, static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
+        const auto at = static_cast<std::int64_t>(std::min<std::size_t>(index, static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
         if (!session_) return session_meta(where, at, kind, std::move(rest));
         if (kind == "turn_context") turn_context(member(rest, "payload"));
-        else if (auto data = take(rest, "payload"); data && data->as_object() &&
-                 kept(kind, sub, Line{at, std::move(*data->as_object()), std::move(rest)}))
+        else if (auto data = take(rest, "payload"); data && data->as_object() && kept(kind, sub, Line{at, std::move(*data->as_object()), std::move(rest)}))
             return;
-        ok(w().insert(turn_ ? turn_->node : *session_, ElementKind::Ext,
-                      {{std::string(attr::HARNESS), std::string(harness)},
-                       {std::string(attr::TYPE), sub ? kind + ":" + *sub : kind}, {std::string(x_line), at}},
-                      std::string(raw)));
+        ok(w().insert(turn_ ? turn_->node : *session_, ElementKind::Ext, {{std::string(attr::HARNESS), std::string(harness)},
+                       {std::string(attr::TYPE), sub ? kind + ":" + *sub : kind}, {std::string(x_line), at}}, std::string(raw)));
     }
 
   private:
@@ -186,14 +170,12 @@ class Importer {
     NodeId turn_for(bool prompt, bool replied) {
         if (!turn_ || (prompt && turn_->implicit && turn_->replied)) {
             close_turn(core::TurnStatus::Done);
-            auto id = ok(w().insert(*session_, ElementKind::Turn,
-                                    {{std::string(attr::STATUS), core::TurnStatus::Running},
+            auto id = ok(w().insert(*session_, ElementKind::Turn, {{std::string(attr::STATUS), core::TurnStatus::Running},
                                      {std::string(attr::STARTED), ts_}, {std::string(x_implicit), true}}));
             turns_.push_back(id);
             turn_ = Turn{id, {}, true, false, {}};
         }
-        turn_->replied |= replied;
-        return turn_->node;
+        turn_->replied |= replied; return turn_->node;
     }
     bool message(Line l, bool thinking) {
         bool injected = false;
@@ -207,8 +189,7 @@ class Importer {
             }
             injected = any && all;
         }
-        auto [text, lengths] = thinking ? take_parts(l.payload, {"summary", "content"}, reasoning_separator)
-                                        : take_parts(l.payload, {"content"}, "");
+        auto [text, lengths] = thinking ? take_parts(l.payload, {"summary", "content"}, reasoning_separator) : take_parts(l.payload, {"content"}, "");
         const auto role_name = str_of(member(l.payload, "role"));
         auto role = core::Role::System;
         if (thinking || role_name == "assistant") role = core::Role::Assistant;
@@ -219,8 +200,7 @@ class Importer {
                     {std::string(x_parts), core::Value(std::move(lengths))}};
         if (thinking) attrs.emplace(attr::KIND, core::MessageKind::Thinking);
         if (id) attrs.emplace(attr::ID, std::move(*id));
-        put(parent, ElementKind::Message, std::move(attrs), std::move(text), std::move(l));
-        return true;
+        put(parent, ElementKind::Message, std::move(attrs), std::move(text), std::move(l)); return true;
     }
     bool call(Line l, CallLine kind) {
         std::string tool = "local_shell";
@@ -257,8 +237,7 @@ class Importer {
             ok(w().insert(node, ElementKind::Input, std::move(args), std::move(*input)));
         }
         if (key) calls_.insert_or_assign(std::move(*key), node);
-        turn_->open_calls.push_back(node);
-        return true;
+        turn_->open_calls.push_back(node); return true;
     }
     bool output(Line l) {
         auto call_id = str_of(member(l.payload, "call_id"));
@@ -291,25 +270,18 @@ class Importer {
         core::Value::List covers;
         for (auto i = covered_; i < turns_.size(); ++i) covers.emplace_back(turns_[i]);
         covered_ = turns_.size();
-        put(*session_, ElementKind::Compaction,
-            {{std::string(attr::COVERS), core::Value(std::move(covers))}, {std::string(attr::CREATED), ts_}},
+        put(*session_, ElementKind::Compaction, {{std::string(attr::COVERS), core::Value(std::move(covers))}, {std::string(attr::CREATED), ts_}},
             std::move(summary), std::move(l));
         return true;
     }
     void turn_context(const J* p) {
         if (!p) return;
         for (auto [field, name, key] : {std::tuple{&model_, attr::MODEL, "model"}, std::tuple{&effort_, attr::EFFORT, "effort"}}) {
-            if (auto value = str_at(p, key); value && field->value_or("") != *value) {
-                *field = *value;
-                ok(w().set(*session_, name, std::string(*value)));
-            }
+            if (auto value = str_at(p, key); value && field->value_or("") != *value) { *field = *value; ok(w().set(*session_, name, std::string(*value))); }
         }
         if (auto value = str_at(p->find("collaboration_mode"), "mode")) {
             auto mode = *value == "plan" ? core::SessionMode::Plan : core::SessionMode::Normal;
-            if (!mode_ || *mode_ != mode) {
-                mode_ = mode;
-                ok(w().set(*session_, attr::MODE, mode));
-            }
+            if (!mode_ || *mode_ != mode) { mode_ = mode; ok(w().set(*session_, attr::MODE, mode)); }
         }
     }
     bool task_started(Line l) {
@@ -319,8 +291,7 @@ class Importer {
         if (id) attrs.emplace(attr::ID, *id);
         const auto node = put(*session_, ElementKind::Turn, std::move(attrs), {}, std::move(l));
         turns_.push_back(node);
-        turn_ = Turn{node, std::move(id), false, false, {}};
-        return true;
+        turn_ = Turn{node, std::move(id), false, false, {}}; return true;
     }
     bool task_end(Line l, core::TurnStatus status) {
         if (!turn_) return false;
@@ -333,8 +304,7 @@ class Importer {
         ok(w().set(turn_->node, x_codex_end, std::move(l).residual()));
         ok(w().set(turn_->node, x_line_end, at));
         ok(w().set(turn_->node, attr::ENDED, ts_));
-        close_turn(status);
-        return true;
+        close_turn(status); return true;
     }
     bool token_count(Line l) {
         const auto* info = member(l.payload, "info");
@@ -345,10 +315,8 @@ class Importer {
                                    {"cached_input_tokens", attr::CACHE_READ_TOKENS}, {"cache_write_input_tokens", attr::CACHE_WRITE_TOKENS}}) {
             if (auto* count = usage->find(field)) if (auto n = count->as_i64()) attrs.emplace(name, *n);
         }
-        put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l));
-        return true;
+        put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l)); return true;
     }
-
     core::PatchSink& sink_;
     std::string node_;
     std::int64_t ts_ = 0;
@@ -361,7 +329,6 @@ class Importer {
     std::string raw_;
     std::optional<core::SessionMode> mode_;
 };
-
 class Exporter {
   public:
     explicit Exporter(const core::Dom& dom) : dom_(dom) {}
@@ -420,8 +387,7 @@ class Exporter {
         case ElementKind::Compaction: {
             stamp(n, attr::CREATED);
             auto line = residual(n, x_codex).value_or(new_line("compacted", Obj{}));
-            set_key(payload(line), "message", n.text);
-            return push_node(n, at, std::move(line));
+            set_key(payload(line), "message", n.text); return push_node(n, at, std::move(line));
         }
         case ElementKind::Usage: return usage(n);
         case ElementKind::Ext:
@@ -466,13 +432,11 @@ class Exporter {
         } else if (thinking) {
             json::Array summary;
             if (!n.text.empty()) summary.emplace_back(Obj{{"type", "summary_text"}, {"text", n.text}});
-            line = new_line("response_item", Obj{{"type", "reasoning"}, {"summary", std::move(summary)},
-                                                 {"content", nullptr}, {"encrypted_content", nullptr}});
+            line = new_line("response_item", Obj{{"type", "reasoning"}, {"summary", std::move(summary)}, {"content", nullptr}, {"encrypted_content", nullptr}});
         } else {
             const auto role = n.str_attr(attr::ROLE);
             const auto user = role == "user", assistant = role == "assistant";
-            line = new_line("response_item", Obj{{"type", "message"},
-                {"role", assistant ? "assistant" : user ? "user" : "developer"},
+            line = new_line("response_item", Obj{{"type", "message"}, {"role", assistant ? "assistant" : user ? "user" : "developer"},
                 {"content", json::Array{Obj{{"type", assistant ? "output_text" : "input_text"}, {"text", n.text}}}}});
         }
         if (auto id = n.str_attr(attr::ID)) set_key(payload(line), "id", *id);
@@ -543,16 +507,13 @@ class Exporter {
             {"info", Obj{{"total_token_usage", tokens}, {"last_token_usage", std::move(tokens)}, {"model_context_window", nullptr}}},
             {"rate_limits", nullptr}}))));
     }
-
     const core::Dom& dom_;
     std::vector<std::pair<std::int64_t, std::string>> lines_;
     std::int64_t key_ = -1, ts_ = 0;
 };
-
 template <typename F> Result<> guarded(F&& f) {
     try {
-        f();
-        return {};
+        f(); return {};
     } catch (const loa::Error& e) { return std::unexpected(e); }
 }
 
@@ -568,7 +529,6 @@ Result<> import(std::istream& input, core::PatchSink& sink, std::string_view nod
         importer.finish();
     });
 }
-
 Result<> export_(const core::Dom& dom, std::ostream& output) { return guarded([&] { Exporter(dom).run(output); }); }
 
 } // namespace loa::harness::codex::rollout

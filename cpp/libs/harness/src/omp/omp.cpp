@@ -1,7 +1,6 @@
 // omp: `omp --mode rpc-ui` with its typed-frame envelope (chunked frames, protocol negotiation,
 // host tool callbacks), oneshot summaries, the provider account and config validation.
 
-#include <condition_variable>
 #include <fstream>
 
 #include "../engine/account.hpp"
@@ -40,9 +39,7 @@ constexpr std::string_view DEFAULT_TOOLS[] = {"read", "edit", "write", "bash",  
 // `--config` overlay that turns omp's memory off (quoted: YAML 1.1 reads a bare `off` as false).
 constexpr std::string_view MEMORY_OFF = "memory:\n  backend: \"off\"\n";
 constexpr auto RENAME_ACK = std::chrono::seconds(30);
-
 fs::path state_dir() { return runtime::fs::data_dir("loa").value_or(fs::temp_directory_path()) / "omp"; }
-
 Result<fs::path> state_file(std::string_view name, std::string_view content) {
     const auto dir = state_dir();
     std::error_code ec;
@@ -50,26 +47,21 @@ Result<fs::path> state_file(std::string_view name, std::string_view content) {
     const auto path = dir / std::string(name);
     // Don't replace a file another omp may be reading when its bytes already match.
     if (auto existing = runtime::fs::read_optional(path); existing && *existing == content) return path;
-    LOA_CHECK(runtime::fs::write_atomic(path, content));
-    return path;
+    LOA_CHECK(runtime::fs::write_atomic(path, content)); return path;
 }
-
 std::string file_safe(std::string_view id) {
     std::string safe;
     for (unsigned char c : id) safe += std::isalnum(c) || c == '-' ? static_cast<char>(c) : '_';
     return safe.empty() ? "session" : safe;
 }
-
 std::string tools_arg(const std::vector<std::string_view>& tools) {
     if (tools.empty()) return "--no-tools";
     std::string arg = "--tools=";
     for (auto tool : tools) arg += (arg.size() > 8 ? "," : "") + std::string(tool);
     return arg;
 }
-
 Result<runtime::ProcSpec> spawn_spec(const contracts::SessionConfig& c, std::optional<std::string> resume) {
-    runtime::ProcSpec spec{.program = c.executable.value_or("omp"), .args = {"--mode", "rpc-ui"},
-                           .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd};
+    runtime::ProcSpec spec{.program = c.executable.value_or("omp"), .args = {"--mode", "rpc-ui"}, .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd};
     auto arg = [&](std::string a, std::string b) {
         spec.args.push_back(std::move(a));
         spec.args.push_back(std::move(b));
@@ -79,10 +71,7 @@ Result<runtime::ProcSpec> spawn_spec(const contracts::SessionConfig& c, std::opt
     std::string prompt;
     for (const auto* part : {&c.context, &c.instructions})
         if (*part && !kit::trim(**part).empty()) prompt += (prompt.empty() ? "" : "\n\n") + **part;
-    if (!prompt.empty()) {
-        LOA_BIND(file, state_file("context-" + file_safe(c.session_id) + ".md", prompt));
-        arg("--append-system-prompt", file->string());
-    }
+    if (!prompt.empty()) { LOA_BIND(file, state_file("context-" + file_safe(c.session_id) + ".md", prompt)); arg("--append-system-prompt", file->string()); }
     arg("--approval-mode", c.approval_mode.value_or(std::string(APPROVAL_MODES[0])));
     if (c.model) arg("--model", *c.model);
     if (resume) arg("--resume", *resume);
@@ -121,7 +110,6 @@ struct Chunks {
     std::optional<std::string> id;
     std::uint64_t count = 0, next = 0, length = 0;
     std::string bytes;
-
     std::optional<std::string> interrupt() {
         if (!id) return std::nullopt;
         return "chunk sequence `" + *std::exchange(id, std::nullopt) + "` was interrupted by another frame";
@@ -145,26 +133,18 @@ struct Chunks {
             (next + 1 == count && bytes.size() != length))
             return drop("chunk sequence `" + *id + "` doesn't decode to its declared " + std::to_string(length) + " bytes");
         if (++next < count) return std::optional<std::string>();
-        id.reset();
-        return std::optional(std::move(bytes));
+        id.reset(); return std::optional(std::move(bytes));
     }
 };
 
 // What the reader thread learns before `open` may look: the `ready` frame and chunk state.
-struct Wire {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::optional<Json> ready;
-    Chunks chunks;
-};
-
+struct Wire { std::mutex mutex; std::condition_variable cv; std::optional<Json> ready; Chunks chunks; };
 Framing framing(const std::shared_ptr<Wire>& wire) {
     Framing f;
     f.request = [](const Json& id, std::string_view method, Json params) {
         if (!params.is_object()) params = Object{};
         if (!params.find("type")) params.set("type", method);
-        params.set("id", "c" + kit::id_key(id));
-        return params;
+        params.set("id", "c" + kit::id_key(id)); return params;
     };
     f.response = [](const Json& msg) -> std::optional<std::pair<std::string, Result<Json>>> {
         auto id = str_at(&msg, "id");
@@ -174,8 +154,7 @@ Framing framing(const std::shared_ptr<Wire>& wire) {
             const Json* data = msg.find("data");
             return std::pair{std::string(id->substr(1)), Result<Json>(data && !data->is_null() ? *data : Json(Object{}))};
         }
-        return std::pair{std::string(id->substr(1)),
-                         fail(Errc::rejected, std::string(str_at(&msg, "command").value_or("command")) + ": " +
+        return std::pair{std::string(id->substr(1)), fail(Errc::rejected, std::string(str_at(&msg, "command").value_or("command")) + ": " +
                                                   std::string(str_at(&msg, "error").value_or("failed")))};
     };
     f.unwrap = [wire](Json msg) -> std::optional<Json> {
@@ -197,8 +176,7 @@ Framing framing(const std::shared_ptr<Wire>& wire) {
             if (const Json* bytes = msg.find("maxReassembledFrameBytes"); bytes && bytes->as_u64())
                 wire->chunks.max = *bytes->as_u64();
             wire->ready = msg;
-            wire->cv.notify_all();
-            return std::nullopt;
+            wire->cv.notify_all(); return std::nullopt;
         }
         return msg;
     };
@@ -227,14 +205,12 @@ Result<> handshake(Engine& e, Wire& wire) {
 
 // Command `type` with `fields` (the framing adds `type` and `id`); the response's `data`.
 Result<Json> command(Engine& e, std::string_view type, Object fields = {}) { return e.request(type, Json(std::move(fields))); }
-
 struct State {
     std::shared_ptr<Wire> wire = std::make_shared<Wire>();
     std::optional<Mapper> mapper;
     std::uint64_t next = 1;
     std::map<std::string, std::pair<std::uint64_t, std::string>> transcripts; // subagent id -> next byte, records
 };
-
 void apply(Engine& e, State& s, Input input) {
     auto replies = s.mapper->apply(std::move(input), e.writer());
     if (!replies) return runtime::log::warn("omp", "couldn't record omp's activity: " + replies.error().msg);
@@ -247,7 +223,6 @@ void apply(Engine& e, State& s, Input input) {
         });
     }
 }
-
 void host_tool(Engine& e, const Json& frame) {
     const auto id = std::string(str_at(&frame, "id").value_or(""));
     const auto tool = str_at(&frame, "toolName");
@@ -269,7 +244,6 @@ void host_tool(Engine& e, const Json& frame) {
         (void)e.write(out);
     });
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     LOA_CHECK(handshake(e, *s.wire));
@@ -291,21 +265,15 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     LOA_BIND(state, command(e, "get_state"));
     const auto w = e.writer();
     core::NodeId root;
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(r, kit::insert_root(w, HARNESS, config));
-        root = *r;
-    } else {
-        root = dom.root()->id;
-    }
+    if (mode == contracts::Mode::start) { LOA_BIND(r, kit::insert_root(w, HARNESS, config)); root = *r; }
+    else root = dom.root()->id;
     if (auto id = str_at(&*state, "sessionId"); id && !id->empty()) LOA_CHECK(w.set(root, core::attr::NATIVE_ID, std::string(*id)));
     if (auto file = str_at(&*state, "sessionFile")) LOA_CHECK(w.set(root, native::X_SESSION_FILE, std::string(*file)));
     if (auto model = selector(state->find("model"))) LOA_CHECK(w.set(root, core::attr::MODEL, *model));
     const auto title = mode == contracts::Mode::start ? std::nullopt : dom.root()->str_attr(core::attr::TITLE);
     s.mapper.emplace(root);
-    s.mapper->titled((title && !title->empty()) || config.named);
-    return {};
+    s.mapper->titled((title && !title->empty()) || config.named); return {};
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     json::Array images;
     for (const auto& a : p.attachments) {
@@ -321,16 +289,12 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     frame.set("streamingBehavior", "followUp");
     frame.set("id", id);
     auto ack = e.request("prompt", std::move(frame));
-    if (!ack) {
-        s.mapper->withdraw(id);
-        return std::unexpected(ack.error());
-    }
+    if (!ack) { s.mapper->withdraw(id); return std::unexpected(ack.error()); }
     // `agentInvoked: false`: no `prompt_result` follows.
     if (const Json* invoked = ack->find("agentInvoked"); invoked && invoked->as_bool() && !*invoked->as_bool())
         apply(e, s, InputFrame{Object{{"type", "prompt_result"}, {"id", id}, {"agentInvoked", false}, {"status", "completed"}, {"sessionSettled", true}}});
     return {};
 }
-
 Result<> message_subagent(Engine& e, const contracts::SubagentSend& c) {
     if (kit::trim(c.text).empty()) return kit::protocol("empty message");
     auto result = command(e, "steer_subagent", {{"subagentId", c.id}, {"message", c.text}});
@@ -349,11 +313,9 @@ Result<> message_subagent(Engine& e, const contracts::SubagentSend& c) {
         return fail(Errc::rejected, c.id + " refused the message: " + error.substr(at + refused.size()));
     return kit::protocol(std::move(error));
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     const auto w = e.writer();
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -386,10 +348,8 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported(HARNESS, "set_mode");
             }
-        },
-        cmd);
+        }, cmd);
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(raw, command(e, "get_available_models"));
     std::vector<contracts::HarnessModel> out;
@@ -409,7 +369,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
         }
     return out;
 }
-
 Result<contracts::SubagentTranscript> subagent(Engine& e, State& s, const std::string& id) {
     LOA_BIND(agents, command(e, "get_subagents"));
     bool addressable = false;
@@ -430,7 +389,6 @@ Result<contracts::SubagentTranscript> subagent(Engine& e, State& s, const std::s
     if (!records.empty()) LOA_CHECK(native::import_str(records, sink, ""));
     return contracts::SubagentTranscript{sink.dom(), addressable};
 }
-
 void decode(Engine& e, State& s, Json frame) {
     const auto kind = str_at(&frame, "type").value_or("");
     if (kind == "host_tool_call") return host_tool(e, frame);
@@ -440,7 +398,6 @@ void decode(Engine& e, State& s, Json frame) {
     if (kind == "host_tool_cancel" || kind == "host_uri_cancel" || !s.mapper) return;
     apply(e, s, InputFrame{std::move(frame)});
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -478,7 +435,6 @@ struct AccountRpc {
     std::mutex mutex;
     std::function<void(const Json&)> on_ui;
 };
-
 Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::shared_ptr<AccountRpc>& a) {
     static core::MemorySink sink;
     Harness row;
@@ -493,12 +449,10 @@ Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::
             std::scoped_lock lock(a->mutex);
             if (str_at(&frame, "type") == "extension_ui_request" && a->on_ui) a->on_ui(frame);
         };
-        d.framing = framing(a->wire);
-        return d;
+        d.framing = framing(a->wire); return d;
     };
     return Engine::start(row, {}, contracts::Mode::start, sink);
 }
-
 Result<> provider_login(const fs::path& program, const std::string& provider, contracts::LoginChannel& channel) {
     namespace login = contracts::login;
     auto a = std::make_shared<AccountRpc>();
@@ -526,17 +480,10 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         };
     }
     auto e = account_rpc(program, a);
-    if (!e) {
-        channel.update(login::Failed{e.error().msg});
-        return std::unexpected(e.error());
-    }
+    if (!e) { channel.update(login::Failed{e.error().msg}); return std::unexpected(e.error()); }
     std::optional<Result<Json>> done;
     std::mutex done_mutex;
-    std::jthread runner([&] {
-        auto r = command(**e, "login", {{"providerId", provider}});
-        std::scoped_lock lock(done_mutex);
-        done = std::move(r);
-    });
+    std::jthread runner([&] { auto r = command(**e, "login", {{"providerId", provider}}); std::scoped_lock lock(done_mutex); done = std::move(r); });
     for (;;) {
         {
             std::scoped_lock lock(done_mutex);
@@ -550,8 +497,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         } else if (!input) {
             if (pending) (void)(*e)->write(Object{{"type", "extension_ui_response"}, {"id", *pending}, {"cancelled", true}, {"timedOut", true}});
             (*e)->shutdown();
-            channel.update(login::Cancelled{});
-            return fail(Errc::cancelled, "login cancelled");
+            channel.update(login::Cancelled{}); return fail(Errc::cancelled, "login cancelled");
         }
     }
     runner = {};
@@ -559,21 +505,15 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         std::scoped_lock lock(a->mutex);
         a->on_ui = nullptr;
     }
-    if (!*done) {
-        channel.update(login::Failed{done->error().msg});
-        return std::unexpected(done->error());
-    }
-    channel.update(login::Succeeded{});
-    return {};
+    if (!*done) { channel.update(login::Failed{done->error().msg}); return std::unexpected(done->error()); }
+    channel.update(login::Succeeded{}); return {};
 }
-
 Result<fs::path> config_path(const fs::path& program) {
     LOA_BIND(out, account::run_cli(program, {"config", "path"}));
     auto dir = kit::trim(out->out);
     if (!out->status.ok() || dir.empty()) return kit::protocol("omp config path failed");
     return fs::path(dir) / "config.yml";
 }
-
 Result<contracts::ModelSettings> read_model(const fs::path& program) {
     LOA_BIND(path, config_path(program));
     LOA_BIND(config, settings::omp::OmpConfig::load(*path));
@@ -582,7 +522,6 @@ Result<contracts::ModelSettings> read_model(const fs::path& program) {
     const auto& selector = (*role)->candidates.front();
     return contracts::ModelSettings{selector.role ? "@" + selector.name : selector.name, selector.thinking};
 }
-
 Result<> write_model(const fs::path& program, const contracts::ModelSettings& settings) {
     namespace m = settings::omp;
     LOA_BIND(path, config_path(program));
@@ -600,7 +539,6 @@ Result<> write_model(const fs::path& program, const contracts::ModelSettings& se
     }
     return config->save();
 }
-
 contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     const fs::path program = exe.value_or("omp");
     contracts::AccountOps ops;
@@ -651,18 +589,15 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     };
     ops.models = [program]() -> Result<std::vector<contracts::HarnessModel>> {
         auto a = std::make_shared<AccountRpc>();
-        LOA_BIND(e, account_rpc(program, a));
-        return omp::models(**e);
+        LOA_BIND(e, account_rpc(program, a)); return omp::models(**e);
     };
     ops.efforts = settings::omp::THINKING_LEVELS;
     ops.config_path = [program] {
-        auto p = config_path(program);
-        return p ? std::optional(*p) : std::nullopt;
+        auto p = config_path(program); return p ? std::optional(*p) : std::nullopt;
     };
     ops.read_model = [program] { return read_model(program); };
     ops.write_model = [program](const contracts::ModelSettings& m) { return omp::write_model(program, m); };
-    ops.availability = [program] { return contracts::Availability::probe(program); };
-    return ops;
+    ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
 
 // Runs `omp args` in a fresh agent dir holding `file` = `text`; omp's stdout, or `rejected`.
@@ -671,8 +606,7 @@ Result<std::string> validate(const fs::path& program, std::string_view file, std
     LOA_CHECK(runtime::fs::write_atomic(dir->path() / file, text));
     LOA_BIND(out, runtime::run({.program = program, .args = std::move(args),
                                 .env = {{"PI_CODING_AGENT_DIR", dir->path().string()}, {"OMP_PROFILE", "default"}, {"PI_CONFIG_FILES", ""}},
-                                .cwd = dir->path()},
-                               {}, std::chrono::seconds(30)));
+                                .cwd = dir->path()}, {}, std::chrono::seconds(30)));
     if (!out->status.ok() || (file == "models.yml" && out->err.find("models.yml") != std::string::npos))
         return fail(Errc::rejected, std::string(file) + ": " + std::string(kit::trim(out->err)));
     return std::move(out->out);
@@ -695,7 +629,6 @@ Result<> validate_omp_config(const fs::path& program, std::string_view text, con
     }
     return {};
 }
-
 Result<> validate_omp_models(const fs::path& program, std::string_view text) {
     return validate(program, "models.yml", text, {"models", "ls", "--json", "--no-extensions"}).transform([](auto&&) {});
 }
@@ -707,22 +640,18 @@ Result<std::string> summarize(std::string_view instructions, std::string_view in
     LOA_CHECK(overlay->write_all(MEMORY_OFF));
     const std::string picked = model && !kit::trim(*model).empty() ? std::string(kit::trim(*model)) : "@smol";
     const auto cwd = fs::temp_directory_path();
-    LOA_BIND(out, runtime::run({.program = "omp",
-                                .args = {"-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files",
+    LOA_BIND(out, runtime::run({.program = "omp", .args = {"-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files",
                                          "--no-rules", "--no-skills", "--no-extensions", "--no-lsp", "--model", picked,
-                                         "--config", overlay->path().string(), "--cwd", cwd.string()},
-                                .cwd = cwd},
+                                         "--config", overlay->path().string(), "--cwd", cwd.string()}, .cwd = cwd},
                                std::string(instructions) + std::string(input), std::chrono::seconds(180)));
     if (!out->status.ok())
         return fail(Errc::io, "omp exited with " + out->status.to_string() + ": " + std::string(runtime::text::clip(kit::trim(out->err), 2000)));
     if (!runtime::text::valid_utf8(out->out)) return kit::protocol("omp printed invalid UTF-8");
     return std::move(out->out);
 }
-
 Harness omp_row() {
     static constexpr contracts::HarnessMeta meta{HARNESS, "omp", "harness.omp", "omp (from PATH)", {APPROVAL_MODES, true, false}};
-    contracts::NativeOps native{native::discover,
-                                [](const fs::path& file, core::PatchSink& sink) { return native::import(file, sink, ""); },
+    contracts::NativeOps native{native::discover, [](const fs::path& file, core::PatchSink& sink) { return native::import(file, sink, ""); },
                                 native::export_file};
     return {meta, dialect, account_ops, native};
 }

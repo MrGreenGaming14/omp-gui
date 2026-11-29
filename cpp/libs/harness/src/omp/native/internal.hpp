@@ -2,9 +2,6 @@
 
 // Private: shared by the omp native import and export.
 
-#include <string>
-#include <string_view>
-
 #include "../native.hpp"
 
 namespace loa::harness::omp::native::detail {

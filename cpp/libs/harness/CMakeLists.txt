@@ -21,8 +21,6 @@ add_library(loa_harness STATIC
   src/omp/native/native.cpp
   src/omp2/mapper.cpp
   src/omp2/omp2.cpp
-  src/omp2/wire.cpp
-  src/opencode/event.cpp
   src/opencode/mapper.cpp
   src/opencode/native.cpp
   src/opencode/opencode.cpp

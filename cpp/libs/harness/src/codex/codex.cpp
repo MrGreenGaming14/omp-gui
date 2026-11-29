@@ -19,7 +19,6 @@ using kit::jx::str_at;
 namespace {
 
 constexpr std::string_view EFFORTS[] = {"none", "minimal", "low", "medium", "high", "xhigh"};
-
 std::string toml_table(const std::map<std::string, std::string>& entries) {
     std::string out = "{";
     for (const auto& [key, value] : entries) {
@@ -53,7 +52,6 @@ std::vector<std::string> mcp_overrides(const contracts::SessionConfig& config) {
     }
     return out;
 }
-
 Json turn_input(const contracts::Prompt& prompt) {
     auto text = [](std::string value) -> Json { return Object{{"type", "text"}, {"text", std::move(value)}, {"text_elements", Array{}}}; };
     Array input{text(prompt.text)};
@@ -64,13 +62,11 @@ Json turn_input(const contracts::Prompt& prompt) {
     }
     return input;
 }
-
 Json tool_result(Result<contracts::ToolOutput> r) {
     const bool ok = r.has_value();
     std::string text = ok ? r->joined_text() : r.error().msg;
     return Object{{"contentItems", Array{Object{{"type", "inputText"}, {"text", std::move(text)}}}}, {"success", ok}};
 }
-
 std::optional<contracts::HarnessModel> listed_model(const Json& entry) {
     if (const auto* hidden = entry.find("hidden"); hidden && hidden->as_bool() && *hidden->as_bool()) return std::nullopt;
     auto id = str_at(&entry, "model");
@@ -84,13 +80,7 @@ std::optional<contracts::HarnessModel> listed_model(const Json& entry) {
         }
     return model;
 }
-
-struct State {
-    std::optional<Mapper> mapper;
-    std::string thread;
-    std::optional<std::string> model, effort;
-    std::optional<core::SessionMode> mode;
-};
+struct State { std::optional<Mapper> mapper; std::string thread; std::optional<std::string> model, effort; std::optional<core::SessionMode> mode; };
 
 // Sends a reply the mapper produced; host tool calls run on their own thread.
 void dispatch(Engine& e, Reply reply) {
@@ -103,7 +93,6 @@ void dispatch(Engine& e, Reply reply) {
     else frame.set("error", Object{{"code", reply.code}, {"message", reply.message}});
     if (auto ok = e.write(frame); !ok) runtime::log::warn("codex", "couldn't answer a request: " + ok.error().msg);
 }
-
 Json open_params(const contracts::SessionConfig& config, contracts::Mode mode, const core::Dom& dom, std::string& method) {
     Json params = Object{{"cwd", config.cwd.string()}};
     if (config.model) params.set("model", *config.model);
@@ -132,13 +121,11 @@ Json open_params(const contracts::SessionConfig& config, contracts::Mode mode, c
     }
     return params;
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     if (mode != contracts::Mode::start && !(dom.root() && dom.root()->str_attr(core::attr::NATIVE_ID)))
         return kit::format("the session has no Codex thread id (`native_id`)");
-    Json client = Object{{"clientInfo", Object{{"name", "loa"}, {"title", "loa"}, {"version", "1"}}},
-                         {"capabilities", Object{{"experimentalApi", true}}}};
+    Json client = Object{{"clientInfo", Object{{"name", "loa"}, {"title", "loa"}, {"version", "1"}}}, {"capabilities", Object{{"experimentalApi", true}}}};
     LOA_CHECK(e.request("initialize", std::move(client)));
     LOA_CHECK(e.notify("initialized", Json()));
     std::string method;
@@ -149,20 +136,16 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     if (!id) return kit::protocol(method + " returned no thread id");
     s.thread = std::string(*id);
     const auto w = e.writer();
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(m, Mapper::start(config, s.thread, str_at(&*opened, "model"), w));
-        s.mapper.emplace(std::move(*m));
-    } else {
+    if (mode == contracts::Mode::start) { LOA_BIND(m, Mapper::start(config, s.thread, str_at(&*opened, "model"), w)); s.mapper.emplace(std::move(*m)); }
+    else {
         if (mode == contracts::Mode::fork) LOA_CHECK(w.set(dom.root()->id, core::attr::NATIVE_ID, s.thread));
         LOA_BIND(m, Mapper::attach(dom, w));
         s.mapper.emplace(std::move(*m));
     }
     if (auto model = s.mapper->model()) s.model = std::string(*model);
     s.effort = config.effort;
-    s.mode = config.mode;
-    return {};
+    s.mode = config.mode; return {};
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     const auto w = e.writer();
     LOA_CHECK(s.mapper->begin_turn(p, w));
@@ -170,23 +153,17 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (s.model) params.set("model", *s.model);
     if (s.effort) params.set("effort", *s.effort);
     if (s.mode && s.model)
-        params.set("collaborationMode",
-                   Object{{"mode", *s.mode == core::SessionMode::Plan ? "plan" : "default"},
+        params.set("collaborationMode", Object{{"mode", *s.mode == core::SessionMode::Plan ? "plan" : "default"},
                           {"settings", Object{{"model", *s.model}, {"reasoning_effort", s.effort ? Json(*s.effort) : Json()},
                                               {"developer_instructions", Json()}}}});
     auto out = e.request("turn/start", std::move(params));
-    if (!out) {
-        LOA_CHECK(s.mapper->turn_rejected(out.error().msg, w));
-        return std::unexpected(out.error());
-    }
+    if (!out) { LOA_CHECK(s.mapper->turn_rejected(out.error().msg, w)); return std::unexpected(out.error()); }
     if (auto id = str_at(out->find("turn"), "id")) return s.mapper->turn_accepted(*id, w);
     return {};
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& command) {
     const auto w = e.writer();
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -199,24 +176,19 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
                 return {};
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "model roles");
-                s.model = c.model;
-                return s.mapper->set_model(c.model, w);
+                s.model = c.model; return s.mapper->set_model(c.model, w);
             } else if constexpr (std::is_same_v<T, contracts::SetMode>) {
-                s.mode = c.mode;
-                return s.mapper->set_mode(c.mode, w);
+                s.mode = c.mode; return s.mapper->set_mode(c.mode, w);
             } else if constexpr (std::is_same_v<T, contracts::SetEffort>) {
-                s.effort = c.effort;
-                return s.mapper->set_effort(c.effort, w);
+                s.effort = c.effort; return s.mapper->set_effort(c.effort, w);
             } else if constexpr (std::is_same_v<T, contracts::Compact>) {
                 if (c.instructions) return kit::unsupported(HARNESS, "compaction instructions");
                 return e.request("thread/compact/start", Object{{"threadId", s.thread}}).transform([](auto&&) {});
             } else {
                 return kit::unsupported(HARNESS, "messaging subagents");
             }
-        },
-        command);
+        }, command);
 }
-
 void decode(Engine& e, State& s, Json frame) {
     if (!s.mapper) return;
     std::optional<Json> id;
@@ -224,18 +196,10 @@ void decode(Engine& e, State& s, Json frame) {
     const auto method = std::string(str_at(&frame, "method").value_or(""));
     const Json* params = frame.find("params");
     auto reply = s.mapper->handle(id, method, params ? *params : Json(), e.writer());
-    if (!reply && id) {
-        Reply error{Reply::Kind::Error, *id};
-        error.code = -32602;
-        error.message = reply.error().msg;
-        dispatch(e, std::move(error));
-    } else if (!reply) {
-        runtime::log::warn("codex", "couldn't record an event: " + reply.error().msg);
-    } else if (*reply) {
-        dispatch(e, std::move(**reply));
-    }
+    if (!reply && id) { Reply error{Reply::Kind::Error, *id}; error.code = -32602; error.message = reply.error().msg; dispatch(e, std::move(error)); }
+    else if (!reply) runtime::log::warn("codex", "couldn't record an event: " + reply.error().msg);
+    else if (*reply) dispatch(e, std::move(**reply));
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     std::vector<contracts::HarnessModel> out;
     std::optional<std::string> cursor;
@@ -250,7 +214,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
         cursor = std::string(*next);
     }
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -258,8 +221,7 @@ Dialect dialect() {
         auto args = mcp_overrides(config);
         for (const char* a : {"app-server", "--listen", "stdio://"}) args.emplace_back(a);
         return contracts::Launch{{.program = config.executable.value_or("codex"), .args = std::move(args),
-                                  .env = {config.env.begin(), config.env.end()}, .cwd = config.cwd},
-                                 contracts::Wire::json_rpc};
+                                  .env = {config.env.begin(), config.env.end()}, .cwd = config.cwd}, contracts::Wire::json_rpc};
     };
     d.open = [s](Engine& e, contracts::Mode mode, const core::Dom& dom) { return open(e, *s, mode, dom); };
     d.send = [s](Engine& e, const contracts::Command& c) { return send(e, *s, c); };
@@ -274,7 +236,6 @@ Dialect dialect() {
               .list_models = true, .fork = true, .plan_mode = true, .host_tools = true, .mcp_servers = true};
     return d;
 }
-
 contracts::SignInState sign_in(const std::filesystem::path& program) {
     auto out = account::run_cli(program, {"login", "status"});
     if (!out) return contracts::SignInUnknown{"codex login status could not run"};
@@ -288,7 +249,6 @@ contracts::SignInState sign_in(const std::filesystem::path& program) {
     else method.other = "unknown";
     return contracts::SignedIn{std::move(method)};
 }
-
 contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     const std::filesystem::path program = exe.value_or("codex");
     const auto config = kit::config_dir("CODEX_HOME", ".codex") / "config.toml";
@@ -296,8 +256,7 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     contracts::AccountOps ops;
     ops.status = [program] { return sign_in(program); };
     ops.login = [program](contracts::LoginKind kind, contracts::LoginChannel& channel) {
-        static constexpr account::CliLoginArgs table[] = {{contracts::LoginKind::Browser, "login"},
-                                                          {contracts::LoginKind::DeviceCode, "login --device-auth"}};
+        static constexpr account::CliLoginArgs table[] = {{contracts::LoginKind::Browser, "login"}, {contracts::LoginKind::DeviceCode, "login --device-auth"}};
         return account::cli_login(program, table, kind, "Codex supports browser and device-code login", channel);
     };
     ops.logout = [program]() -> Result<> {
@@ -323,10 +282,8 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
             return doc.set({"model_reasoning_effort"}, m.effort ? std::optional<std::string_view>(*m.effort) : std::nullopt);
         });
     };
-    ops.availability = [program] { return contracts::Availability::probe(program); };
-    return ops;
+    ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
-
 std::vector<contracts::NativeSession> discover(const std::filesystem::path& home) {
     const char* env = std::getenv("CODEX_HOME");
     const std::filesystem::path root = env && *env ? std::filesystem::path(env) : home / ".codex";

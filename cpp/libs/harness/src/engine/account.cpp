@@ -1,13 +1,9 @@
 #include "account.hpp"
 
-#include <algorithm>
 #include <cctype>
-#include <deque>
 #include <format>
 #include <fstream>
-#include <mutex>
 #include <sstream>
-#include <thread>
 
 #include "../kit.hpp"
 #include "loa/runtime/fs.hpp"
@@ -17,20 +13,14 @@ namespace loa::harness::account {
 namespace json = runtime::json;
 
 namespace {
-std::string toml_string(std::string_view s) {
-    std::ostringstream out;
-    out << ::toml::value<std::string>(std::string(s));
-    return out.str();
-}
+std::string toml_string(std::string_view s) { std::ostringstream out; out << ::toml::value<std::string>(std::string(s)); return out.str(); }
 } // namespace
 using kit::jx::member;
 namespace login = contracts::login;
 
-Result<runtime::ProcOutput> run_cli(const std::filesystem::path& program, std::vector<std::string> args,
-                                    std::vector<std::pair<std::string, std::string>> env) {
+Result<runtime::ProcOutput> run_cli(const std::filesystem::path& program, std::vector<std::string> args, std::vector<std::pair<std::string, std::string>> env) {
     return runtime::run({.program = program, .args = std::move(args), .env = std::move(env)}, {}, std::chrono::seconds(30));
 }
-
 Result<> open_url(std::string_view url) {
     if (!(url.starts_with("https://") || url.starts_with("http://")))
         return fail(Errc::invalid_argument, "refusing to open a non-web URL: " + std::string(url));
@@ -45,28 +35,21 @@ Result<> open_url(std::string_view url) {
     auto proc = runtime::Process::spawn(spec);
     if (!proc) return fail(proc.error().code, "cannot start the browser opener: " + proc.error().msg);
     // Reaped in the background so the browser never blocks the caller.
-    std::thread([p = std::move(*proc)]() mutable { (void)p.wait(); }).detach();
-    return {};
+    std::thread([p = std::move(*proc)]() mutable { (void)p.wait(); }).detach(); return {};
 }
-
 Result<> validate_model_name(std::string_view field, std::string_view name) {
     if (name.empty()) return fail(Errc::invalid_argument, std::string(field) + ": model name is empty");
     if (std::ranges::any_of(name, [](unsigned char c) { return c <= 0x20 || c == 0x7f; }))
         return fail(Errc::invalid_argument, std::string(field) + ": model name contains whitespace or control characters");
     return {};
 }
-
 Result<std::string> read_text(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::string();
     std::ostringstream text;
-    text << in.rdbuf();
-    return std::move(text).str();
+    text << in.rdbuf(); return std::move(text).str();
 }
-
-Result<> write_text(const std::filesystem::path& path, std::string_view text) {
-    return runtime::fs::write_atomic(path, text);
-}
+Result<> write_text(const std::filesystem::path& path, std::string_view text) { return runtime::fs::write_atomic(path, text); }
 
 namespace cli {
 
@@ -79,7 +62,6 @@ std::optional<std::string_view> first_url(std::string_view text) {
     while (!url.empty() && (url.back() == '.' || url.back() == ',' || url.back() == ';')) url.remove_suffix(1);
     return url;
 }
-
 std::string clean(std::string_view text) {
     std::string out;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -100,7 +82,6 @@ std::string clean(std::string_view text) {
     }
     return std::string(kit::trim(out));
 }
-
 std::vector<Line> LineSplitter::push(std::string_view chunk) {
     partial_.append(chunk);
     std::vector<Line> out;
@@ -116,7 +97,6 @@ std::vector<Line> LineSplitter::push(std::string_view chunk) {
     }
     return out;
 }
-
 std::vector<Line> LineSplitter::finish() {
     std::string rest = clean(std::exchange(partial_, {}));
     if (rest.empty()) return {};
@@ -131,10 +111,7 @@ namespace {
 struct Chunks {
     std::mutex mutex;
     std::deque<std::optional<std::string>> items;
-    void push(std::optional<std::string> c) {
-        std::scoped_lock lock(mutex);
-        items.push_back(std::move(c));
-    }
+    void push(std::optional<std::string> c) { std::scoped_lock lock(mutex); items.push_back(std::move(c)); }
 };
 
 } // namespace
@@ -150,10 +127,7 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
         at = space + 1;
     }
     auto proc = runtime::Process::spawn({.program = program, .args = std::move(args), .in = runtime::Stdio::pipe});
-    if (!proc) {
-        channel.update(login::Failed{proc.error().msg});
-        return std::unexpected(proc.error());
-    }
+    if (!proc) { channel.update(login::Failed{proc.error().msg}); return std::unexpected(proc.error()); }
     Chunks chunks;
     auto pump = [&](bool err) {
         char buf[4096];
@@ -196,22 +170,16 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
             (void)proc->write(std::string(typed) + "\n");
         } else {
             proc->kill_tree();
-            channel.update(login::Cancelled{});
-            return fail(Errc::cancelled, "login cancelled");
+            channel.update(login::Cancelled{}); return fail(Errc::cancelled, "login cancelled");
         }
     }
     for (auto& line : lines.finish()) publish(std::move(line));
     proc->close_in();
     auto exit = proc->wait(std::chrono::seconds(10));
-    if (exit && exit->ok()) {
-        channel.update(login::Succeeded{std::nullopt});
-        return {};
-    }
-    std::string why = !exit ? exit.error().msg
-                     : last ? std::format("login exited with {}: {}", exit->to_string(), *last)
+    if (exit && exit->ok()) { channel.update(login::Succeeded{std::nullopt}); return {}; }
+    std::string why = !exit ? exit.error().msg : last ? std::format("login exited with {}: {}", exit->to_string(), *last)
                             : std::format("login exited with {}", exit->to_string());
-    channel.update(login::Failed{why});
-    return fail(Errc::auth, why);
+    channel.update(login::Failed{why}); return fail(Errc::auth, why);
 }
 
 namespace {
@@ -230,7 +198,6 @@ Result<JsonDoc> JsonDoc::parse(std::string_view text, std::string_view what) {
     if (!root) return fail(Errc::unsupported, std::string(what) + ": " + "its root is not an object");
     return JsonDoc(std::move(*root), std::string(what));
 }
-
 std::optional<std::string> JsonDoc::get(KeyPath path) const {
     if (path.empty()) return std::nullopt;
     const json::Value* item = member(root_, path.front());
@@ -238,7 +205,6 @@ std::optional<std::string> JsonDoc::get(KeyPath path) const {
     if (!item || !item->as_string()) return std::nullopt;
     return *item->as_string();
 }
-
 Result<> JsonDoc::set(KeyPath path, std::optional<std::string_view> value) {
     if (path.empty()) return empty_path();
     json::Object* map = &root_;
@@ -257,9 +223,7 @@ Result<> JsonDoc::set(KeyPath path, std::optional<std::string_view> value) {
     else std::erase_if(*map, [&](const auto& kv) { return kv.first == path.back(); });
     return {};
 }
-
 std::string JsonDoc::render() const { return json::dump_pretty(json::Value(root_)) + "\n"; }
-
 Result<TomlDoc> TomlDoc::parse(std::string_view text, std::string_view what) {
 #if TOML_EXCEPTIONS
     try {
@@ -286,11 +250,9 @@ struct Item {
     std::size_t value_start = 0, value_end = 0;
     std::size_t end = 0;                // after the line's newline (or the end of the text)
 };
-
 class Scanner {
   public:
     explicit Scanner(std::string_view text) : s_(text) {}
-
     std::vector<Item> items() {
         std::vector<Item> out;
         Path section;
@@ -299,10 +261,7 @@ class Scanner {
             skip_blank();
             if (p_ >= s_.size()) break;
             const char c = s_[p_];
-            if (c == '\n' || c == '\r' || c == '#') {
-                to_line_end();
-                continue;
-            }
+            if (c == '\n' || c == '\r' || c == '#') { to_line_end(); continue; }
             Item item{.decor_start = decor};
             if (c == '[') {
                 item.header = true;
@@ -333,7 +292,6 @@ class Scanner {
     void skip_blank() { while (peek(' ') || peek('\t')) ++p_; }
     // Past the rest of the line, its comment and its newline.
     void to_line_end() { p_ = std::min(s_.find('\n', p_), s_.size() - 1) + 1; }
-
     std::string simple_key() {
         std::string key;
         if (peek('"')) {
@@ -353,7 +311,6 @@ class Scanner {
         }
         return key;
     }
-
     Path key_path() {
         Path path;
         do {
@@ -364,7 +321,6 @@ class Scanner {
         } while (peek('.'));
         return path;
     }
-
     void string() {
         if (s_.substr(p_).starts_with("\"\"\"") || s_.substr(p_).starts_with("'''")) {
             const std::string_view delim = s_.substr(p_, 3);
@@ -381,7 +337,6 @@ class Scanner {
         while (p_ < s_.size() && s_[p_] != q) p_ += q == '"' && s_[p_] == '\\' ? 2 : 1;
         ++p_;
     }
-
     void value() {
         if (peek('"') || peek('\'')) return string();
         if (!peek('[') && !peek('{')) {
@@ -390,35 +345,27 @@ class Scanner {
         }
         for (int depth = 0; p_ < s_.size();) {
             const char c = s_[p_];
-            if (c == '"' || c == '\'') {
-                string();
-            } else if (c == '#') {
-                p_ = std::min(s_.find('\n', p_), s_.size());
-            } else {
+            if (c == '"' || c == '\'') string();
+            else if (c == '#') p_ = std::min(s_.find('\n', p_), s_.size());
+            else {
                 ++p_;
                 if (c == '[' || c == '{') ++depth;
                 else if ((c == ']' || c == '}') && --depth == 0) return;
             }
         }
     }
-
     std::string_view s_;
     std::size_t p_ = 0;
 };
-
 std::string encode_key(std::string_view key) {
-    const bool bare = !key.empty() && std::ranges::all_of(key, [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-';
-    });
+    const bool bare = !key.empty() && std::ranges::all_of(key, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; });
     return bare ? std::string(key) : toml_string(key);
 }
-
 std::string dotted(std::span<const std::string_view> path) {
     std::string out;
     for (auto key : path) out += (out.empty() ? "" : ".") + encode_key(key);
     return out;
 }
-
 bool same(const Path& a, std::span<const std::string_view> b) { return std::ranges::equal(a, b); }
 
 // Where `line` goes for an existing parent table `parents`: after its section's last item.
@@ -461,7 +408,6 @@ std::optional<std::string> TomlDoc::get(KeyPath path) const {
     if (const auto* s = item->as_string()) return s->get();
     return std::nullopt;
 }
-
 Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     if (path.empty()) return empty_path();
     const KeyPath parents = path.first(path.size() - 1);
@@ -479,7 +425,6 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
         ++existing;
     }
     if (existing < parents.size() && !value) return {};
-
     const std::vector<Item> items = Scanner(text_).items();
     auto found = std::ranges::find_if(items, [&](const Item& i) { return !i.header && same(i.path, path); });
     std::string text = text_;
@@ -493,9 +438,8 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     } else {
         const std::string encoded = toml_string(*value);
         const std::string line = encode_key(path.back()) + " = " + encoded + "\n";
-        if (found != items.end()) {
-            text.replace(found->value_start, found->value_end - found->value_start, encoded);
-        } else if (existing == parents.size() && table->contains(path.back())) {
+        if (found != items.end()) text.replace(found->value_start, found->value_end - found->value_start, encoded);
+        else if (existing == parents.size() && table->contains(path.back())) {
             return fail(Errc::unsupported, what_ + ": " + debug(path.back()) + " is not a string setting on its own line");
         } else if (existing == parents.size()) {
             insert_in_section(text, items, parents, line);
@@ -511,8 +455,7 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     TomlDoc next = std::move(*reparsed);
     if (next.get(path) != (value ? std::optional<std::string>(std::string(*value)) : std::nullopt))
         return fail(Errc::internal, "the edit of " + what_ + " didn\'t check out");
-    *this = std::move(next);
-    return {};
+    *this = std::move(next); return {};
 }
 
 } // namespace loa::harness::account

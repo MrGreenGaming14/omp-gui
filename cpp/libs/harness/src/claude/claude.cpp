@@ -1,7 +1,6 @@
 // Claude Code: the `claude --print` stream-json driver with its control protocol, the in-process
 // MCP server that serves host tools, the CLI account and the transcript files.
 
-#include <algorithm>
 #include <format>
 
 #include "../engine/account.hpp"
@@ -20,9 +19,7 @@ namespace {
 
 constexpr std::string_view HOST_SERVER = "loa-host";
 constexpr std::string_view EFFORTS[] = {"low", "medium", "high", "xhigh"};
-
 std::string str(const Json* v) { return std::string(kit::jx::str_of(v).value_or("")); }
-
 std::vector<std::string> command_args(const contracts::SessionConfig& config, const std::vector<std::string>& resume) {
     std::vector<std::string> args{"--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
                                   "--forward-subagent-text", "--include-partial-messages", "--permission-prompt-tool", "stdio"};
@@ -47,8 +44,7 @@ std::vector<std::string> command_args(const contracts::SessionConfig& config, co
                                                      {"command", stdio->command}, {"env", std::move(env)}, {"type", "stdio"}});
         } else {
             const auto& http = std::get<contracts::McpHttp>(server.transport);
-            servers.emplace_back(server.name, Object{{"headers", Object(http.headers.begin(), http.headers.end())},
-                                                     {"type", "http"}, {"url", http.url}});
+            servers.emplace_back(server.name, Object{{"headers", Object(http.headers.begin(), http.headers.end())}, {"type", "http"}, {"url", http.url}});
         }
     }
     if (!config.host_tools.empty())
@@ -57,8 +53,7 @@ std::vector<std::string> command_args(const contracts::SessionConfig& config, co
         std::ranges::sort(servers, {}, &std::pair<std::string, Json>::first);
         flag("--mcp-config", json::dump(Object{{"mcpServers", std::move(servers)}}));
     }
-    args.insert(args.end(), resume.begin(), resume.end());
-    return args;
+    args.insert(args.end(), resume.begin(), resume.end()); return args;
 }
 
 // The newest message/call uuid, where a fork resumes.
@@ -73,7 +68,6 @@ std::optional<std::string> fork_point(const core::Dom& dom) {
     }
     return latest;
 }
-
 Result<std::vector<std::string>> resume_args(const core::Dom& dom, bool fork) {
     auto id = dom.root() ? dom.root()->str_attr(core::attr::NATIVE_ID) : std::nullopt;
     if (!id) return kit::format("the session has no Claude Code session id");
@@ -110,20 +104,12 @@ Json mcp_handle(const Engine& e, const Json& message) {
     if (method == "tools/call") {
         const Json* args = params ? params->find("arguments") : nullptr;
         auto out = kit::host_tool(e, str_at(params, "name").value_or(""), args ? json::dump(*args) : "{}");
-        return result(Object{{"content", Array{Object{{"type", "text"}, {"text", out ? out->joined_text() : out.error().msg}}}},
-                             {"isError", !out}});
+        return result(Object{{"content", Array{Object{{"type", "text"}, {"text", out ? out->joined_text() : out.error().msg}}}}, {"isError", !out}});
     }
     return Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", Object{{"code", -32601}, {"message", "method `" + method + "` not found"}}}};
 }
-
-struct State {
-    std::optional<Mapper> mapper;
-    std::optional<std::vector<contracts::HarnessModel>> models;
-    std::uint64_t next = 1;
-};
-
+struct State { std::optional<Mapper> mapper; std::optional<std::vector<contracts::HarnessModel>> models; std::uint64_t next = 1; };
 Result<Json> control(Engine& e, std::string_view subtype, Json request) { return e.request(subtype, std::move(request)); }
-
 Framing framing() {
     Framing f;
     f.request = [](const Json& id, std::string_view method, Json params) {
@@ -145,15 +131,9 @@ Framing framing() {
     };
     return f;
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(m, Mapper::create(&e.sink(), e.config()));
-        s.mapper.emplace(std::move(*m));
-    } else {
-        LOA_BIND(m, Mapper::attach(&e.sink(), dom));
-        s.mapper.emplace(std::move(*m));
-    }
+    if (mode == contracts::Mode::start) { LOA_BIND(m, Mapper::create(&e.sink(), e.config())); s.mapper.emplace(std::move(*m)); }
+    else { LOA_BIND(m, Mapper::attach(&e.sink(), dom)); s.mapper.emplace(std::move(*m)); }
     LOA_BIND(init, control(e, "initialize", Object{{"hooks", nullptr}}));
     if (const Json* list = init->find("models"); list && list->as_array()) {
         s.models.emplace();
@@ -170,7 +150,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     }
     return {};
 }
-
 Result<Json> prompt_content(const contracts::Prompt& prompt) {
     if (prompt.attachments.empty()) return Json(prompt.text);
     Array blocks{Object{{"type", "text"}, {"text", prompt.text}}};
@@ -179,15 +158,13 @@ Result<Json> prompt_content(const contracts::Prompt& prompt) {
         if (mime.starts_with("image/") && mime != "image/svg+xml") {
             auto encoded = kit::read_base64(a.path);
             if (!encoded) return fail(Errc::io, "reading attachment " + a.path.string() + " failed");
-            blocks.emplace_back(Object{{"type", "image"},
-                                       {"source", Object{{"type", "base64"}, {"media_type", mime}, {"data", std::move(*encoded)}}}});
+            blocks.emplace_back(Object{{"type", "image"}, {"source", Object{{"type", "base64"}, {"media_type", mime}, {"data", std::move(*encoded)}}}});
         } else {
             blocks.emplace_back(Object{{"type", "text"}, {"text", "Attached file: " + a.path.string()}});
         }
     }
     return Json(std::move(blocks));
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     LOA_BIND(content, prompt_content(p));
     const auto id = runtime::text::uuid_v4();
@@ -195,23 +172,18 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     return e.write(Object{{"type", "user"}, {"message", Object{{"role", "user"}, {"content", std::move(*content)}}},
                           {"parent_tool_use_id", nullptr}, {"session_id", s.mapper->native_id().value_or("default")}, {"uuid", id}});
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& command) {
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
                 if (!s.mapper->turn_open()) return {};
-                LOA_CHECK(control(e, "interrupt", Object{}));
-                return s.mapper->interrupt();
+                LOA_CHECK(control(e, "interrupt", Object{})); return s.mapper->interrupt();
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
-                LOA_BIND(reply, s.mapper->answer(c.decision, c));
-                return *reply ? e.write(**reply) : Result<>{};
+                LOA_BIND(reply, s.mapper->answer(c.decision, c)); return *reply ? e.write(**reply) : Result<>{};
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "model roles");
-                LOA_CHECK(control(e, "set_model", Object{{"model", c.model}}));
-                return s.mapper->record_model(c.model);
+                LOA_CHECK(control(e, "set_model", Object{{"model", c.model}})); return s.mapper->record_model(c.model);
             } else if constexpr (std::is_same_v<T, contracts::SetMode>) {
                 LOA_CHECK(control(e, "set_permission_mode", Object{{"mode", c.mode == core::SessionMode::Plan ? "plan" : "default"}}));
                 return s.mapper->record_mode(c.mode);
@@ -220,35 +192,27 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
             } else {
                 return kit::unsupported(HARNESS, "this command");
             }
-        },
-        command);
+        }, command);
 }
-
 void decode(Engine& e, State& s, Json frame) {
     auto out = s.mapper->handle(std::move(frame));
     if (!out || !*out) return;
-    if (auto* write = std::get_if<Write>(&**out)) {
-        (void)e.write(write->value);
-    } else if (auto* call = std::get_if<Mcp>(&**out)) {
+    if (auto* write = std::get_if<Write>(&**out)) (void)e.write(write->value);
+    else if (auto* call = std::get_if<Mcp>(&**out)) {
         e.spawn([&e, request = std::move(*call)] {
-            Json reply = request.server == HOST_SERVER
-                             ? mcp_handle(e, request.message)
+            Json reply = request.server == HOST_SERVER ? mcp_handle(e, request.message)
                              : Json(Object{{"jsonrpc", "2.0"}, {"id", request.message.find("id") ? *request.message.find("id") : Json()},
                                            {"error", Object{{"code", -32601}, {"message", "server `" + request.server + "` not found"}}}});
             (void)e.write(control_response(request.request_id, Json(Object{{"mcp_response", std::move(reply)}})));
         });
     }
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
     d.launch = [](const contracts::SessionConfig& config, contracts::Mode mode, const core::Dom& dom) -> Result<contracts::Launch> {
         std::vector<std::string> resume;
-        if (mode != contracts::Mode::start) {
-            LOA_BIND(args, resume_args(dom, mode == contracts::Mode::fork));
-            resume = std::move(*args);
-        }
+        if (mode != contracts::Mode::start) { LOA_BIND(args, resume_args(dom, mode == contracts::Mode::fork)); resume = std::move(*args); }
         runtime::ProcSpec proc{.program = config.executable.value_or("claude"), .args = command_args(config, resume), .cwd = config.cwd};
         for (const auto& [k, v] : config.env)
             if (k != "CLAUDECODE") proc.env.emplace_back(k, v);
@@ -274,7 +238,6 @@ Dialect dialect() {
               .plan_mode = true, .host_tools = true, .mcp_servers = true};
     return d;
 }
-
 contracts::SignInState parse_auth_status(const runtime::ProcOutput& out) {
     using K = contracts::SignInMethod::Kind;
     static constexpr std::pair<std::string_view, K> methods[]{{"claude.ai", K::Subscription}, {"api_key", K::ApiKey},
@@ -296,7 +259,6 @@ contracts::SignInState parse_auth_status(const runtime::ProcOutput& out) {
     else parsed.other = safe && !method->empty() ? std::string(*method) : "unknown";
     return contracts::SignedIn{std::move(parsed)};
 }
-
 contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     const std::filesystem::path program = exe.value_or("claude");
     const auto settings = kit::config_dir("CLAUDE_CONFIG_DIR", ".claude") / "settings.json";
@@ -338,10 +300,8 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
             return doc.set({"effortLevel"}, m.effort ? std::optional<std::string_view>(*m.effort) : std::nullopt);
         });
     };
-    ops.availability = [program] { return contracts::Availability::probe(program); };
-    return ops;
+    ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
-
 std::vector<contracts::NativeSession> discover(const std::filesystem::path& home) {
     std::vector<contracts::NativeSession> out;
     for (auto& path : kit::walk(home / ".claude/projects", 1, [](std::string_view n) { return n.ends_with(".jsonl"); })) {

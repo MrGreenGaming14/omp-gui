@@ -17,14 +17,12 @@ namespace {
 
 constexpr std::string_view HARNESS = "omp2";
 constexpr std::string_view THINKING_LEVELS[] = {"off", "minimal", "low", "medium", "high", "xhigh"};
-
 Framing framing() {
     Framing f;
     f.request = [](const Json& id, std::string_view method, Json params) {
         Object frame = params.is_object() ? std::move(*params.as_object()) : Object{};
         if (std::ranges::none_of(frame, [](const auto& kv) { return kv.first == "type"; })) frame.emplace_back("type", method);
-        frame.emplace_back("id", id);
-        return Json(std::move(frame));
+        frame.emplace_back("id", id); return Json(std::move(frame));
     };
     f.response = [](const Json& msg) -> std::optional<std::pair<std::string, Result<Json>>> {
         if (str_at(&msg, "type") != "response") return std::nullopt;
@@ -38,30 +36,22 @@ Framing framing() {
     };
     return f;
 }
-
-struct State {
-    std::optional<Omp2Mapper> mapper;
-};
-
+struct State { std::optional<Omp2Mapper> mapper; };
 void keep(Engine& e, State& s, const Json& msg, std::string_view kind, std::string_view detail) {
     core::Attrs attrs{{std::string(core::attr::HARNESS), std::string(HARNESS)}, {std::string(core::attr::TYPE), std::string(kind)},
                       {"x-error", std::string(detail)}};
     (void)e.writer().insert(s.mapper->ledger().session, core::ElementKind::Ext, std::move(attrs), json::dump(msg));
 }
-
 void decode(Engine& e, State& s, Json msg) {
     if (!s.mapper) return;
-    auto input = wire::decode_input(msg);
-    if (!input) return keep(e, s, msg, "unparsed", input.error());
-    auto r = s.mapper->apply(std::move(*input), e.writer());
-    if (!r && r.error().code == Errc::protocol) keep(e, s, msg, "untranslated", r.error().msg);
+    auto r = s.mapper->apply(msg, e.writer());
+    if (!r && r.error().code == Errc::parse) keep(e, s, msg, "unparsed", r.error().msg);
+    else if (!r && r.error().code == Errc::protocol) keep(e, s, msg, "untranslated", r.error().msg);
     else if (!r) runtime::log::error("loa::harness::omp2", r.error().msg);
 }
-
 Result<> set_root(Engine& e, State& s, std::string_view name, std::string_view value) {
     return e.writer().set(s.mapper->ledger().session, name, std::string(value));
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     Object params{{"message", p.text}};
     Array images;
@@ -76,14 +66,11 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     LOA_CHECK(s.mapper->begin(e.writer(), p));
     auto reply = e.request("prompt", std::move(params));
     if (reply) return {};
-    LOA_CHECK(s.mapper->finish(e.writer(), core::TurnStatus::Error));
-    return std::unexpected(reply.error());
+    LOA_CHECK(s.mapper->finish(e.writer(), core::TurnStatus::Error)); return std::unexpected(reply.error());
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     auto done = [](const Result<Json>& r) -> Result<> { return r ? Result<>{} : std::unexpected(r.error()); };
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
@@ -92,9 +79,8 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
                 LOA_BIND(reply, s.mapper->answer(c.decision, c, e.writer()));
                 if (!*reply) return {};
-                auto frame = wire::to_json(**reply);
-                if (std::holds_alternative<wire::reply::Approve>(**reply)) return done(e.request("approve", std::move(frame)));
-                return e.write(frame);
+                if (str_at(&**reply, "type") == "approve") return done(e.request("approve", std::move(**reply)));
+                return e.write(**reply);
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "setting a model role over RPC");
                 auto split = kit::split_model(c.model);
@@ -111,24 +97,23 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported(HARNESS, "this command");
             }
-        },
-        cmd);
+        }, cmd);
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(data, e.request("get_available_models", Object{}));
-    const Json* raw = data->find("models");
-    auto list = wire::decode_models(raw ? *raw : Json());
-    if (!list) return kit::protocol("get_available_models: " + list.error());
+    const Json* list = data->find("models");
+    if (!list || !list->as_array()) return kit::protocol("get_available_models: models isn't a list");
     std::vector<contracts::HarnessModel> out;
-    for (auto& m : *list) {
-        contracts::HarnessModel entry{m.provider + "/" + m.id, m.name.empty() ? m.id : m.name, m.provider, {}};
-        if (m.reasoning) entry.efforts.assign(std::begin(THINKING_LEVELS), std::end(THINKING_LEVELS));
+    for (const Json& m : *list->as_array()) {
+        auto id = kit::jx::opt(m, "/id");
+        if (!id) return kit::protocol("get_available_models: a model without an id");
+        auto name = kit::jx::str_or(m, "/name"), provider = kit::jx::str_or(m, "/provider");
+        contracts::HarnessModel entry{provider + "/" + *id, name.empty() ? *id : name, provider, {}};
+        if (kit::jx::flag(m, "/reasoning")) entry.efforts.assign(std::begin(THINKING_LEVELS), std::end(THINKING_LEVELS));
         out.push_back(std::move(entry));
     }
     return out;
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     auto subscribed = e.request("set_dom_subscription", Object{{"enabled", true}});
     if (!subscribed) {
@@ -146,7 +131,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     }
     return {};
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -176,15 +160,13 @@ Dialect dialect() {
     d.state = [s] { return s->mapper ? s->mapper->ledger().state() : contracts::SessionState::Idle; };
     d.models = [](Engine& e) { return models(e); };
     d.framing = framing();
-    d.caps = {.set_model = true, .set_effort = true, .compact = true, .list_models = true, .advisor_rules = true};
-    return d;
+    d.caps = {.set_model = true, .set_effort = true, .compact = true, .list_models = true, .advisor_rules = true}; return d;
 }
 
 } // namespace
 
 Harness omp2_row() {
-    static constexpr contracts::HarnessMeta meta{HARNESS, "omp2", "harness.omp", "omp (from PATH)", {}};
-    return {meta, dialect, {}, std::nullopt};
+    static constexpr contracts::HarnessMeta meta{HARNESS, "omp2", "harness.omp", "omp (from PATH)", {}}; return {meta, dialect, {}, std::nullopt};
 }
 
 } // namespace loa::harness::omp2

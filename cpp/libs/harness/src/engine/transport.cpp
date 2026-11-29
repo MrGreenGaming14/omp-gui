@@ -15,7 +15,6 @@ namespace json = runtime::json;
 namespace {
 
 constexpr std::size_t ERR_TAIL = 4096;
-
 std::optional<std::pair<std::string, Result<Json>>> jsonrpc_response(const Json& msg) {
     const Json* id = msg.find("id");
     if (!id || id->is_null() || msg.find("method")) return std::nullopt;
@@ -27,12 +26,7 @@ std::optional<std::pair<std::string, Result<Json>>> jsonrpc_response(const Json&
     const Json* result = msg.find("result");
     return std::pair{kit::id_key(*id), Result<Json>(result && !result->is_null() ? *result : Json(json::Object{}))};
 }
-
-void curl_init() {
-    static const bool done = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-    (void)done;
-}
-
+void curl_init() { static const bool done = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; (void)done; }
 struct Easy {
     CURL* h = nullptr;
     curl_slist* headers = nullptr;
@@ -51,11 +45,7 @@ struct Easy {
         if (headers) curl_slist_free_all(headers);
     }
 };
-
-size_t append_body(char* bytes, size_t size, size_t count, void* data) {
-    static_cast<std::string*>(data)->append(bytes, size * count);
-    return size * count;
-}
+size_t append_body(char* bytes, size_t size, size_t count, void* data) { static_cast<std::string*>(data)->append(bytes, size * count); return size * count; }
 
 } // namespace
 
@@ -73,7 +63,6 @@ Result<> Transport::start() {
     if (launch_.wire != contracts::Wire::http_sse) out_thread_ = std::jthread([this] { read_out(); });
     return {};
 }
-
 void Transport::read_err() {
     char buf[4096];
     for (;;) {
@@ -84,7 +73,6 @@ void Transport::read_err() {
         if (err_tail_.size() > ERR_TAIL) err_tail_.erase(0, err_tail_.size() - ERR_TAIL);
     }
 }
-
 void Transport::read_out() {
     std::string pending;
     char buf[65536];
@@ -101,10 +89,7 @@ void Transport::read_out() {
     }
     if (!pending.empty()) line(pending);
     Result<runtime::Exit> exit = fail(Errc::closed, "stopped");
-    if (!stopping_) {
-        std::scoped_lock lock(proc_mutex_);
-        exit = proc_->wait(ms(2000));
-    }
+    if (!stopping_) { std::scoped_lock lock(proc_mutex_); exit = proc_->wait(ms(2000)); }
     std::string tail;
     {
         std::scoped_lock lock(err_mutex_);
@@ -114,14 +99,10 @@ void Transport::read_out() {
     if (!tail.empty()) why += ": " + tail;
     closed(Error(stopping_ ? Errc::closed : Errc::io, std::move(why)));
 }
-
 void Transport::line(std::string_view text) {
     if (kit::trim(text).empty()) return;
     auto parsed = json::parse(text);
-    if (!parsed) {
-        runtime::log::debug("loa::harness", "dropped a non-JSON line: " + std::string(text.substr(0, 200)));
-        return;
-    }
+    if (!parsed) { runtime::log::debug("loa::harness", "dropped a non-JSON line: " + std::string(text.substr(0, 200))); return; }
     std::optional<Json> frame = std::move(*parsed);
     if (framing_.unwrap) frame = framing_.unwrap(std::move(*frame));
     if (!frame) return;
@@ -137,7 +118,6 @@ void Transport::line(std::string_view text) {
     // Notifications, server requests and responses to frames the dialect wrote itself.
     inbound_(std::move(frame), nullptr);
 }
-
 void Transport::closed(Error error) {
     {
         std::scoped_lock lock(pending_mutex_);
@@ -147,7 +127,6 @@ void Transport::closed(Error error) {
     }
     inbound_(std::nullopt, &error);
 }
-
 Result<> Transport::write(const Json& frame) {
     if (!proc_) return fail(Errc::closed, "the harness has no stdin");
     std::scoped_lock lock(write_mutex_);
@@ -155,12 +134,7 @@ Result<> Transport::write(const Json& frame) {
     if (!n) return fail(Errc::closed, "writing to the harness: " + n.error().msg);
     return {};
 }
-
-std::string Transport::next_id() {
-    std::scoped_lock lock(pending_mutex_);
-    return kit::id_key(Json(static_cast<std::uint64_t>(next_id_)));
-}
-
+std::string Transport::next_id() { std::scoped_lock lock(pending_mutex_); return kit::id_key(Json(static_cast<std::uint64_t>(next_id_))); }
 Result<Json> Transport::request(std::string_view method, Json params, ms timeout) {
     std::future<Result<Json>> reply;
     Json frame;
@@ -175,11 +149,7 @@ Result<Json> Transport::request(std::string_view method, Json params, ms timeout
         if (!framing_.request && framing_.jsonrpc_header) frame.set("jsonrpc", "2.0");
         reply = pending_[key].get_future();
     }
-    if (auto ok = write(frame); !ok) {
-        std::scoped_lock lock(pending_mutex_);
-        pending_.erase(key);
-        return std::unexpected(ok.error());
-    }
+    if (auto ok = write(frame); !ok) { std::scoped_lock lock(pending_mutex_); pending_.erase(key); return std::unexpected(ok.error()); }
     if (reply.wait_for(timeout) != std::future_status::ready) {
         std::scoped_lock lock(pending_mutex_);
         pending_.erase(key);
@@ -187,7 +157,6 @@ Result<Json> Transport::request(std::string_view method, Json params, ms timeout
     }
     return reply.get();
 }
-
 Result<Json> Transport::http(std::string_view method, std::string_view path, const Json* body) {
     Easy easy(launch_, path);
     const std::string what = std::string(method) + " " + std::string(path);
@@ -212,7 +181,6 @@ Result<Json> Transport::http(std::string_view method, std::string_view path, con
     if (!parsed) return fail(Errc::protocol, what + ": " + parsed.error().msg);
     return std::move(*parsed);
 }
-
 void Transport::listen(std::string path) {
     sse_thread_ = std::jthread([this, path = std::move(path)] {
         struct Sse {
@@ -247,7 +215,6 @@ void Transport::listen(std::string path) {
         if (!stopping_) closed(Error(Errc::io, std::string("the event stream ended: ") + curl_easy_strerror(rc)));
     });
 }
-
 void Transport::stop(ms grace) {
     if (stopping_.exchange(true)) return;
     if (proc_) {

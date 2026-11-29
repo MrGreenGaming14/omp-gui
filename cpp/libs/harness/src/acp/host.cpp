@@ -1,17 +1,11 @@
 #include "host.hpp"
 
-#include <condition_variable>
-
 #include <cerrno>
 #include <cstring>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
-#include <optional>
-#include <thread>
-#include <utility>
-#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -27,56 +21,45 @@
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/text_utf8.hpp"
-#include "wire.hpp"
 
 namespace loa::harness::acp {
 
 namespace {
 
 namespace fs = std::filesystem;
-template <typename T = Json>
-using RpcResult = HostResult<T>;
+template <typename T = Json> using RpcResult = HostResult<T>;
 using RpcError = HostError;
 using loa::runtime::json::Object;
-
 constexpr std::int64_t METHOD_NOT_FOUND = -32601;
 constexpr std::int64_t INVALID_PARAMS = -32602;
 constexpr std::int64_t INTERNAL = -32603;
 constexpr std::int64_t RESOURCE_NOT_FOUND = -32002;
-
-RpcError fail(std::int64_t code, std::string message) {
-    return HostError{code, std::move(message)};
-}
-
+RpcError fail(std::int64_t code, std::string message) { return HostError{code, std::move(message)}; }
 RpcError io_error(std::string_view path, const loa::Error& err) {
     std::int64_t code = INTERNAL;
     if (err.code == Errc::permission_denied) code = INVALID_PARAMS;
     else if (err.code == Errc::not_found) code = RESOURCE_NOT_FOUND;
     return fail(code, std::format("{}: {}", path, err.msg));
 }
-
 loa::Error os_error(int err) {
     const auto code = err == ENOENT ? Errc::not_found : err == EACCES || err == EPERM ? Errc::permission_denied : Errc::io;
     return loa::Error(code, std::string(std::strerror(err)) + " (os error " + std::to_string(err) + ")");
 }
 
-template <typename T>
-RpcResult<T> params(wire::Decoded<T> decoded) {
-    if (!decoded) return std::unexpected(fail(INVALID_PARAMS, std::move(decoded).error()));
-    return std::move(*decoded);
+// A required string parameter.
+RpcResult<std::string> need(const Json& v, std::string_view key) {
+    if (auto s = kit::jx::opt(v, "/" + std::string(key))) return std::move(*s);
+    return std::unexpected(fail(INVALID_PARAMS, std::format("missing or malformed field `{}`", key)));
 }
-
-// The struct `name` of a request, and its `path` (`terminalId` for terminals).
-RpcResult<std::pair<wire::Fields, std::string>> request_of(const Json& v, std::string_view name, std::string_view key = "path") {
-    return params(wire::Fields::of(v, name).and_then([&](const wire::Fields& f) {
-        return f.str(key).transform([&](std::string s) { return std::pair{f, std::move(s)}; });
-    }));
+// An optional unsigned parameter of at most `max`.
+RpcResult<std::optional<std::uint64_t>> count(const Json& v, std::string_view key, std::uint64_t max) {
+    const Json* item = v.find(key);
+    if (!item || item->is_null()) return std::nullopt;
+    if (auto n = item->as_u64(); n && *n <= max) return n;
+    return std::unexpected(fail(INVALID_PARAMS, std::format("malformed field `{}`", key)));
 }
-
 RpcError unknown(std::string_view id) { return fail(INVALID_PARAMS, std::format("unknown terminal {}", id)); }
-
 using loa::runtime::text::valid_utf8;
-
 std::expected<std::string, loa::Error> read_to_string(const fs::path& path) {
     std::error_code ec;
     if (fs::is_directory(path, ec)) return std::unexpected(os_error(EISDIR));
@@ -87,7 +70,6 @@ std::expected<std::string, loa::Error> read_to_string(const fs::path& path) {
     if (!valid_utf8(text)) return std::unexpected(loa::Error(Errc::invalid_argument, "stream did not contain valid UTF-8"));
     return text;
 }
-
 std::expected<void, loa::Error> write_file(const fs::path& path, std::string_view content) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return std::unexpected(os_error(errno ? errno : EACCES));
@@ -123,7 +105,6 @@ std::string signal_name(int signal) {
     default: return std::format("SIG{}", signal);
     }
 }
-
 Json exit_json(int status) {
     Json code;
     Json signal;
@@ -132,9 +113,7 @@ Json exit_json(int status) {
     return Json(Object{{"exitCode", std::move(code)}, {"signal", std::move(signal)}});
 }
 #else
-Json exit_json(DWORD status) {
-    return Json(Object{{"exitCode", Json(static_cast<std::int64_t>(static_cast<std::int32_t>(status)))}, {"signal", Json()}});
-}
+Json exit_json(DWORD status) { return Json(Object{{"exitCode", Json(static_cast<std::int64_t>(static_cast<std::int32_t>(status)))}, {"signal", Json()}}); }
 #endif
 
 } // namespace
@@ -153,7 +132,6 @@ struct Host::Terminal {
 #endif
 
     explicit Terminal(std::optional<std::size_t> limit) : output(limit) {}
-
     // Ends the command and everything it started; idempotent.
     void kill() {
         std::scoped_lock lock(mutex);
@@ -165,7 +143,6 @@ struct Host::Terminal {
         if (!reaped && pid > 0) ::kill(-pid, SIGKILL);
 #endif
     }
-
     void finish(Json status) {
         {
             std::scoped_lock lock(mutex);
@@ -174,12 +151,10 @@ struct Host::Terminal {
         waiters.notify_all();
     }
 };
-
 std::expected<std::shared_ptr<Host>, loa::Error> Host::create(const fs::path& cwd) {
     LOA_BIND(root, loa::runtime::fs::canonicalize(cwd));
     return std::shared_ptr<Host>(new Host(std::move(*root)));
 }
-
 std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
     const fs::path p(path);
     fs::path rel;
@@ -190,20 +165,15 @@ std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
     }
     return loa::runtime::fs::confine(root_, rel);
 }
-
 HostResult<> Host::serve(const std::string& method, const Json& request) const {
     if (method == "fs/read_text_file") {
-        auto req = request_of(request, "ReadTextFileRequest");
-        if (!req) return std::unexpected(std::move(req).error());
-        auto line = params(req->first.opt_uint<std::uint32_t>("line", "u32"));
-        if (!line) return std::unexpected(std::move(line).error());
-        auto limit = params(req->first.opt_uint<std::uint32_t>("limit", "u32"));
-        if (!limit) return std::unexpected(std::move(limit).error());
-        const std::string& at = req->second;
-        auto path = resolve(at);
-        if (!path) return std::unexpected(io_error(at, path.error()));
+        LOA_BIND(at, need(request, "path"));
+        LOA_BIND(line, count(request, "line", std::numeric_limits<std::uint32_t>::max()));
+        LOA_BIND(limit, count(request, "limit", std::numeric_limits<std::uint32_t>::max()));
+        auto path = resolve(*at);
+        if (!path) return std::unexpected(io_error(*at, path.error()));
         auto text = read_to_string(*path);
-        if (!text) return std::unexpected(io_error(at, text.error()));
+        if (!text) return std::unexpected(io_error(*at, text.error()));
         const std::size_t skip = *line && **line > 0 ? **line - 1 : 0;
         const std::size_t take = *limit ? **limit : std::numeric_limits<std::size_t>::max();
         std::string out;
@@ -212,68 +182,55 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
         for (std::size_t start = 0; start < text->size() && taken < take;) {
             std::size_t end = text->find('\n', start);
             end = end == std::string::npos ? text->size() : end + 1;
-            if (index >= skip) {
-                out.append(*text, start, end - start);
-                ++taken;
-            }
+            if (index >= skip) { out.append(*text, start, end - start); ++taken; }
             ++index;
             start = end;
         }
         return Json(Object{{"content", std::move(out)}});
     }
     if (method == "fs/write_text_file") {
-        auto req = request_of(request, "WriteTextFileRequest");
-        if (!req) return std::unexpected(std::move(req).error());
-        auto content = params(req->first.str("content"));
-        if (!content) return std::unexpected(std::move(content).error());
-        const std::string& at = req->second;
-        auto path = resolve(at);
-        if (!path) return std::unexpected(io_error(at, path.error()));
+        LOA_BIND(at, need(request, "path"));
+        LOA_BIND(content, need(request, "content"));
+        auto path = resolve(*at);
+        if (!path) return std::unexpected(io_error(*at, path.error()));
         if (path->has_parent_path()) {
             std::error_code ec;
             fs::create_directories(path->parent_path(), ec);
-            if (ec) return std::unexpected(io_error(at, os_error(ec.value())));
+            if (ec) return std::unexpected(io_error(*at, os_error(ec.value())));
         }
         auto written = write_file(*path, *content);
-        if (!written) return std::unexpected(io_error(at, written.error()));
+        if (!written) return std::unexpected(io_error(*at, written.error()));
         return Json();
     }
     if (method == "terminal/create") return create_terminal(request);
     if (method == "terminal/output") {
-        auto terminal = this->terminal(request);
-        if (!terminal) return std::unexpected(std::move(terminal).error());
+        LOA_BIND(terminal, this->terminal(request));
         std::scoped_lock lock((*terminal)->mutex);
         const auto& t = **terminal;
         return Json(Object{{"output", t.output.text()}, {"truncated", t.output.truncated()}, {"exitStatus", t.exit.value_or(Json())}});
     }
     if (method == "terminal/wait_for_exit") {
-        auto terminal = this->terminal(request);
-        if (!terminal) return std::unexpected(std::move(terminal).error());
+        LOA_BIND(terminal, this->terminal(request));
         auto t = std::move(*terminal);
         std::unique_lock lock(t->mutex);
-        t->waiters.wait(lock, [&] { return t->exit.has_value(); });
-        return *t->exit;
+        t->waiters.wait(lock, [&] { return t->exit.has_value(); }); return *t->exit;
     }
     // `kill` keeps the terminal so its output stays readable; `release` forgets it.
     if (method == "terminal/kill" || method == "terminal/release") {
-        auto terminal = this->terminal(request, method == "terminal/release");
-        if (!terminal) return std::unexpected(std::move(terminal).error());
-        (*terminal)->kill();
-        return Json(Object{});
+        LOA_BIND(terminal, this->terminal(request, method == "terminal/release"));
+        (*terminal)->kill(); return Json(Object{});
     }
     return std::unexpected(fail(METHOD_NOT_FOUND, std::format("method not found: {}", method)));
 }
-
 RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request, bool release) const {
-    LOA_BIND(ref, request_of(request, "TerminalRef", "terminalId"));
+    LOA_BIND(ref, need(request, "terminalId"));
     std::scoped_lock lock(mutex_);
-    auto it = terminals_.find(ref->second);
-    if (it == terminals_.end()) return std::unexpected(unknown(ref->second));
+    auto it = terminals_.find(*ref);
+    if (it == terminals_.end()) return std::unexpected(unknown(*ref));
     auto terminal = it->second;
     if (release) terminals_.erase(it);
     return terminal;
 }
-
 void Host::release_all() const {
     std::map<std::string, std::shared_ptr<Terminal>> drained;
     {
@@ -282,29 +239,33 @@ void Host::release_all() const {
     }
     for (auto& [id, terminal] : drained) terminal->kill();
 }
-
 RpcResult<Json> Host::create_terminal(const Json& raw) const {
-    LOA_BIND(req, params(wire::decode_create_terminal(raw)));
+    LOA_BIND(command, need(raw, "command"));
+    LOA_BIND(byte_limit, count(raw, "outputByteLimit", std::numeric_limits<std::uint64_t>::max()));
+    struct EnvVariable { std::string name, value; };
+    std::vector<EnvVariable> env;
+    for (const Json& item : kit::jx::items(raw, "/env")) {
+        LOA_BIND(name, need(item, "name"));
+        LOA_BIND(value, need(item, "value"));
+        env.push_back({std::move(*name), std::move(*value)});
+    }
+    const std::vector<std::string> args = kit::jx::strings(raw, "/args");
     fs::path cwd = root_;
-    if (req->cwd) {
-        auto resolved = resolve(*req->cwd);
-        if (!resolved) return std::unexpected(io_error(*req->cwd, resolved.error()));
+    if (auto dir = kit::jx::opt(raw, "/cwd")) {
+        auto resolved = resolve(*dir);
+        if (!resolved) return std::unexpected(io_error(*dir, resolved.error()));
         cwd = std::move(*resolved);
     }
-    const auto& env = req->env;
     // The command is looked up on the PATH it runs with; the last entry wins, as in `envs`.
     std::optional<std::string_view> path_var;
     for (auto it = env.rbegin(); it != env.rend(); ++it)
         if (loa::runtime::exec::is_path_var(it->name)) { path_var = it->value; break; }
-    const fs::path program = loa::runtime::exec::resolve_in(fs::path(req->command), path_var);
-    const auto& args = req->args;
+    const fs::path program = loa::runtime::exec::resolve_in(fs::path(*command), path_var);
     auto start_failed = [&](const loa::Error& e) {
-        return fail(INTERNAL, std::format("can't run `{}`: {}", req->command, e.message()));
+        return fail(INTERNAL, std::format("can't run `{}`: {}", *command, e.message()));
     };
     std::optional<std::size_t> limit;
-    if (req->output_byte_limit)
-        limit = *req->output_byte_limit > std::numeric_limits<std::size_t>::max() ? std::numeric_limits<std::size_t>::max()
-                                                                                    : static_cast<std::size_t>(*req->output_byte_limit);
+    if (*byte_limit) limit = static_cast<std::size_t>(std::min<std::uint64_t>(**byte_limit, std::numeric_limits<std::size_t>::max()));
     auto terminal = std::make_shared<Terminal>(limit);
 
 #if defined(_WIN32)
@@ -423,12 +384,7 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
     tio.c_cflag |= CREAD | CS8;
     int master = -1;
     const pid_t pid = ::forkpty(&master, nullptr, &tio, nullptr);
-    if (pid < 0) {
-        const int err = errno;
-        ::close(report[0]);
-        ::close(report[1]);
-        return std::unexpected(start_failed(os_error(err)));
-    }
+    if (pid < 0) { const int err = errno; ::close(report[0]); ::close(report[1]); return std::unexpected(start_failed(os_error(err))); }
     if (pid == 0) {
         ::close(report[0]);
         ::signal(SIGPIPE, SIG_DFL);
@@ -436,10 +392,7 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
         if (null >= 0) { ::dup2(null, STDIN_FILENO); ::close(null); }
         int err = 0;
         if (::chdir(dir.c_str()) != 0) err = errno;
-        else {
-            ::execve(argv[0], argv.data(), envp.data());
-            err = errno;
-        }
+        else { ::execve(argv[0], argv.data(), envp.data()); err = errno; }
         (void)!::write(report[1], &err, sizeof(err));
         ::_exit(127);
     }
@@ -460,14 +413,9 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
         char buf[8192];
         for (;;) {
             const ssize_t n = ::read(master, buf, sizeof(buf));
-            if (n > 0) {
-                std::scoped_lock lock(terminal->mutex);
-                terminal->output.push(std::string_view(buf, static_cast<std::size_t>(n)));
-            } else if (n < 0 && errno == EINTR) {
-                continue;
-            } else {
-                break;
-            }
+            if (n > 0) { std::scoped_lock lock(terminal->mutex); terminal->output.push(std::string_view(buf, static_cast<std::size_t>(n))); }
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
         }
         ::close(master);
         int status = 0;
@@ -490,7 +438,6 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
     }
     return Json(Object{{"terminalId", std::move(id)}});
 }
-
 void TailBuffer::push(std::string_view chunk) {
     bytes_.append(chunk);
     if (!limit_ || bytes_.size() <= *limit_) return;

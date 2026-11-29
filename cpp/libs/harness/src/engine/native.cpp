@@ -1,7 +1,6 @@
 // Native session files shared by the harness rows: walking a harness's store and lossless
 // residuals for round trips.
 
-#include <chrono>
 #include <cstdlib>
 
 #include "../kit.hpp"
@@ -26,7 +25,6 @@ std::optional<contracts::NativeSession> native_at(std::string_view harness, fs::
     }
     return contracts::NativeSession{std::string(harness), std::move(path), std::move(project), std::move(title), modified, size};
 }
-
 std::vector<fs::path> walk(const fs::path& dir, std::size_t depth, const std::function<bool(std::string_view)>& keep) {
     std::vector<fs::path> out;
     std::error_code ec;
@@ -43,13 +41,11 @@ std::vector<fs::path> walk(const fs::path& dir, std::size_t depth, const std::fu
     }
     return out;
 }
-
 std::optional<std::string> parent_name(const fs::path& path) {
     auto name = path.parent_path().filename();
     if (name.empty() || name == "." || name == "..") return std::nullopt;
     return name.string();
 }
-
 fs::path config_dir(const char* variable, std::string_view fallback) {
     if (const char* value = std::getenv(variable); value && *value) return value;
     if (auto home = runtime::fs::home()) return *home / fallback;
@@ -58,26 +54,14 @@ fs::path config_dir(const char* variable, std::string_view fallback) {
 
 namespace residual {
 
-std::string attr_name(std::string_view harness) { return "x-" + std::string(harness); }
-
 Obj take(Obj& obj, std::span<const std::string_view> keep) {
     Obj gone;
     std::erase_if(obj, [&](auto& entry) {
         if (std::ranges::find(keep, std::string_view(entry.first)) != keep.end()) return false;
-        gone.push_back(std::move(entry));
-        return true;
+        gone.push_back(std::move(entry)); return true;
     });
     return gone;
 }
-
-Obj restore(const core::Node& node, std::string_view harness) {
-    auto text = node.str_attr(attr_name(harness));
-    auto parsed = text ? json::parse(*text) : fail(Errc::not_found, "");
-    if (parsed)
-        if (auto* obj = parsed->as_object()) return std::move(*obj);
-    return {};
-}
-
 std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std::string_view> parts, std::string_view separator) {
     std::pair<std::string, std::vector<core::Value>> out;
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -87,9 +71,7 @@ std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std:
     }
     return out;
 }
-
-std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator,
-                                                         std::span<const core::Value> lengths) {
+std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator, std::span<const core::Value> lengths) {
     std::vector<std::string_view> pieces;
     std::string_view rest = text;
     for (std::size_t index = 0; index < lengths.size(); ++index) {

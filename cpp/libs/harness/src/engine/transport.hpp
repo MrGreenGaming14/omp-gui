@@ -14,11 +14,9 @@ namespace loa::harness {
 class Transport {
   public:
     using Inbound = std::function<void(std::optional<Json> frame, const Error* closed)>;
-
     Transport(contracts::Launch launch, Framing framing, Inbound inbound)
         : launch_(std::move(launch)), framing_(std::move(framing)), inbound_(std::move(inbound)) {}
     ~Transport() { stop(ms(0)); }
-
     Result<> start();
     Result<Json> request(std::string_view method, Json params, ms timeout);
     Result<> write(const Json& frame);
@@ -32,7 +30,6 @@ class Transport {
     void read_err();
     void line(std::string_view text);
     void closed(Error error);
-
     contracts::Launch launch_;
     Framing framing_;
     Inbound inbound_;
