@@ -142,6 +142,10 @@ std::string app_qss(const TokenSet& t) {
     q += "QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: none; border: none; }\n";
     q += container_qss(Surface::Tooltip, "QToolTip", t);
     q += std::format("QSplitter::handle {{ background: {}; }}\n", line);
+    // Rules (`QFrame` H/VLine) as Rust `style::rule`: one pixel of the line colour, in every theme.
+    q += std::format("QFrame[frameShape=\"4\"] {{ border: none; background: {0}; min-height: 1px; max-height: 1px; }}\n"
+                     "QFrame[frameShape=\"5\"] {{ border: none; background: {0}; min-width: 1px; max-width: 1px; }}\n",
+                     line);
     return q;
 }
 

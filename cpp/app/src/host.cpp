@@ -11,6 +11,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QKeyEvent>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -389,6 +390,8 @@ void AppView::render_overlay(const App& app) {
     std::visit(overloaded{
                    [&](const overlay::Usage&) { body->addWidget(usage::view(app.usage, loa::runtime::time::now_ms(), emit_), 1); },
                    [&](const overlay::Settings& s) {
+                       // Rust `window_frame` has no padding; `side_nav` pads its own panes.
+                       body->setContentsMargins(0, 0, 0, 0);
                        std::vector<widgets::NavItem> nav;
                        for (auto tab : SETTINGS_TABS)
                            nav.push_back({label(tab), std::nullopt, tab == s.tab,
@@ -399,19 +402,36 @@ void AppView::render_overlay(const App& app) {
                        QWidget* content = nullptr;
                        switch (s.tab) {
                        case SettingsTab::General: {
-                           auto* row = new QWidget;
-                           auto* choices = column(row, theme::SpaceRole::Xs);
-                           const auto& current = ctx.shell.theme_state().preference().as_str();
-                           choices->addWidget(widgets::label("Theme", theme::TextRole::Body, kit::Tone::Normal));
-                           choices->addWidget(
+                           // Port of `general_settings`: the theme help beside its choices, then a rule.
+                           auto* general = new QWidget;
+                           auto* rows = column(general, theme::SpaceRole::M);
+                           auto* setting = new QWidget;
+                           auto* line = new QHBoxLayout(setting);
+                           line->setContentsMargins(0, 0, 0, 0);
+                           line->setSpacing(px(theme::sp(theme::SpaceRole::L)));
+                           auto* help = new QWidget;
+                           auto* help_col = column(help, theme::SpaceRole::Xs);
+                           help_col->setSpacing(0);
+                           help_col->addWidget(widgets::label("Theme", theme::TextRole::Body, kit::Tone::Normal));
+                           help_col->addWidget(
                                widgets::label("Follows your system unless set", theme::TextRole::Label, kit::Tone::Faint));
+                           line->addWidget(help, 1);
+                           const auto& current = ctx.shell.theme_state().preference().as_str();
+                           auto* choices = new QHBoxLayout;
+                           choices->setSpacing(px(theme::sp(theme::SpaceRole::Xs)));
                            for (const auto& [id, name] : ctx.shell.theme_state().themes()) {
                                const auto kind = id == current ? kit::ButtonKind::primary() : kit::ButtonKind::secondary();
                                choices->addWidget(widgets::text_button(name, kind, [send = emit_, id] {
                                    send(msg::Window{window_msg::SetTheme{loa::view::theme::ThemeRef{id}}});
                                }));
                            }
-                           content = row;
+                           line->addLayout(choices);
+                           rows->addWidget(setting);
+                           auto* rule = new QFrame;
+                           rule->setFrameShape(QFrame::HLine);
+                           rows->addWidget(rule);
+                           rows->addStretch(1);
+                           content = general;
                            break;
                        }
                        case SettingsTab::Peers:
@@ -429,6 +449,7 @@ void AppView::render_overlay(const App& app) {
                        body->addWidget(widgets::side_nav("Settings", nav, page), 1);
                    },
                    [&](const overlay::Configs& c) {
+                       body->setContentsMargins(0, 0, 0, 0);
                        std::vector<widgets::NavItem> nav;
                        for (auto tab : CONFIGS_TABS)
                            nav.push_back({label(tab), group(tab), tab == c.tab,
