@@ -53,9 +53,6 @@ struct Template {
     friend bool operator==(const Template&, const Template&) = default;
 };
 
-// The form's pickers, whose menus open one at a time.
-enum class PickerKind : std::uint8_t { Template, Model, Thinking };
-
 namespace local {
 // A template was picked.
 struct UseTemplate { Template value; };
@@ -79,13 +76,11 @@ struct Delete {};
 struct Confirm {};
 // Answers the pending question with no.
 struct Cancel {};
-// Opens or closes a picker's menu.
-struct TogglePicker { PickerKind which = PickerKind::Template; };
 } // namespace local
 
 using Local = std::variant<local::UseTemplate, local::Edit, local::New, local::Name, local::Description, local::Model,
                            local::Thinking, local::Tool, local::Spawn, local::Body, local::Save, local::Toggle,
-                           local::Delete, local::Confirm, local::Cancel, local::TogglePicker>;
+                           local::Delete, local::Confirm, local::Cancel>;
 using Message = std::variant<Local, Intent>;
 
 class State {
@@ -147,7 +142,6 @@ class State {
     [[nodiscard]] const std::string& body() const noexcept { return body_; }
     // `Replace` or `Delete` while a question waits.
     [[nodiscard]] std::optional<std::string_view> pending_yes() const;
-    [[nodiscard]] std::optional<PickerKind> open_picker() const noexcept { return open_picker_; }
     // The model picker's options: the default, the offered models, then the current one when not offered.
     [[nodiscard]] std::vector<std::string> model_options() const;
     // The label of the model picked now.
@@ -187,7 +181,6 @@ class State {
     std::optional<Pending> pending_;
     // Set by the first Save press; from then on the errors follow the edits.
     bool show_errors_ = false;
-    std::optional<PickerKind> open_picker_;
 };
 
 } // namespace loa::ui::settings::agents

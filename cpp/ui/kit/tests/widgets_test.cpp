@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <numeric>
 
 #include <QLabel>
@@ -163,6 +164,11 @@ TEST_CASE("widget factories: callbacks fire, missing callbacks disable") {
     CHECK(meter_role(0.2F) == theme::ColorRole::Accent);
     CHECK(meter_role(0.5F) == theme::ColorRole::Warn);
     CHECK(meter_role(2.0F) == theme::ColorRole::Danger);
+    // Rust `dot`: an `Xs + 2` square, not a text glyph.
+    auto* light = dot(Tone::Ok, &root);
+    const int d = static_cast<int>(std::lround(theme::sp(theme::SpaceRole::Xs) + 2.0F));
+    CHECK(light->size() == QSize(d, d));
+    CHECK(light->accessibleName() == "status");
 
     Picker<Option> p({{"a"}, {"b"}}, 0);
     p.open = true;

@@ -30,7 +30,9 @@ namespace {
 QWidget* title_row(std::string_view title) {
     auto* icon = new QLabel;
     icon->setPixmap(kit::icon(Icon::Folder, theme::text_size(TextRole::Title)));
-    return hrow({icon, kw::label(title, TextRole::Title, Tone::Normal)});
+    auto* row = hrow({icon, kw::label(title, TextRole::Title, Tone::Normal)}, spi(SpaceRole::S));
+    stretch(row);
+    return row;
 }
 
 int editor_height() { return px(theme::sp(SpaceRole::Xl) * 6.0F); }
@@ -296,7 +298,8 @@ void CreateView::render(const create::State& state) {
     // The name input takes focus when the screen opens.
     if (!focused_) {
         focused_ = true;
-        if (auto* input = findChild<QLineEdit*>(qs(create::NAME_ID))) input->setFocus();
+        if (auto* input = findChild<QLineEdit*>(qs(create::NAME_ID)))
+            QMetaObject::invokeMethod(input, [input] { input->setFocus(); }, Qt::QueuedConnection);
     }
 }
 

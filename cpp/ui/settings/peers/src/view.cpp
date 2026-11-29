@@ -31,11 +31,7 @@ constexpr std::size_t RESOURCE_ROWS = 8;
 
 Tone online(bool on) { return on ? Tone::Ok : Tone::Faint; }
 QLabel* caption(std::string_view s) { return kw::label(s, TextRole::Caption, Tone::Muted); }
-QLabel* dot(Tone tone) {
-    auto* d = kw::label("\u25cf", TextRole::Caption, tone);
-    d->setAccessibleName(QStringLiteral("status"));
-    return d;
-}
+QWidget* dot(Tone tone) { return kw::dot(tone); }
 QFrame* divider() {
     auto* f = new QFrame;
     f->setFrameShape(QFrame::HLine);
@@ -129,7 +125,7 @@ void PeersView::render(const State& state) {
                              field("Address (optional)", state.add_address, [post](std::string a) { post(Message::local(l::Address{std::move(a)})); },
                                    "loa-peers-address"),
                              invalid ? kw::label("Invalid public key", TextRole::Caption, Tone::Danger) : nullptr,
-                             action("Add peer", ButtonKind::primary(), state.key_valid() ? send(l::AddPeer{}) : Callback{})},
+                             hrow({action("Add peer", ButtonKind::primary(), state.key_valid() ? send(l::AddPeer{}) : Callback{})})},
                             spi(SpaceRole::S));
 
     // Peers' sessions and folders.
@@ -214,7 +210,7 @@ void PeersView::render(const State& state) {
         ttl->setFixedWidth(px(theme::width(LayoutRole::LabelColumn) / 2.0f));
         add(col, hrow({caption("Lasts (hours)"), ttl}));
         add(col, check(form.reshare, "Allow re-share", [post](bool on) { post(Message::local(l::Reshare{on})); }));
-        add(col, action("Create grant", ButtonKind::primary(), form.build(key) ? send(l::SubmitGrant{}) : Callback{}));
+        add(col, hrow({action("Create grant", ButtonKind::primary(), form.build(key) ? send(l::SubmitGrant{}) : Callback{})}));
         grants_view = vcol({section(std::format("Grants with {}", name), grants), section("Create grant", col)}, spi(SpaceRole::M));
     }
 

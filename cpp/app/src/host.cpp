@@ -12,6 +12,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QKeyEvent>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -441,6 +442,8 @@ void AppView::render_overlay(const App& app) {
     std::visit(overloaded{
                    [&](const overlay::Usage&) { body->addWidget(usage::view(app.usage, loa::runtime::time::now_ms(), emit_), 1); },
                    [&](const overlay::Settings& s) {
+                       // Rust `window_frame` has no padding; `side_nav` pads its own panes.
+                       body->setContentsMargins(0, 0, 0, 0);
                        std::vector<widgets::NavItem> nav;
                        for (auto tab : SETTINGS_TABS)
                            nav.push_back({label(tab), std::nullopt, tab == s.tab,
@@ -496,6 +499,7 @@ void AppView::render_overlay(const App& app) {
                        body->addWidget(widgets::side_nav("Settings", nav, page), 1);
                    },
                    [&](const overlay::Configs& c) {
+                       body->setContentsMargins(0, 0, 0, 0);
                        std::vector<widgets::NavItem> nav;
                        for (auto tab : CONFIGS_TABS)
                            nav.push_back({label(tab), group(tab), tab == c.tab,

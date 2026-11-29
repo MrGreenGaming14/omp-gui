@@ -79,6 +79,8 @@ using Callback = std::function<void()>;
 // The fill role of a usage bar: accent below half, warn from half, danger from 80%.
 [[nodiscard]] theme::ColorRole meter_role(float fraction);
 [[nodiscard]] QWidget* meter(float fraction, QWidget* parent = nullptr);
+// A small round status light in `tone`: a filled square of `Xs + 2` px with the dot radius (Rust `dot`).
+[[nodiscard]] QWidget* dot(Tone tone, QWidget* parent = nullptr);
 [[nodiscard]] QWidget* section_header(std::string_view title, const std::vector<QWidget*>& actions, QWidget* parent = nullptr);
 // An icon, a label, a toned status word and an optional faint detail.
 [[nodiscard]] QWidget* status_row(Icon icon, std::string_view name, std::string_view status, Tone tone,
