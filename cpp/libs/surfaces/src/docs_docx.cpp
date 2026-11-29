@@ -5,10 +5,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <limits>
 #include <map>
-#include <set>
-#include <unordered_map>
+#include <ranges>
 #include <variant>
 
 #include "loa/surfaces/docs.hpp"
@@ -18,86 +16,32 @@ namespace loa::surfaces::docs::detail {
 
 namespace {
 
-
-inline constexpr std::array<float, 4> HEADING_SIZES{26.0F, 20.0F, 16.0F, 14.0F};
+constexpr std::array<float, 4> HEADING_SIZES{26.0F, 20.0F, 16.0F, 14.0F};
 
 struct Run {
     std::string text;
-    bool bold = false;
-    bool italic = false;
-    bool underline = false;
-    friend bool operator==(const Run&, const Run&) = default;
+    bool bold = false, italic = false, underline = false;
 };
-
 struct ListItem {
     std::size_t num_id = 0;
     std::uint8_t level = 0;
     std::string marker;
-    friend bool operator==(const ListItem&, const ListItem&) = default;
 };
-
 struct Paragraph {
     std::optional<std::string> style;
     std::optional<std::uint8_t> heading_level;
     std::optional<ListItem> list;
     std::vector<Run> runs;
     std::string text;
-    bool page_break_before = false;
-    bool page_break_after = false;
-    friend bool operator==(const Paragraph&, const Paragraph&) = default;
+    bool page_break_before = false, page_break_after = false;
 };
-
 struct Table {
     std::vector<std::vector<std::string>> rows;
-    friend bool operator==(const Table&, const Table&) = default;
 };
-
-struct Block {
-    std::variant<Paragraph, Table> v;
-
-    [[nodiscard]] const Paragraph* paragraph() const noexcept { return std::get_if<Paragraph>(&v); }
-    [[nodiscard]] const Table* table() const noexcept { return std::get_if<Table>(&v); }
-    friend bool operator==(const Block&, const Block&) = default;
-};
-
-struct Outline {
-    std::vector<Block> blocks;
-
-    [[nodiscard]] json::Value to_json() const;
-    friend bool operator==(const Outline&, const Outline&) = default;
-};
-
+using Blocks = std::vector<std::variant<Paragraph, Table>>;
 struct Margins {
     float top = 0, right = 0, bottom = 0, left = 0;
-    friend bool operator==(const Margins&, const Margins&) = default;
 };
-
-namespace op {
-struct Text {
-    float x = 0, y = 0, size = 0;
-    std::size_t block = 0;
-    std::optional<std::pair<std::size_t, std::size_t>> cell;
-    std::size_t start = 0, end = 0;
-    friend bool operator==(const Text&, const Text&) = default;
-};
-struct Marker {
-    float x = 0, y = 0, size = 0;
-    std::size_t block = 0;
-    friend bool operator==(const Marker&, const Marker&) = default;
-};
-struct Border {
-    float x = 0, y = 0, w = 0, h = 0;
-    friend bool operator==(const Border&, const Border&) = default;
-};
-} // namespace op
-
-using Op = std::variant<op::Text, op::Marker, op::Border>;
-using Pages = std::vector<std::vector<Op>>;
-
-
-
-
-
 
 constexpr PageSize LETTER{612.0F, 792.0F};
 constexpr float DEFAULT_MARGIN = 72.0F, TWIPS_PER_POINT = 20.0F, LIST_INDENT = 18.0F, CELL_PADDING = 4.0F, TAB_EM = 0.6F;
@@ -203,10 +147,16 @@ std::optional<std::uint8_t> heading_level_of(std::string_view label) {
     return level && *level >= 1 && *level <= 9 ? std::optional(std::uint8_t(*level)) : std::nullopt;
 }
 
-std::string table_text(const Table& table) {
+// Paragraphs and table rows on lines, table cells separated by tabs.
+std::string blocks_text(const Blocks& blocks) {
     std::string out;
-    for (std::size_t r = 0; r < table.rows.size(); ++r)
-        for (std::size_t c = 0; c < table.rows[r].size(); ++c) out += (c > 0 ? "\t" : r > 0 ? "\n" : "") + table.rows[r][c];
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        if (i > 0) out.push_back('\n');
+        if (const auto* p = std::get_if<Paragraph>(&blocks[i])) out += p->text;
+        else
+            for (const auto& [r, row] : std::get<Table>(blocks[i]).rows | std::views::enumerate)
+                for (std::size_t c = 0; c < row.size(); ++c) out += (c > 0 ? "\t" : r > 0 ? "\n" : "") + row[c];
+    }
     return out;
 }
 
@@ -260,11 +210,11 @@ class Reader {
         });
     }
 
-    void body(const pugi::xml_node& node, Outline& out) {
+    void body(const pugi::xml_node& node, Blocks& out) {
         for (const auto& e : node.children()) {
             const auto n = lname(e);
-            if (n == "p") out.blocks.push_back(Block{paragraph(e)});
-            else if (n == "tbl") out.blocks.push_back(Block{table(e)});
+            if (n == "p") out.emplace_back(paragraph(e));
+            else if (n == "tbl") out.emplace_back(table(e));
             else if (n == "sectPr") section(e);
             else if (n == "body" || n == "sdt" || n == "sdtContent") body(e, out);
         }
@@ -342,12 +292,9 @@ class Reader {
                 auto& row = t.rows.emplace_back();
                 for (const auto& tc : tr.children())
                     if (lname(tc) == "tc") {
-                        Outline cell;
+                        Blocks cell;
                         body(tc, cell);
-                        std::string text;
-                        for (std::size_t i = 0; i < cell.blocks.size(); ++i)
-                            text += (i ? "\n" : "") + (cell.blocks[i].paragraph() ? cell.blocks[i].paragraph()->text : table_text(*cell.blocks[i].table()));
-                        row.push_back(std::move(text));
+                        row.push_back(blocks_text(cell));
                     }
             }
         return t;
@@ -402,266 +349,182 @@ class Reader {
     std::map<std::size_t, std::array<std::optional<std::uint32_t>, LIST_LEVELS>> counters_;
 };
 
-struct Parsed {
-    Outline outline;
-    std::pair<PageSize, Margins> geometry;
-};
-
-Parsed read_docx(std::span<const std::uint8_t> bytes) {
-    const auto take = [](auto r) {
-        if (!r) fail(r.error().msg);
-        return std::move(*r);
-    };
-    auto pkg = take(ooxml::Package::open(bytes));
-    std::string document_path = "word/document.xml";
-    for (const auto& rel : take(pkg.rels("")))
-        if (rel.kind.ends_with("/officeDocument")) document_path = rel.target;
-    auto document = take(pkg.xml(document_path));
-    if (!document) fail(document_path + " is missing");
-    Reader reader;
-    for (const auto& rel : take(pkg.rels(document_path))) {
-        const bool styles = rel.kind.ends_with("/styles"), numbering = rel.kind.ends_with("/numbering");
-        if (!styles && !numbering) continue;
-        if (auto part = take(pkg.xml(rel.target))) styles ? reader.read_styles(*part) : reader.read_numbering(*part);
-    }
-    Parsed out;
-    reader.body(document->document_element(), out.outline);
-    out.geometry = {reader.page, reader.margins};
-    return out;
-}
-
-class Layout {
-  public:
-    Layout(const Fonts& fonts, float body_size, Margins margins, float width, float bottom)
-        : fonts_(fonts), body_size_(body_size), pages_(1), margins_(margins), width_(width), bottom_(bottom), y_(margins.top) {}
-
-    void paragraph(std::size_t block, const Paragraph& p) {
-        if (p.page_break_before && !page_is_empty()) new_page();
-        const auto level = p.heading_level;
-        const float size = level ? (*level < HEADING_SIZES.size() ? HEADING_SIZES[*level] : 12.0F) : body_size_;
-        if (level && y_ > margins_.top) y_ += size * 0.5F;
-        const float indent = p.list ? LIST_INDENT * (static_cast<float>(p.list->level) + 1.0F) : 0.0F;
-        const float x = margins_.left + indent;
-        const auto lines = fonts_.wrap(p.text, size, level.has_value(), std::max(width_ - indent, size));
-        for (std::size_t i = 0; i < lines.size(); ++i) {
-            const float y = advance(fonts_.line_height(size));
-            if (i == 0 && p.list) push(op::Marker{x - LIST_INDENT, y, size, block});
-            if (!lines[i].empty()) push(text_op(x, y, size, block, std::nullopt, p.text, lines[i]));
-        }
-        y_ += size * 0.5F;
-        if (p.page_break_after) new_page();
-    }
-
-    void table(std::size_t block, const Table& t) {
-        std::size_t cols = 0;
-        for (const auto& row : t.rows) cols = std::max(cols, row.size());
-        if (cols == 0) return;
-        const float col_width = width_ / static_cast<float>(cols);
-        const float text_width = std::max(col_width - 2.0F * CELL_PADDING, 1.0F);
-        const float size = body_size_;
-        const float line_height = fonts_.line_height(size);
-        for (std::size_t r = 0; r < t.rows.size(); ++r) {
-            const auto& row = t.rows[r];
-            std::vector<std::vector<std::string_view>> lines;
-            std::size_t most = 1;
-            for (const auto& cell : row) most = std::max(most, lines.emplace_back(fonts_.wrap(cell, size, false, text_width)).size());
-            const float row_height = static_cast<float>(most) * line_height + 2.0F * CELL_PADDING;
-            const float y = advance(row_height);
-            for (std::size_t c = 0; c < cols; ++c) {
-                const float x = margins_.left + static_cast<float>(c) * col_width;
-                push(op::Border{x, y, col_width, row_height});
-                for (std::size_t i = 0; c < row.size() && i < lines[c].size(); ++i) {
-                    if (lines[c][i].empty()) continue;
-                    push(text_op(x + CELL_PADDING, y + CELL_PADDING + static_cast<float>(i) * line_height, size, block, std::pair{r, c},
-                                 row[c], lines[c][i]));
-                }
-            }
-        }
-        y_ += size * 0.5F;
-    }
-
-    Pages finish() && {
-        if (pages_.size() > 1 && page_is_empty()) pages_.pop_back();
-        return std::move(pages_);
-    }
-
-  private:
-    static op::Text text_op(float x, float y, float size, std::size_t block, std::optional<std::pair<std::size_t, std::size_t>> cell,
-                            std::string_view source, std::string_view line) {
-        const auto start = static_cast<std::size_t>(std::max<std::ptrdiff_t>(line.data() - source.data(), 0));
-        return op::Text{x, y, size, block, cell, start, start + line.size()};
-    }
-
-    void new_page() {
-        pages_.emplace_back();
-        y_ = margins_.top;
-    }
-
-    float advance(float height) {
-        if (y_ + height > bottom_ && y_ > margins_.top) new_page();
-        y_ += height;
-        return y_ - height;
-    }
-
-    void push(Op op) { pages_.back().push_back(op); }
-    [[nodiscard]] bool page_is_empty() const { return pages_.back().empty(); }
-
-    const Fonts& fonts_;
-    float body_size_;
-    Pages pages_;
-    Margins margins_;
-    float width_;
-    float bottom_;
-    float y_;
-};
-
-struct TextStyle {
-    float size;
-    bool bold;
-    Color color;
-};
-
-float draw_segment(Canvas& canvas, const Fonts& fonts, TextStyle style, float x, float y, std::string_view text, bool underline) {
-    float advance = 0.0F;
-    for (std::size_t i = 0;; ++i) {
-        const auto tab = text.find('\t');
-        if (i > 0) advance += style.size * TAB_EM;
-        if (tab != 0 && !text.empty()) advance += canvas.draw_text(fonts, style.size, style.bold, style.color, x + advance, y, text.substr(0, tab));
-        if (tab == std::string_view::npos) break;
-        text.remove_prefix(tab + 1);
-    }
-    if (underline) canvas.fill_rect(x, y + style.size * 1.05F, advance, std::max(style.size / 14.0F, 1.0F), style.color);
-    return advance;
-}
-
-std::optional<std::string_view> substr_get(std::string_view s, std::size_t a, std::size_t b) {
-    const auto boundary = [&](std::size_t i) { return i == s.size() || (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0U) != 0x80U); };
-    if (a > b || b > s.size() || !boundary(a) || !boundary(b)) return std::nullopt;
-    return s.substr(a, b - a);
-}
-
-json::Value opt(const std::optional<std::string>& s) { return s ? json::Value(*s) : json::Value(nullptr); }
-
-json::Value Outline::to_json() const {
-    json::Array out;
-    for (const auto& b : blocks) {
-        if (const auto* p = b.paragraph()) {
-            json::Array runs;
-            for (const auto& r : p->runs)
-                runs.emplace_back(json::Object{{"text", r.text}, {"bold", r.bold}, {"italic", r.italic}, {"underline", r.underline}});
-            json::Value list = nullptr;
-            if (p->list)
-                list = json::Object{{"num_id", static_cast<std::uint64_t>(p->list->num_id)},
-                                    {"level", static_cast<std::uint64_t>(p->list->level)},
-                                    {"marker", p->list->marker}};
-            out.emplace_back(json::Object{
-                {"type", "paragraph"},
-                {"style", opt(p->style)},
-                {"heading_level", p->heading_level ? json::Value(static_cast<std::uint64_t>(*p->heading_level)) : json::Value(nullptr)},
-                {"list", std::move(list)},
-                {"runs", std::move(runs)},
-                {"text", p->text},
-                {"page_break_before", p->page_break_before},
-                {"page_break_after", p->page_break_after},
-            });
-            continue;
-        }
-        json::Array rows;
-        for (const auto& row : b.table()->rows) rows.emplace_back(json::Array(row.begin(), row.end()));
-        out.emplace_back(json::Object{{"type", "table"}, {"rows", std::move(rows)}});
-    }
-    return json::Object{{"blocks", std::move(out)}};
-}
-
-Pages layout(const Outline& outline, PageSize page, Margins margins, const Fonts& fonts, float body_size) {
-    Layout layout(fonts, body_size, margins, std::max(page.width - margins.left - margins.right, 1.0F), page.height - margins.bottom);
-    for (std::size_t block = 0; block < outline.blocks.size(); ++block) {
-        if (const auto* p = outline.blocks[block].paragraph()) layout.paragraph(block, *p);
-        if (const auto* t = outline.blocks[block].table()) layout.table(block, *t);
-    }
-    return std::move(layout).finish();
-}
-
-
-
 class DocxDoc final : public Paged {
   public:
-    DocxDoc(Outline outline, PageSize page, Margins margins) : outline_(std::move(outline)), page_(page), margins_(margins), pages_(layout_for(DocTypography{}.body)) {}
-
-    std::size_t page_count() const override { return pages_.size(); }
+    DocxDoc(Blocks blocks, PageSize page, Margins margins) : blocks_(std::move(blocks)), page_(page), margins_(margins) {
+        pages_ = Layout(*this, DocTypography{}.body).run();
+    }
+    std::size_t page_count() const override { return pages_; }
     Result<PageSize> page_size(std::size_t index) const override {
-        if (index >= pages_.size()) return page_range(index, pages_.size());
+        if (index >= pages_) return page_range(index, pages_);
         return page_;
     }
     std::optional<Result<json::Value>> query(const DataQuery& q) const override {
-        if (q.kind == "text" && !q.page) return json::Value(text());
-        if (q.kind == "outline") return outline_.to_json();
+        if (q.kind == "text" && !q.page) return json::Value(blocks_text(blocks_));
+        if (q.kind == "outline") return outline();
         return std::nullopt;
     }
-    // Another body size than the default lays the pages out again.
+    // Lays the pages out again (another body size moves the breaks), drawing page `index`.
     Result<Rgba> render(std::size_t index, float scale, const Fonts& fonts, const RenderOpts& opts) const override {
-        const bool custom = opts.typography.body != DocTypography{}.body;
-        const Pages other = custom ? layout_for(opts.typography.body) : Pages{};
-        const Pages& pages = custom ? other : pages_;
-        if (index >= pages.size()) return page_range(index, pages.size());
         const auto [width, height] = page_.pixels(scale);
         Canvas canvas(width, height, opts.palette.page);
-        for (const auto& op : pages[index]) draw_op(canvas, fonts, scale, opts, op);
+        Layout layout(*this, opts.typography.body);
+        layout.draw = Layout::Draw{&canvas, &fonts, scale, opts.palette, index};
+        if (const auto pages = layout.run(); index >= pages) return page_range(index, pages);
         return std::move(canvas).into_rgba();
     }
 
   private:
-    Pages layout_for(float body) const { return layout(outline_, page_, margins_, Fonts::none(), body); }
+    // Flows the blocks over pages, breaking lines with box glyphs so the breaks don't depend on fonts.
+    struct Layout {
+        struct Draw {
+            Canvas* canvas;
+            const Fonts* fonts;
+            float scale;
+            DocPalette palette;
+            std::size_t page;
+        };
+        Layout(const DocxDoc& d, float body) : doc(d), body_size(body), width(std::max(d.page_.width - d.margins_.left - d.margins_.right, 1.0F)),
+                                               bottom(d.page_.height - d.margins_.bottom), y(d.margins_.top) {}
+        const DocxDoc& doc;
+        float body_size, width, bottom, y;
+        std::size_t page = 0;
+        bool empty = true; // nothing placed on `page` yet
+        std::optional<Draw> draw;
 
-    std::string text() const {
-        std::string out;
-        for (std::size_t i = 0; i < outline_.blocks.size(); ++i) {
-            if (i > 0) out.push_back('\n');
-            if (const auto* p = outline_.blocks[i].paragraph()) out += p->text;
-            if (const auto* t = outline_.blocks[i].table()) out += table_text(*t);
+        std::size_t run() {
+            for (const auto& block : doc.blocks_) std::visit([&](const auto& b) { place(b); }, block);
+            return page + (page == 0 || !empty);
         }
-        return out;
-    }
-
-    void draw_op(Canvas& canvas, const Fonts& fonts, float scale, const RenderOpts& opts, const Op& op) const {
-        if (const auto* b = std::get_if<op::Border>(&op)) return canvas.stroke_rect(b->x * scale, b->y * scale, b->w * scale, b->h * scale, scale, opts.palette.rule);
-        const auto* m = std::get_if<op::Marker>(&op);
-        const auto* t = std::get_if<op::Text>(&op);
-        const std::size_t block = m ? m->block : t->block;
-        if (block >= outline_.blocks.size()) return;
-        const auto* p = outline_.blocks[block].paragraph();
-        const TextStyle style{(m ? m->size : t->size) * scale, false, opts.palette.text};
-        if (m) {
-            if (p && p->list) draw_segment(canvas, fonts, style, m->x * scale, m->y * scale, p->list->marker, false);
-        } else if (p && !t->cell) {
-            float caret = t->x * scale;
-            std::size_t run_start = 0;
-            for (const auto& run : p->runs) {
-                const std::size_t a = std::max(t->start, run_start);
-                run_start += run.text.size();
-                if (auto segment = substr_get(p->text, a, std::min(t->end, run_start)))
-                    caret += draw_segment(canvas, fonts, {style.size, p->heading_level.has_value() || run.bold, style.color}, caret, t->y * scale, *segment, run.underline);
+        void new_page() {
+            ++page;
+            empty = true;
+            y = doc.margins_.top;
+        }
+        float advance(float height) {
+            if (y + height > bottom && y > doc.margins_.top) new_page();
+            y += height;
+            return y - height;
+        }
+        // Marks the page used; whether to draw there.
+        bool put() {
+            empty = false;
+            return draw && draw->page == page;
+        }
+        // Text with tabs, optionally underlined; returns the advance.
+        float text(float x, float y, float size, bool bold, std::string_view s, bool underline = false) const {
+            const float px = size * draw->scale, left = x * draw->scale, top = y * draw->scale;
+            float advance = 0.0F;
+            for (std::size_t i = 0;; ++i) {
+                const auto tab = s.find('\t');
+                if (i > 0) advance += px * TAB_EM;
+                if (tab != 0 && !s.empty()) advance += draw->canvas->draw_text(*draw->fonts, px, bold, draw->palette.text, left + advance, top, s.substr(0, tab));
+                if (tab == std::string_view::npos) break;
+                s.remove_prefix(tab + 1);
             }
-        } else if (const auto* table = outline_.blocks[block].table(); table && t->cell) {
-            const auto [row, col] = *t->cell;
-            if (row < table->rows.size() && col < table->rows[row].size())
-                if (auto line = substr_get(table->rows[row][col], t->start, t->end)) draw_segment(canvas, fonts, style, t->x * scale, t->y * scale, *line, false);
+            if (underline) draw->canvas->fill_rect(left, top + px * 1.05F, advance, std::max(px / 14.0F, 1.0F), draw->palette.text);
+            return advance / draw->scale;
         }
+
+        void place(const Paragraph& p) {
+            const Fonts none = Fonts::none();
+            if (p.page_break_before && !empty) new_page();
+            const auto level = p.heading_level;
+            const float size = level ? (*level < HEADING_SIZES.size() ? HEADING_SIZES[*level] : 12.0F) : body_size;
+            if (level && y > doc.margins_.top) y += size * 0.5F;
+            const float indent = p.list ? LIST_INDENT * (float(p.list->level) + 1.0F) : 0.0F, x = doc.margins_.left + indent;
+            const auto lines = none.wrap(p.text, size, level.has_value(), std::max(width - indent, size));
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                const float top = advance(none.line_height(size));
+                if (i == 0 && p.list && put()) text(x - LIST_INDENT, top, size, false, p.list->marker);
+                if (lines[i].empty() || !put()) continue;
+                const std::size_t start = std::size_t(lines[i].data() - p.text.data()), end = start + lines[i].size();
+                float caret = x;
+                for (std::size_t run_start = 0; const auto& run : p.runs) { // the line's part of each run
+                    const std::size_t a = std::max(start, run_start), b = std::min(end, run_start += run.text.size());
+                    if (a < b) caret += text(caret, top, size, level.has_value() || run.bold, std::string_view(p.text).substr(a, b - a), run.underline);
+                }
+            }
+            y += size * 0.5F;
+            if (p.page_break_after) new_page();
+        }
+
+        void place(const Table& t) {
+            const Fonts none = Fonts::none();
+            std::size_t cols = 0;
+            for (const auto& row : t.rows) cols = std::max(cols, row.size());
+            if (cols == 0) return;
+            const float col_width = width / float(cols), text_width = std::max(col_width - 2.0F * CELL_PADDING, 1.0F), line = none.line_height(body_size);
+            for (const auto& row : t.rows) {
+                std::vector<std::vector<std::string_view>> lines;
+                std::size_t most = 1;
+                for (const auto& cell : row) most = std::max(most, lines.emplace_back(none.wrap(cell, body_size, false, text_width)).size());
+                const float row_height = float(most) * line + 2.0F * CELL_PADDING, top = advance(row_height);
+                for (std::size_t c = 0; c < cols; ++c) {
+                    const float x = doc.margins_.left + float(c) * col_width;
+                    if (!put()) continue;
+                    const float s = draw->scale;
+                    draw->canvas->stroke_rect(x * s, top * s, col_width * s, row_height * s, s, draw->palette.rule);
+                    for (std::size_t i = 0; c < row.size() && i < lines[c].size(); ++i)
+                        if (!lines[c][i].empty()) text(x + CELL_PADDING, top + CELL_PADDING + float(i) * line, body_size, false, lines[c][i]);
+                }
+            }
+            y += body_size * 0.5F;
+        }
+    };
+
+    json::Value outline() const {
+        const auto opt = [](const auto& v) { return v ? json::Value(*v) : json::Value(nullptr); };
+        json::Array out;
+        for (const auto& b : blocks_) {
+            if (const auto* t = std::get_if<Table>(&b)) {
+                json::Array rows;
+                for (const auto& row : t->rows) rows.emplace_back(json::Array(row.begin(), row.end()));
+                out.emplace_back(json::Object{{"type", "table"}, {"rows", std::move(rows)}});
+                continue;
+            }
+            const auto& p = std::get<Paragraph>(b);
+            json::Array runs;
+            for (const auto& r : p.runs) runs.emplace_back(json::Object{{"text", r.text}, {"bold", r.bold}, {"italic", r.italic}, {"underline", r.underline}});
+            json::Value list = nullptr;
+            if (p.list) list = json::Object{{"num_id", std::uint64_t(p.list->num_id)}, {"level", std::uint64_t(p.list->level)}, {"marker", p.list->marker}};
+            out.emplace_back(json::Object{{"type", "paragraph"}, {"style", opt(p.style)},
+                                          {"heading_level", p.heading_level ? json::Value(std::uint64_t(*p.heading_level)) : json::Value(nullptr)},
+                                          {"list", std::move(list)}, {"runs", std::move(runs)}, {"text", p.text},
+                                          {"page_break_before", p.page_break_before}, {"page_break_after", p.page_break_after}});
+        }
+        return json::Object{{"blocks", std::move(out)}};
     }
 
-    Outline outline_;
+    Blocks blocks_;
     PageSize page_;
     Margins margins_;
-    Pages pages_;
+    std::size_t pages_ = 1;
 };
 
 } // namespace
 
 Result<std::unique_ptr<Paged>> open_docx(std::span<const std::uint8_t> bytes) {
     try {
-        auto parsed = read_docx(bytes);
-        const auto [page, margins] = parsed.geometry;
-        return std::unique_ptr<Paged>(std::make_unique<DocxDoc>(std::move(parsed.outline), page, margins));
+        const auto take = [](auto r) {
+            if (!r) fail(r.error().msg);
+            return std::move(*r);
+        };
+        auto pkg = take(ooxml::Package::open(bytes));
+        std::string document_path = "word/document.xml";
+        for (const auto& rel : take(pkg.rels("")))
+            if (rel.kind.ends_with("/officeDocument")) document_path = rel.target;
+        auto document = take(pkg.xml(document_path));
+        if (!document) fail(document_path + " is missing");
+        Reader reader;
+        for (const auto& rel : take(pkg.rels(document_path))) {
+            const bool styles = rel.kind.ends_with("/styles"), numbering = rel.kind.ends_with("/numbering");
+            if (!styles && !numbering) continue;
+            if (auto part = take(pkg.xml(rel.target))) styles ? reader.read_styles(*part) : reader.read_numbering(*part);
+        }
+        Blocks blocks;
+        reader.body(document->document_element(), blocks);
+        return std::unique_ptr<Paged>(std::make_unique<DocxDoc>(std::move(blocks), reader.page, reader.margins));
     } catch (const Fatal& e) {
         return loa::fail(Errc::parse, e.message);
     } catch (...) {
