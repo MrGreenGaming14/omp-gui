@@ -21,10 +21,7 @@ constexpr std::string_view HARNESS = "acp";
 constexpr std::string_view X_OPTION_IDS = "x-acp-option-ids", X_OPTION_KINDS = "x-acp-option-kinds",
                            X_OPTION = "x-acp-option", X_STOP_REASON = "x-acp-stop-reason", X_PRIORITY = "x-acp-priority";
 
-const std::string* str_of(const Json& v, std::string_view key) {
-    const Json* item = v.find(key);
-    return item ? item->as_string() : nullptr;
-}
+const std::string* str_of(const Json& v, std::string_view key) { const Json* item = v.find(key); return item ? item->as_string() : nullptr; }
 
 bool is_str(const Json* v, std::string_view s) { return v && v->as_string() && *v->as_string() == s; }
 
@@ -135,13 +132,7 @@ struct AcpMapper::Impl {
     struct Failed { std::string message; };
     struct Gone { bool shutdown; };
     using TurnEnd = std::variant<Stop, Failed, Gone>;
-    struct Call {
-        NodeId node;
-        std::optional<NodeId> input;
-        CallStatus status;
-        std::vector<Json> content;
-        std::optional<Json> raw_output;
-    };
+    struct Call { NodeId node; std::optional<NodeId> input; CallStatus status; std::vector<Json> content; std::optional<Json> raw_output; };
     struct Turn {
         std::optional<std::tuple<NodeId, MessageKind, std::optional<std::string>>> message;
         // In insertion order.

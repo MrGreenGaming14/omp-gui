@@ -41,15 +41,11 @@ inline std::unexpected<Error> format(std::string msg) { return fail(Errc::parse,
 inline std::unexpected<Error> unsupported(std::string_view harness, std::string_view what) {
     return fail(Errc::unsupported, std::string(harness) + " doesn't support " + std::string(what));
 }
-inline std::unexpected<Error> unknown_decision(NodeId id) {
-    return fail(Errc::not_found, "unknown decision " + core::to_string(id));
-}
+inline std::unexpected<Error> unknown_decision(NodeId id) { return fail(Errc::not_found, "unknown decision " + core::to_string(id)); }
 inline std::unexpected<Error> closed() { return fail(Errc::closed, "the session is closed"); }
 inline std::unexpected<Error> busy() { return fail(Errc::busy, "a turn is already running"); }
 
-inline core::Attrs attrs_of(std::initializer_list<std::pair<std::string_view, core::Value>> pairs) {
-    return core::into_attrs(pairs);
-}
+inline core::Attrs attrs_of(std::initializer_list<std::pair<std::string_view, core::Value>> pairs) { return core::into_attrs(pairs); }
 
 inline std::string_view trim(std::string_view s) {
     const auto b = s.find_first_not_of(" \t\r\n\v\f");
@@ -239,9 +235,7 @@ class TurnLedger {
         hook(EndEvent<K>{end_event::Turn{turn.node, status}});
         return {};
     }
-    Result<> end_turn(const core::DomWriter& w, core::TurnStatus status) {
-        return end_turn(w, status, [](const EndEvent<K>&) {});
-    }
+    Result<> end_turn(const core::DomWriter& w, core::TurnStatus status) { return end_turn(w, status, [](const EndEvent<K>&) {}); }
     void close() { closed_ = true; }
 
     NodeId session;

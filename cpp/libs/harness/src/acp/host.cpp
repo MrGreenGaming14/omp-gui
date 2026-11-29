@@ -409,12 +409,7 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
     tio.c_cflag |= CREAD | CS8;
     int master = -1;
     const pid_t pid = ::forkpty(&master, nullptr, &tio, nullptr);
-    if (pid < 0) {
-        const int err = errno;
-        ::close(report[0]);
-        ::close(report[1]);
-        return std::unexpected(start_failed(os_error(err)));
-    }
+    if (pid < 0) { const int err = errno; ::close(report[0]); ::close(report[1]); return std::unexpected(start_failed(os_error(err))); }
     if (pid == 0) {
         ::close(report[0]);
         ::signal(SIGPIPE, SIG_DFL);

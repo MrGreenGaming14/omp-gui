@@ -147,10 +147,7 @@ Result<> Transport::write(const Json& frame) {
     return {};
 }
 
-std::string Transport::next_id() {
-    std::scoped_lock lock(pending_mutex_);
-    return kit::id_key(Json(static_cast<std::uint64_t>(next_id_)));
-}
+std::string Transport::next_id() { std::scoped_lock lock(pending_mutex_); return kit::id_key(Json(static_cast<std::uint64_t>(next_id_))); }
 
 Result<Json> Transport::request(std::string_view method, Json params, ms timeout) {
     std::future<Result<Json>> reply;
@@ -166,11 +163,7 @@ Result<Json> Transport::request(std::string_view method, Json params, ms timeout
         if (!framing_.request && framing_.jsonrpc_header) frame.set("jsonrpc", "2.0");
         reply = pending_[key].get_future();
     }
-    if (auto ok = write(frame); !ok) {
-        std::scoped_lock lock(pending_mutex_);
-        pending_.erase(key);
-        return std::unexpected(ok.error());
-    }
+    if (auto ok = write(frame); !ok) { std::scoped_lock lock(pending_mutex_); pending_.erase(key); return std::unexpected(ok.error()); }
     if (reply.wait_for(timeout) != std::future_status::ready) {
         std::scoped_lock lock(pending_mutex_);
         pending_.erase(key);

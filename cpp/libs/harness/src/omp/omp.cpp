@@ -520,11 +520,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
     if (!e) { channel.update(login::Failed{e.error().msg}); return std::unexpected(e.error()); }
     std::optional<Result<Json>> done;
     std::mutex done_mutex;
-    std::jthread runner([&] {
-        auto r = command(**e, "login", {{"providerId", provider}});
-        std::scoped_lock lock(done_mutex);
-        done = std::move(r);
-    });
+    std::jthread runner([&] { auto r = command(**e, "login", {{"providerId", provider}}); std::scoped_lock lock(done_mutex); done = std::move(r); });
     for (;;) {
         {
             std::scoped_lock lock(done_mutex);

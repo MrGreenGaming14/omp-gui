@@ -469,10 +469,7 @@ Result<> Mapper::on_cancel(std::string_view request_id) {
     if(it==pending_.end()) return {};
     auto decisions=std::move(it->decisions);
     pending_.erase(it);
-    for(auto& [node,answer]:decisions) if(!answer) {
-        LOA_CHECK_COMMIT(w().close(node,DecisionStatus::Cancelled));
-        ledger_.answered(node);
-    }
+    for(auto& [node,answer]:decisions) if(!answer) { LOA_CHECK_COMMIT(w().close(node,DecisionStatus::Cancelled)); ledger_.answered(node); }
     return resume_turn();
 }
 Result<> Mapper::resume_turn() {

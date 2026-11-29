@@ -90,12 +90,7 @@ struct Line {
     std::string residual() && { set_key(rest, "payload", std::move(payload)); return canonical(J(std::move(rest))); }
 };
 enum class CallLine { Function, Custom, LocalShell };
-struct Turn {
-    NodeId node;
-    std::optional<std::string> id;
-    bool implicit = false, replied = false;
-    std::vector<NodeId> open_calls;
-};
+struct Turn { NodeId node; std::optional<std::string> id; bool implicit = false, replied = false; std::vector<NodeId> open_calls; };
 
 class Importer {
   public:

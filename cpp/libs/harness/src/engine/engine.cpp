@@ -151,9 +151,7 @@ void Engine::shutdown() {
     sync_state();
 }
 
-Result<Json> Engine::request(std::string_view method, Json params, ms timeout) {
-    return transport_->request(method, std::move(params), timeout);
-}
+Result<Json> Engine::request(std::string_view method, Json params, ms timeout) { return transport_->request(method, std::move(params), timeout); }
 
 Result<> Engine::notify(std::string_view method, Json params) {
     Json frame = json::Object{{"method", method}};
@@ -174,9 +172,7 @@ std::string Engine::next_request_id() const { return transport_->next_id(); }
 
 Result<> Engine::write(const Json& frame) { return transport_->write(frame); }
 
-Result<Json> Engine::http(std::string_view method, std::string_view path, const Json* body) {
-    return transport_->http(method, path, body);
-}
+Result<Json> Engine::http(std::string_view method, std::string_view path, const Json* body) { return transport_->http(method, path, body); }
 
 void Engine::listen(std::string path) { transport_->listen(std::move(path)); }
 

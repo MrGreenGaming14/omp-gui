@@ -13,11 +13,7 @@ namespace loa::harness::account {
 namespace json = runtime::json;
 
 namespace {
-std::string toml_string(std::string_view s) {
-    std::ostringstream out;
-    out << ::toml::value<std::string>(std::string(s));
-    return out.str();
-}
+std::string toml_string(std::string_view s) { std::ostringstream out; out << ::toml::value<std::string>(std::string(s)); return out.str(); }
 } // namespace
 using kit::jx::member;
 namespace login = contracts::login;

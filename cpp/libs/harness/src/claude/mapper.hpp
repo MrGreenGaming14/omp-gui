@@ -10,12 +10,7 @@ inline constexpr std::string_view UUID_ATTR = "x-claude-uuid";
 using Json = harness::Json;
 
 struct Write { Json value; friend bool operator==(const Write&, const Write&) = default; };
-struct Mcp {
-    std::string request_id;
-    std::string server;
-    Json message;
-    friend bool operator==(const Mcp&, const Mcp&) = default;
-};
+struct Mcp { std::string request_id; std::string server; Json message; friend bool operator==(const Mcp&, const Mcp&) = default; };
 using Output = std::variant<Write, Mcp>;
 
 [[nodiscard]] Json control_response(std::string_view request_id, std::expected<Json, std::string> outcome);
@@ -62,10 +57,7 @@ class Mapper {
            std::optional<loa::core::SessionMode> mode)
         : sink_(sink), ledger_(root), native_id_(std::move(native_id)), model_(std::move(model)), mode_(mode) {}
     [[nodiscard]] loa::core::DomWriter w() const { return loa::core::DomWriter(*sink_); }
-    [[nodiscard]] std::optional<NodeId> turn() const {
-        auto t = ledger_.turn();
-        return t ? std::optional(t->node) : std::nullopt;
-    }
+    [[nodiscard]] std::optional<NodeId> turn() const { auto t = ledger_.turn(); return t ? std::optional(t->node) : std::nullopt; }
     [[nodiscard]] R<NodeId> begin_turn(std::string_view id);
     [[nodiscard]] R<std::optional<NodeId>> current_turn();
     [[nodiscard]] R<> end_turn(loa::core::TurnStatus status);

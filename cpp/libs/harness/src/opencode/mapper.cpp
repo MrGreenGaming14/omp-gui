@@ -249,10 +249,7 @@ struct Mapper::Impl {
 
     Impl(NodeId root, std::optional<std::string> model) : root_(root), ledger_(root), model_(std::move(model)) {}
 
-    std::optional<NodeId> active() const {
-        const auto* turn = ledger_.turn();
-        return turn ? std::optional(turn->node) : std::nullopt;
-    }
+    std::optional<NodeId> active() const { const auto* turn = ledger_.turn(); return turn ? std::optional(turn->node) : std::nullopt; }
 
     loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by) {
         if (active()) return kit::busy();
@@ -1035,9 +1032,7 @@ Mapper::Result Mapper::apply_event(const DomWriter& w, const Value& event) { ret
 Mapper::Result Mapper::message_updated(const DomWriter& w, const Value& info) { return impl_->message_updated(w, info); }
 Mapper::Result Mapper::part_updated(const DomWriter& w, const Value& part) { return impl_->part_updated(w, part); }
 loa::Result<std::optional<Reply>> Mapper::plan_reply(NodeId decision, const Answer& answer) const { return impl_->plan_reply(decision, answer); }
-Mapper::Result Mapper::record_answer(const DomWriter& w, NodeId decision, const Answer& answer) {
-    return impl_->record_answer(w, decision, answer);
-}
+Mapper::Result Mapper::record_answer(const DomWriter& w, NodeId decision, const Answer& answer) { return impl_->record_answer(w, decision, answer); }
 
 loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     const Value& native = info.native;
@@ -1096,10 +1091,7 @@ loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {
         } else if (child->kind == K::Todo) {
             std::string status;
             if (auto x = child->str_attr(xattr::STATUS)) status = std::string(*x);
-            else {
-                auto st = child->str_attr(attr::STATE);
-                status = st == "done" ? "completed" : std::string(st.value_or("pending"));
-            }
+            else { auto st = child->str_attr(attr::STATE); status = st == "done" ? "completed" : std::string(st.value_or("pending")); }
             m.todos_.emplace_back(child->id, Todo{child->text, std::move(status), std::string(child->str_attr(xattr::PRIORITY).value_or(""))});
         } else if (child->kind == K::Compaction) {
             std::optional<std::int64_t> last;

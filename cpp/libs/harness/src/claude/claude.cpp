@@ -115,11 +115,7 @@ Json mcp_handle(const Engine& e, const Json& message) {
     return Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", Object{{"code", -32601}, {"message", "method `" + method + "` not found"}}}};
 }
 
-struct State {
-    std::optional<Mapper> mapper;
-    std::optional<std::vector<contracts::HarnessModel>> models;
-    std::uint64_t next = 1;
-};
+struct State { std::optional<Mapper> mapper; std::optional<std::vector<contracts::HarnessModel>> models; std::uint64_t next = 1; };
 
 Result<Json> control(Engine& e, std::string_view subtype, Json request) { return e.request(subtype, std::move(request)); }
 
@@ -244,10 +240,7 @@ Dialect dialect() {
     Dialect d;
     d.launch = [](const contracts::SessionConfig& config, contracts::Mode mode, const core::Dom& dom) -> Result<contracts::Launch> {
         std::vector<std::string> resume;
-        if (mode != contracts::Mode::start) {
-            LOA_BIND(args, resume_args(dom, mode == contracts::Mode::fork));
-            resume = std::move(*args);
-        }
+        if (mode != contracts::Mode::start) { LOA_BIND(args, resume_args(dom, mode == contracts::Mode::fork)); resume = std::move(*args); }
         runtime::ProcSpec proc{.program = config.executable.value_or("claude"), .args = command_args(config, resume), .cwd = config.cwd};
         for (const auto& [k, v] : config.env)
             if (k != "CLAUDECODE") proc.env.emplace_back(k, v);

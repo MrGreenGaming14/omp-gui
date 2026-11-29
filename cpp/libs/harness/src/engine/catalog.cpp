@@ -38,9 +38,7 @@ std::vector<contracts::NativeSession> discover_native(const std::filesystem::pat
     std::vector<contracts::NativeSession> out;
     for (const auto& h : catalog())
         if (h.native && h.native->list) std::ranges::move(h.native->list(home), std::back_inserter(out));
-    std::ranges::stable_sort(out, [](const auto& a, const auto& b) {
-        return a.modified != b.modified ? a.modified > b.modified : a.path < b.path;
-    });
+    std::ranges::stable_sort(out, [](const auto& a, const auto& b) { return a.modified != b.modified ? a.modified > b.modified : a.path < b.path; });
     return out;
 }
 

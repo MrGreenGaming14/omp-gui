@@ -116,10 +116,7 @@ class Writer {
         const Node* usage = nullptr;
         for (const Node* item : group) {
             if (item->kind != ElementKind::Message) continue;
-            if (auto usages = dom.children_of_kind(item->id, ElementKind::Usage); !usages.empty()) {
-                usage = usages.front();
-                break;
-            }
+            if (auto usages = dom.children_of_kind(item->id, ElementKind::Usage); !usages.empty()) { usage = usages.front(); break; }
         }
         if (!usage)
             if (auto usages = dom.children_of_kind(turn, ElementKind::Usage); !usages.empty()) usage = usages.front();

@@ -35,10 +35,7 @@ Tag tag_from_wire(std::string_view wire) {
 // A property name without the wire `custom:` prefix.
 std::string prop_from_wire(std::string_view wire) { return std::string(wire.starts_with("custom:") ? wire.substr(7) : wire); }
 
-std::optional<Handle> handle_of(const Json* v) {
-    auto n = v ? v->as_u64() : std::nullopt;
-    return n ? std::optional(Handle{*n}) : std::nullopt;
-}
+std::optional<Handle> handle_of(const Json* v) { auto n = v ? v->as_u64() : std::nullopt; return n ? std::optional(Handle{*n}) : std::nullopt; }
 // An optional handle: absent or `null` is `nullopt`; `false` when it is something else.
 bool opt_handle(const Json* v, std::optional<Handle>& out) { out = handle_of(v); return out || !v || v->is_null(); }
 // An optional string field: absent or `null` is `nullopt`; `false` when it is something else.
@@ -58,9 +55,7 @@ loa::Error unknown(Handle h) {
     return ::loa::Error(::loa::Errc::protocol, "omp2 named node " + std::to_string(h.value) + ", which it never inserted");
 }
 std::string x(std::string_view prop) { return "x-" + std::string(prop); }
-Value handle_value(Handle h) {
-    return Value(static_cast<std::int64_t>(std::min<std::uint64_t>(h.value, std::numeric_limits<std::int64_t>::max())));
-}
+Value handle_value(Handle h) { return Value(static_cast<std::int64_t>(std::min<std::uint64_t>(h.value, std::numeric_limits<std::int64_t>::max()))); }
 std::optional<Value> to_value(const Json& v) {
     if (v.is_null()) return std::nullopt;
     if (auto p = v.as_bool()) return Value(*p);
@@ -381,10 +376,7 @@ struct Omp2Mapper::Impl {
         if (!t || t->kind != TargetKind::Node || (e && t->element != e)) return {};
         return t->id;
     }
-    bool flat(Handle h) const {
-        auto t = target(h);
-        return t && (t->kind == TargetKind::Flat || t->kind == TargetKind::Assistant);
-    }
+    bool flat(Handle h) const { auto t = target(h); return t && (t->kind == TargetKind::Flat || t->kind == TargetKind::Assistant); }
     void set_target(Handle h, Target t) {
         if (auto it = tree_.find(h); it != tree_.end()) it->second.target = t;
     }
@@ -463,10 +455,7 @@ struct Omp2Mapper::Impl {
     void forget(const std::unordered_set<Id>& gone) {
         erase_where(open_, [&](const auto& kv) { return gone.contains(kv.first); });
         erase_where(calls_, [&](const auto& kv) { return gone.contains(kv.second); });
-        erase_where(streams_, [&](const auto& kv) {
-            auto* s = std::get_if<TextStream>(&kv.second);
-            return s && gone.contains(s->id);
-        });
+        erase_where(streams_, [&](const auto& kv) { auto* s = std::get_if<TextStream>(&kv.second); return s && gone.contains(s->id); });
         if (turn_ && gone.contains(*turn_)) turn_.reset();
     }
     Result detach(const DomWriter& w, Handle h) {

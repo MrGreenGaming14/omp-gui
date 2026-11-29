@@ -55,14 +55,7 @@ class Mapper {
         std::string diff;
     };
     enum class PendingKind { Command, FileChange, Question, Form, Url, Permissions };
-    struct Pending {
-        Json rpc_id;
-        PendingKind kind;
-        bool session_option = false;
-        std::string group;
-        std::string question;
-        Json permissions;
-    };
+    struct Pending { Json rpc_id; PendingKind kind; bool session_option = false; std::string group; std::string question; Json permissions; };
     struct InputGroup { Json rpc_id; std::size_t waiting; loa::runtime::json::Object answers; };
 
     Mapper(NodeId session, std::optional<std::string> model) : ledger_(session), model_(std::move(model)) {}

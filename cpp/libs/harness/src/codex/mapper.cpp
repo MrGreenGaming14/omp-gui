@@ -132,10 +132,7 @@ Result<> Mapper::begin_turn(const loa::contracts::Prompt& prompt, const DomWrite
     return opened(*node, std::nullopt, true, w);
 }
 Result<> Mapper::turn_accepted(std::string_view id, const DomWriter& w) {
-    if (const auto* turn = ledger_.turn(); turn && !turn_id_) {
-        LOA_CHECK_COMMIT(w.set(turn->node, attr::ID, id));
-        turn_id_ = id;
-    }
+    if (const auto* turn = ledger_.turn(); turn && !turn_id_) { LOA_CHECK_COMMIT(w.set(turn->node, attr::ID, id)); turn_id_ = id; }
     return {};
 }
 Result<> Mapper::turn_rejected(std::string_view message, const DomWriter& w) {
@@ -159,10 +156,7 @@ Result<> Mapper::set_effort(std::string_view effort, const DomWriter& w) {
     LOA_CHECK_COMMIT(w.set(ledger_.session, attr::EFFORT, effort));
     return {};
 }
-Result<> Mapper::set_mode(SessionMode mode, const DomWriter& w) {
-    LOA_CHECK_COMMIT(w.set(ledger_.session, attr::MODE, mode));
-    return {};
-}
+Result<> Mapper::set_mode(SessionMode mode, const DomWriter& w) { LOA_CHECK_COMMIT(w.set(ledger_.session, attr::MODE, mode)); return {}; }
 
 Result<NodeId> Mapper::ensure_turn(std::optional<std::string_view> id, const DomWriter& w) {
     bool open = !ledger_.turn() || (id && turn_id_ && *id != *turn_id_);
@@ -211,11 +205,7 @@ Result<> Mapper::output_delta(const Json& params, const DomWriter& w) {
     if (found == items_.end()) return {};
     auto& item = found->second;
     if (item.result) LOA_CHECK_COMMIT(w.append(*item.result, std::string(*delta)));
-    else {
-        auto result = w.insert(item.node, ElementKind::Result, {}, std::string(*delta));
-        LOA_CHECK_COMMIT(result);
-        item.result = *result;
-    }
+    else { auto result = w.insert(item.node, ElementKind::Result, {}, std::string(*delta)); LOA_CHECK_COMMIT(result); item.result = *result; }
     item.result_streamed += delta->size();
     return {};
 }
@@ -518,11 +508,7 @@ Result<> Mapper::request_cleared(const Json& id, const DomWriter& w) {
     std::vector<NodeId> cleared;
     for (const auto& [node, pending] : decisions_)
         if (pending.rpc_id == id) cleared.push_back(node);
-    for (NodeId node : cleared) {
-        forget(node);
-        LOA_CHECK_COMMIT(w.close(node, DecisionStatus::Cancelled));
-        LOA_CHECK(unwait(node, w));
-    }
+    for (NodeId node : cleared) { forget(node); LOA_CHECK_COMMIT(w.close(node, DecisionStatus::Cancelled)); LOA_CHECK(unwait(node, w)); }
     return {};
 }
 
@@ -657,10 +643,7 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
     } else if (method == "item/reasoning/summaryPartAdded") {
         if (auto id = str(params, "itemId")) {
             auto it = items_.find(std::string(*id));
-            if (it != items_.end() && it->second.streamed) {
-                LOA_CHECK_COMMIT(w.append(it->second.node, "\n\n"));
-                it->second.streamed += 2;
-            }
+            if (it != items_.end() && it->second.streamed) { LOA_CHECK_COMMIT(w.append(it->second.node, "\n\n")); it->second.streamed += 2; }
         }
     } else if (method == "item/commandExecution/outputDelta" || method == "item/fileChange/outputDelta") {
         LOA_CHECK(output_delta(params, w));

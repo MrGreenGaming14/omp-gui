@@ -85,12 +85,7 @@ std::optional<contracts::HarnessModel> listed_model(const Json& entry) {
     return model;
 }
 
-struct State {
-    std::optional<Mapper> mapper;
-    std::string thread;
-    std::optional<std::string> model, effort;
-    std::optional<core::SessionMode> mode;
-};
+struct State { std::optional<Mapper> mapper; std::string thread; std::optional<std::string> model, effort; std::optional<core::SessionMode> mode; };
 
 // Sends a reply the mapper produced; host tool calls run on their own thread.
 void dispatch(Engine& e, Reply reply) {

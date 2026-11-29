@@ -143,10 +143,7 @@ Attrs marked(Attrs attrs, const Line& entry) {
     return attrs;
 }
 
-bool flag(const json::Object& map, std::string_view key) {
-    const json::Value* v = get(map, key);
-    return v && v->as_bool() && *v->as_bool();
-}
+bool flag(const json::Object& map, std::string_view key) { const json::Value* v = get(map, key); return v && v->as_bool() && *v->as_bool(); }
 
 struct OpenTurn {
     NodeId node;
