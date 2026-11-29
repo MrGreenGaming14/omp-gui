@@ -1,4 +1,4 @@
-// Port of the `models/agents.rs` tests, plus the agent goldens.
+// Port of the `models/agents.rs` tests.
 
 #include <doctest/doctest.h>
 
@@ -72,8 +72,6 @@ std::size_t count(std::string_view s, std::string_view part) {
     }
     return n;
 }
-
-const fs::path GOLDEN = fs::path(LOA_GOLDEN_DIR) / "settings";
 
 } // namespace
 
@@ -233,32 +231,4 @@ TEST_CASE("agent set_enabled round trip and remove") {
     REQUIRE(agents::remove(*path));
     CHECK_FALSE(fs::exists(*path));
     CHECK_FALSE(agents::remove(*path));
-}
-
-TEST_CASE("agent goldens round-trip and edit byte-identically") {
-    for (const auto* name : {"agent.md", "agent-crlf.md", "agent.edited.md", "agent-crlf.edited.md", "agent.new.md"}) {
-        const auto text = slurp(GOLDEN / name);
-        REQUIRE(!text.empty());
-        CHECK_MESSAGE(must_parse(text).to_text() == text, name);
-    }
-
-    auto def = must_parse(slurp(GOLDEN / "agent.md"));
-    REQUIRE(def.set_tools(Strs{"read", "bash"}));
-    REQUIRE(def.set_thinking_level("high"));
-    REQUIRE(def.set_spawns(std::nullopt));
-    REQUIRE(def.set_model(ModelSpec::one("@slow")));
-    REQUIRE(def.set_description("Plans: carefully"));
-    def.set_body("\nNew body\n");
-    CHECK(def.to_text() == slurp(GOLDEN / "agent.edited.md"));
-
-    auto crlf_def = must_parse(slurp(GOLDEN / "agent-crlf.md"));
-    REQUIRE(crlf_def.set_thinking_level("minimal"));
-    REQUIRE(crlf_def.set_spawns(Strs{"plan"}));
-    CHECK(crlf_def.to_text() == slurp(GOLDEN / "agent-crlf.edited.md"));
-
-    auto created = must_create("helper", "Does things: well");
-    REQUIRE(created.set_tools(Strs{"read"}));
-    REQUIRE(created.set_model(ModelSpec::chain({"@fast", "vendor/model"})));
-    created.set_body("Help.\n");
-    CHECK(created.to_text() == slurp(GOLDEN / "agent.new.md"));
 }

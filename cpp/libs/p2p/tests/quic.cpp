@@ -1,6 +1,6 @@
 // The native QUIC transport: handshake identity and label checks, flow control
 // on large streams, idle timeouts, concurrency, close reasons; plus the relay
-// client's codec. Rust interop and the relay path: cpp/tests/interop.
+// client's codec.
 
 #include <doctest/doctest.h>
 

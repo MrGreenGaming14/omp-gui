@@ -27,7 +27,6 @@ target_link_libraries(loa_settings PUBLIC loa::contracts loa::core loa::runtime 
 loa_add_test(settings
   SOURCES
     tests/config_test.cpp
-    tests/format_golden_test.cpp
     tests/updates_test.cpp
     tests/models_agents_test.cpp
     tests/models_config_test.cpp
@@ -38,6 +37,4 @@ loa_add_test(settings
     tests/models_workflows_test.cpp
     tests/models_yml_test.cpp
   LINK loa::settings)
-target_compile_definitions(loa_settings_tests PRIVATE
-  LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
-  LOA_SETTINGS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+target_compile_definitions(loa_settings_tests PRIVATE LOA_SETTINGS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

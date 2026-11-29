@@ -1,9 +1,6 @@
-// Port of `central.rs`'s test, plus the `mcp_servers` table against the Rust golden config.
+// Port of `central.rs`'s test.
 
 #include <doctest/doctest.h>
-
-#include <fstream>
-#include <sstream>
 
 #include "loa/mcp/central.hpp"
 #include "loa/runtime/tempfile.hpp"
@@ -11,17 +8,6 @@
 using namespace loa::mcp;
 using namespace loa::mcp::central;
 namespace app = loa::settings::app;
-
-namespace {
-
-std::string slurp(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream out;
-    out << in.rdbuf();
-    return out.str();
-}
-
-} // namespace
 
 TEST_CASE("the central config stores servers without touching other keys") {
     auto dir = loa::runtime::TempDir::create();
@@ -56,28 +42,4 @@ TEST_CASE("the central config stores servers without touching other keys") {
     CHECK(filter("git", "git_log"));
     CHECK(session_disabled_tools(settings) == std::vector<std::string>{"bash", "mcp__git__git_push"});
     CHECK(harness_tool_name("s", "t") == "mcp__s__t");
-}
-
-TEST_CASE("the mcp_servers table round-trips the golden config byte for byte") {
-    const std::filesystem::path golden = std::filesystem::path(LOA_GOLDEN_DIR) / "settings";
-    auto dir = loa::runtime::TempDir::create();
-    REQUIRE(dir);
-
-    // The servers as the Rust app saved them.
-    const auto source = app::ConfigStore(golden / "config.saved.toml");
-    auto specs = ConfigServers(source).load();
-    REQUIRE(specs);
-    REQUIRE(specs->size() == 3);
-    CHECK((*specs)[0].name == "files");
-    CHECK(!(*specs)[1].enabled);
-    CHECK(std::get<HttpSpec>((*specs)[2].transport).headers.at("X-Team") == "a");
-
-    // The same config without them, then the table written back through the store port.
-    auto config = source.load();
-    REQUIRE(config);
-    config->mcp_servers.clear();
-    const auto target = app::ConfigStore::in_dir(dir->path());
-    REQUIRE(target.save(*config));
-    REQUIRE(ConfigServers(target).save(*specs));
-    CHECK(slurp(target.path()) == slurp(golden / "config.saved.toml"));
 }

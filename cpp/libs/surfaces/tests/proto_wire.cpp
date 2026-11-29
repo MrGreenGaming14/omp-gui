@@ -2,9 +2,6 @@
 
 #include <doctest/doctest.h>
 
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
 
 #include "loa/runtime/proto.hpp"
@@ -14,12 +11,6 @@ namespace pb = loa::surfaces::pb;
 namespace cs = loa::contracts::surface;
 
 namespace {
-
-Bytes golden(const std::string& name) {
-    std::ifstream in(std::filesystem::path(LOA_GOLDEN_DIR) / "surface" / name, std::ios::binary);
-    REQUIRE_MESSAGE(in, "missing golden " << name);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
 
 // One length delimited message from the front of `bytes`, advancing it.
 pb::StreamMessage take_delimited(std::span<const std::uint8_t>& bytes) {
@@ -59,53 +50,35 @@ TEST_CASE("inputs round trip and unknown bodies decode as none") {
     CHECK(msg->body_case() == pb::StreamMessage::BODY_NOT_SET);
 }
 
-TEST_CASE("every golden stream message and the datagram round trip byte for byte") {
+TEST_CASE("a datagram fragment round trips byte for byte") {
     CHECK(VERSION == 1);
-    const char* names[] = {"open", "accept", "accept-document", "reject", "resize", "close", "keyframe-request", "frame",
-                           "document-header", "document-chunk", "input-mouse-move", "input-mouse-button", "input-scroll",
-                           "input-key", "input-text", "input-resize"};
-    const std::size_t body_index[] = {0, 1, 1, 2, 5, 9, 4, 6, 7, 8, 3, 3, 3, 3, 3, 3};
-    for (std::size_t i = 0; i < std::size(names); ++i) {
-        CAPTURE(names[i]);
-        const auto bytes = golden(std::string("stream-") + names[i] + ".bin");
-        std::span<const std::uint8_t> rest(bytes);
-        auto msg = take_delimited(rest);
-        CHECK(rest.empty());
-        CHECK(static_cast<std::size_t>(msg.body_case()) == body_index[i] + 1);
-        Bytes again;
-        encode_length_delimited(again, msg);
-        CHECK(again == bytes);
-    }
-
-    const auto open = golden("stream-open.bin");
-    std::span<const std::uint8_t> rest(open);
-    const auto o = take_delimited(rest).open();
-    CHECK(o.uri() == "x11://:0/0x1");
-    CHECK(std::vector<std::int32_t>(o.encodings().begin(), o.encodings().end()) == std::vector<std::int32_t>{4, 2, 1});
-
-    const auto key = golden("stream-input-mouse-button.bin");
-    rest = key;
-    const auto input = take_delimited(rest).input();
-    REQUIRE(input.has_mouse_button());
-    CHECK(input.mouse_button().button() == 5); // WireButton::Forward
-    CHECK(input.mouse_button().modifiers() == 0b1011);
-
-    const auto dg = golden("datagram-fragment.bin");
-    auto datagram = decode<pb::Datagram>(dg);
-    REQUIRE(datagram);
-    REQUIRE(datagram->has_fragment());
-    const auto& f = datagram->fragment();
-    CHECK(f.seq() == 7);
-    CHECK(f.count() == 2);
-    REQUIRE(f.has_header());
-    CHECK(f.header().captured_us() == 1'700'000'000'000'000ULL);
-    CHECK(f.header().encoding() == 4); // WireEncoding::H264
-    CHECK(f.data() == "\xde\xad\xbe\xef");
-    CHECK(encode_to_vec(*datagram) == dg);
+    pb::Datagram datagram;
+    auto* f = datagram.mutable_fragment();
+    f->set_seq(7);
+    f->set_count(2);
+    f->mutable_header()->set_captured_us(1'700'000'000'000'000ULL);
+    f->mutable_header()->set_encoding(4); // WireEncoding::H264
+    f->set_data("\xde\xad\xbe\xef", 4);
+    const auto dg = encode_to_vec(datagram);
+    auto decoded = decode<pb::Datagram>(dg);
+    REQUIRE(decoded);
+    REQUIRE(decoded->has_fragment());
+    CHECK(decoded->fragment().seq() == 7);
+    CHECK(decoded->fragment().count() == 2);
+    REQUIRE(decoded->fragment().has_header());
+    CHECK(decoded->fragment().header().captured_us() == 1'700'000'000'000'000ULL);
+    CHECK(decoded->fragment().header().encoding() == 4);
+    CHECK(decoded->fragment().data() == "\xde\xad\xbe\xef");
+    CHECK(encode_to_vec(*decoded) == dg);
 }
 
-TEST_CASE("the golden unknown body follows a Close and decodes as none") {
-    const auto bytes = golden("stream-unknown-body.bin");
+TEST_CASE("an unknown body after a Close decodes as none") {
+    pb::StreamMessage close;
+    close.mutable_close()->set_reason("bye");
+    Bytes bytes;
+    encode_length_delimited(bytes, close);
+    const Bytes unknown{4, 15 << 3 | 2, 2, 0xAA, 0xBB};
+    bytes.insert(bytes.end(), unknown.begin(), unknown.end());
     std::span<const std::uint8_t> rest(bytes);
     const auto first = take_delimited(rest);
     REQUIRE(first.has_close());

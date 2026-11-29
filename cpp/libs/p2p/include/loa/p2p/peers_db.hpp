@@ -95,7 +95,7 @@ class PeerDirectory {
     // Records what a connection's hello showed about `peer`.
     void observe(const NodeId& peer, const wire::Hello& hello, TransportKind kind);
 
-    // The connection, for golden tests and migrations; callers must not use it concurrently.
+    // The connection, for tests and migrations; callers must not use it concurrently.
     [[nodiscard]] sqlite3* connection() const noexcept { return db_; }
 
   private:

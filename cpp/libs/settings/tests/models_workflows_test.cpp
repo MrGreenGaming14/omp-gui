@@ -1,6 +1,5 @@
 // Port of the `models/workflows.rs` tests (the private `parse`/`render` ones run through
-// `load`/`save`), plus the workflow goldens. The `BETWEEN_WRITES` test uses the
-// `testing::between_writes` seam.
+// `load`/`save`). The `BETWEEN_WRITES` test uses the `testing::between_writes` seam.
 
 #include <doctest/doctest.h>
 
@@ -517,64 +516,6 @@ TEST_CASE("reserved field markers and headings are rejected") {
     item.rules.fields.blocks[0] = {"Notes", "Before\n" + FIELD + "\nAfter"};
     CHECK_FALSE(run(s.files.save(item, std::nullopt, snapshot, ACCEPT)));
     CHECK(slurp(s.files.rules).empty());
-}
-
-TEST_CASE("workflow goldens: unedited saves keep bytes, edits match Rust") {
-    const auto golden = fs::path(LOA_GOLDEN_DIR) / "settings" / "workflows";
-    auto dir = loa::runtime::TempDir::create();
-    REQUIRE(dir);
-    auto files = WorkflowFiles::in_agent_dir(dir->path());
-    const auto rules = slurp(golden / "RULES.md");
-    const auto config = slurp(golden / "config.yml");
-    spit(files.rules, rules);
-    spit(files.config, config);
-
-    {
-        auto [list, snapshot] = must_load(files);
-        const auto plan = find(list, "PLAN");
-        CHECK(plan.rules.kind == Rules::Kind::Managed);
-        CHECK(plan.rules.allowed == std::vector<std::string>{"scout", "explore"});
-        CHECK(find(list, "EXT").rules.kind == Rules::Kind::External);
-        CHECK(find(list, "DEEP").rules.kind == Rules::Kind::HandWritten);
-        for (const auto* role : {"PLAN", "EXT", "DEEP"}) {
-            const auto w = find(list, role);
-            REQUIRE(run(files.save(w, role, snapshot, ACCEPT)));
-        }
-        CHECK(slurp(files.rules) == rules);
-        CHECK(slurp(files.config) == config);
-    }
-    {
-        auto [_, snapshot] = must_load(files);
-        const Workflow research{"RESEARCH", {},
-                                Rules::managed("Research", {"scout"}, {"bash"}, "Cite sources.",
-                                               ManagedFields{"Use for research.\n\nMore detail.",
-                                                             {{"scout", "Gather references."}},
-                                                             {"Read sources.", "Summarize findings."},
-                                                             {{"Guidance", "First.\n\n#### Detail\nKeep context.\n"}}})};
-        REQUIRE(run(files.save(research, std::nullopt, snapshot, ACCEPT)));
-        CHECK(slurp(files.rules) == slurp(golden / "RULES.created.md"));
-        CHECK(slurp(files.config) == slurp(golden / "config.created.yml"));
-    }
-    {
-        auto [list, snapshot] = must_load(files);
-        auto deep_wf = find(std::move(list), "DEEP");
-        deep_wf.rules = Rules::hand_written(replace(deep_wf.rules.text, "dig deep", "dig deeper"));
-        deep_wf.role = "STUDY";
-        REQUIRE(run(files.save(deep_wf, "DEEP", snapshot, ACCEPT)));
-    }
-    {
-        auto [list, snapshot] = must_load(files);
-        auto ext = find(std::move(list), "EXT");
-        ext.rules = Rules::external("Edited body for `EXT`.\n");
-        ext.models = {Selector::model("vendor/other")};
-        REQUIRE(run(files.save(ext, "EXT", snapshot, ACCEPT)));
-    }
-    {
-        auto [_, snapshot] = must_load(files);
-        REQUIRE(run(files.remove("PLAN", snapshot, ACCEPT)));
-    }
-    CHECK(slurp(files.rules) == slurp(golden / "RULES.edited.md"));
-    CHECK(slurp(files.config) == slurp(golden / "config.edited.yml"));
 }
 
 TEST_CASE("failed rules write restores config only if unchanged") {

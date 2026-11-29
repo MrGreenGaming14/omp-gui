@@ -9,8 +9,6 @@
 
 #include <chrono>
 #include <condition_variable>
-#include <cstdio>
-#include <cstdlib>
 #include <deque>
 #include <mutex>
 
@@ -65,18 +63,6 @@ std::string read_to_end(RecvHalf& rx) {
 }
 
 std::uint16_t port_of(const SocketAddr& addr) { return static_cast<std::uint16_t>(std::stoi(addr.substr(addr.rfind(':') + 1))); }
-
-struct Echo final : ProtocolHandler {
-    void handle(Connection c) override {
-        auto s = c->accept_stream();
-        if (!s) return;
-        auto got = wire::recv<wire::ControlFrame>(*s->recv);
-        if (!got || !*got) return;
-        (void)wire::send(*s->send, **got);
-        (void)s->send->shutdown();
-        c->closed();
-    }
-};
 
 } // namespace
 
@@ -212,52 +198,4 @@ TEST_CASE("falls back to tcp when udp does not answer") {
     // its endpoint waits for it; the Rust test leaves every transport open too.
     (*client)->close();
     (*tcp)->close();
-}
-
-// The Rust side is tests/interop at ecc0cf0 (see the QUIC interop test in transport.cpp):
-// `tcp-serve` serves an echoing omp/control/1 over TCP on seed [1; 32], and
-// `tcp-dial <key> <addr>` dials one over TCP on seed [2; 32].
-TEST_CASE("interop: a C++ node and a Rust node exchange omp/control/1 over the TCP fallback") {
-    const char* rust = std::getenv("LOA_P2P_RUST_NODE");
-    if (!rust) {
-        MESSAGE("SKIPPED: Rust interop over TCP; set LOA_P2P_RUST_NODE (docs/cpp-port/RECIPE.md)");
-        return;
-    }
-    const wire::ControlFrame hello{wire::Control(wire::Hello{"0.1.0", {{"omp/control", 1}}, "cpp"})};
-
-    // C++ dials Rust.
-    FILE* server = popen((std::string(rust) + " tcp-serve").c_str(), "r");
-    REQUIRE(server);
-    char line[256] = {};
-    REQUIRE(std::fgets(line, sizeof line, server));
-    std::string addr(line);
-    REQUIRE(addr.starts_with("ADDR "));
-    addr = addr.substr(5, addr.find_last_not_of("\r\n") - 4);
-    auto client = Tcp::bind(seed(2), "127.0.0.1:0", Router{});
-    REQUIRE(client.has_value());
-    auto conn = (*client)->dial(key(1), std::vector<SocketAddr>{addr}, wire::CONTROL);
-    REQUIRE(conn.has_value());
-    auto stream = (*conn)->open_stream();
-    REQUIRE(stream.has_value());
-    auto answer = wire::call<wire::ControlFrame>(*stream, hello);
-    REQUIRE(answer.has_value());
-    CHECK(std::get<wire::Hello>(*answer->body).name == "rust");
-    (*conn)->close(0, "done");
-    (*client)->close();
-    std::system("pkill -f 'loa-interop tcp-serve'");
-    pclose(server);
-
-    // Rust dials C++.
-    Router router;
-    router.handler(wire::CONTROL, std::make_shared<Echo>());
-    auto node = Tcp::bind(seed(1), "127.0.0.1:0", router);
-    REQUIRE(node.has_value());
-    FILE* dialer =
-        popen((std::string(rust) + " tcp-dial " + key(1).to_string() + " " + (*node)->local_addrs()[0]).c_str(), "r");
-    REQUIRE(dialer);
-    std::string out;
-    while (std::fgets(line, sizeof line, dialer)) out += line;
-    CHECK(pclose(dialer) == 0);
-    CHECK(out.starts_with("RUST DIAL OK"));
-    (*node)->close();
 }

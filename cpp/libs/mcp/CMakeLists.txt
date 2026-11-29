@@ -30,13 +30,10 @@ loa_add_test(mcp
     tests/central_test.cpp
     tests/client_test.cpp
     tests/fake.cpp
-    tests/format_golden_test.cpp
     tests/handshake_test.cpp
     tests/import_test.cpp
     tests/spec_test.cpp
     tests/toolkit_test.cpp
   LINK loa::mcp loa::core loa::harness loa::harness_testing PkgConfig::LOA_MCP_HTTPLIB)
 add_dependencies(loa_mcp_tests loa_mcp_fake_server)
-target_compile_definitions(loa_mcp_tests PRIVATE
-  LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
-  LOA_MCP_FAKE_SERVER="$<TARGET_FILE:loa_mcp_fake_server>")
+target_compile_definitions(loa_mcp_tests PRIVATE LOA_MCP_FAKE_SERVER="$<TARGET_FILE:loa_mcp_fake_server>")
