@@ -224,3 +224,38 @@ TEST_CASE("style_container paints the surface whatever the object name") {
     renamed.setObjectName(QStringLiteral("renamed-later"));
     CHECK(renamed.grab().toImage().pixelColor(20, 20) == plain);
 }
+
+// A checked box carries Rust's check mark (Lucide `check` in the on-accent colour over the accent
+// fill), not Fusion's dot, and the mark follows the theme: each variant gets its own tinted image.
+TEST_CASE("app stylesheet: checked boxes draw a tinted check mark per theme") {
+    qt_app();
+    using namespace loa::ui::kit::theme;
+    std::vector<std::string> marks;
+    for (auto v : {Variant::Dark, Variant::Light}) {
+        auto set = ThemeRegistry::builtin().resolve(ThemeRef{std::string(name(v))});
+        REQUIRE(set.has_value());
+        auto t = (*set)->tokens(v);
+        REQUIRE(t.has_value());
+        const auto qss = qt::app_qss(*t);
+        const auto rule = qss.find("QCheckBox::indicator:checked");
+        REQUIRE(rule != std::string::npos);
+        const auto open = qss.find("image: url(", rule);
+        REQUIRE(open != std::string::npos);
+        const auto start = open + std::string_view("image: url(").size();
+        const auto path = qss.substr(start, qss.find(')', start) - start);
+        const QImage mark(QString::fromStdString(path));
+        REQUIRE_FALSE(mark.isNull());
+        // Transparent around the stroke, the stroke itself in the on-accent colour.
+        CHECK(mark.pixelColor(0, 0).alpha() == 0);
+        const auto ink = qt::qcolor(t->color(ColorRole::OnAccent));
+        bool stroke = false;
+        for (int y = 0; y < mark.height() && !stroke; ++y)
+            for (int x = 0; x < mark.width() && !stroke; ++x) {
+                const auto c = mark.pixelColor(x, y);
+                stroke = c.alpha() == 255 && c.rgb() == ink.rgb();
+            }
+        CHECK(stroke);
+        marks.push_back(path);
+    }
+    if (marks.size() == 2) CHECK(marks[0] != marks[1]);
+}
