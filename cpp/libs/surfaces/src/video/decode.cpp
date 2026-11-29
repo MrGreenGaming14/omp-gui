@@ -7,22 +7,9 @@
 #include <algorithm>
 #include <format>
 
+#include "loa/surfaces/proto/wire.hpp"
+
 namespace loa::surfaces::video {
-
-namespace {
-
-std::string_view encoding_name(Encoding encoding) {
-    switch (encoding) {
-    case Encoding::Rgba: return "Rgba";
-    case Encoding::Jpeg: return "Jpeg";
-    case Encoding::Png: return "Png";
-    case Encoding::H264: return "H264";
-    case Encoding::Hevc: return "Hevc";
-    }
-    return "?";
-}
-
-} // namespace
 
 struct VideoDecoder::Impl {
     ISVCDecoder* decoder = nullptr;
@@ -63,7 +50,7 @@ Result<bool> VideoDecoder::decode(const Frame& frame, std::span<std::uint8_t> ou
     if (frame.region != Rect{0, 0, frame.width, frame.height} || out.size() != w * h * 4)
         return std::unexpected(video_error("video frames must cover the whole picture"));
     if (frame.encoding != Encoding::H264)
-        return std::unexpected(video_error(std::format("no decoder for {} frames", encoding_name(frame.encoding))));
+        return std::unexpected(video_error(std::format("no decoder for {} frames", proto::encoding_name(frame.encoding))));
     if (!impl_->decoder) return std::unexpected(video_error("openh264: creating the decoder failed"));
     unsigned char* planes[3] = {nullptr, nullptr, nullptr};
     SBufferInfo info{};

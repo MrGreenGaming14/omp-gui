@@ -44,6 +44,10 @@ constexpr std::string_view URI_DOC = "The surface, e.g. surface://browser/tab1";
 template <typename T>
 using Parsed = std::expected<T, std::string>;
 
+#define LOA_TRY(var, expr) \
+    auto var = (expr);     \
+    if (!var) return std::unexpected(std::move(var).error())
+
 std::string backticked(std::string_view s) { return "`" + std::string(s) + "`"; }
 
 // serde's "expected one of" list.
@@ -70,8 +74,7 @@ Parsed<void> strict(const Json& json, std::string_view what, std::initializer_li
 }
 
 Parsed<float> f32_field(const Json& json, std::string_view name, std::optional<float> fallback = std::nullopt) {
-    auto value = args::optional_f64(json, name);
-    if (!value) return std::unexpected(value.error());
+    LOA_TRY(value, args::optional_f64(json, name));
     if (*value) return static_cast<float>(**value);
     if (fallback) return *fallback;
     return std::unexpected("missing field " + backticked(name));
@@ -96,7 +99,7 @@ Parsed<E> variant_of(std::string_view text, std::initializer_list<std::pair<std:
 struct NoArgs {
     static std::string schema() { return s::Root("NoArgs", s::Object().deny_unknown_fields()).dump(); }
     static Parsed<NoArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct NoArgs", {}); !ok) return std::unexpected(ok.error());
+        LOA_TRY(ok, strict(json, "struct NoArgs", {}));
         return NoArgs{};
     }
 };
@@ -107,9 +110,8 @@ struct UriArgs {
         return s::Root("UriArgs", s::Object().property("uri", s::describe(s::string(), URI_DOC)).deny_unknown_fields()).dump();
     }
     static Parsed<UriArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct UriArgs", {"uri"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
+        LOA_TRY(ok, strict(json, "struct UriArgs", {"uri"}));
+        LOA_TRY(uri, args::string(json, "uri"));
         return UriArgs{std::move(*uri)};
     }
 };
@@ -142,29 +144,21 @@ struct ClickArgs {
     }
 
     static Parsed<ClickArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct ClickArgs", {"uri", "x", "y", "button", "count", "modifiers"}); !ok) {
-            return std::unexpected(ok.error());
-        }
+        LOA_TRY(ok, strict(json, "struct ClickArgs", {"uri", "x", "y", "button", "count", "modifiers"}));
         ClickArgs out;
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
+        LOA_TRY(uri, args::string(json, "uri"));
         out.uri = std::move(*uri);
-        auto x = f32_field(json, "x");
-        if (!x) return std::unexpected(x.error());
-        auto y = f32_field(json, "y");
-        if (!y) return std::unexpected(y.error());
+        LOA_TRY(x, f32_field(json, "x"));
+        LOA_TRY(y, f32_field(json, "y"));
         out.x = *x;
         out.y = *y;
-        auto button = args::optional_string(json, "button");
-        if (!button) return std::unexpected(button.error());
+        LOA_TRY(button, args::optional_string(json, "button"));
         if (*button) {
-            auto parsed = variant_of<cs::MouseButton>(
-                **button, {{"left", cs::MouseButton::Left}, {"middle", cs::MouseButton::Middle}, {"right", cs::MouseButton::Right}});
-            if (!parsed) return std::unexpected(parsed.error());
+            LOA_TRY(parsed, variant_of<cs::MouseButton>(
+                **button, {{"left", cs::MouseButton::Left}, {"middle", cs::MouseButton::Middle}, {"right", cs::MouseButton::Right}}));
             out.button = *parsed;
         }
-        auto count = args::optional_u64(json, "count");
-        if (!count) return std::unexpected(count.error());
+        LOA_TRY(count, args::optional_u64(json, "count"));
         if (*count) {
             if (**count > std::numeric_limits<std::uint32_t>::max()) {
                 return std::unexpected("invalid value: integer `" + std::to_string(**count) + "`, expected u32");
@@ -177,9 +171,8 @@ struct ClickArgs {
             for (const auto& item : *list) {
                 const auto* name = item.as_string();
                 if (!name) return std::unexpected(std::string("invalid type: expected variant identifier"));
-                auto key = variant_of<ModifierKey>(
-                    *name, {{"shift", ModifierKey::Shift}, {"ctrl", ModifierKey::Ctrl}, {"alt", ModifierKey::Alt}, {"meta", ModifierKey::Meta}});
-                if (!key) return std::unexpected(key.error());
+                LOA_TRY(key, variant_of<ModifierKey>(
+                    *name, {{"shift", ModifierKey::Shift}, {"ctrl", ModifierKey::Ctrl}, {"alt", ModifierKey::Alt}, {"meta", ModifierKey::Meta}}));
                 out.modifiers.push_back(*key);
             }
         }
@@ -201,13 +194,10 @@ struct TypeArgs {
         return s::Root("TypeArgs", std::move(object)).dump();
     }
     static Parsed<TypeArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct TypeArgs", {"uri", "text", "submit"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
-        auto text = args::string(json, "text");
-        if (!text) return std::unexpected(text.error());
-        auto submit = args::optional_bool(json, "submit");
-        if (!submit) return std::unexpected(submit.error());
+        LOA_TRY(ok, strict(json, "struct TypeArgs", {"uri", "text", "submit"}));
+        LOA_TRY(uri, args::string(json, "uri"));
+        LOA_TRY(text, args::string(json, "text"));
+        LOA_TRY(submit, args::optional_bool(json, "submit"));
         return TypeArgs{std::move(*uri), std::move(*text), submit->value_or(false)};
     }
 };
@@ -227,17 +217,12 @@ struct ScrollArgs {
         return s::Root("ScrollArgs", std::move(object)).dump();
     }
     static Parsed<ScrollArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct ScrollArgs", {"uri", "x", "y", "dx", "dy"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
-        auto x = f32_field(json, "x");
-        if (!x) return std::unexpected(x.error());
-        auto y = f32_field(json, "y");
-        if (!y) return std::unexpected(y.error());
-        auto dx = f32_field(json, "dx", 0.0F);
-        if (!dx) return std::unexpected(dx.error());
-        auto dy = f32_field(json, "dy", 0.0F);
-        if (!dy) return std::unexpected(dy.error());
+        LOA_TRY(ok, strict(json, "struct ScrollArgs", {"uri", "x", "y", "dx", "dy"}));
+        LOA_TRY(uri, args::string(json, "uri"));
+        LOA_TRY(x, f32_field(json, "x"));
+        LOA_TRY(y, f32_field(json, "y"));
+        LOA_TRY(dx, f32_field(json, "dx", 0.0F));
+        LOA_TRY(dy, f32_field(json, "dy", 0.0F));
         return ScrollArgs{std::move(*uri), *x, *y, *dx, *dy};
     }
 };
@@ -246,9 +231,8 @@ struct UrlArgs {
     std::string url;
     static std::string schema() { return s::Root("UrlArgs", s::Object().property("url", s::string()).deny_unknown_fields()).dump(); }
     static Parsed<UrlArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct UrlArgs", {"url"}); !ok) return std::unexpected(ok.error());
-        auto url = args::string(json, "url");
-        if (!url) return std::unexpected(url.error());
+        LOA_TRY(ok, strict(json, "struct UrlArgs", {"url"}));
+        LOA_TRY(url, args::string(json, "url"));
         return UrlArgs{std::move(*url)};
     }
 };
@@ -261,11 +245,9 @@ struct NavigateArgs {
         return s::Root("NavigateArgs", std::move(object)).dump();
     }
     static Parsed<NavigateArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct NavigateArgs", {"uri", "url"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
-        auto url = args::string(json, "url");
-        if (!url) return std::unexpected(url.error());
+        LOA_TRY(ok, strict(json, "struct NavigateArgs", {"uri", "url"}));
+        LOA_TRY(uri, args::string(json, "uri"));
+        LOA_TRY(url, args::string(json, "url"));
         return NavigateArgs{std::move(*uri), std::move(*url)};
     }
 };
@@ -295,9 +277,8 @@ struct DataArgs {
         return s::Root("DataArgs", std::move(object)).define("DataQuery", std::move(query)).dump();
     }
     static Parsed<DataArgs> from_json(const Json& json) {
-        if (auto ok = strict(json, "struct DataArgs", {"uri", "query"}); !ok) return std::unexpected(ok.error());
-        auto uri = args::string(json, "uri");
-        if (!uri) return std::unexpected(uri.error());
+        LOA_TRY(ok, strict(json, "struct DataArgs", {"uri", "query"}));
+        LOA_TRY(uri, args::string(json, "uri"));
         const auto* query = json.find("query");
         if (!query) return std::unexpected(std::string("missing field `query`"));
         auto parsed = docs::DataQuery::from_json(*query);
@@ -545,6 +526,8 @@ class DocumentData final : public CtxTool<DataArgs> {
         co_return pretty(*data);
     }
 };
+
+#undef LOA_TRY
 
 std::string io_text(int code) { return std::string(std::strerror(code)) + " (os error " + std::to_string(code) + ")"; }
 

@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -224,6 +225,11 @@ void encode_length_delimited(Bytes& out, const StreamMessage& msg);
 [[nodiscard]] std::int32_t mode_to_wire(contracts::surface::SurfaceMode value) noexcept;
 [[nodiscard]] std::optional<contracts::surface::SurfaceMode> mode_from_wire(std::int32_t value) noexcept;
 [[nodiscard]] bool is_video(contracts::surface::Encoding encoding) noexcept;
+// The enumerator's name, as Rust's `Debug` prints it.
+[[nodiscard]] inline std::string_view encoding_name(contracts::surface::Encoding e) noexcept {
+    static constexpr std::string_view NAMES[]{"Rgba", "Jpeg", "Png", "H264", "Hevc"};
+    return NAMES[static_cast<std::size_t>(e)];
+}
 
 [[nodiscard]] StreamInfoMsg stream_info_to_wire(const contracts::surface::StreamInfo& stream);
 [[nodiscard]] std::optional<contracts::surface::StreamInfo> stream_info_from_wire(const StreamInfoMsg& msg);

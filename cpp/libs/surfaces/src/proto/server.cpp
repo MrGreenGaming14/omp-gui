@@ -31,17 +31,6 @@ asio::awaitable<void> frame_pump(std::shared_ptr<cs::FrameReceiver> frames, std:
     }
 }
 
-std::string encoding_name(cs::Encoding e) {
-    switch (e) {
-    case cs::Encoding::Rgba: return "Rgba";
-    case cs::Encoding::Jpeg: return "Jpeg";
-    case cs::Encoding::Png: return "Png";
-    case cs::Encoding::H264: return "H264";
-    case cs::Encoding::Hevc: return "Hevc";
-    }
-    return "?";
-}
-
 std::uint32_t crc32_of(const Bytes& data) {
     uLong crc = ::crc32(0L, Z_NULL, 0);
     std::size_t off = 0;

@@ -12,20 +12,11 @@
 
 #include <jpeglib.h>
 
+#include "loa/surfaces/proto/wire.hpp"
+
 namespace loa::surfaces {
 
 namespace {
-
-std::string_view encoding_name(Encoding encoding) {
-    switch (encoding) {
-    case Encoding::Rgba: return "Rgba";
-    case Encoding::Jpeg: return "Jpeg";
-    case Encoding::Png: return "Png";
-    case Encoding::H264: return "H264";
-    case Encoding::Hevc: return "Hevc";
-    }
-    return "Unknown";
-}
 
 std::string rect_debug(Rect r) {
     return std::format("Rect {{ x: {}, y: {}, width: {}, height: {} }}", r.x, r.y, r.width, r.height);
@@ -99,7 +90,7 @@ std::string PixelError::message() const {
     case Kind::Length: return std::format("region needs {} bytes of RGBA, got {}", a_, b_);
     case Kind::Target: return std::format("a {}x{} picture needs {} bytes, it has {}", a_, b_, c_, d_);
     case Kind::Size: return std::format("decoded picture is {}x{}, its region is {}x{}", a_, b_, c_, d_);
-    case Kind::NotStill: return std::format("{} is not a still encoding", encoding_name(encoding_));
+    case Kind::NotStill: return std::format("{} is not a still encoding", proto::encoding_name(encoding_));
     case Kind::Codec: return std::format("{}: {}", format_, text_);
     }
     return text_;
