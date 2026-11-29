@@ -49,7 +49,8 @@ Account account(const QString& provider, const QJsonObject& report) {
     for (const auto& item : report[u"limits"].toArray()) {
         const auto limit = item.toObject();
         const auto window = limit[u"window"].toObject();
-        const auto used = limit[u"amount"].toObject()[u"usedFraction"];
+        // A value, not `auto`: `operator[]` on the temporary object returns a reference into it.
+        const QJsonValue used = limit[u"amount"].toObject()[u"usedFraction"];
         out.limits.push_back({limit[u"label"].toString(QStringLiteral("Limit")), window[u"id"].toString(),
                               used.isDouble() ? std::optional<float>(float(used.toDouble())) : std::nullopt,
                               integer(window[u"resetsAt"])});
@@ -149,6 +150,12 @@ Usage::Usage(Workbench& wb) : QWidget(wb.window), wb_(wb) {
     connect(timer, &QTimer::timeout, this, &Usage::refresh);
     timer->start(REFRESH_MS);
     refresh();
+}
+
+// A running `omp usage` is killed with the widget; its finished signal must not reach the sidebar,
+// which the window may already have destroyed.
+Usage::~Usage() {
+    for (auto* p : findChildren<QProcess*>(Qt::FindDirectChildrenOnly)) p->disconnect();
 }
 
 void Usage::omp(const QStringList& args, std::function<void(std::expected<QByteArray, QString>)> done) {

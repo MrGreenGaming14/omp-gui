@@ -131,13 +131,14 @@ SandboxTab::SandboxTab(Workbench& wb) : wb_(wb), file_(wb.services.data / SETTIN
     tabs_->addWidget(build_runs());
     tabs_->addWidget(build_settings());
     auto* layout = column(this, Size::xs, Size::xs);
-    std::vector<QWidget*> pills;
+    auto* pills = new QHBoxLayout;
     for (int i = 0; i < 2; ++i) {
         pills_[i] = button(i ? QStringLiteral("Settings") : QStringLiteral("Runs"), "tab", [this, i] { open(i == 1); });
         pills_[i]->setCheckable(true);
-        pills.push_back(pills_[i]);
+        pills->addWidget(pills_[i]);
     }
-    layout->addWidget(row(std::move(pills)));
+    pills->addStretch(1);
+    layout->addLayout(pills);
     layout->addWidget(tabs_, 1);
     show_page(false);
 

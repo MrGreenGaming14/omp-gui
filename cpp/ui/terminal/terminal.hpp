@@ -79,6 +79,7 @@ class Terminal : public QWidget {
     QPoint last_cell_;
     int clicks_ = 0;
     bool fixed_title_ = false;
+    std::jthread reader_;
 };
 
 class Terminals : public QWidget {

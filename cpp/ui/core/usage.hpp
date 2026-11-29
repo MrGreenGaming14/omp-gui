@@ -71,6 +71,7 @@ class Usage : public QWidget {
     Q_OBJECT
   public:
     explicit Usage(Workbench& wb);
+    ~Usage() override;
     void refresh();
 
   private:
