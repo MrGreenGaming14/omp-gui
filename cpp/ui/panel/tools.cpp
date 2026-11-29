@@ -10,7 +10,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLineEdit>
-#include <QProcess>
+#include <QPointer>
 #include <QVBoxLayout>
 
 #include "core/async.hpp"
@@ -19,14 +19,9 @@
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/mcp/bridge.hpp"
-#include "loa/mcp/central.hpp"
-#include "loa/mcp/host_tools.hpp"
-#include "loa/mcp/tool_filter.hpp"
-#include "loa/remote/audit.hpp"
-#include "loa/remote/config.hpp"
-#include "loa/remote/resolve.hpp"
-#include "loa/remote/tools.hpp"
+#include "loa/mcp/mcp.hpp"
+#include "loa/mcp/server.hpp"
+#include "loa/remote/remote.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/trust/token.hpp"
@@ -46,7 +41,6 @@ QVBoxLayout* flush(QWidget* w, Size spacing) {
 
 namespace fs = std::filesystem;
 namespace bridge = mcp::bridge;
-namespace central = mcp::central;
 using core::DecisionStatus;
 
 constexpr std::string_view OMP = "omp";
@@ -69,8 +63,7 @@ fs::path home() { return runtime::fs::home().value_or(fs::path("/")); }
 
 std::string title(const remote::Prompt& prompt) {
     if (const auto* p = std::get_if<remote::HostKeyPrompt>(&prompt))
-        return p->change.kind == remote::HostKeyChange::Kind::new_key ? "Trust the host key of " + p->host + "?"
-                                                                      : "The host key of " + p->host + " CHANGED";
+        return p->previous.empty() ? "Trust the host key of " + p->host + "?" : "The host key of " + p->host + " CHANGED";
     const auto& r = std::get<remote::ApprovalRequest>(prompt);
     switch (r.action) {
     case remote::Action::command: return "Run a command on " + r.host + "?";
@@ -83,9 +76,9 @@ std::string title(const remote::Prompt& prompt) {
 std::string body(const remote::Prompt& prompt) {
     if (const auto* p = std::get_if<remote::HostKeyPrompt>(&prompt)) {
         std::string out = remote::host_name(p->hostname, p->port) + " presented " + p->key_type + " key\n" + p->fingerprint;
-        if (p->change.kind == remote::HostKeyChange::Kind::new_key) return out + "\nNo key is on file for it yet.";
+        if (p->previous.empty()) return out + "\nNo key is on file for it yet.";
         out += "\nThis may be a man in the middle. Keys on file:";
-        for (const auto& key : p->change.previous)
+        for (const auto& key : p->previous)
             out += "\n" + key.key_type + " " + key.fingerprint + " (" + key.file.string() + ":" + std::to_string(key.line) + ")";
         return out;
     }
@@ -125,10 +118,10 @@ void finish(const LiveSession& s, core::NodeId decision, DecisionStatus status, 
 
 QString status_text(const mcp::Status& status) {
     switch (status.kind) {
-    case mcp::Status::Kind::Starting: return QStringLiteral("Starting");
-    case mcp::Status::Kind::Running: return QStringLiteral("Running");
-    case mcp::Status::Kind::Stopped: return QStringLiteral("Stopped");
-    case mcp::Status::Kind::Error: return QStringLiteral("Error: ") + q(status.message);
+    case mcp::Status::Kind::starting: return QStringLiteral("Starting");
+    case mcp::Status::Kind::running: return QStringLiteral("Running");
+    case mcp::Status::Kind::stopped: return QStringLiteral("Stopped");
+    case mcp::Status::Kind::error: return QStringLiteral("Error: ") + q(status.message);
     }
     return {};
 }
@@ -178,22 +171,18 @@ std::string short_description(std::string_view text) {
 Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or("")) {
     wb.tools = this;
     const auto audit_path = wb.services.data / "remote-audit.db";
-    std::shared_ptr<remote::AuditSink> audit;
-    if (auto opened = remote::AuditSink::open(audit_path)) {
-        audit = std::shared_ptr<remote::AuditSink>(std::move(*opened));
-    } else {
-        wb.services.warnings.push_back("Can't open the remote audit log " + audit_path.string() + " (" + opened.error().message() +
+    auto audit = remote::Audit::open(audit_path);
+    if (!audit) {
+        wb.services.warnings.push_back("Can't open the remote audit log " + audit_path.string() + " (" + audit.error().message() +
                                        "); this run logs in memory");
-        audit = std::make_shared<remote::MemoryAudit>();
+        audit = remote::Audit::open(":memory:");
     }
-    queue_ = std::make_shared<remote::PromptQueue>();
-    service_ = std::make_shared<remote::RemoteService>(std::make_shared<remote::HostRegistry>(), std::move(audit), queue_, queue_,
-                                                       remote::RemoteServiceConfig::from_home(home()));
+    service_ = std::make_shared<remote::Service>(audit.value_or(nullptr), remote::ServiceConfig::from_home(home()));
     remote_tools_ = std::make_shared<contracts::ToolSet>(remote::tool_set(service_));
     if (auto http = remote::RemoteHttp::start(*remote_tools_, executor()))
         http_ = std::make_shared<remote::RemoteHttp>(std::move(*http));
     else
-        http_error_ = http.error();
+        http_error_ = http.error().to_string();
 
     auto* box = column(this, Size::s, Size::s);
     std::vector<QWidget*> tabs;
@@ -206,20 +195,16 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
     box->addWidget(scroller(content), 1);
 
     reload_hosts();
-    auto store = std::make_shared<central::ConfigServers>(wb.services.config);
-    async(this, [store, manager = *wb.services.mcp] { return mcp::Registry::open(store, manager); },
-          [this](mcp::Result<std::unique_ptr<mcp::Registry>> opened) {
-              if (opened) servers_ = std::shared_ptr<mcp::Registry>(std::move(*opened));
-              else notify(QStringLiteral("Can't load the MCP servers: ") + q(opened.error().to_string()));
-              rebuild();
-          });
+    rebuild();
     load_omp_tools();
-    prompts_sub_.emplace(queue_->subscribe([this](std::uint64_t) { post(this, [this] { sync_prompts(); }); }));
+    // Queue changes arrive on the thread that made them.
+    service_->prompts().on_change([self = QPointer<Tools>(this)] {
+        if (self) post(self.data(), [self] { if (self) self->sync_prompts(); });
+    });
     // MCP server events arrive on the manager's threads; bursts become one refresh.
-    connect(&poll_, &QTimer::timeout, this, [this, events = std::make_shared<mcp::EventReceiver>(wb_.services.mcp->events())] {
-        bool changed = false;
-        while (events->recv(std::chrono::milliseconds{0})) changed = true;
-        if (changed && isVisible()) rebuild();
+    wb.services.mcp->subscribe([changed = mcp_changed_](const mcp::Event&) { *changed = true; });
+    connect(&poll_, &QTimer::timeout, this, [this] {
+        if (mcp_changed_->exchange(false) && isVisible()) rebuild();
     });
     poll_.start(100);
 
@@ -229,12 +214,13 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
         [this](const LiveSession& s, core::NodeId d, const contracts::Answer& a) { return answer_card(s, d, a); });
     connect(&wb.runtime, &SessionRuntime::sessionEvent, this, [this](const SessionEvent& e) {
         if (e.kind == SessionEvent::Kind::Closed && e.id) {
-            queue_->deny_session(*e.id);
-            service_->end_session(*e.id);
-            if (http_) http_->forget(*e.id);
+            const auto id = e.id->as_str();
+            service_->prompts().deny_session(id);
+            service_->end_session(id);
+            if (http_) http_->forget(id);
         } else if (e.kind == SessionEvent::Kind::Loaded && e.id) {
             // Waiting remote cards an earlier run raised died with it.
-            const auto* s = wb_.runtime.get(*e.id);
+            const auto* s = wb_.runtime.get(e.id->as_str());
             if (!s) return;
             for (const auto& node : s->dom.iter()) {
                 const auto request = node.str_attr(core::attr::REQUEST_ID);
@@ -259,11 +245,12 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
     wb.commands.add({.id = "tools.import-hosts", .title = "Import Remote hosts from ~/.ssh/config", .section = section,
                      .run = [this](const QString&) {
                          open(QStringLiteral("hosts"));
-                         auto resolver = std::make_shared<remote::OpenSshCli>(home() / ".ssh" / "config");
-                         edit_hosts([&](auto& entries) -> std::optional<std::string> {
-                             const auto added = remote::import_aliases(entries, *resolver);
-                             if (added.empty()) return "No new hosts in ~/.ssh/config";
-                             return "Imported " + std::to_string(added.size()) +
+                         edit_hosts([](auto& entries) -> std::optional<std::string> {
+                             std::size_t added = 0;
+                             for (const auto& alias : remote::ssh_aliases(home() / ".ssh" / "config"))
+                                 if (entries.try_emplace(alias, remote::entry_for_alias(alias)).second) ++added;
+                             if (!added) return "No new hosts in ~/.ssh/config";
+                             return "Imported " + std::to_string(added) +
                                     " hosts from ~/.ssh/config, read only until you open their limits";
                          });
                      }});
@@ -285,11 +272,12 @@ Tools::~Tools() = default;
 void Tools::open(const QString& section) {
     if (!section.isEmpty()) section_ = section;
     if (section_ == QStringLiteral("import")) {
-        auto files = std::make_shared<std::vector<mcp::import::ImportSource>>(mcp::import::defaults(home(), wb_.runtime.cwd()));
-        async(this, [files] { return mcp::import::scan(*files); }, [this](auto scanned) {
-            found_ = std::move(scanned.first);
+        auto files = std::make_shared<std::vector<mcp::import::Source>>(mcp::import::defaults(home(), wb_.runtime.cwd()));
+        async(this, [files] { return mcp::import::scan(*files); }, [this](mcp::import::Report scanned) {
+            found_.clear();
             QStringList errors;
-            for (const auto& e : scanned.second) errors << q(e.file.string()) + QStringLiteral(": ") + q(e.message);
+            for (const auto& [file, message] : scanned.file_errors) errors << q(file.string()) + QStringLiteral(": ") + q(message);
+            for (auto& e : scanned.entries) found_.push_back(std::move(e.found));
             for (const auto& f : found_)
                 if (!f.spec) errors << q(f.name) + QStringLiteral(" in ") + q(f.file.string()) + QStringLiteral(": ") + q(f.spec.error());
             if (!errors.isEmpty()) notify(QStringLiteral("Some entries can't be imported: ") + errors.join(QStringLiteral("; ")));
@@ -370,23 +358,18 @@ QWidget* Tools::servers_page() {
     auto* target = new QLineEdit;
     target->setPlaceholderText(QStringLiteral("npx -y @scope/server  or  https://host/mcp"));
     box->addWidget(row({name, target, button(QStringLiteral("Add"), "primary", [this, name, target] {
-                            if (!servers_) return notify(QStringLiteral("The MCP servers are still loading"));
                             const auto text = target->text().trimmed().toStdString();
-                            settings::app::McpServer config;
-                            if (text.starts_with("http://") || text.starts_with("https://")) {
-                                config.transport = contracts::McpHttp{text, {}};
-                            } else {
-                                const auto words = QProcess::splitCommand(target->text().trimmed());
-                                if (words.isEmpty()) return notify(QStringLiteral("Give a command or URL"));
-                                contracts::McpStdio stdio;
-                                stdio.command = words.front().toStdString();
-                                for (qsizetype i = 1; i < words.size(); ++i) stdio.args.push_back(words[i].toStdString());
-                                config.transport = std::move(stdio);
-                            }
-                            auto spec = central::from_config(name->text().trimmed().toStdString(), config);
-                            notify(QStringLiteral("Connecting to ") + q(spec.name) + QStringLiteral("…"));
-                            async(this, [servers = servers_, spec] { return servers->add(spec); },
-                                  [this, n = spec.name](mcp::Result<std::vector<mcp::model::Tool>> added) {
+                            const auto server = name->text().trimmed().toStdString();
+                            const auto make = [&](auto transport) -> mcp::Result<mcp::ServerSpec> {
+                                if (!transport) return std::unexpected(transport.error());
+                                return mcp::ServerSpec::make(server, std::move(*transport));
+                            };
+                            auto spec = text.starts_with("http://") || text.starts_with("https://") ? make(mcp::HttpSpec::make(text))
+                                                                                                     : make(mcp::StdioSpec::parse(text));
+                            if (!spec) return notify(QStringLiteral("Can't add ") + q(server) + QStringLiteral(": ") + q(spec.error().to_string()));
+                            notify(QStringLiteral("Connecting to ") + q(spec->name) + QStringLiteral("…"));
+                            async(this, [manager = wb_.services.mcp, spec = *spec] { return manager->install(spec); },
+                                  [this, n = spec->name](mcp::Result<std::vector<mcp::model::Tool>> added) {
                                       notify(added ? QStringLiteral("Added %1 with %2 tools").arg(q(n)).arg(added->size())
                                                    : QStringLiteral("Can't add ") + q(n) + QStringLiteral(": ") + q(added.error().to_string()));
                                       rebuild();
@@ -398,9 +381,8 @@ QWidget* Tools::servers_page() {
             const char* app = f.app == mcp::import::App::Claude ? "Claude" : f.app == mcp::import::App::Cursor ? "Cursor" : "Codex";
             box->addWidget(row({label(q(f.name) + QStringLiteral(" · ") + QLatin1String(app) + QStringLiteral(" · ") + q(f.file.string()), "small"),
                                 button(QStringLiteral("Import"), "ghost", [this, f] {
-                                    if (!servers_) return;
-                                    async(this, [servers = servers_, f] { return servers->import_found({f}); },
-                                          [this](mcp::Result<mcp::import::ImportReport> report) {
+                                    async(this, [manager = wb_.services.mcp, f] { return manager->import_found({f}); },
+                                          [this](mcp::Result<mcp::import::Report> report) {
                                               if (!report) notify(QStringLiteral("Can't import the servers: ") + q(report.error().to_string()));
                                               else notify(QStringLiteral("Imported %1 entries").arg(report->entries.size()));
                                               rebuild();
@@ -419,21 +401,17 @@ QWidget* Tools::servers_page() {
     for (auto name : bridge::DEFAULT_TOOLS) bridged.emplace_back(name, "omp's `" + std::string(name) + "` tool");
     box->addWidget(server_card(q(bridge::SERVER_NAME) + QStringLiteral(" bridge (app)"),
                                omp() ? QStringLiteral("Running") : QStringLiteral("Error: omp isn't installed"), bridged, {}));
-    if (!servers_) {
-        box->addWidget(label(QStringLiteral("Loading the MCP servers…"), "small", "muted"));
-        return w;
-    }
     for (const auto& view : wb_.services.mcp->view(mcp::AllowAll{})) {
         std::vector<std::pair<std::string, std::string>> tools;
         for (const auto& t : view.tools) tools.emplace_back(t.tool.name, short_description(t.tool.description.value_or("")));
         auto act = [this, name = view.spec.name](int what) {
             return [this, name, what] {
-                async(this, [servers = servers_, name, what]() -> mcp::Result<> {
+                async(this, [manager = wb_.services.mcp, name, what]() -> mcp::Result<> {
                           switch (what) {
-                          case 0: return servers->set_enabled(name, true);
-                          case 1: return servers->set_enabled(name, false);
-                          case 2: return servers->manager().restart(name);
-                          default: return servers->remove(name);
+                          case 0: return manager->set_enabled(name, true);
+                          case 1: return manager->set_enabled(name, false);
+                          case 2: return manager->restart(name);
+                          default: return manager->remove(name);
                           }
                       },
                       [this, name](mcp::Result<> r) {
@@ -442,7 +420,7 @@ QWidget* Tools::servers_page() {
                       });
             };
         };
-        const bool running = view.status.kind == mcp::Status::Kind::Running || view.status.kind == mcp::Status::Kind::Starting;
+        const bool running = view.status.kind == mcp::Status::Kind::running || view.status.kind == mcp::Status::Kind::starting;
         box->addWidget(server_card(q(view.spec.name), status_text(view.status), tools,
                                    {running ? button(QStringLiteral("Stop"), "ghost", act(1)) : button(QStringLiteral("Start"), "ghost", act(0)),
                                     button(QStringLiteral("Restart"), "ghost", act(2)), button(QStringLiteral("Remove"), "danger", act(3))}));
@@ -454,7 +432,7 @@ QWidget* Tools::hosts_page() {
     auto* w = new QWidget;
     auto* box = flush(w, Size::s);
     box->addWidget(section_header(QStringLiteral("Remote hosts")));
-    for (const auto& prompt : queue_->pending()) {
+    for (const auto& prompt : service_->prompts().pending()) {
         auto* c = new QWidget;
         auto* cb = column(c, Size::s, Size::xs);
         cb->addWidget(label(q(title(prompt.prompt)), "body", "accent"));
@@ -462,7 +440,7 @@ QWidget* Tools::hosts_page() {
         std::vector<QWidget*> buttons;
         auto answer = [this, id = prompt.id](auto value) {
             return [this, id, value] {
-                queue_->answer(id, value);
+                service_->prompts().answer(id, value);
                 cards_.erase(id);
                 sync_prompts();
             };
@@ -470,9 +448,9 @@ QWidget* Tools::hosts_page() {
         if (std::holds_alternative<remote::HostKeyPrompt>(prompt.prompt)) {
             buttons = {button(q(TRUST), "primary", answer(true)), button(q(REJECT), "danger", answer(false))};
         } else {
-            buttons = {button(QStringLiteral("Allow once"), "primary", answer(remote::Approval::allow_once())),
-                       button(QStringLiteral("Allow for session"), "ghost", answer(remote::Approval::allow_session())),
-                       button(QStringLiteral("Deny"), "danger", answer(remote::Approval::deny()))};
+            buttons = {button(QStringLiteral("Allow once"), "primary", answer(remote::Approval::allow_once)),
+                       button(QStringLiteral("Allow for session"), "ghost", answer(remote::Approval::allow_session)),
+                       button(QStringLiteral("Deny"), "danger", answer(remote::Approval::deny))};
         }
         cb->addWidget(row(std::move(buttons)));
         box->addWidget(card(c, "warning"));
@@ -485,7 +463,7 @@ QWidget* Tools::hosts_page() {
         fields[i]->setPlaceholderText(QString::fromLatin1(holders[i]));
     }
     box->addWidget(row({(*edits)[0], (*edits)[1], (*edits)[2], (*edits)[3], button(QStringLiteral("Add"), "primary", [this, edits] {
-                            settings::app::RemoteHost host;
+                            settings::RemoteHost host;
                             host.host = (*edits)[1]->text().trimmed().toStdString();
                             if (auto u = (*edits)[2]->text().trimmed(); !u.isEmpty()) host.user = u.toStdString();
                             if (auto p = (*edits)[3]->text().trimmed(); !p.isEmpty()) {
@@ -511,9 +489,8 @@ QWidget* Tools::hosts_page() {
                                               wb_.window->open_tab(QStringLiteral("terminal"));
                                           }),
                                           button(QStringLiteral("Audit"), "ghost", [this, alias] {
-                                              async(this, [audit = service_->audit(), alias] {
-                                                        remote::AuditQuery query{.host = alias, .limit = AUDIT_ROWS};
-                                                        return audit->query(query);
+                                              async(this, [service = service_, alias] {
+                                                        return service->audit().query(remote::AuditQuery{.host = alias, .limit = AUDIT_ROWS});
                                                     },
                                                     [this, alias](auto records) {
                                                         if (!records) return notify(QStringLiteral("Can't read the audit log of ") + q(alias) +
@@ -648,11 +625,11 @@ QWidget* Tools::projects_page() {
     });
     box->addWidget(section_header(QStringLiteral("Tools per project"), {pick}));
     const auto settings = config.project(project_);
-    auto toggle = [this, box](const QString& text, bool on, std::function<void(settings::app::ProjectSettings&, bool)> set) {
+    auto toggle = [this, box](const QString& text, bool on, std::function<void(settings::ProjectSettings&, bool)> set) {
         auto* check = new QCheckBox(text);
         check->setChecked(on);
         connect(check, &QCheckBox::toggled, this, [this, set = std::move(set)](bool enabled) {
-            wb_.services.edit_config("tool toggles", [&](settings::app::Config& c) { set(c.projects[project_], enabled); });
+            wb_.services.edit_config("tool toggles", [&](settings::Config& c) { set(c.projects[project_], enabled); });
         });
         box->addWidget(check);
     };
@@ -679,17 +656,20 @@ QWidget* Tools::projects_page() {
 
 void Tools::reload_hosts() {
     const auto config = wb_.services.read_config();
-    remote::OpenSshCli resolver(home() / ".ssh" / "config");
-    auto [hosts, failed] = remote::load(config.remote_hosts, resolver);
-    service_->hosts()->replace_all(std::move(hosts));
+    const auto resolver = remote::openssh_resolver(home() / ".ssh" / "config");
+    std::vector<remote::Host> hosts;
     QStringList list;
-    for (const auto& [name, error] : failed) list << q(name) + QStringLiteral(": ") + q(error.message());
+    for (const auto& [name, entry] : config.remote_hosts) {
+        if (auto host = remote::resolve_host(name, entry, resolver)) hosts.push_back(std::move(*host));
+        else list << q(name) + QStringLiteral(": ") + q(host.error().message());
+    }
+    service_->set_hosts(std::move(hosts));
     if (!list.isEmpty()) notify(QStringLiteral("Some Remote hosts can't be reached as configured: ") + list.join(QStringLiteral("; ")));
 }
 
-void Tools::edit_hosts(const std::function<std::optional<std::string>(std::map<std::string, settings::app::RemoteHost>&)>& change) {
+void Tools::edit_hosts(const std::function<std::optional<std::string>(std::map<std::string, settings::RemoteHost>&)>& change) {
     std::optional<std::string> note;
-    if (!wb_.services.edit_config("Remote hosts", [&](settings::app::Config& c) { note = change(c.remote_hosts); })) return;
+    if (!wb_.services.edit_config("Remote hosts", [&](settings::Config& c) { note = change(c.remote_hosts); })) return;
     if (note) notify(q(*note));
     reload_hosts();
     rebuild();
@@ -697,7 +677,7 @@ void Tools::edit_hosts(const std::function<std::optional<std::string>(std::map<s
 
 // Raises a card in its session for each new question and cancels the cards of questions that went away.
 void Tools::sync_prompts() {
-    const auto pending = queue_->pending();
+    const auto pending = service_->prompts().pending();
     std::set<std::uint64_t> ids;
     for (const auto& p : pending) ids.insert(p.id);
     for (auto it = cards_.begin(); it != cards_.end();) {
@@ -705,7 +685,7 @@ void Tools::sync_prompts() {
             ++it;
             continue;
         }
-        if (const auto* s = wb_.runtime.get(it->second.first)) finish(*s, it->second.second, DecisionStatus::Cancelled, nullptr);
+        if (const auto* s = wb_.runtime.get(it->second.first.as_str())) finish(*s, it->second.second, DecisionStatus::Cancelled, nullptr);
         it = cards_.erase(it);
     }
     bool fresh = false;
@@ -754,13 +734,14 @@ bool Tools::answer_card(const LiveSession& s, core::NodeId decision, const contr
     auto it = std::ranges::find_if(cards_, [&](auto& c) { return c.second.first == s.id && c.second.second == decision; });
     std::optional<remote::Prompt> prompt;
     if (it != cards_.end())
-        for (auto& p : queue_->pending())
+        for (auto& p : service_->prompts().pending())
             if (p.id == it->first) prompt = std::move(p.prompt);
     bool taken = false;
     const std::string value = answer.values.empty() ? std::string() : answer.values.front();
-    if (prompt && std::holds_alternative<remote::HostKeyPrompt>(*prompt)) taken = queue_->answer(it->first, value == TRUST);
+    auto& queue = service_->prompts();
+    if (prompt && std::holds_alternative<remote::HostKeyPrompt>(*prompt)) taken = queue.answer(it->first, value == TRUST);
     else if (prompt)
-        taken = queue_->answer(it->first, remote::Approval::from_answer(value, answer.reason).value_or(remote::Approval::deny(answer.reason)));
+        taken = queue.answer(it->first, remote::approval_from_answer(value).value_or(remote::Approval::deny), answer.reason);
     if (it != cards_.end()) cards_.erase(it);
     finish(s, decision, taken ? DecisionStatus::Answered : DecisionStatus::Cancelled, taken ? &answer : nullptr);
     if (!taken) notify(QStringLiteral("This remote host question is no longer waiting"));
@@ -772,18 +753,18 @@ void Tools::contribute(contracts::SessionConfig& config, contracts::HostToolRout
     // A harness that takes neither MCP servers nor host tools runs without the app's tools.
     if (!caps || (!caps->mcp_servers && !caps->host_tools)) return;
     const auto settings = wb_.services.read_config().project(config.project.value_or(wb_.runtime.project().value_or("")));
-    for (auto& name : central::session_disabled_tools(settings))
+    for (auto& name : mcp::session_disabled_tools(settings))
         if (std::ranges::find(config.disabled_tools, name) == config.disabled_tools.end()) config.disabled_tools.push_back(std::move(name));
     if (!caps->mcp_servers) {
         // Host tools: the MCP servers' and the remote server's tools through the router.
-        auto mcp = std::make_shared<mcp::host_tools::McpHostTools>(*wb_.services.mcp, central::project_filter(settings));
-        for (const auto& spec : mcp->specs()) (void)router.add(spec, mcp);
+        auto hosted = std::make_shared<mcp::HostTools>(*wb_.services.mcp, mcp::project_filter(settings));
+        for (const auto& spec : hosted->specs()) (void)router.add(spec, hosted);
         for (auto& spec : remote_tools_->specs())
             if (settings.mcp_tool_enabled(remote::SERVER_NAME, spec.name)) (void)router.add(std::move(spec), remote_tools_);
         return;
     }
     for (const auto& spec : wb_.services.mcp->specs())
-        if (spec.enabled) config.mcp_servers.push_back(central::session_spec(spec));
+        if (spec.enabled) config.mcp_servers.push_back(spec.session_spec());
     if (http_) config.mcp_servers.push_back(http_->session_spec(config.session_id));
     if (target.harness == OMP) return;
     auto program = omp();
