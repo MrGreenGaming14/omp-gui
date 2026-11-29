@@ -13,8 +13,10 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
+#include <QComboBox>
 
 #include "settings_widgets.hpp"
+#include "loa/ui/kit/qt.hpp"
 
 namespace loa::ui::settings::agents {
 
@@ -32,7 +34,7 @@ void AgentsView::render(const State& state) {
     auto send = [post](Local m) -> Callback { return [post, m] { post(m); }; };
 
     // The list.
-    auto* list = vcol({action("New agent", ButtonKind::secondary(), send(l::New{}))});
+    auto* list = vcol({hrow({action("New agent", ButtonKind::secondary(), send(l::New{}))})});
     if (state.entries().empty()) add(list, kw::label("No agents yet", TextRole::Label, Tone::Muted));
     for (std::size_t i = 0; i < state.entries().size(); ++i) {
         const auto& e = state.entries()[i];
@@ -46,6 +48,8 @@ void AgentsView::render(const State& state) {
     list_scroll->setWidgetResizable(true);
     list_scroll->setFrameShape(QFrame::NoFrame);
     list_scroll->setWidget(list);
+    list->setAutoFillBackground(false);
+    list_scroll->viewport()->setAutoFillBackground(false);
     list_scroll->setFixedWidth(px(theme::width(LayoutRole::NavWidth)));
     list_scroll->setAccessibleName(QStringLiteral("agent list"));
 
@@ -78,15 +82,19 @@ void AgentsView::render(const State& state) {
         }
         return c;
     };
-    auto picker = [&](PickerKind which, const std::string& current, const std::vector<std::string>& options,
-                      std::function<Local(std::size_t)> pick) {
-        std::vector<kw::PickerRow> rows;
-        for (const auto& o : options) rows.push_back({o, std::nullopt, o == current});
-        auto* p = kw::picker_view(current, state.open_picker() == which, rows, [post, which, pick = std::move(pick)](kw::PickerMsg m) {
-            if (m.kind == kw::PickerMsg::Kind::Toggle) post(l::TogglePicker{which});
-            else post(pick(m.index));
+    // An iced `pick_list`: a drop-down as wide as its options, its menu over the form.
+    auto picker = [&](std::string_view name, const std::string& current, const std::vector<std::string>& options,
+                      std::function<Local(std::size_t)> pick) -> QWidget* {
+        auto* c = new QComboBox;
+        c->setAccessibleName(qs(name));
+        c->setFont(kit::qt::font(TextRole::Label));
+        for (const auto& o : options) c->addItem(qs(o));
+        const auto at = std::ranges::find(options, current);
+        c->setCurrentIndex(at == options.end() ? -1 : static_cast<int>(at - options.begin()));
+        QObject::connect(c, &QComboBox::activated, c, [post, pick = std::move(pick)](int i) {
+            if (i >= 0) post(pick(static_cast<std::size_t>(i)));
         });
-        return p;
+        return hrow({c});
     };
 
     if (const auto question = state.pending_question()) {
@@ -112,7 +120,7 @@ void AgentsView::render(const State& state) {
     std::vector<std::string> template_names;
     for (const auto& t : templates) template_names.push_back(t.label());
     add(form, labelled("Template", "template",
-                       picker(PickerKind::Template, state.current_template().label(), template_names,
+                       picker("Template", state.current_template().label(), template_names,
                               [templates](std::size_t i) { return Local{l::UseTemplate{templates.at(i)}}; })));
     add(form, labelled("Name", "name", field("my-agent", state.name(), [post](std::string v) { post(l::Name{std::move(v)}); }, "agent-name")));
     add(form, labelled("Description", "description",
@@ -120,10 +128,10 @@ void AgentsView::render(const State& state) {
                              "agent-description")));
     const auto models = state.model_options();
     add(form, labelled("Model", "model",
-                       picker(PickerKind::Model, state.model_label(), models, [models](std::size_t i) { return Local{l::Model{models.at(i)}}; })));
+                       picker("Model", state.model_label(), models, [models](std::size_t i) { return Local{l::Model{models.at(i)}}; })));
     const auto levels = state.thinking_options();
     add(form, labelled("Thinking level", "thinkingLevel",
-                       picker(PickerKind::Thinking, state.thinking().value_or(std::string(THINKING_DEFAULT)), levels,
+                       picker("Thinking level", state.thinking().value_or(std::string(THINKING_DEFAULT)), levels,
                               [levels](std::size_t i) { return Local{l::Thinking{levels.at(i)}}; })));
 
     auto* tools = vcol({checks(state.choices().tools, state.tools_on(), true)});
@@ -149,6 +157,8 @@ void AgentsView::render(const State& state) {
     auto* padded = hrow({form}, 0);
     padded->layout()->setContentsMargins(spi(SpaceRole::M), 0, spi(SpaceRole::M), 0);
     form_scroll->setWidget(padded);
+    padded->setAutoFillBackground(false);
+    form_scroll->viewport()->setAutoFillBackground(false);
     form_scroll->setAccessibleName(QStringLiteral("agent form"));
 
     auto* body = hrow({list_scroll, form_scroll}, spi(SpaceRole::L));

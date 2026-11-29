@@ -218,14 +218,4 @@ TEST_CASE("agents: replace and delete ask before their event") {
     CHECK(std::holds_alternative<in::Toggle>(*toggled));
 }
 
-TEST_CASE("agents: picker menus open one at a time and close on a pick") {
-    auto s = state();
-    local(s, local::TogglePicker{PickerKind::Model});
-    CHECK(s.open_picker() == std::optional(PickerKind::Model));
-    local(s, local::TogglePicker{PickerKind::Thinking});
-    CHECK(s.open_picker() == std::optional(PickerKind::Thinking));
-    local(s, local::Thinking{"low"});
-    CHECK_FALSE(s.open_picker().has_value());
-}
-
 } // namespace agents_tests

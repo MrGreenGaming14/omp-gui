@@ -23,8 +23,13 @@ namespace {
 // shrinking items pack to the left, while a Qt box spreads extra width over its children.
 constexpr const char* AUTO_GAP = "loaAutoGap";
 
+// Whether `w` takes spare row width, like an iced `Fill` element: an expanding policy (a widget
+// with a layout expands when its layout does), and not pinned to one width.
 bool fills_width(const QWidget& w) {
-    return (w.sizePolicy().horizontalPolicy() & QSizePolicy::ExpandFlag) != 0 && w.maximumWidth() == QWIDGETSIZE_MAX;
+    if (w.minimumWidth() == w.maximumWidth()) return false;
+    const auto policy = w.sizePolicy().horizontalPolicy();
+    if ((policy & QSizePolicy::ExpandFlag) != 0) return true;
+    return policy == QSizePolicy::Preferred && w.layout() && (w.layout()->expandingDirections() & Qt::Horizontal);
 }
 
 } // namespace

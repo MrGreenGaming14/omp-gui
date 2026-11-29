@@ -157,7 +157,6 @@ void State::fill(Template t, std::optional<std::size_t> base, std::optional<std:
     show_errors_ = false;
     editing_.reset();
     pending_.reset();
-    open_picker_.reset();
 }
 
 std::vector<std::string> State::other_agents() const {
@@ -222,10 +221,6 @@ std::optional<Intent> State::reduce(Local m) {
                 if (auto* r = std::get_if<Replace>(&p)) return R{vs::intent::Replace{std::move(r->draft), std::move(r->path)}};
                 return R{vs::intent::Delete{std::move(std::get<Delete>(p).path)}};
             },
-            [&](l::TogglePicker& a) -> std::optional<R> {
-                open_picker_ = open_picker_ == a.which ? std::nullopt : std::optional(a.which);
-                return R{};
-            },
             [&](l::UseTemplate& a) -> std::optional<R> {
                 if (a.value.index) copy(*a.value.index);
                 else new_agent();
@@ -249,13 +244,11 @@ std::optional<Intent> State::reduce(Local m) {
             },
             [&](l::Model& a) -> std::optional<R> {
                 model_ = model_choice(a.value);
-                open_picker_.reset();
                 return std::nullopt;
             },
             [&](l::Thinking& a) -> std::optional<R> {
                 if (a.value == THINKING_DEFAULT) thinking_.reset();
                 else thinking_ = std::move(a.value);
-                open_picker_.reset();
                 return std::nullopt;
             },
             [&](l::Tool& a) -> std::optional<R> {
