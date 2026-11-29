@@ -130,7 +130,9 @@ class Session final : public HarnessSession {
     }
 
     Awaitable<RpcResult<Value>> subscribe() const {
-        co_return co_await rpc_.request_as(Value(rpc_.next_id()), "set_dom_subscription", Object{{"enabled", true}});
+        Value id(rpc_.next_id());
+        Value params = Object{{"enabled", true}};
+        co_return co_await rpc_.request_as(std::move(id), "set_dom_subscription", std::move(params));
     }
 
     Awaitable<Result<>> send(Prompt prompt) const override {
