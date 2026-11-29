@@ -15,6 +15,8 @@
 #include "loa/harness/native.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/text.hpp"
+#include "loa/runtime/text_utf8.hpp"
+#include "../kit/json_util.hpp"
 #include "loa/runtime/time.hpp"
 
 namespace loa::harness::claude::native {
@@ -43,17 +45,9 @@ std::optional<std::int64_t> integer(const J* value) { return value ? value->as_i
 bool eq(const J* value, std::string_view s) { return value && value->as_string() && *value->as_string() == s; }
 bool flag(const J* value) { return value && value->as_bool() && *value->as_bool(); }
 void erase_key(O& obj, std::string_view key) { std::erase_if(obj, [&](const auto& p) { return p.first == key; }); }
-void object_set(O& obj, std::string_view key, J value) {
-    for (auto& [name, item] : obj) if (name == key) { item = std::move(value); return; }
-    obj.emplace_back(key, std::move(value));
-}
-void sort_json(J& value) {
-    if (auto* object = value.as_object()) {
-        for (auto& [_, entry] : *object) sort_json(entry);
-        std::ranges::sort(*object, {}, [](const auto& p) -> const std::string& { return p.first; });
-    } else if (auto* array = value.as_array()) for (auto& item : *array) sort_json(item);
-}
-std::string sorted(J value) { sort_json(value); return j::dump(value); }
+void object_set(O& obj, std::string_view key, J value) { kit::jx::set_key(obj, key, std::move(value)); }
+using kit::jx::sort_json;
+std::string sorted(J value) { return kit::jx::canonical(std::move(value)); }
 std::string leftover(const J& block, std::initializer_list<std::string_view> fields) {
     if (auto* o = block.as_object()) { auto copy = *o; return sorted(J(kit::residual::take(copy, std::span<const std::string_view>(fields.begin(), fields.size())))); }
     return sorted(block);
@@ -384,18 +378,8 @@ class Importer {
         for (const auto& [path, bytes] : files) {
             Attrs attrs{{std::string(attr::HARNESS), HARNESS}, {std::string(attr::TYPE), "file"}, {std::string(X_PATH), path}};
             std::string text = bytes;
-            // Rust String::from_utf8 rejects malformed UTF-8; keep raw bytes instead.
-            auto valid = [](std::string_view s) {
-                for (std::size_t i = 0; i < s.size();) {
-                    unsigned char c = s[i]; std::size_t n = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
-                    if (!n || i+n > s.size()) return false;
-                    if (n == 3 && ((c == 0xE0 && static_cast<unsigned char>(s[i+1]) < 0xA0) || (c == 0xED && static_cast<unsigned char>(s[i+1]) >= 0xA0))) return false;
-                    if (n == 4 && ((c == 0xF0 && static_cast<unsigned char>(s[i+1]) < 0x90) || (c == 0xF4 && static_cast<unsigned char>(s[i+1]) >= 0x90))) return false;
-                    i += n;
-                }
-                return true;
-            };
-            if (!valid(text)) { attrs.emplace(attr::RAW, Value::Bytes(bytes.begin(), bytes.end())); text.clear(); }
+            // Malformed UTF-8 (Rust's String::from_utf8 rejects it) keeps its raw bytes.
+            if (!loa::runtime::text::valid_utf8(text)) { attrs.emplace(attr::RAW, Value::Bytes(bytes.begin(), bytes.end())); text.clear(); }
             checked(w().insert(root, ElementKind::Ext, std::move(attrs), std::move(text)));
         }
         if (model) checked(w().set(root, attr::MODEL, *model));

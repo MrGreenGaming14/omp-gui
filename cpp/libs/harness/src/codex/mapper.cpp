@@ -5,6 +5,7 @@
 
 #include "loa/harness/codex/adapter.hpp"
 #include "loa/harness/kit/jsonrpc.hpp"
+#include "../kit/json_util.hpp"
 #include "../kit/try.hpp"
 
 namespace loa::harness::codex {
@@ -13,8 +14,7 @@ using namespace loa::core;
 using loa::contracts::AdapterError;
 using loa::contracts::Result;
 namespace json = loa::runtime::json;
-
-
+using kit::jx::canonical;
 const Json* at(const Json& v, std::string_view name) { return v.find(name); }
 const Json* ptr(const Json& v, std::string_view first, std::string_view second) {
     const Json* child = at(v, first);
@@ -35,15 +35,6 @@ const json::Array& array(const Json* v) {
     static const json::Array empty;
     return v && v->as_array() ? *v->as_array() : empty;
 }
-void sort_json(Json& value) {
-    if (auto* object = value.as_object()) {
-        for (auto& [key, child] : *object) sort_json(child);
-        std::sort(object->begin(), object->end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    } else if (auto* elements = value.as_array()) {
-        for (auto& child : *elements) sort_json(child);
-    }
-}
-std::string canonical(Json value) { sort_json(value); return json::dump(value); }
 std::string dump(const Json* v) { return v ? canonical(*v) : std::string{}; }
 std::string first_line(std::string_view s) { return std::string(s.substr(0, s.find('\n'))); }
 std::string change_line(const Json& change) {
@@ -791,7 +782,4 @@ Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contract
     LOA_CHECK(unwait(decision, w));
     return reply;
 }
-
-#undef COMMIT
-#undef FORWARD
 } // namespace loa::harness::codex

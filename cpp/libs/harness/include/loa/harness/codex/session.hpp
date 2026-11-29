@@ -70,8 +70,11 @@ class CodexSession final : public loa::contracts::HarnessSession {
     };
     CodexSession(std::shared_ptr<Shared> shared, kit::StdioRpc<kit::JsonRpc2> rpc, std::string thread_id,
                  TurnSettings settings);
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<kit::Json>> request(std::string method,
-                                                                                        kit::Json params) const;
+    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<kit::Json>> request(std::string method, kit::Json params) const;
+    template <typename F> void remember(F&& f) const {
+        std::scoped_lock lock(settings_mutex_);
+        f(settings_);
+    }
     std::shared_ptr<Shared> shared_;
     kit::StdioRpc<kit::JsonRpc2> rpc_;
     std::string thread_id_;

@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "loa/harness/claude/driver.hpp"
+#include "../kit/json_util.hpp"
 #include "../kit/try.hpp"
 
 namespace loa::harness::claude {
@@ -54,14 +55,7 @@ std::string msgkey(NodeId id) { return "m:"+std::to_string(id.value); }
 std::string callkey(std::string_view id) { return "c:"+std::string(id); }
 void put(Attrs& attrs, std::string_view key, Value v) { attrs.emplace(std::string(key),std::move(v)); }
 Json obj(std::initializer_list<std::pair<std::string,Json>> pairs) { return Json(Object(pairs)); }
-void sort_json(Json& value) {
-    if(auto array=value.as_array()) {
-        for(auto& child:*array) sort_json(child);
-    } else if(auto object=value.as_object()) {
-        for(auto& [key,child]:*object) sort_json(child);
-        std::sort(object->begin(),object->end(),[](const auto& a,const auto& b){return a.first<b.first;});
-    }
-}
+using kit::jx::sort_json;
 }
 
 Json control_response(std::string_view request_id, std::expected<Json,std::string> outcome) {
@@ -80,8 +74,7 @@ DomWriter Mapper::w() const { return DomWriter(*sink_); }
 std::optional<NodeId> Mapper::turn() const { auto t=ledger_.turn(); return t ? std::optional(t->node) : std::nullopt; }
 
 Result<Mapper> Mapper::create(std::shared_ptr<PatchSink> sink, const loa::contracts::SessionConfig& config) {
-    auto root=kit::insert_root(DomWriter(*sink),HARNESS,config);
-    if (!root) return std::unexpected(std::move(root).error());
+    LOA_BIND(root, kit::insert_root(DomWriter(*sink),HARNESS,config));
     return Mapper(std::move(sink),*root,{},config.model,config.mode);
 }
 Result<Mapper> Mapper::attach(std::shared_ptr<PatchSink> sink, const Dom& dom) {
@@ -107,8 +100,7 @@ Result<Mapper> Mapper::attach(std::shared_ptr<PatchSink> sink, const Dom& dom) {
     return mapper;
 }
 Result<NodeId> Mapper::begin_turn(std::string_view id) {
-    auto result=ledger_.begin_with(w(),nullptr);
-    if(!result) return std::unexpected(AdapterError(AdapterError::Commit{std::move(result).error()}));
+    LOA_COMMIT(result, ledger_.begin_with(w(),nullptr));
     NodeId node=*result;
     LOA_CHECK_COMMIT(w().set(node,attr::STARTED,now_ms()));
     if(!id.empty()) LOA_CHECK_COMMIT(w().set(node,attr::ID,std::string(id)));
@@ -117,14 +109,14 @@ Result<NodeId> Mapper::begin_turn(std::string_view id) {
 }
 Result<NodeId> Mapper::open_turn(std::string_view text, std::string_view by, std::string_view uuid) {
     if(turn_open()) return std::unexpected(AdapterError(AdapterError::Busy{}));
-    auto begun=begin_turn(uuid); if(!begun) return std::unexpected(std::move(begun).error());
+    LOA_BIND(begun, begin_turn(uuid));
     LOA_CHECK_COMMIT(w().insert(*begun,ElementKind::Message,Attrs{{std::string(attr::ROLE),Role::User},{std::string(attr::STATUS),MessageStatus::Done},{std::string(attr::ID),std::string(uuid)},{std::string(attr::BY),std::string(by)}},std::string(text)));
     return *begun;
 }
 Result<std::optional<NodeId>> Mapper::current_turn() {
     if(draining_) return std::nullopt;
     if(auto t=turn()) return t;
-    auto r=begin_turn(""); if(!r) return std::unexpected(std::move(r).error()); return std::optional(*r);
+    LOA_BIND(r, begin_turn("")); return std::optional(*r);
 }
 Result<> Mapper::end_turn(TurnStatus status) {
     if(status==TurnStatus::Done && ledger_.turn()) {
@@ -192,8 +184,7 @@ Result<> Mapper::on_system(const Json& raw) {
         for(auto node:uncompacted_) if(node!=turn()) covers.emplace_back(node);
         Attrs attrs{{std::string(attr::COVERS),std::move(covers)},{std::string(attr::CREATED),now_ms()}};
         if(auto tokens=field(field(raw,"compact_metadata"),"pre_tokens").as_i64()) put(attrs,attr::TOKENS_BEFORE,*tokens);
-        auto inserted=w().insert(ledger_.session,ElementKind::Compaction,std::move(attrs));
-        if(!inserted) return std::unexpected(AdapterError(AdapterError::Commit{std::move(inserted).error()}));
+        LOA_COMMIT(inserted, w().insert(ledger_.session,ElementKind::Compaction,std::move(attrs)));
         open_compaction_=*inserted;
         std::erase_if(uncompacted_,[&](NodeId n){return n!=turn();}); return {};
     }
@@ -221,8 +212,7 @@ Result<> Mapper::on_task_started(std::string_view task, const Json& raw) {
     Attrs attrs{{std::string(attr::KIND),kind},{std::string(attr::STATUS),JobStatus::Running},{std::string(attr::ID),std::string(task)},{std::string(attr::STARTED),now_ms()}};
     if(auto description=s(raw,"description")) put(attrs,attr::TITLE,*description);
     if(call) put(attrs,attr::CALL,*call);
-    auto inserted=w().insert(call.value_or(turn().value_or(ledger_.session)),ElementKind::Job,std::move(attrs));
-    if(!inserted) return std::unexpected(AdapterError(AdapterError::Commit{std::move(inserted).error()}));
+    LOA_COMMIT(inserted, w().insert(call.value_or(turn().value_or(ledger_.session)),ElementKind::Job,std::move(attrs)));
     jobs_.insert_or_assign(std::string(task),*inserted);
     if(id) jobs_.insert_or_assign(*id,*inserted);
     return {};
@@ -239,8 +229,7 @@ Result<Mapper::StreamBlock> Mapper::open_message(NodeId turn, std::string_view k
     Attrs attrs{{std::string(attr::ROLE),Role::Assistant},{std::string(attr::STATUS),MessageStatus::Streaming}};
     if(kind=="thinking") put(attrs,attr::KIND,MessageKind::Thinking);
     if(model) put(attrs,attr::MODEL,*model);
-    auto node=w().insert(turn,ElementKind::Message,std::move(attrs),std::string(content));
-    if(!node) return std::unexpected(AdapterError(AdapterError::Commit{std::move(node).error()}));
+    LOA_COMMIT(node, w().insert(turn,ElementKind::Message,std::move(attrs),std::string(content)));
     ledger_.open(msgkey(*node),*node);
     return StreamBlock{std::string(kind),*node,*node,false};
 }
@@ -252,10 +241,8 @@ Result<Mapper::StreamBlock> Mapper::open_call(NodeId turn, std::string_view id,
                                                 std::string_view tool, std::string_view input_text) {
     Attrs attrs{{std::string(attr::TOOL),std::string(tool)},{std::string(attr::CALL_ID),std::string(id)},
                 {std::string(attr::STATUS),CallStatus::Running},{std::string(attr::STARTED),now_ms()}};
-    auto call=w().insert(turn,ElementKind::Call,std::move(attrs));
-    if(!call) return std::unexpected(AdapterError(AdapterError::Commit{std::move(call).error()}));
-    auto input=w().insert(*call,ElementKind::Input,Attrs{{std::string(attr::FORMAT),"json"}},std::string(input_text));
-    if(!input) return std::unexpected(AdapterError(AdapterError::Commit{std::move(input).error()}));
+    LOA_COMMIT(call, w().insert(turn,ElementKind::Call,std::move(attrs)));
+    LOA_COMMIT(input, w().insert(*call,ElementKind::Input,Attrs{{std::string(attr::FORMAT),"json"}},std::string(input_text)));
     ledger_.open(callkey(id),*call);
     calls_.insert_or_assign(std::string(id),Call{*call,{}});
     return StreamBlock{"tool_use",*call,*input,false};
@@ -263,7 +250,7 @@ Result<Mapper::StreamBlock> Mapper::open_call(NodeId turn, std::string_view id,
 Result<> Mapper::on_stream(const Json& event) {
     auto kind=text(event,"type");
     if(kind=="message_start") {
-        auto current=current_turn(); if(!current) return std::unexpected(std::move(current).error());
+        LOA_BIND(current, current_turn());
         if(*current) {
             auto& body=field(event,"message");
             std::optional<std::string> model;
@@ -281,12 +268,10 @@ Result<> Mapper::on_stream(const Json& event) {
         auto block_kind=kind_of(*block);
         std::optional<StreamBlock> entry;
         if(block_kind=="tool_use") {
-            auto result=open_call(*turn(),text(*block,"id"),text(*block,"name"),"");
-            if(!result) return std::unexpected(std::move(result).error());
+            LOA_BIND(result, open_call(*turn(),text(*block,"id"),text(*block,"name"),""));
             entry=*result;
         } else if(!block_kind.empty()) {
-            auto result=open_message(*turn(),block_kind,stream_->model,text(*block,block_kind));
-            if(!result) return std::unexpected(std::move(result).error());
+            LOA_BIND(result, open_message(*turn(),block_kind,stream_->model,text(*block,block_kind)));
             entry=*result;
         }
         // Claude streams index-aligned blocks. A gap is filled with empty entries.
@@ -318,8 +303,7 @@ Result<> Mapper::complete_call(NodeId call, const Json& block, const std::string
                 {std::string(attr::CALL),call},{std::string(attr::STARTED),now_ms()}};
     if(auto agent=s(input,"subagent_type")) put(attrs,attr::AGENT,*agent);
     if(auto description=s(input,"description")) put(attrs,attr::TITLE,*description);
-    auto job=w().insert(call,ElementKind::Job,std::move(attrs));
-    if(!job) return std::unexpected(AdapterError(AdapterError::Commit{std::move(job).error()}));
+    LOA_COMMIT(job, w().insert(call,ElementKind::Job,std::move(attrs)));
     jobs_.insert_or_assign(id,*job);
     if(!yes(field(input,"run_in_background"))) if(auto it=calls_.find(id); it!=calls_.end()) it->second.job=*job;
     return {};
@@ -342,7 +326,7 @@ Result<> Mapper::on_assistant(const Json& raw) {
             LOA_CHECK_COMMIT(w().append(it->second,*chunk+"\n"));
         return {};
     }
-    auto current=current_turn(); if(!current) return std::unexpected(std::move(current).error());
+    LOA_BIND(current, current_turn());
     if(!*current || !body.is_object()) return {};
     auto id=text(body,"id");
     auto uuid=s(raw,"uuid");
@@ -356,14 +340,12 @@ Result<> Mapper::on_assistant(const Json& raw) {
             if(!streamed->streamed && !content.empty()) LOA_CHECK_COMMIT(w().set_text(streamed->target,content));
             node=streamed->node;
         } else if(kind=="tool_use") {
-            auto opened=open_call(**current,text(block,"id"),text(block,"name"),content);
-            if(!opened) return std::unexpected(std::move(opened).error());
+            LOA_BIND(opened, open_call(**current,text(block,"id"),text(block,"name"),content));
             node=opened->node;
         } else {
             std::optional<std::string> model;
             if(auto m=s(body,"model")) model=*m;
-            auto opened=open_message(**current,kind,model,content);
-            if(!opened) return std::unexpected(std::move(opened).error());
+            LOA_BIND(opened, open_message(**current,kind,model,content));
             node=opened->node;
         }
         if(kind=="tool_use") LOA_CHECK(complete_call(node,block,uuid));
@@ -442,7 +424,7 @@ Result<std::optional<Output>> Mapper::on_control(const Json& raw) {
     return std::optional<Output>(Write{control_response(request_id,std::unexpected("unsupported control request `"+subtype+"`"))});
 }
 Result<std::optional<Output>> Mapper::on_can_use_tool(std::string_view request_id, const Json& request) {
-    auto current=current_turn(); if(!current) return std::unexpected(std::move(current).error());
+    LOA_BIND(current, current_turn());
     if(!*current) {
         auto deny=obj({{"behavior","deny"},{"message","The turn was interrupted."}});
         return std::optional<Output>(Write{control_response(request_id,std::move(deny))});
@@ -485,8 +467,7 @@ Result<std::optional<Output>> Mapper::on_can_use_tool(std::string_view request_i
     Pending pending{std::string(request_id),kind,std::move(tool),input,{},{}};
     if(auto suggestions=request.find("permission_suggestions"); suggestions && !suggestions->is_null()) pending.suggestions=*suggestions;
     for(auto& [attrs,body]:asks) {
-        auto node=w().insert(call.value_or(**current),ElementKind::Decision,std::move(attrs),std::move(body));
-        if(!node) return std::unexpected(AdapterError(AdapterError::Commit{std::move(node).error()}));
+        LOA_COMMIT(node, w().insert(call.value_or(**current),ElementKind::Decision,std::move(attrs),std::move(body)));
         ledger_.wait(*node);
         pending.decisions.emplace_back(*node,std::nullopt);
     }
