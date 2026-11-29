@@ -55,16 +55,6 @@ class ClaudeCode final : public loa::contracts::HarnessAccount {
 
   private:
     [[nodiscard]] loa::contracts::CommandSpec command(std::vector<std::string> args) const;
-    template <typename Change>
-    [[nodiscard]] account_support::Result<> edit(Change&& change) const {
-        auto loaded = loa::settings::models::load_snapshot(settings_path_);
-        if (!loaded) return std::unexpected(std::move(loaded.error()));
-        auto& [snapshot, text] = *loaded;
-        auto edited = account_support::edit_file<account_support::JsonDoc>(
-            snapshot, text ? std::string_view(*text) : std::string_view{}, std::forward<Change>(change));
-        if (!edited) return std::unexpected(std::move(edited.error()));
-        return {};
-    }
 
     std::filesystem::path program_;
     std::filesystem::path settings_path_;

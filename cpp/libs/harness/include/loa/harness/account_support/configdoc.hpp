@@ -3,6 +3,7 @@
 // Shared string-setting edits for harness configuration documents (port of
 // `account_support/configdoc.rs`).
 
+#include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -103,6 +104,17 @@ template <typename D, typename F>
     if (auto check = D::parse(after, what); !check) return std::unexpected(std::move(check.error()));
     if (auto saved = loa::settings::models::save_snapshot(snapshot, after); !saved) return std::unexpected(std::move(saved.error()));
     return true;
+}
+
+// Loads `path` and edits it as `D` through `edit_file`.
+template <typename D, typename F>
+[[nodiscard]] Result<> edit_path(const std::filesystem::path& path, F&& edit) {
+    auto loaded = loa::settings::models::load_snapshot(path);
+    if (!loaded) return std::unexpected(std::move(loaded.error()));
+    auto& [snapshot, text] = *loaded;
+    auto edited = edit_file<D>(snapshot, text ? std::string_view(*text) : std::string_view{}, std::forward<F>(edit));
+    if (!edited) return std::unexpected(std::move(edited.error()));
+    return {};
 }
 
 } // namespace loa::harness::account_support

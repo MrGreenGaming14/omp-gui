@@ -55,6 +55,8 @@ struct Paginator {
 
 // `bytes` bytes from the OS random source (OpenSSL RAND_bytes) as lowercase hex.
 [[nodiscard]] std::string random_hex(std::size_t bytes);
+// A random (version 4) UUID in lowercase hex, hyphenated unless `simple`.
+[[nodiscard]] std::string uuid_v4(bool simple = false);
 
 // The MIME type of png, jpg, jpeg, gif, webp, svg and pdf files (extension case-insensitive).
 [[nodiscard]] std::optional<std::string_view> mime_of(const std::filesystem::path& p);

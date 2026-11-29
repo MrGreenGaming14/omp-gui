@@ -18,4 +18,7 @@ using loa::contracts::SignInState;
 // whitespace and control characters.
 [[nodiscard]] loa::settings::models::Result<> validate_model_name(std::string_view field, std::string_view name);
 
+// A settings error as the adapter error the account API returns.
+[[nodiscard]] loa::contracts::AdapterError account_error(const loa::settings::models::Error& error);
+
 } // namespace loa::harness::account_support

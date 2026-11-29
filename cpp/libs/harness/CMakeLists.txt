@@ -8,6 +8,7 @@ add_library(loa_harness STATIC
   src/kit/proc.cpp
   src/kit/residual.cpp
   src/kit/rpc.cpp
+  src/kit/session_util.cpp
   src/native.cpp
   src/omp2/mapper.cpp
   src/omp2/omp2.cpp

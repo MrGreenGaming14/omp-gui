@@ -3,21 +3,19 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <fstream>
-#include <iomanip>
 #include <mutex>
-#include <sstream>
 
 #include <asio/steady_timer.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
-#include <openssl/rand.h>
 
+#include "../kit/session_util.hpp"
 #include "loa/harness/claude/mapper.hpp"
 #include "loa/harness/claude/mcp.hpp"
 #include "loa/harness/claude/native.hpp"
 #include "loa/runtime/exec.hpp"
+#include "loa/runtime/text.hpp"
 
 namespace loa::harness::claude {
 namespace {
@@ -28,18 +26,7 @@ using loa::runtime::json::Object;
 
 const Json* field(const Json& obj, std::string_view key) { return obj.find(key); }
 std::string string(const Json* value) { return value && value->as_string() ? *value->as_string() : std::string{}; }
-std::string uuid() {
-    std::array<unsigned char, 16> bytes{};
-    if (RAND_bytes(bytes.data(), bytes.size()) != 1) return {};
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    std::ostringstream out;
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) out << '-';
-        out << std::hex << std::setfill('0') << std::setw(2) << unsigned(bytes[i]);
-    }
-    return out.str();
-}
+using loa::runtime::text::uuid_v4;
 
 class Shared final : public kit::Inbound, public std::enable_shared_from_this<Shared> {
   public:
@@ -109,28 +96,16 @@ class ClaudeSession final : public HarnessSession {
                     else if (extension == ".webp") mime = "image/webp";
                 }
                 if (mime.starts_with("image/") && mime != "image/svg+xml") {
-                    std::ifstream stream(attachment.path, std::ios::binary);
-                    if (!stream) co_return std::unexpected(AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "reading attachment failed")}));
-                    std::string bytes((std::istreambuf_iterator<char>(stream)), {});
-                    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-                    std::string encoded;
-                    encoded.reserve((bytes.size() + 2) / 3 * 4);
-                    for (std::size_t i = 0; i < bytes.size(); i += 3) {
-                        auto a = static_cast<unsigned char>(bytes[i]);
-                        auto b = i + 1 < bytes.size() ? static_cast<unsigned char>(bytes[i + 1]) : 0;
-                        auto c = i + 2 < bytes.size() ? static_cast<unsigned char>(bytes[i + 2]) : 0;
-                        encoded += alphabet[a >> 2]; encoded += alphabet[((a & 3) << 4) | (b >> 4)];
-                        encoded += i + 1 < bytes.size() ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
-                        encoded += i + 2 < bytes.size() ? alphabet[c & 63] : '=';
-                    }
-                    blocks.emplace_back(Object{{"type", "image"}, {"source", Object{{"type", "base64"}, {"media_type", mime}, {"data", std::move(encoded)}}}});
+                    auto encoded = kit::read_base64(attachment.path);
+                    if (!encoded) co_return std::unexpected(AdapterError::io("reading attachment failed"));
+                    blocks.emplace_back(Object{{"type", "image"}, {"source", Object{{"type", "base64"}, {"media_type", mime}, {"data", std::move(*encoded)}}}});
                 } else {
                     blocks.emplace_back(Object{{"type", "text"}, {"text", "Attached file: " + attachment.path.string()}});
                 }
             }
             content = Json(std::move(blocks));
         }
-        auto id = uuid();
+        auto id = uuid_v4();
         auto mapped = shared_->mapped([&](Mapper& mapper) { return mapper.open_turn(prompt.text, prompt.by, id); });
         if (!mapped) co_return std::unexpected(mapped.error());
         Json line(Object{{"type", "user"}, {"message", Object{{"role", "user"}, {"content", std::move(content)}}},
@@ -340,7 +315,7 @@ std::optional<kit::Incoming> ClaudeControl::classify(Json msg) const {
     return kit::incoming::Response{std::move(id), value ? *value : Json{}};
 }
 
-Awaitable<Availability> ClaudeAdapter::availability() const { co_return Availability::probe(executable_, {"--version"}); }
+Awaitable<Availability> ClaudeAdapter::availability() const { co_return Availability::probe(executable_); }
 Capabilities ClaudeAdapter::capabilities() const {
     return Capabilities::builder().schema(loa::core::SCHEMA_VERSION)
         .features(std::array{Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode})

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "../../kit/os_error.hpp"
 #include "internal.hpp"
 #include "loa/harness/native.hpp"
 
@@ -16,13 +17,7 @@ using loa::contracts::Result;
 
 namespace {
 
-// `err` worded like Rust's `io::Error` display.
-AdapterError io_error(int err) {
-    const ErrorCode code = err == ENOENT ? ErrorCode::not_found
-                           : err == EACCES || err == EPERM ? ErrorCode::permission_denied
-                                                            : ErrorCode::io;
-    return AdapterError::Io{loa::Error(code, std::string(std::strerror(err)) + " (os error " + std::to_string(err) + ")")};
-}
+using kit::detail::io_error;
 
 } // namespace
 

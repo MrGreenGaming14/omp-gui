@@ -436,7 +436,7 @@ class Exporter {
         if (!r) return r;
         std::stable_sort(lines_.begin(), lines_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         for (const auto& [_, line] : lines_) out << line << '\n';
-        if (!out) return std::unexpected(AdapterError{AdapterError::Io{loa::Error(loa::ErrorCode::io, "writing Codex rollout failed")}});
+        if (!out) return std::unexpected(AdapterError::io("writing Codex rollout failed"));
         return {};
     }
   private:
@@ -652,7 +652,7 @@ Result<> import(std::istream& input, core::PatchSink& sink, std::string_view nod
         }
         ++index;
     }
-    if (input.bad()) return std::unexpected(AdapterError{AdapterError::Io{loa::Error(loa::ErrorCode::io, "reading Codex rollout failed")}});
+    if (input.bad()) return std::unexpected(AdapterError::io("reading Codex rollout failed"));
     return importer.finish();
 }
 

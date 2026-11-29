@@ -11,6 +11,7 @@
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "loa/runtime/text.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::harness::omp {
 
@@ -24,27 +25,7 @@ std::string_view trim(std::string_view s) {
     return s;
 }
 
-// Strict UTF-8 check (no overlongs, surrogates or code points above U+10FFFF).
-bool valid_utf8(std::string_view s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        std::size_t need = 0;
-        unsigned char lo = 0x80, hi = 0xBF;
-        if (c < 0x80) need = 0;
-        else if (c >= 0xC2 && c <= 0xDF) need = 1;
-        else if (c >= 0xE0 && c <= 0xEF) { need = 2; if (c == 0xE0) lo = 0xA0; if (c == 0xED) hi = 0x9F; }
-        else if (c >= 0xF0 && c <= 0xF4) { need = 3; if (c == 0xF0) lo = 0x90; if (c == 0xF4) hi = 0x8F; }
-        else return false;
-        if (i + need >= s.size() && need > 0) return false;
-        for (std::size_t k = 1; k <= need; ++k) {
-            const auto b = static_cast<unsigned char>(s[i + k]);
-            if (k == 1 ? (b < lo || b > hi) : (b & 0xC0) != 0x80) return false;
-        }
-        i += need + 1;
-    }
-    return true;
-}
+using loa::runtime::text::valid_utf8;
 
 // "exit status: N" or "signal", as Rust's `ExitStatus` display.
 std::string status_text(const std::optional<int>& code) {

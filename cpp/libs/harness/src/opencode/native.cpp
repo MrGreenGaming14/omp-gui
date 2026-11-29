@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 
+#include "../kit/os_error.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/writer.hpp"
 #include "loa/harness/opencode/ids.hpp"
@@ -29,11 +30,7 @@ using loa::core::Node;
 using loa::core::NodeId;
 using json::Value;
 
-AdapterError io_error(int err) {
-    const ErrorCode code = err == ENOENT ? ErrorCode::not_found
-                           : err == EACCES || err == EPERM ? ErrorCode::permission_denied : ErrorCode::io;
-    return AdapterError::Io{loa::Error(code, std::string(std::strerror(err)) + " (os error " + std::to_string(err) + ")")};
-}
+using kit::detail::io_error;
 
 Result<Value> object(std::string_view text, const Node& node, std::string_view name) {
     auto value = json_util::parse_object(text);

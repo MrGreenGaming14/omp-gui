@@ -6,14 +6,15 @@
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <random>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "loa/core/writer.hpp"
 #include "loa/harness/kit/residual.hpp"
+#include "loa/harness/native.hpp"
 #include "loa/runtime/json.hpp"
+#include "loa/runtime/text.hpp"
 #include "loa/runtime/time.hpp"
 
 namespace loa::harness::claude::native {
@@ -60,33 +61,24 @@ std::string leftover(const J& block, std::initializer_list<std::string_view> fie
 J parse_or_string(std::string_view text) { auto value = j::parse(text); return value ? std::move(*value) : J(text); }
 std::string read_file(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) throw AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "cannot read " + path.string())});
+    if (!in) throw AdapterError::io("cannot read " + path.string());
     std::string text(std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{});
-    if (in.bad()) throw AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "cannot read " + path.string())});
+    if (in.bad()) throw AdapterError::io("cannot read " + path.string());
     return text;
 }
 void write_file(const fs::path& path, std::string_view bytes) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    if (ec) throw AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, ec.message())});
+    if (ec) throw AdapterError::io(ec.message());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!out) throw AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "cannot write " + path.string())});
+    if (!out) throw AdapterError::io("cannot write " + path.string());
 }
 std::optional<fs::path> side_dir(const fs::path& file) {
     if (!file.has_extension()) return std::nullopt;
     fs::path side = file; side.replace_extension(); return side;
 }
-std::string uuid(bool simple = false) {
-    static thread_local std::mt19937_64 random(std::random_device{}());
-    std::array<unsigned char, 16> b{};
-    for (unsigned i = 0; i < 16; i += 8) { auto bits = random(); for (unsigned n = 0; n < 8; ++n) b[i+n] = static_cast<unsigned char>(bits >> (n*8)); }
-    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
-    constexpr char hex[] = "0123456789abcdef";
-    std::string out; out.reserve(simple ? 32 : 36);
-    for (unsigned i = 0; i < 16; ++i) { if (!simple && (i == 4 || i == 6 || i == 8 || i == 10)) out += '-'; out += hex[b[i] >> 4]; out += hex[b[i] & 15]; }
-    return out;
-}
+using loa::runtime::text::uuid_v4;
 template <typename T> T checked(std::expected<T, CommitError> result) {
     if (!result) throw AdapterError(AdapterError::Commit{result.error()});
     return std::move(*result);
@@ -512,7 +504,7 @@ class Writer {
     J assistant_message(const Node& node, O item) {
         std::string id;
         if (assistant && assistant->first == node.parent) id = assistant->second;
-        else id = "msg_" + uuid(true);
+        else id = "msg_" + uuid_v4(true);
         assistant = {{node.parent, id}};
         O message{{"id", J(id)}, {"type", J("message")}, {"role", J("assistant")}};
         if (auto model = node.str_attr(attr::MODEL).or_else([&] { return root.str_attr(attr::MODEL); }))
@@ -521,7 +513,7 @@ class Writer {
         return J(std::move(message));
     }
     void fresh(const Node& node) {
-        std::string id = uuid();
+        std::string id = uuid_v4();
         O extra;
         std::string_view type;
         J message;
@@ -534,7 +526,7 @@ class Writer {
                 type = "user"; message = J(O{{"role", J("user")}, {"content", J(node.text)}});
             }
         } else if (node.kind == ElementKind::Call) {
-            if (!node.str_attr(attr::CALL_ID)) call_ids[node.id] = "toolu_" + uuid(true);
+            if (!node.str_attr(attr::CALL_ID)) call_ids[node.id] = "toolu_" + uuid_v4(true);
             call_lines[node.id] = id;
             type = "assistant"; message = assistant_message(node, tool_use(node));
         } else if (node.kind == ElementKind::Result) {
@@ -632,7 +624,7 @@ Result<> import(const fs::path& path, PatchSink& sink) {
         importer.finish(files);
         return {};
     } catch (const AdapterError& e) { return std::unexpected(e); }
-      catch (const fs::filesystem_error& e) { return std::unexpected(AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, e.what())})); }
+      catch (const fs::filesystem_error& e) { return std::unexpected(AdapterError::io(e.what())); }
 }
 Result<> export_(const Dom& dom, const fs::path& out) {
     try {
@@ -673,19 +665,13 @@ Result<> export_(const Dom& dom, const fs::path& out) {
         return {};
     } catch (const AdapterError& error) { return std::unexpected(error); }
       catch (const fs::filesystem_error& error) {
-        return std::unexpected(AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, error.what())}));
+        return std::unexpected(AdapterError::io(error.what()));
     }
 }
 
 
-std::vector<kit::NativeSession> discover(const fs::path& home) {
-    std::vector<kit::NativeSession> result;
-    for (auto& path : kit::walk(home / ".claude/projects", 1, [](std::string_view name) { return name.ends_with(".jsonl"); }))
-        if (auto session = kit::NativeSession::at(HARNESS, path, kit::parent_name(path), std::nullopt)) result.push_back(std::move(*session));
-    return result;
-}
 Result<> ClaudeNative::import(const fs::path& path, PatchSink& sink) const { return native::import(path, sink); }
 Result<> ClaudeNative::export_(const Dom& dom, const fs::path& out) const { return native::export_(dom, out); }
-std::vector<kit::NativeSession> ClaudeNative::discover(const fs::path& home) const { return native::discover(home); }
+std::vector<kit::NativeSession> ClaudeNative::discover(const fs::path& home) const { return loa::harness::native::discover_claude(home); }
 
 } // namespace loa::harness::claude::native

@@ -39,7 +39,7 @@ CodexAdapter CodexAdapter::with_args(std::vector<std::string> args) const {
 }
 std::string_view CodexAdapter::harness() const { return HARNESS; }
 Awaitable<Availability> CodexAdapter::availability() const {
-    co_return Availability::probe(executable_, {"--version"});
+    co_return Availability::probe(executable_);
 }
 Capabilities CodexAdapter::capabilities() const {
     return Capabilities{.schema_version = loa::core::SCHEMA_VERSION,
@@ -90,16 +90,16 @@ Awaitable<Result<SessionPtr>> CodexAdapter::fork(SessionConfig config, const loa
 }
 Result<> CodexAdapter::import(const std::filesystem::path& native, loa::core::PatchSink& sink) const {
     std::ifstream in(native, std::ios::binary);
-    if (!in) return std::unexpected(AdapterError::Io{loa::Error{loa::ErrorCode::io, "couldn't open Codex rollout: " + native.string()}});
+    if (!in) return std::unexpected(AdapterError::io("couldn't open Codex rollout: " + native.string()));
     return rollout::import(in, sink, node_);
 }
 Result<> CodexAdapter::export_(const loa::core::Dom& dom, const std::filesystem::path& out) const {
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
-    if (!file) return std::unexpected(AdapterError::Io{loa::Error{loa::ErrorCode::io, "couldn't create Codex rollout: " + out.string()}});
+    if (!file) return std::unexpected(AdapterError::io("couldn't create Codex rollout: " + out.string()));
     auto written = rollout::CodexNative::export_(dom, file);
     if (!written) return written;
     file.flush();
-    if (!file) return std::unexpected(AdapterError::Io{loa::Error{loa::ErrorCode::io, "couldn't write Codex rollout: " + out.string()}});
+    if (!file) return std::unexpected(AdapterError::io("couldn't write Codex rollout: " + out.string()));
     return {};
 }
 void register_factory() {

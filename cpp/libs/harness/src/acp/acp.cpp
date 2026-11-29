@@ -8,6 +8,7 @@
 #include <format>
 #include <utility>
 
+#include "../kit/session_util.hpp"
 #include "../kit/sync.hpp"
 #include "loa/core/writer.hpp"
 #include "loa/harness/kit/jsonrpc.hpp"
@@ -50,12 +51,8 @@ struct Modes {
 };
 
 // The inbound port and the state the session shares with it.
-struct Shared final : kit::Inbound {
-    mutable std::mutex mutex;
-    mutable AcpMapper mapper;
-    std::shared_ptr<PatchSink> sink;
+struct Shared final : kit::Inbound, kit::MappedState<AcpMapper> {
     std::shared_ptr<Host> host;
-    mutable kit::StateWatch state;
     mutable std::atomic<bool> shutting_down{false};
 
     mutable std::mutex slots;
@@ -66,7 +63,7 @@ struct Shared final : kit::Inbound {
     mutable std::optional<std::vector<HarnessModel>> models;
 
     Shared(AcpMapper m, std::shared_ptr<PatchSink> s, std::shared_ptr<Host> h)
-        : mapper(std::move(m)), sink(std::move(s)), host(std::move(h)), state(mapper.ledger().state()) {}
+        : MappedState(std::move(m), std::move(s)), host(std::move(h)) {}
 
     [[nodiscard]] std::string id() const {
         std::scoped_lock lock(slots);
@@ -76,15 +73,6 @@ struct Shared final : kit::Inbound {
     [[nodiscard]] std::optional<kit::Writer> current_writer() const {
         std::scoped_lock lock(slots);
         return writer;
-    }
-
-    // Runs `f` on the mapper under its lock and publishes the state after.
-    template <typename T, typename F>
-    Result<T> with(F&& f) const {
-        std::scoped_lock lock(mutex);
-        Result<T> result = f(mapper, DomWriter(*sink));
-        state.set(mapper.ledger().state());
-        return result;
     }
 
     Result<> feed(Input in) const {
@@ -264,11 +252,7 @@ Awaitable<Result<>> AcpSession::send(Prompt prompt) const {
     RpcResult<void> sent;
     {
         std::scoped_lock lock(shared.mutex);
-        switch (shared.mapper.ledger().state()) {
-        case SessionState::Closed: co_return std::unexpected(AdapterError(AdapterError::Closed{}));
-        case SessionState::Idle: break;
-        default: co_return std::unexpected(AdapterError(AdapterError::Busy{}));
-        }
+        if (auto refused = kit::admit(shared.mapper.ledger().state())) co_return std::unexpected(std::move(*refused));
         auto applied = shared.mapper.apply(input::Prompt{std::to_string(id), std::move(prompt)}, DomWriter(*shared.sink));
         shared.state.set(shared.mapper.ledger().state());
         if (!applied) co_return std::unexpected(std::move(applied).error());

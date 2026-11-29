@@ -4,10 +4,12 @@
 #include <asio/experimental/awaitable_operators.hpp>
 #include <asio/experimental/channel.hpp>
 
+#include <algorithm>
 #include <array>
 #include <format>
 
 #include "../kit/utf8.hpp"
+#include "loa/harness/account_support/account_support.hpp"
 #include "loa/contracts/login_channels.hpp"
 #include "unicode.hpp"
 
@@ -246,6 +248,22 @@ Awaitable<void> CliLogin::run(std::shared_ptr<LoginChannels> channels) {
     }
     (void)co_await out.send(std::move(update));
     process_.reset();
+}
+
+loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>> cli_login(
+    std::shared_ptr<const ProcessRunner> runner, const std::filesystem::path& program, std::span<const CliLoginArgs> table,
+    loa::contracts::LoginKind kind, std::string_view refusal) {
+    for (const auto& entry : table) {
+        if (entry.kind != kind) continue;
+        std::vector<std::string> args;
+        for (std::size_t at = 0; at < entry.args.size();) {
+            const auto space = std::min(entry.args.find(' ', at), entry.args.size());
+            args.emplace_back(entry.args.substr(at, space - at));
+            at = space + 1;
+        }
+        return std::make_unique<CliLoginCommand>(std::move(runner), CommandSpec::make(program, std::move(args)));
+    }
+    return std::unexpected(account_error(loa::settings::models::Error::invalid("login kind", std::string(refusal))));
 }
 
 } // namespace loa::harness::account_support

@@ -40,14 +40,9 @@ template <typename M, typename O>
     requires DrivenPair<M, O>
 Awaitable<loa::contracts::Result<>> DrivenSession<M, O>::send(loa::contracts::Prompt prompt) const {
     using loa::contracts::AdapterError;
-    using loa::contracts::SessionState;
     {
         std::scoped_lock lock(mutex_);
-        switch (mapper_.ledger().state()) {
-        case SessionState::Closed: co_return std::unexpected(AdapterError(AdapterError::Closed{}));
-        case SessionState::Idle: break;
-        default: co_return std::unexpected(AdapterError(AdapterError::Busy{}));
-        }
+        if (auto refused = admit(mapper_.ledger().state())) co_return std::unexpected(std::move(*refused));
         loa::core::DomWriter w(*sink_);
         if (auto begun = mapper_.ledger_mut().begin(w, prompt); !begun)
             co_return std::unexpected(AdapterError(AdapterError::Commit{std::move(begun).error()}));
@@ -89,8 +84,7 @@ Awaitable<loa::contracts::Result<>> DrivenSession<M, O>::set_model(loa::contract
 template <typename M, typename O>
     requires DrivenPair<M, O>
 Awaitable<loa::contracts::Result<>> DrivenSession<M, O>::wait_idle() const {
-    if (co_await state_.wait_settled() == loa::contracts::SessionState::Idle) co_return loa::contracts::Result<>{};
-    co_return std::unexpected(loa::contracts::AdapterError(loa::contracts::AdapterError::Closed{}));
+    co_return settled(co_await state_.wait_settled());
 }
 
 template <typename M, typename O>

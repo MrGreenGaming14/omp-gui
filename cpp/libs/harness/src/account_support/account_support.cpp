@@ -18,4 +18,8 @@ loa::settings::models::Result<> validate_model_name(std::string_view field, std:
     return {};
 }
 
+loa::contracts::AdapterError account_error(const loa::settings::models::Error& error) {
+    return loa::contracts::AdapterError::Protocol{error.to_string()};
+}
+
 } // namespace loa::harness::account_support

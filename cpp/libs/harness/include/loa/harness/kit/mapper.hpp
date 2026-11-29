@@ -80,6 +80,15 @@ class StateWatch {
     std::unique_ptr<Impl> impl_;
 };
 
+// Why a prompt can't start now: `Closed`, then `Busy` unless idle; `nullopt` when it can.
+[[nodiscard]] std::optional<loa::contracts::AdapterError> admit(bool closed, bool idle);
+[[nodiscard]] inline std::optional<loa::contracts::AdapterError> admit(loa::contracts::SessionState state) {
+    return admit(state == loa::contracts::SessionState::Closed, state == loa::contracts::SessionState::Idle);
+}
+
+// The `wait_idle` result for a settled state: ok when `Idle`, `Closed` otherwise.
+[[nodiscard]] loa::contracts::Result<> settled(loa::contracts::SessionState state);
+
 template <typename M, typename O>
 concept DrivenPair = std::derived_from<M, EventMapper<typename M::Event, typename M::Reply>> &&
                      std::derived_from<O, HarnessOps<typename M::Reply>>;
