@@ -3,10 +3,17 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include <QApplication>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QStyle>
 
 #include "../../models/tests/support.hpp"
+#include "loa/ui/kit/theme.hpp"
 #include "loa/ui/settings/peers/view.hpp"
 
 namespace peers_tests {
@@ -46,4 +53,29 @@ TEST_CASE("peers rows pack left and buttons keep their width") {
     CHECK(add->width() < view.width() / 3);
 }
 
+// Rust `crate::scroll`: content padded `M` on the left and right of the full pane, with the
+// scrollbar floating over the right padding rather than taking width.
+TEST_CASE("peers content spans the pane inside the M padding") {
+    (void)loa::ui::settings::models::test::app();
+    auto s = peers_tests::state();
+    PeersView view;
+    view.resize(660, 300);
+    view.render(s);
+    view.show();
+    QApplication::processEvents();
+    QApplication::processEvents();
+    auto* key = view.findChild<QLineEdit*>(QStringLiteral("loa-peers-key"));
+    auto* area = view.findChild<QScrollArea*>();
+    REQUIRE(key);
+    REQUIRE(area);
+    CHECK(area->verticalScrollBar()->isVisible());
+    const int m = static_cast<int>(loa::ui::kit::theme::sp(loa::ui::kit::theme::SpaceRole::M) + 0.5F);
+    const int left = key->mapTo(&view, QPoint()).x();
+    const int right = view.width() - (left + key->width());
+    CHECK(left == m);
+    const int bar = area->verticalScrollBar()->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, area->verticalScrollBar());
+    CHECK(right == std::max(m, bar));
+}
+
 } // namespace peers_layout_tests
+
