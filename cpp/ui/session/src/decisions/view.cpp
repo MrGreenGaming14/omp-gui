@@ -16,6 +16,10 @@
 #include "loa/ui/kit/style.hpp"
 #include "loa/ui/kit/theme.hpp"
 #include "loa/ui/kit/widgets.hpp"
+#include "loa/ui/session/transcript/prose.hpp"
+#include "loa/ui/session/transcript/state.hpp"
+#include "loa/ui/session/transcript/view.hpp"
+#include "loa/ui/kit/toggler.hpp"
 
 namespace loa::ui::session::decisions {
 
@@ -34,8 +38,27 @@ namespace {
 constexpr int CONTROL_WIDTH = 240;
 constexpr int TIMEOUT_WIDTH = 96;
 constexpr int PLAN_EDITOR_HEIGHT = 320;
+// iced's default `LineHeight::Relative(1.3)`, and the side margin QLineEdit adds inside its padding.
+constexpr float ICED_LINE_HEIGHT = 1.3f;
+constexpr int QLINEEDIT_SIDE_MARGIN = 2;
 
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+// Rust's card fields: Label text padded [S, M] around one line of iced's default line height.
+void pad_field(QLineEdit& input) {
+    input.setFont(kit::qt::font(TextRole::Label));
+    input.setStyleSheet(QStringLiteral("padding: 0px %1px;").arg(static_cast<int>(kit::theme::sp(SpaceRole::M)) - QLINEEDIT_SIDE_MARGIN));
+    const int pad = 2 * static_cast<int>(kit::theme::sp(SpaceRole::S));
+    input.setFixedHeight(pad + qRound(kit::theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
+}
+
+// iced's `pick_list` at Label size: default padding 5 around one line of the default line height.
+constexpr int ICED_PICK_PADDING = 5;
+void size_pick(QComboBox& pick) {
+    pick.setFont(kit::qt::font(TextRole::Label));
+    const int pad = 2 * ICED_PICK_PADDING;
+    pick.setFixedHeight(pad + qRound(kit::theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
+}
+
 int px(SpaceRole r) { return static_cast<int>(kit::theme::sp(r)); }
 
 QVBoxLayout* column(QWidget* parent, SpaceRole spacing = SpaceRole::M) {
@@ -157,9 +180,7 @@ class Builder {
         input->setObjectName(qs(text_field_id(id_)));
         input->setAccessibleName(qs(placeholder));
         input->setPlaceholderText(qs(placeholder));
-        input->setFont(kit::qt::font(TextRole::Label));
-        // Rust pads the field [S, M].
-        input->setStyleSheet(QStringLiteral("padding: %1px %2px;").arg(px(SpaceRole::S)).arg(px(SpaceRole::M)));
+        pad_field(*input);
         input->setReadOnly(!active_);
         QObject::connect(input, &QLineEdit::textEdited, input,
                          [v = view_, id = id_](const QString& t) { emit v->message(msg::Text{id, t.toStdString()}); });
@@ -276,15 +297,14 @@ class Builder {
             out->addLayout(buttons);
             return;
         }
-        auto* md = new QLabel;
+        // Rust draws the plan with the markdown view the transcript uses for replies.
+        namespace tr = loa::ui::session::transcript;
+        auto* md = tr::prose_widget(tr::md::parse(c_.decision.body), c_.decision.body, [v = view_](tr::Message m) {
+            if (auto* link = std::get_if<tr::msg::Link>(&m)) emit v->message(msg::Link{std::move(link->url)});
+        });
         md->setAccessibleName(QStringLiteral("plan"));
-        md->setTextFormat(Qt::MarkdownText);
-        md->setText(qs(c_.decision.body));
-        md->setWordWrap(true);
-        md->setFont(kit::qt::font(TextRole::Body));
-        md->setTextInteractionFlags(Qt::TextBrowserInteraction);
-        md->setOpenExternalLinks(false);
-        QObject::connect(md, &QLabel::linkActivated, md, [v = view_](const QString& url) { emit v->message(msg::Link{url.toStdString()}); });
+        for (auto* part : md->findChildren<QWidget*>())
+            if (part->accessibleName().isEmpty()) part->setAccessibleName(QStringLiteral("plan"));
         out->addWidget(md);
         if (!c_.decision.is_waiting()) return;
         out->addWidget(choices<PlanChoice>(Choice<PlanChoice>::ALL, [](PlanChoice k) { return k == PlanChoice::Approve; }));
@@ -335,34 +355,49 @@ class Builder {
                     if constexpr (std::is_same_v<T, form::value::Bool>) {
                         auto* b = new QCheckBox(qs(field.label));
                         b->setAccessibleName(qs(field.label));
+                        b->setFont(kit::qt::font(TextRole::Label));
                         b->setChecked(v.on);
                         b->setEnabled(active_);
                         QObject::connect(b, &QCheckBox::toggled, b, [set](bool on) { set(field_input::Bool{on}); });
                         cl->addWidget(b);
                     } else if constexpr (std::is_same_v<T, form::value::Choice>) {
+                        // Rust shows the picked label as text once the form is answered.
+                        if (!active_) {
+                            cl->addWidget(w::label(v.index && *v.index < field.ty.labels.size() ? field.ty.labels[*v.index] : std::string(),
+                                                   TextRole::Body, Tone::Normal));
+                            return;
+                        }
                         auto* pick = new QComboBox;
                         pick->setAccessibleName(qs(field.label));
+                        size_pick(*pick);
                         pick->setPlaceholderText(QStringLiteral("Choose…"));
                         for (const auto& label : field.ty.labels) pick->addItem(qs(label));
                         pick->setCurrentIndex(v.index ? static_cast<int>(*v.index) : -1);
-                        pick->setEnabled(active_);
                         QObject::connect(pick, &QComboBox::activated, pick,
                                          [set](int n) { set(field_input::Choice{static_cast<std::size_t>(std::max(n, 0))}); });
-                        cl->addWidget(pick);
+                        // An iced pick_list is as wide as its longest option.
+                        pick->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+                        cl->addWidget(pick, 0, Qt::AlignLeft);
                     } else if constexpr (std::is_same_v<T, form::value::Picks>) {
+                        auto* picks = new QWidget;
+                        picks->setAccessibleName(qs(field.label));
+                        auto* pl = column(picks, SpaceRole::S);
                         for (std::size_t n = 0; n < field.ty.labels.size() && n < v.picks.size(); ++n) {
                             auto* b = new QCheckBox(qs(field.ty.labels[n]));
                             b->setAccessibleName(qs(field.ty.labels[n]));
+                            b->setFont(kit::qt::font(TextRole::Label));
                             b->setChecked(v.picks[n]);
                             b->setEnabled(active_);
                             QObject::connect(b, &QCheckBox::clicked, b, [set, n] { set(field_input::Toggle{n}); });
-                            cl->addWidget(b);
+                            pl->addWidget(b);
                         }
+                        cl->addWidget(picks);
                     } else {
                         auto* input = new QLineEdit(qs(v.text));
                         input->setObjectName(qs(form_field_id(id_, i)));
                         input->setAccessibleName(qs(field.name));
                         input->setPlaceholderText(qs(field.name));
+                        pad_field(*input);
                         input->setReadOnly(!active_);
                         QObject::connect(input, &QLineEdit::textEdited, input,
                                          [set](const QString& t) { set(field_input::Text{t.toStdString()}); });
@@ -511,10 +546,11 @@ void UnattendedSettingsView::render(const Unattended& policy) {
     auto* toggle = row(SpaceRole::M);
     auto* label = w::label(SETTINGS_TOGGLE, TextRole::Label, Tone::Normal);
     toggle->addWidget(label, 1);
-    auto* on = new QCheckBox;
+    // Rust's `toggler(..).size(Heading)`.
+    auto* on = new kit::Toggler(static_cast<int>(kit::theme::text_size(TextRole::Heading)));
     on->setAccessibleName(qs(SETTINGS_TOGGLE));
     on->setChecked(policy.enabled());
-    connect(on, &QCheckBox::toggled, this, [this](bool v) { emit message(unattended::Enabled{v}); });
+    connect(on, &QAbstractButton::toggled, this, [this](bool v) { emit message(unattended::Enabled{v}); });
     toggle->addWidget(on);
     out->addLayout(toggle);
     auto* note = w::label(SETTINGS_NOTE, TextRole::Caption, Tone::Muted);
@@ -530,6 +566,11 @@ void UnattendedSettingsView::render(const Unattended& policy) {
             input->setAccessibleName(qs(r.label));
             input->setPlaceholderText(qs(SETTINGS_TYPED_PLACEHOLDER));
             input->setFixedWidth(CONTROL_WIDTH);
+            // Rust pads it [Xs, S].
+            input->setFont(kit::qt::font(TextRole::Label));
+            input->setStyleSheet(QStringLiteral("padding: 0px %1px;").arg(px(SpaceRole::S) - QLINEEDIT_SIDE_MARGIN));
+            const int pad = 2 * px(SpaceRole::Xs);
+            input->setFixedHeight(pad + qRound(kit::theme::text_size(TextRole::Label) * ICED_LINE_HEIGHT));
             connect(input, &QLineEdit::textEdited, this, [this, kind](const QString& t) {
                 const auto typed = t.toStdString();
                 const bool blank = t.trimmed().isEmpty();
@@ -540,6 +581,7 @@ void UnattendedSettingsView::render(const Unattended& policy) {
             auto* pick = new QComboBox;
             pick->setAccessibleName(qs(r.label));
             pick->setFixedWidth(CONTROL_WIDTH);
+            size_pick(*pick);
             auto choices = r.choices;
             if (r.current && std::ranges::find(choices, *r.current) == choices.end()) choices.push_back(*r.current);
             int current = -1;
@@ -558,6 +600,7 @@ void UnattendedSettingsView::render(const Unattended& policy) {
             auto* pick = new QComboBox;
             pick->setAccessibleName(qs(std::string(r.label) + " timeout"));
             pick->setFixedWidth(TIMEOUT_WIDTH);
+            size_pick(*pick);
             for (const auto& t : r.timeouts) pick->addItem(qs(t.to_string()));
             pick->setCurrentIndex(static_cast<int>(std::ranges::find(r.timeouts, *r.timeout) - r.timeouts.begin()));
             const auto timeouts = r.timeouts;

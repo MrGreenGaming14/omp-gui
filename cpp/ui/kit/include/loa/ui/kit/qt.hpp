@@ -43,6 +43,8 @@ namespace loa::ui::kit::qt {
 
 // Applies `button_qss(k)` to `w` (scoped to its object name) and makes hovering repaint it.
 void style_button(QWidget& w, ButtonKind k);
+// The same with the padding `[y, x]` in place of the default `[Xs, S]`.
+void style_button(QWidget& w, ButtonKind k, theme::SpaceRole y, theme::SpaceRole x);
 // Applies `container_qss(s)` to `w` (scoped to its object name).
 void style_container(QWidget& w, Surface s);
 // Applies `composer_fade_qss` to `w` (scoped to its object name).
