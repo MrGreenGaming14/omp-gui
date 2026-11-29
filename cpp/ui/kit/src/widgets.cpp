@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 
 #include <QFrame>
 #include <QHBoxLayout>
@@ -125,6 +126,9 @@ QPushButton* icon_button(Icon icon, std::string_view tip, Callback on, QWidget* 
     b->setToolTip(qs(tip));
     b->setAccessibleName(qs(tip));
     qt::style_button(*b, ButtonKind::ghost());
+    // Rust pads it Xs all round; the ghost look pads S across.
+    const int pad = spi(SpaceRole::Xs);
+    b->setFixedSize(s + 2 * pad, s + 2 * pad);
     connect_click(b, std::move(on));
     return b;
 }
@@ -292,6 +296,9 @@ QWidget* side_nav(std::optional<std::string_view> title, const std::vector<NavIt
     r->addWidget(nav);
     auto* divider = new QFrame;
     divider->setFrameShape(QFrame::VLine);
+    // One plain pixel in the rule colour (Rust `rule::vertical(1).style(style::rule)`).
+    divider->setFrameShadow(QFrame::Plain);
+    divider->setStyleSheet(QString::fromStdString(std::format("color: {};", qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
     r->addWidget(divider);
     auto* content = new QWidget;
     auto* inner = new QVBoxLayout(content);
