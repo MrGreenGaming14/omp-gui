@@ -106,14 +106,6 @@ inline Result<contracts::ToolOutput> host_tool(const Engine& e, std::string_view
     return contracts::call_tool(e.config().host_tools, {e.config().session_id}, name, args);
 }
 
-// The catalog rows, one per harness file.
-Harness omp_row();
-Harness omp2_row();
-Harness claude_row();
-Harness codex_row();
-Harness opencode_row();
-Harness acp_row();
-
 // Inserts the `<session>` root of a new session from its config (with its parent link).
 [[nodiscard]] Result<NodeId> insert_root(const core::DomWriter& w, std::string_view harness,
                                          const contracts::SessionConfig& config);

@@ -40,3 +40,6 @@ target_link_libraries(loa_harness PUBLIC loa::contracts loa::core loa::runtime P
 add_library(loa_harness_testing INTERFACE)
 add_library(loa::harness_testing ALIAS loa_harness_testing)
 target_link_libraries(loa_harness_testing INTERFACE loa::harness)
+
+loa_add_test(harness SOURCES tests/harness_test.cpp LINK loa::harness)
+target_compile_definitions(loa_harness_tests PRIVATE LOA_HARNESS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
