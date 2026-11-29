@@ -25,6 +25,8 @@ cargo run --manifest-path cpp/libs/projects/tools/golden_gen/Cargo.toml -- cpp/t
 (cd cpp/libs/p2p/tests/interop && cp ../../../../../Cargo.lock . && cargo run -- yamux-capture "$LOA_GOLDEN_OUT/p2p/yamux/rust-client.bin"; rm Cargo.lock)
 cargo run --manifest-path cpp/libs/updater/tools/golden_gen/Cargo.toml -- cpp/tests/golden/updater
 cargo run --manifest-path cpp/libs/surfaces/tools/hub_golden/Cargo.toml -- cpp/tests/golden/surface/hub
+# MCP handshakes: build the interop helper as cpp/tests/interop/run.sh does, then
+"$CARGO_TARGET_DIR/release/loa-interop" mcp-capture "$LOA_GOLDEN_OUT/mcp/handshake"
 ```
 
 Then update the rows of `MANIFEST.md` (length, sha256, source SHA) for every changed file.
@@ -55,6 +57,7 @@ of `crates/loa-harness/fixtures` at that commit. `loa_golden_tests` checks every
 | `crates/loa-contracts/tests/golden.rs` `write_golden_tool_schemas` | `contracts/*` |
 | `crates/loa-util/tests/golden.rs` | `util/iso.txt`, `util/ssh/aliases.txt` (`util/ssh/config`, `util/ssh/conf.d/*` are hand-written inputs) |
 | `cpp/libs/surfaces/tests/docs-golden` (scratch binary on `loa-surfaces` feature `docs`; `crates/` stays untouched) | `docs/*` |
+| `cpp/tests/interop/rust` `mcp-capture` (the Rust `loa_mcp::Manager` and `ToolSetMcp` on rmcp 3.11; a scripted stdio server pinned to one version; rmcp's streamable HTTP service behind an axum layer recording each POST and DELETE, session ids written `<session>`) | `mcp/handshake/stdio.{client,server}.jsonl` (Rust client and server on stdio), `mcp/handshake/client-<version>.jsonl` (what the Rust client sent a server answering `initialize` with that version), `mcp/handshake/http.jsonl` (Rust client and server over streamable HTTP), `mcp/handshake/negotiate.{requests,responses}.jsonl` (sessions, each ended by an empty line, and what a fresh Rust `ToolSetMcp` answered) |
 | `cpp/libs/p2p/tests/interop` `yamux-capture` (scratch binary on `loa-p2p` and `yamux` 0.14); `p2p/yamux/cpp-client.bin` is what `loa_p2p_tests` asserts the C++ `yamux::Session` writes | `p2p/yamux/rust-client.bin` |
 | `cpp/libs/harness/tools/golden_gen` (standalone crate over `loa-harness`; outside the workspace) | `harness/*` |
 | `cpp/libs/mcp/tests/import-golden` (scratch binary on `loa-mcp`; reads the hand-written `mcp/home/*`, `mcp/project/*` configs) | `mcp/import.expected.json` |

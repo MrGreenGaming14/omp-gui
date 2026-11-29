@@ -58,11 +58,13 @@ std::vector<std::byte> bytes(std::string_view s) {
     return out;
 }
 
+// The answer inside the session the generator's `initialize` (2025-06-18) opened.
 std::optional<json::Value> answer(const ToolSetMcp& mcp, json::Value message) {
     asio::io_context io;
     std::optional<std::optional<json::Value>> out;
+    McpLifecycle session{McpLifecycle::Phase::Session, "2025-06-18"};
     asio::co_spawn(
-        io, [&]() -> contracts::Awaitable<void> { out.emplace(co_await mcp.handle(std::move(message), contracts::CallCtx{})); },
+        io, [&]() -> contracts::Awaitable<void> { out.emplace(co_await mcp.handle(std::move(message), contracts::CallCtx{}, session)); },
         asio::detached);
     io.run();
     REQUIRE(out.has_value());

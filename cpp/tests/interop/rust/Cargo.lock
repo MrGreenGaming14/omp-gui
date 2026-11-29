@@ -2587,13 +2587,19 @@ dependencies = [
 name = "loa-interop"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "http",
  "loa-bus",
+ "loa-contracts",
  "loa-core",
+ "loa-mcp",
  "loa-p2p",
  "loa-remote",
  "loa-settings",
  "loa-trust",
  "loa-util",
+ "rmcp",
  "rusqlite",
  "serde_json",
  "tempfile",

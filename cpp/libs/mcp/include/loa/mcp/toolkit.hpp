@@ -56,6 +56,17 @@ class ToolSetMcpHttp {
     std::string url_;
 };
 
+// Where one connection stands in rmcp's server lifecycle: before any, in the session `initialize`
+// opened (on the agreed version), or in the 2026-07-28 lifecycle a request's `_meta` opened (on its
+// version).
+struct McpLifecycle {
+    enum class Phase { Fresh, Session, Inline };
+    Phase phase = Phase::Fresh;
+    std::string version;
+    // The first message was no request; rmcp ends such a connection.
+    bool ended = false;
+};
+
 // An MCP server offering the tools of a `ToolSet`. Cheap to copy; copies share the tools.
 class ToolSetMcp {
   public:
@@ -66,9 +77,10 @@ class ToolSetMcp {
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
     [[nodiscard]] const std::optional<std::string>& instructions() const noexcept { return instructions_; }
 
-    // Answers one JSON-RPC message; none for notifications and responses. `ctx` names the caller.
-    [[nodiscard]] contracts::Awaitable<std::optional<runtime::json::Value>> handle(runtime::json::Value message,
-                                                                                  contracts::CallCtx ctx) const;
+    // Answers one JSON-RPC message of a connection at `lifecycle`, which it advances; none for
+    // notifications and responses. `ctx` names the caller. Messages of one connection go in order.
+    [[nodiscard]] contracts::Awaitable<std::optional<runtime::json::Value>> handle(runtime::json::Value message, contracts::CallCtx ctx,
+                                                                                  McpLifecycle& lifecycle) const;
 
     // Serves newline-delimited JSON-RPC on `in_fd`/`out_fd` until the client disconnects, running
     // calls on `exec`. Blocks the calling thread. `notifications/cancelled` answers the call
@@ -81,6 +93,18 @@ class ToolSetMcp {
                                                     HttpAuth auth = {}) const;
 
   private:
+    // What a request gets: an answer now, or a tool call to run (`modern`: answered in the
+    // 2026-07-28 shape).
+    struct Step {
+        std::optional<runtime::json::Value> answer;
+        bool call = false;
+        bool modern = false;
+    };
+    [[nodiscard]] Step step(const runtime::json::Value& message, McpLifecycle& lifecycle) const;
+    [[nodiscard]] contracts::Awaitable<runtime::json::Value> call(runtime::json::Value message, contracts::CallCtx ctx, bool modern) const;
+    [[nodiscard]] runtime::json::Value server_info() const;
+    [[nodiscard]] runtime::json::Value initialize_result(std::string version) const;
+
     std::shared_ptr<const contracts::ToolSet> tools_;
     std::string name_;
     std::optional<std::string> instructions_;

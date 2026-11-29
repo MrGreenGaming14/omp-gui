@@ -38,7 +38,9 @@ std::optional<json::Value> Fake::handle(const json::Value& message, const std::f
     std::optional<json::Value> failure;
     if (method == "initialize") {
         json::Object caps{{"tools", json::Object{{"listChanged", true}}}, {"resources", json::Object{}}};
-        result = json::Object{{"protocolVersion", "2025-06-18"},
+        // A server pinned to one version (`LOA_MCP_FAKE_VERSION`) answers with it whatever was asked.
+        const char* pinned = std::getenv("LOA_MCP_FAKE_VERSION");
+        result = json::Object{{"protocolVersion", pinned ? pinned : "2025-06-18"},
                               {"capabilities", std::move(caps)},
                               {"serverInfo", json::Object{{"name", "fake"}, {"version", "1"}}}};
     } else if (method == "ping") {

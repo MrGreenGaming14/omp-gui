@@ -13,6 +13,7 @@
 
 #include "httpd.hpp"
 #include "loa/core/base64.hpp"
+#include "loa/mcp/protocol.hpp"
 #include "loa/runtime/executor.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/text.hpp"
@@ -30,8 +31,6 @@ namespace {
 
 // `CARGO_PKG_VERSION` of the Rust crate, reported as the server version.
 constexpr std::string_view VERSION = "0.1.0";
-constexpr std::string_view LATEST_PROTOCOL = "2025-06-18";
-constexpr std::array<std::string_view, 3> PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18"};
 
 // Standard base64 with padding; none on any other byte.
 std::optional<std::vector<std::byte>> base64_decode(std::string_view text) {
@@ -136,37 +135,140 @@ ToolSetMcp ToolSetMcp::with_instructions(std::string_view text) const {
     return out;
 }
 
-contracts::Awaitable<std::optional<json::Value>> ToolSetMcp::handle(json::Value message, CallCtx ctx) const {
-    if (!is_request(message)) co_return std::nullopt;
-    const std::string method = *string_field(&message, "method");
-    const json::Value id = *message.find("id");
-    const json::Value* params = message.find("params");
-    if (method == "initialize") {
-        std::string version(LATEST_PROTOCOL);
-        if (const auto* asked = string_field(params, "protocolVersion")) {
-            for (auto known : PROTOCOLS) {
-                if (*asked == known) version = *asked;
-            }
-        }
-        json::Object result{{"protocolVersion", version},
-                            {"capabilities", json::Object{{"tools", json::Object{}}}},
-                            {"serverInfo", json::Object{{"name", name_}, {"version", std::string(VERSION)}}}};
-        if (instructions_) result.emplace_back("instructions", *instructions_);
-        co_return reply(id, std::move(result));
+namespace {
+
+constexpr std::string_view DISCOVER = "server/discover";
+
+json::Value supported_versions() {
+    json::Array out;
+    for (auto version : protocol::KNOWN_VERSIONS) out.emplace_back(std::string(version));
+    return out;
+}
+
+json::Value error_reply(const json::Value& id, json::Value error) {
+    return json::Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", std::move(error)}};
+}
+
+json::Value unsupported(const json::Value& id, std::string_view requested) {
+    return error_reply(id, protocol::unsupported_version(requested, protocol::KNOWN_VERSIONS));
+}
+
+// A 2026-07-28 result: `resultType` (and the cache hints a list carries) ahead of the fields.
+json::Value complete(json::Value result, bool cacheable) {
+    json::Object out{{"resultType", "complete"}};
+    if (cacheable) {
+        out.emplace_back("ttlMs", 0);
+        out.emplace_back("cacheScope", "private");
     }
-    if (method == "ping") co_return reply(id, json::Object{});
-    if (method == "tools/list") co_return reply(id, list_tools(*tools_));
+    if (auto* fields = result.as_object()) {
+        for (auto& field : *fields) out.push_back(std::move(field));
+    }
+    return out;
+}
+
+} // namespace
+
+json::Value ToolSetMcp::server_info() const { return json::Object{{"name", name_}, {"version", std::string(VERSION)}}; }
+
+json::Value ToolSetMcp::initialize_result(std::string version) const {
+    json::Object result{{"protocolVersion", std::move(version)}, {"capabilities", json::Object{{"tools", json::Object{}}}}, {"serverInfo", server_info()}};
+    if (instructions_) result.emplace_back("instructions", *instructions_);
+    return result;
+}
+
+ToolSetMcp::Step ToolSetMcp::step(const json::Value& message, McpLifecycle& lifecycle) const {
+    if (!is_request(message)) {
+        // rmcp ends a connection whose first message isn't a request.
+        if (lifecycle.phase == McpLifecycle::Phase::Fresh) lifecycle.ended = true;
+        return {};
+    }
+    const std::string method = *string_field(&message, "method");
+    const json::Value& id = *message.find("id");
+    const json::Value* params = message.find("params");
+    const json::Value* meta = protocol::request_meta(message);
+    const auto* asked = string_field(params, "protocolVersion");
+    const std::string requested_init = asked ? *asked : std::string();
+
+    // Before any lifecycle: `ping`, `initialize`, `server/discover`, or a request whose `_meta` opens
+    // the 2026-07-28 lifecycle inline.
+    if (lifecycle.phase == McpLifecycle::Phase::Fresh) {
+        if (method == "ping") return {reply(id, json::Object{})};
+        if (method == "initialize") {
+            // The handshake never names a version past it; rmcp's server info defaults to the newest.
+            auto version = protocol::negotiate(requested_init, protocol::LATEST, protocol::KNOWN_VERSIONS);
+            if (!version) return {error_reply(id, std::move(version).error())};
+            lifecycle = {McpLifecycle::Phase::Session, *version};
+            return {reply(id, initialize_result(*version))};
+        }
+        const auto missing = protocol::missing_required_keys(meta);
+        if (!missing.empty()) return {failure(id, -32602, protocol::missing_metadata_message(missing))};
+        const std::string& version = *protocol::meta_version(meta);
+        if (method != DISCOVER) {
+            if (!protocol::is_known(version)) return {unsupported(id, version)};
+            lifecycle = {McpLifecycle::Phase::Inline, version};
+        }
+    }
+
+    const std::string* requested = protocol::meta_version(meta);
+    if (method != "initialize" && requested && !protocol::is_known(*requested)) return {unsupported(id, *requested)};
+    const bool inline_lifecycle = lifecycle.phase == McpLifecycle::Phase::Inline;
+    const bool requires_meta = method != "initialize" &&
+                               (method == DISCOVER || inline_lifecycle || (requested && *requested >= protocol::V_2026_07_28));
+    if (requires_meta) {
+        const auto missing = protocol::missing_required_keys(meta);
+        if (!missing.empty()) return {failure(id, -32602, protocol::missing_metadata_message(missing))};
+    }
+    // The version this request runs on: its own, else the lifecycle's.
+    const std::string version = requested ? *requested : lifecycle.version;
+    const bool modern = !version.empty() && version >= protocol::V_2026_07_28;
+    const bool legacy = !requires_meta && (version.empty() || protocol::has_initialize(version));
+
+    if (method == "initialize") {
+        auto negotiated = protocol::negotiate(requested_init, protocol::LATEST, protocol::KNOWN_VERSIONS);
+        if (!negotiated) return {error_reply(id, std::move(negotiated).error())};
+        // rmcp's handler records the client's params as they came, version included.
+        if (lifecycle.phase == McpLifecycle::Phase::Session) lifecycle.version = requested_init;
+        return {reply(id, initialize_result(*negotiated))};
+    }
+    if (method == DISCOVER) {
+        json::Object result{{"resultType", "complete"}, {"supportedVersions", supported_versions()}, {"capabilities", json::Object{{"tools", json::Object{}}}}};
+        if (instructions_) result.emplace_back("instructions", *instructions_);
+        result.emplace_back("ttlMs", 0);
+        result.emplace_back("cacheScope", "private");
+        result.emplace_back("_meta", json::Object{{std::string(protocol::META_SERVER_INFO), server_info()}});
+        return {reply(id, std::move(result))};
+    }
+    // 2026-07-28 has no `ping`.
+    if (method == "ping") return {legacy ? reply(id, json::Object{}) : failure(id, -32601, method)};
+    if (method == "tools/list") {
+        auto result = list_tools(*tools_);
+        return {reply(id, modern ? complete(std::move(result), true) : std::move(result))};
+    }
     if (method == "tools/call") {
         const auto* name = string_field(params, "name");
-        if (!name) co_return failure(id, -32602, "missing tool name");
-        if (!tools_->get(*name)) co_return failure(id, -32602, "unknown tool: " + *name);
-        const auto* arguments = params->find("arguments");
-        json::Value args = arguments && arguments->is_object() ? *arguments : json::Value(json::Object{});
-        auto tools = tools_;
-        auto result = co_await tools->call(ctx, *name, std::move(args));
-        co_return reply(id, to_result(result ? std::move(*result) : ToolOutput::error(std::move(result).error())));
+        if (!name) return {failure(id, -32602, "missing tool name")};
+        if (!tools_->get(*name)) return {failure(id, -32602, "unknown tool: " + *name)};
+        return {std::nullopt, true, modern};
     }
-    co_return failure(id, -32601, "Method not found");
+    return {failure(id, -32601, method)};
+}
+
+contracts::Awaitable<json::Value> ToolSetMcp::call(json::Value message, CallCtx ctx, bool modern) const {
+    const json::Value id = *message.find("id");
+    const json::Value* params = message.find("params");
+    const std::string name = *string_field(params, "name");
+    const auto* arguments = params->find("arguments");
+    json::Value args = arguments && arguments->is_object() ? *arguments : json::Value(json::Object{});
+    auto tools = tools_;
+    auto result = co_await tools->call(ctx, name, std::move(args));
+    auto answer = to_result(result ? std::move(*result) : ToolOutput::error(std::move(result).error()));
+    co_return reply(id, modern ? complete(std::move(answer), false) : std::move(answer));
+}
+
+contracts::Awaitable<std::optional<json::Value>> ToolSetMcp::handle(json::Value message, CallCtx ctx, McpLifecycle& lifecycle) const {
+    auto step = this->step(message, lifecycle);
+    if (!step.call) co_return std::move(step.answer);
+    co_return co_await call(std::move(message), std::move(ctx), step.modern);
 }
 
 namespace {
@@ -202,11 +304,10 @@ struct StdioState {
     }
 };
 
-// The answer to one request; parameters by value so the frame owns them.
-contracts::Awaitable<json::Value> answer_call(ToolSetMcp self, json::Value message, json::Value id) {
+// The answer of one tool call, or the internal error it threw.
+contracts::Awaitable<json::Value> answer_call(contracts::Awaitable<json::Value> work, json::Value id) {
     try {
-        auto answer = co_await self.handle(std::move(message), {});
-        co_return answer ? std::move(*answer) : json::Value();
+        co_return co_await std::move(work);
     } catch (const std::exception& e) {
         co_return failure(id, -32603, e.what());
     }
@@ -216,7 +317,13 @@ contracts::Awaitable<json::Value> answer_call(ToolSetMcp self, json::Value messa
 
 Result<void> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) const {
     auto state = std::make_shared<StdioState>(out_fd);
+    // Read and advanced only on this thread, message by message.
+    McpLifecycle lifecycle;
     auto dispatch = [&](json::Value message) {
+        if (lifecycle.phase == McpLifecycle::Phase::Fresh && !is_request(message)) {
+            lifecycle.ended = true;
+            return;
+        }
         const auto* method = string_field(&message, "method");
         if (method && *method == "notifications/cancelled") {
             const auto* request = message.find("params") ? message.find("params")->find("requestId") : nullptr;
@@ -232,6 +339,12 @@ Result<void> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) c
         }
         // Other notifications and responses need no answer.
         if (!is_request(message)) return;
+        auto step = this->step(message, lifecycle);
+        if (!step.call) {
+            std::scoped_lock lock(state->mutex);
+            if (step.answer) state->write_locked(*step.answer);
+            return;
+        }
         const json::Value id = *message.find("id");
         const std::string key = json::dump(id);
         auto call = std::make_shared<StdioState::Call>(exec.context());
@@ -239,7 +352,7 @@ Result<void> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) c
             std::scoped_lock lock(state->mutex);
             state->calls[key] = call;
         }
-        asio::co_spawn(call->strand, answer_call(*this, std::move(message), id),
+        asio::co_spawn(call->strand, answer_call(this->call(std::move(message), {}, step.modern), id),
                        asio::bind_cancellation_slot(call->signal.slot(), [state, call, key](std::exception_ptr, json::Value answer) {
             std::scoped_lock lock(state->mutex);
             if (!call->answered && !answer.is_null()) state->write_locked(answer);
@@ -273,7 +386,9 @@ Result<void> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) c
                 continue;
             }
             dispatch(std::move(*message));
+            if (lifecycle.ended) break;
         }
+        if (lifecycle.ended) break;
         buffer.erase(0, start);
     }
 
@@ -285,6 +400,7 @@ Result<void> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) c
     }
     state->idle.wait(lock, [&] { return state->calls.empty(); });
     if (failed) return std::unexpected(Error::bridge("MCP transport error: " + *failed));
+    if (lifecycle.ended) return std::unexpected(Error::bridge("MCP transport error: expect initialized request"));
     return {};
 }
 
@@ -300,6 +416,46 @@ void ToolSetMcpHttp::stop() {
     if (server_) server_->stop();
 }
 
+namespace {
+
+detail::HttpResponse json_response(int status, const json::Value& body) {
+    return detail::HttpResponse{.status = status, .body = json::dump(body), .content_type = "application/json"};
+}
+
+// rmcp's checks of `MCP-Protocol-Version` against the body; the refusal when they fail.
+std::optional<detail::HttpResponse> refuse_versions(const detail::HttpRequest& request, const json::Value& message) {
+    const std::string* header = request.header("MCP-Protocol-Version");
+    const bool is_req = is_request(message);
+    const std::string* meta_version = is_req ? protocol::meta_version(protocol::request_meta(message)) : nullptr;
+    if (header && !meta_version && !protocol::is_known(*header))
+        return detail::HttpResponse{.status = 400, .body = "Bad Request: Unsupported MCP-Protocol-Version: " + *header, .content_type = "text/plain"};
+    if (!is_req) return std::nullopt;
+    const json::Value& id = *message.find("id");
+    const std::string method = *string_field(&message, "method");
+    if (method == "initialize") {
+        const auto* body = string_field(message.find("params"), "protocolVersion");
+        const std::string asked = body ? *body : std::string();
+        if (header && *header != asked)
+            return json_response(400, failure(id, -32600, "Invalid Request: MCP-Protocol-Version header (" + *header +
+                                                               ") does not match initialize params.protocolVersion (" + asked + ")"));
+        return std::nullopt;
+    }
+    if (!meta_version) {
+        if (method == "server/discover" || (header && *header >= protocol::V_2026_07_28)) {
+            const auto missing = protocol::missing_required_keys(protocol::request_meta(message));
+            return json_response(400, failure(id, -32602, "Invalid params: " + protocol::missing_metadata_message(missing)));
+        }
+        return std::nullopt;
+    }
+    if (!header) return json_response(400, failure(id, -32020, "request _meta protocolVersion requires MCP-Protocol-Version header"));
+    if (*header != *meta_version)
+        return json_response(400, failure(id, -32020, "MCP-Protocol-Version header (" + *header +
+                                                           ") does not match request _meta protocolVersion (" + *meta_version + ")"));
+    return std::nullopt;
+}
+
+} // namespace
+
 Result<ToolSetMcpHttp> ToolSetMcp::serve_http(runtime::Executor& exec, const std::string& host, std::uint16_t port,
                                               HttpAuth auth) const {
     auto* context = &exec.context();
@@ -311,29 +467,42 @@ Result<ToolSetMcpHttp> ToolSetMcp::serve_http(runtime::Executor& exec, const std
             if (!admitted) return detail::HttpResponse{.status = 401};
             ctx = std::move(*admitted);
         }
-        if (request.method == "DELETE") return detail::HttpResponse{.status = 200};
+        if (request.method == "DELETE") return detail::HttpResponse{.status = 202};
         if (request.method != "POST") {
             response.status = 405;
             response.headers.emplace_back("Allow", "POST, DELETE");
             return response;
         }
         auto message = json::parse(request.body);
-        if (!message) {
-            response.status = 400;
-            response.body = json::dump(failure(nullptr, -32700, "Parse error"));
-            response.content_type = "application/json";
-            return response;
-        }
+        if (!message) return json_response(400, failure(nullptr, -32700, "Parse error"));
+        if (auto refused = refuse_versions(request, *message)) return std::move(*refused);
         if (!is_request(*message)) return detail::HttpResponse{.status = 202};
-        const bool initialize = *string_field(&*message, "method") == "initialize";
+        const std::string method = *string_field(&*message, "method");
+        const bool initialize = method == "initialize";
+        // A request with the whole 2026-07-28 `_meta`, or on a version past the handshake, runs
+        // without a session; the rest keep the session `initialize` opened (on the header's version).
+        const json::Value* meta = protocol::request_meta(*message);
+        const std::string* header = request.header("MCP-Protocol-Version");
+        const std::string* meta_version = protocol::meta_version(meta);
+        const std::string version = meta_version ? *meta_version : header ? *header : std::string(protocol::V_2025_03_26);
+        const bool malformed = !protocol::missing_required_keys(meta).empty();
+        const bool modern = !initialize && (!malformed || !protocol::has_initialize(version));
+        McpLifecycle lifecycle;
+        if (!initialize && !modern) lifecycle = {McpLifecycle::Phase::Session, header ? *header : std::string(protocol::V_2025_03_26)};
         const json::Value id = *message->find("id");
         std::optional<json::Value> answer;
         try {
-            answer = asio::co_spawn(*context, self.handle(std::move(*message), std::move(ctx)), asio::use_future).get();
+            answer = asio::co_spawn(*context, self.handle(std::move(*message), std::move(ctx), lifecycle), asio::use_future).get();
         } catch (const std::exception& e) {
             answer = failure(id, -32603, e.what());
         }
         if (initialize) response.headers.emplace_back("Mcp-Session-Id", runtime::text::random_hex(16));
+        // Off the session, errors map to HTTP statuses; in it they stay 200.
+        if (const auto* error = modern ? answer->find("error") : nullptr) {
+            const auto code = error->find("code") ? error->find("code")->as_i64().value_or(0) : 0;
+            if (code == -32022 || code == -32021 || code == -32020 || (code == -32602 && malformed)) response.status = 400;
+            else if (code == -32601) response.status = 404;
+        }
         response.body = json::dump(*answer);
         response.content_type = "application/json";
         return response;

@@ -26,9 +26,6 @@ namespace loa::mcp::detail {
 
 using Clock = std::chrono::steady_clock;
 
-// The MCP protocol version the client asks for.
-inline constexpr std::string_view PROTOCOL_VERSION = "2025-06-18";
-
 // When an operation gives up: on a stop request or past the deadline.
 struct Cancel {
     std::stop_token stop;
@@ -48,7 +45,7 @@ class Transport {
     // Sends one JSON-RPC message. A synchronous transport (HTTP) hands the reply to the sink before returning.
     [[nodiscard]] virtual std::expected<void, std::string> send(const std::string& message, const Cancel& cancel) = 0;
     [[nodiscard]] virtual bool synchronous() const noexcept = 0;
-    // Called once the handshake agreed on a protocol version.
+    // Called once the handshake agreed on a protocol version; HTTP sends it in `MCP-Protocol-Version`.
     virtual void initialized(std::string /*protocol_version*/) {}
     // Ends the connection (kills a child's process group); idempotent.
     virtual void close() = 0;
@@ -101,6 +98,12 @@ class Connection {
     };
 
     Connection() = default;
+    // Sends a request and waits for its result.
+    [[nodiscard]] std::expected<runtime::json::Value, std::string> exchange(std::string_view method, runtime::json::Value params,
+                                                                           const Cancel& cancel);
+    // `params` behind the `_meta` every request after `initialize` leads with: the client context
+    // once the version has no handshake (2026-07-28 on), then a fresh progress token.
+    [[nodiscard]] runtime::json::Value with_meta(runtime::json::Value params);
     void deliver(std::string_view text);
     void dispatch(const runtime::json::Value& message);
     void on_closed();
@@ -109,7 +112,10 @@ class Connection {
     runtime::json::Value capabilities_;
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
-    std::int64_t next_id_ = 1;
+    std::int64_t next_id_ = 0;
+    std::int64_t next_progress_token_ = 0;
+    // The client context requests carry in `_meta` when the agreed version has no handshake.
+    std::optional<runtime::json::Object> client_meta_;
     std::map<std::int64_t, std::shared_ptr<Pending>> pending_;
     std::deque<std::string> notifications_;
     bool closed_ = false;
