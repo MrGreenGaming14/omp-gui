@@ -18,6 +18,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -212,8 +213,19 @@ void Canvas::paintEvent(QPaintEvent*) {
     }
 }
 
+// The grid is reported once the turn's layout settled, not per resize: a render that re-lays the
+// frame out passes the canvas through a transient size, and reporting each one made every report
+// cause a render that caused the next (an idle remote shell spun at 18 renders a second).
 void Canvas::resizeEvent(QResizeEvent* e) {
     QWidget::resizeEvent(e);
+    if (resize_queued_) return;
+    resize_queued_ = true;
+    QTimer::singleShot(0, this, [this] { report_grid(); });
+}
+
+void Canvas::report_grid() {
+    resize_queued_ = false;
+    if (!isVisible()) return;
     const auto g = grid();
     if (sent_grid_ == g) return;
     sent_grid_ = g;

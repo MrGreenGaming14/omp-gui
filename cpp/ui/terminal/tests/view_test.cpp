@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <QApplication>
@@ -112,10 +113,45 @@ TEST_CASE("the first tab's canvas reports its grid for that tab") {
     const auto id = s.open(Remote{"a"}).first;
     got.clear();
     view.render(s);
-    // Showing the canvas resizes it at once; that resize already names the tab.
+    QApplication::processEvents();
+    // Showing the canvas resizes it; the grid it reports at the end of the turn names the tab.
     bool resized = false;
     for (const auto& m : got)
         if (const auto* c = std::get_if<msg::Canvas>(&m); c && std::holds_alternative<canvas_event::Resized>(c->event))
             resized = c->tab == id;
     CHECK(resized);
+}
+
+// A render that re-lays the frame out passes the canvas through transient sizes; reporting each
+// made every report cause a render that caused the next (an idle remote shell spun at 98% CPU).
+// The canvas reports its settled grid once per turn, and nothing when it did not change.
+TEST_CASE("the canvas reports its settled grid once per event-loop turn") {
+    app();
+    State s(default_metrics(), LocalShell::login_shell(std::filesystem::temp_directory_path()));
+    TerminalView view;
+    std::vector<Message> got;
+    QObject::connect(&view, &TerminalView::message, [&](const Message& m) { got.push_back(m); });
+    view.resize(400, 300);
+    view.render(s);
+    view.show();
+    (void)s.open(Remote{"a"});
+    view.render(s);
+    QApplication::processEvents();
+    const auto resizes = [&] {
+        return std::ranges::count_if(got, [](const Message& m) {
+            const auto* c = std::get_if<msg::Canvas>(&m);
+            return c && std::holds_alternative<canvas_event::Resized>(c->event);
+        });
+    };
+    got.clear();
+    // Bounced through a transient size and back within one turn: no report.
+    view.resize(200, 120);
+    view.resize(400, 300);
+    QApplication::processEvents();
+    CHECK(resizes() == 0);
+    // Several sizes in one turn: one report, of the last.
+    view.resize(300, 200);
+    view.resize(500, 400);
+    QApplication::processEvents();
+    CHECK(resizes() == 1);
 }
