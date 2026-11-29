@@ -295,8 +295,11 @@ void to_pb(const core::Value& value, pb::Value& m) {
             else if constexpr (std::is_same_v<T, double>) m.set_f(v);
             else if constexpr (std::is_same_v<T, std::string>) m.set_s(v);
             else if constexpr (std::is_same_v<T, core::Value::Bytes>) m.set_raw(std::string(v.begin(), v.end()));
-            else
-                for (const auto& item : v) to_pb(item, *m.mutable_list()->add_items());
+            else {
+                // Touch the list even when empty: an empty list must still set the oneof.
+                auto* list = m.mutable_list();
+                for (const auto& item : v) to_pb(item, *list->add_items());
+            }
         },
         value.variant());
 }
@@ -330,7 +333,8 @@ Result<core::Value> from_pb(const pb::Value& m) {
         }
         return core::Value(std::move(items));
     }
-    default: return fail(Errc::parse, "a value has no variant");
+    // Journals written before the empty-list fix stored `[]` with no variant; nothing else could.
+    default: return core::Value(core::Value::List{});
     }
 }
 

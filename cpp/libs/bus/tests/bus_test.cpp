@@ -179,3 +179,78 @@ TEST_CASE("journaled writer reopens to the same DOM") {
     CHECK(Journal::read_dom(dir).value() == expected);
     CHECK(Journal::read_dom(dir, 2).value().root()->str_attr("title") == "t0");
 }
+
+TEST_CASE("patch codec round-trips every value shape") {
+    using core::Value;
+    const std::vector<std::optional<Value>> values = {
+        std::nullopt, // null: a Set that clears the attribute
+        Value(false), Value(true), Value(0), Value(-1), Value(std::int64_t{INT64_MIN}), Value(std::int64_t{INT64_MAX}),
+        Value(0.0), Value(-2.5), Value(""), Value("demo"), Value(Value::Bytes{}), Value(Value::Bytes{0, 1, 255}),
+        Value(Value::List{}), Value(Value::List{Value(Value::List{})}),
+        Value(Value::List{Value("SQLite"), Value(Value::List{Value("Auth"), Value("Search")}), Value(""), Value(false),
+                          Value(0), Value(Value::Bytes{})}),
+    };
+    std::uint64_t seq = 1;
+    for (const auto& v : values) {
+        const core::Patch p{seq++, NodeId{3}, 7, core::op::Set{"answer", v}};
+        const auto bytes = encode_patch(p);
+        auto back = decode_patch(bytes);
+        REQUIRE(back);
+        CHECK(*back == p);
+    }
+    // Inserts carry the same values as attributes.
+    const core::Patch ins{1, NodeId{2}, 7,
+                          core::op::Insert{NodeId{1}, std::nullopt, core::ElementKind::Decision,
+                                           {{"kind", "form"}, {"options", Value::List{}}, {"default", Value::List{}}}, ""}};
+    CHECK(decode_patch(encode_patch(ins)).value() == ins);
+}
+
+TEST_CASE("an empty list from an old journal (no oneof variant) decodes as []") {
+    // seq=1 node=3 ts=7 op{put{name="answer" value{}}}: the pre-fix encoding of `answer = []`.
+    const std::vector<std::uint8_t> old = {0x08, 1, 0x10, 3, 0x18, 7, 0x22, 0x0c, 0x12, 0x0a,
+                                           0x0a, 6, 'a', 'n', 's', 'w', 'e', 'r', 0x12, 0x00};
+    auto p = decode_patch(old);
+    REQUIRE(p);
+    const auto* set = std::get_if<core::op::Set>(&p->op);
+    REQUIRE(set);
+    REQUIRE(set->value);
+    CHECK(*set->value == core::Value(core::Value::List{}));
+}
+
+TEST_CASE("journal with every value shape reopens, replays and rewinds") {
+    using core::Value;
+    auto tmp = runtime::TempDir::create().value();
+    const auto dir = tmp.path() / "shapes";
+    core::Dom expected;
+    std::uint64_t before_answer = 0;
+    {
+        auto journal = std::make_unique<Journal>(Journal::create(dir, {.id = "shapes"}).value());
+        journal->snapshot_every = 4;
+        SessionWriter w({"shapes", OWNER, OWNER, {}, std::move(journal), {}});
+        core::DomWriter dw(w);
+        auto s = dw.insert(NodeId::DOCUMENT, core::ElementKind::Session,
+                           {{"id", "shapes"}, {"harness", "omp"}, {"node", "k"}, {"created", 1}});
+        auto t = dw.insert(*s, core::ElementKind::Turn, {});
+        auto d = dw.insert(*t, core::ElementKind::Decision,
+                           {{"kind", "form"}, {"options", Value::List{}}, {"default", Value::List{}}, {"title", ""},
+                            {"multi", false}, {"timeout_ms", 0}, {"call", -1}},
+                           "");
+        REQUIRE(d);
+        before_answer = w.with_dom([](const core::Dom& dom) { return dom.seq(); });
+        REQUIRE(dw.set(*d, "answer",
+                       Value(Value::List{Value("SQLite"), Value(Value::List{Value("Auth"), Value("Search")}),
+                                         Value("demo"), Value(Value::List{})})));
+        REQUIRE(dw.set(*d, "answer", Value(Value::List{})));
+        REQUIRE(dw.set(*d, "status", core::DecisionStatus::Answered));
+        expected = w.with_dom([](const core::Dom& dom) { return dom; });
+    }
+    CHECK(Journal::read_dom(dir).value() == expected);
+    CHECK(Journal::read(dir).value().size() == expected.seq());
+    auto j = Journal::open(dir).value();
+    CHECK(j.load().value() == expected);
+    REQUIRE(j.truncate(before_answer));
+    const auto rewound = j.load().value();
+    CHECK(rewound.seq() == before_answer);
+    auto fork = j.fork(before_answer, "shapes2").value();
+    CHECK(fork.load().value().root()->str_attr("parent_session") == "shapes");
+}
