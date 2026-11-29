@@ -69,9 +69,7 @@ SignInState parse_auth_status(std::optional<int> code, std::string_view stdout_t
     return loa::contracts::SignedIn{std::move(parsed)};
 }
 
-loa::contracts::AdapterError account_error(const Error& error) {
-    return loa::contracts::AdapterError{loa::contracts::AdapterError::Protocol{error.to_string()}};
-}
+using account_support::account_error;
 
 } // namespace
 
@@ -107,11 +105,11 @@ account_support::Result<> ClaudeCode::set_model(std::optional<std::string_view> 
         auto valid = account_support::validate_model_name(MODEL_KEY, *model);
         if (!valid) return std::unexpected(std::move(valid.error()));
     }
-    return edit([model](JsonDoc& doc) { return doc.set({MODEL_KEY}, model); });
+    return account_support::edit_path<JsonDoc>(settings_path_, [model](JsonDoc& doc) { return doc.set({MODEL_KEY}, model); });
 }
 
 account_support::Result<> ClaudeCode::set_effort(std::optional<ClaudeEffort> effort) const {
-    return edit([effort](JsonDoc& doc) {
+    return account_support::edit_path<JsonDoc>(settings_path_, [effort](JsonDoc& doc) {
         return doc.set({EFFORT_KEY}, effort ? std::optional<std::string_view>{effort_name(*effort)} : std::nullopt);
     });
 }
@@ -119,7 +117,7 @@ account_support::Result<> ClaudeCode::set_effort(std::optional<ClaudeEffort> eff
 account_support::Result<> ClaudeCode::set_model_effort(std::string_view model, std::optional<ClaudeEffort> effort) const {
     auto valid = account_support::validate_model_name("modelSettings model", model);
     if (!valid) return std::unexpected(std::move(valid.error()));
-    return edit([model, effort](JsonDoc& doc) -> Result<> {
+    return account_support::edit_path<JsonDoc>(settings_path_, [model, effort](JsonDoc& doc) -> Result<> {
         if (!effort) {
             const auto* models = find(doc.root(), MODEL_SETTINGS_KEY);
             const auto* models_object = models ? models->as_object() : nullptr;
@@ -153,15 +151,11 @@ loa::contracts::Awaitable<SignInState> ClaudeCode::sign_in_state() const {
 }
 
 loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>> ClaudeCode::login(loa::contracts::LoginKind kind) const {
-    std::vector<std::string> args{"auth", "login"};
-    switch (kind) {
-    case loa::contracts::LoginKind::Browser: break;
-    case loa::contracts::LoginKind::Console: args.emplace_back("--console"); break;
-    case loa::contracts::LoginKind::Sso: args.emplace_back("--sso"); break;
-    case loa::contracts::LoginKind::DeviceCode:
-        return std::unexpected(account_error(Error::invalid("login kind", "Claude Code has no device code login")));
-    }
-    return std::make_unique<account_support::CliLoginCommand>(runner_, command(std::move(args)));
+    using loa::contracts::LoginKind;
+    static constexpr std::array<account_support::CliLoginArgs, 3> table{{{LoginKind::Browser, "auth login"},
+                                                                         {LoginKind::Console, "auth login --console"},
+                                                                         {LoginKind::Sso, "auth login --sso"}}};
+    return account_support::cli_login(runner_, program_, table, kind, "Claude Code has no device code login");
 }
 
 std::optional<loa::contracts::CommandSpec> ClaudeCode::logout_command() const { return command({"auth", "logout"}); }

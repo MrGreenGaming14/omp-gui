@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <deque>
+#include <expected>
 #include <mutex>
 #include <span>
 #include <unordered_map>
@@ -468,36 +469,39 @@ Awaitable<void> forward_updates(std::shared_ptr<contracts::LoginChannels> channe
     }
 }
 
-Awaitable<void> run_login(std::shared_ptr<Backend::Inner> inner, ProviderKey key, std::shared_ptr<ControlChannel> controls,
-                          std::shared_ptr<LoginUpdates> updates) {
+struct Picked {
     std::unique_ptr<LoginStrategy> strategy;
     std::optional<Harness> harness;
+};
+
+// The login strategy for `key`, or the message to fail the login with.
+std::expected<Picked, std::string> pick_strategy(Backend::Inner& inner, const ProviderKey& key) {
     if (key.harness == OMP) {
         std::optional<rpc::LoginProvider> provider;
-        for (const auto& p : inner->providers_now()) {
+        for (const auto& p : inner.providers_now()) {
             if (p.id == key.provider) provider = p;
         }
         if (!provider) provider = rpc::LoginProvider{key.provider, key.provider, true, false};
-        auto made = inner->omp_account->login_provider(std::move(*provider));
-        if (!made) {
-            co_await send_update(*updates, contracts::login::Failed{made.error().message()});
-            co_return;
-        }
-        strategy = std::move(*made);
-    } else {
-        const auto* h = inner->harness(key.harness);
-        if (!h) {
-            co_await send_update(*updates, contracts::login::Failed{"unknown harness " + key.harness});
-            co_return;
-        }
-        auto made = h->account->login(LoginKind::Browser);
-        if (!made) {
-            co_await send_update(*updates, contracts::login::Failed{made.error().message()});
-            co_return;
-        }
-        strategy = std::move(*made);
-        harness = *h;
+        auto made = inner.omp_account->login_provider(std::move(*provider));
+        if (!made) return std::unexpected(made.error().message());
+        return Picked{std::move(*made), std::nullopt};
     }
+    const auto* h = inner.harness(key.harness);
+    if (!h) return std::unexpected("unknown harness " + key.harness);
+    auto made = h->account->login(LoginKind::Browser);
+    if (!made) return std::unexpected(made.error().message());
+    return Picked{std::move(*made), *h};
+}
+
+Awaitable<void> run_login(std::shared_ptr<Backend::Inner> inner, ProviderKey key, std::shared_ptr<ControlChannel> controls,
+                          std::shared_ptr<LoginUpdates> updates) {
+    auto picked = pick_strategy(*inner, key);
+    if (!picked) {
+        co_await send_update(*updates, contracts::login::Failed{std::move(picked).error()});
+        co_return;
+    }
+    auto strategy = std::move(picked->strategy);
+    auto harness = std::move(picked->harness);
     using namespace asio::experimental::awaitable_operators;
     auto channels = std::make_shared<contracts::LoginChannels>(co_await asio::this_coro::executor, 16);
     co_await (run_strategy(*strategy, std::move(controls), channels) && forward_updates(channels, std::move(harness), updates));

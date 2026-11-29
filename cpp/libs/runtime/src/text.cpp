@@ -101,6 +101,22 @@ std::string random_hex(std::size_t bytes) {
     return out;
 }
 
+std::string uuid_v4(bool simple) {
+    unsigned char b[16];
+    if (RAND_bytes(b, sizeof b) != 1) std::abort();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(simple ? 32 : 36);
+    for (unsigned i = 0; i < 16; ++i) {
+        if (!simple && (i == 4 || i == 6 || i == 8 || i == 10)) out += '-';
+        out += hex[b[i] >> 4];
+        out += hex[b[i] & 15];
+    }
+    return out;
+}
+
 std::optional<std::string_view> mime_of(const std::filesystem::path& p) {
     if (!p.has_extension()) return std::nullopt;
     auto ext = p.extension().string().substr(1);

@@ -101,7 +101,7 @@ TEST_CASE("claude: fake CLI initializes and handles an interrupted turn") {
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
     auto script = dir->path() / "claude";
-    REQUIRE(loa::runtime::exec::write_executable(script, loa::harness::test::read_file(LOA_HARNESS_FIXTURES "/claude/fake-cli.sh")));
+    REQUIRE(loa::runtime::exec::write_executable(script, loa::harness::test::read_file(loa::harness::test::fixture("claude/fake-cli.sh"))));
     loa::contracts::SessionConfig config;
     config.cwd = dir->path();
     config.executable = script;
@@ -139,7 +139,7 @@ TEST_CASE("claude: fake CLI approval and host MCP tool complete a turn") {
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
     auto script = dir->path() / "claude";
-    REQUIRE(loa::runtime::exec::write_executable(script, loa::harness::test::read_file(LOA_HARNESS_FIXTURES "/claude/fake-cli.sh")));
+    REQUIRE(loa::runtime::exec::write_executable(script, loa::harness::test::read_file(loa::harness::test::fixture("claude/fake-cli.sh"))));
     loa::contracts::SessionConfig config;
     config.cwd = dir->path();
     config.executable = script;

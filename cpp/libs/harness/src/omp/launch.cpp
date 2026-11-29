@@ -22,7 +22,7 @@ namespace fs = std::filesystem;
                                                                   std::string_view content) {
     std::error_code ec;
     fs::create_directories(dir, ec);
-    if (ec) return std::unexpected(AdapterError::Io{loa::Error(loa::ErrorCode::io, ec.message())});
+    if (ec) return std::unexpected(AdapterError::io(ec.message()));
     const auto path = dir / std::string(name);
     // Do not replace a file another omp process may be reading when its bytes already match.
     auto existing = loa::runtime::fs::read_optional(path);

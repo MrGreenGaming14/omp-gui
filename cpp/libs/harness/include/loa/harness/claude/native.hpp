@@ -10,7 +10,6 @@ namespace loa::harness::claude::native {
 // Claude Code .jsonl transcripts and their side directories.
 [[nodiscard]] loa::contracts::Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink);
 [[nodiscard]] loa::contracts::Result<> export_(const loa::core::Dom& dom, const std::filesystem::path& out);
-[[nodiscard]] std::vector<kit::NativeSession> discover(const std::filesystem::path& home);
 
 class ClaudeNative final : public kit::NativeCodec {
   public:

@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <fstream>
-#include <iterator>
 
 #include "loa/harness/codex/adapter.hpp"
 #include "loa/harness/registry/registry.hpp"
@@ -49,9 +47,8 @@ TEST_CASE("codex: fake app-server drives thread turn and paged models") {
     loa::runtime::Executor exec(2);
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
-    std::ifstream script(std::filesystem::path(LOA_HARNESS_FIXTURES) / "codex/driver.script", std::ios::binary);
-    REQUIRE(script);
-    auto text = std::string(std::istreambuf_iterator<char>(script), std::istreambuf_iterator<char>());
+    auto text = loa::harness::test::read_file(loa::harness::test::fixture("codex/driver.script"));
+    REQUIRE(!text.empty());
     auto fake = loa::harness::testing::FakeProcess::install(dir->path(), text);
     REQUIRE(fake);
     contracts::SessionConfig config;

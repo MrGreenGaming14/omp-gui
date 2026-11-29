@@ -24,11 +24,13 @@
 #include <unistd.h>
 #endif
 
+#include "../kit/os_error.hpp"
 #include "../kit/sync.hpp"
 #include "loa/harness/acp/wire.hpp"
 #include "loa/harness/kit/proc.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::harness::acp {
 
@@ -56,13 +58,7 @@ RpcError io_error(std::string_view path, const loa::Error& err) {
     return fail(code, std::format("{}: {}", path, err.message()));
 }
 
-// An OS error as Rust's `io::Error` shows it.
-loa::Error os_error(int err) {
-    ErrorCode code = ErrorCode::io;
-    if (err == ENOENT) code = ErrorCode::not_found;
-    else if (err == EACCES || err == EPERM) code = ErrorCode::permission_denied;
-    return loa::Error(code, std::format("{} (os error {})", std::strerror(err), err));
-}
+using kit::detail::os_error;
 
 template <typename T>
 RpcResult<T> params(wire::Decoded<T> decoded) {
@@ -72,30 +68,7 @@ RpcResult<T> params(wire::Decoded<T> decoded) {
 
 RpcError unknown(std::string_view id) { return fail(INVALID_PARAMS, std::format("unknown terminal {}", id)); }
 
-bool valid_utf8(std::string_view s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        std::size_t n = 0;
-        std::uint32_t cp = 0;
-        if (c < 0x80) { ++i; continue; }
-        if ((c & 0xE0) == 0xC0) { n = 1; cp = c & 0x1F; }
-        else if ((c & 0xF0) == 0xE0) { n = 2; cp = c & 0x0F; }
-        else if ((c & 0xF8) == 0xF0) { n = 3; cp = c & 0x07; }
-        else return false;
-        for (std::size_t k = 1; k <= n; ++k) {
-            if (i + k >= s.size()) return false;
-            const auto cc = static_cast<unsigned char>(s[i + k]);
-            if ((cc & 0xC0) != 0x80) return false;
-            cp = (cp << 6) | (cc & 0x3F);
-        }
-        if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && (cp < 0x10000 || cp > 0x10FFFF)) ||
-            (cp >= 0xD800 && cp <= 0xDFFF))
-            return false;
-        i += n + 1;
-    }
-    return true;
-}
+using loa::runtime::text::valid_utf8;
 
 std::expected<std::string, loa::Error> read_to_string(const fs::path& path) {
     std::error_code ec;

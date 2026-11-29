@@ -51,6 +51,8 @@ class AdapterError {
     template <typename K>
         requires std::is_constructible_v<Kind, K&&>
     AdapterError(K&& kind) : kind_(std::forward<K>(kind)) {}
+    // An `Io` error with `ErrorCode::io` and `message`.
+    [[nodiscard]] static AdapterError io(std::string message) { return Io{loa::Error(loa::ErrorCode::io, std::move(message))}; }
 
     [[nodiscard]] const Kind& kind() const noexcept { return kind_; }
     template <typename K>

@@ -46,7 +46,7 @@ struct Availability {
     // Classifies a `loa::runtime::exec` probe of `program version_args`: `NotInstalled` when
     // it isn't on `PATH`, `Failed` (with the executable) when it didn't answer within
     // `PROBE_TIMEOUT`, else ready with the parsed version.
-    [[nodiscard]] static Availability probe(const std::filesystem::path& program, const std::vector<std::string>& version_args);
+    [[nodiscard]] static Availability probe(const std::filesystem::path& program, const std::vector<std::string>& version_args = {"--version"});
 
     friend bool operator==(const Availability&, const Availability&) = default;
 };

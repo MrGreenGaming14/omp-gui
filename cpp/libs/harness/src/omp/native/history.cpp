@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::harness::omp::native {
 
@@ -49,32 +50,7 @@ std::optional<std::string_view> non_empty_str(const json::Value& map, std::strin
     return text;
 }
 
-// `std::string_view` is bytes; reject invalid UTF-8 before JSON parsing, as `str::from_utf8` does.
-bool valid_utf8(std::string_view text) {
-    for (std::size_t i = 0; i < text.size();) {
-        const unsigned char first = static_cast<unsigned char>(text[i]);
-        if (first < 0x80) {
-            ++i;
-            continue;
-        }
-        int more = 0;
-        std::uint32_t codepoint = 0;
-        if (first >= 0xc2 && first <= 0xdf) { more = 1; codepoint = first & 0x1f; }
-        else if (first >= 0xe0 && first <= 0xef) { more = 2; codepoint = first & 0x0f; }
-        else if (first >= 0xf0 && first <= 0xf4) { more = 3; codepoint = first & 0x07; }
-        else return false;
-        if (i + static_cast<std::size_t>(more) >= text.size()) return false;
-        for (int k = 0; k < more; ++k) {
-            const unsigned char next = static_cast<unsigned char>(text[++i]);
-            if ((next & 0xc0) != 0x80) return false;
-            codepoint = (codepoint << 6) | (next & 0x3f);
-        }
-        if ((more == 2 && codepoint < 0x800) || (more == 3 && codepoint < 0x10000) ||
-            (codepoint >= 0xd800 && codepoint <= 0xdfff) || codepoint > 0x10ffff) return false;
-        ++i;
-    }
-    return true;
-}
+using loa::runtime::text::valid_utf8;
 
 // The first title slot (if any), then the session header. Malformed JSON lines are skipped.
 std::optional<std::pair<std::optional<json::Value>, json::Value>> read_header(std::string_view prefix) {

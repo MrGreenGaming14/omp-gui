@@ -5,13 +5,11 @@
 
 #include <algorithm>
 #include <chrono>
-#include <fstream>
 #include <format>
-#include <iterator>
 #include <mutex>
 #include <utility>
 
-#include "loa/core/base64.hpp"
+#include "../kit/session_util.hpp"
 #include "loa/harness/kit/ledger.hpp"
 #include "loa/harness/kit/mapper.hpp"
 #include "loa/harness/kit/rpc.hpp"
@@ -72,22 +70,8 @@ class Frames final : public kit::Framing {
 };
 
 // `StdioRpc` keeps this inbound port alive. Its mapper/sink and state are also used by the session.
-struct Shared final : kit::Inbound {
-    mutable std::mutex mutex;
-    mutable Omp2Mapper mapper;
-    std::shared_ptr<PatchSink> sink;
-    mutable kit::StateWatch state;
-
-    Shared(Omp2Mapper m, std::shared_ptr<PatchSink> s)
-        : mapper(std::move(m)), sink(std::move(s)), state(mapper.ledger().state()) {}
-
-    template <typename T, typename F>
-    Result<T> with(F&& f) const {
-        std::scoped_lock lock(mutex);
-        Result<T> result = f(mapper, DomWriter(*sink));
-        state.set(mapper.ledger().state());
-        return result;
-    }
+struct Shared final : kit::Inbound, kit::MappedState<Omp2Mapper> {
+    using MappedState::MappedState;
 
     Result<> keep(const Value& msg, std::string_view kind, std::string_view detail) const {
         return with<void>([&](Omp2Mapper& m, const DomWriter& w) -> Result<> {
@@ -158,11 +142,7 @@ Result<> Omp2Session::set_root(std::string_view name, std::string_view value) co
 }
 
 Awaitable<Result<>> Omp2Session::send(Prompt prompt) const {
-    switch (state()) {
-    case SessionState::Closed: co_return std::unexpected(AdapterError(AdapterError::Closed{}));
-    case SessionState::Idle: break;
-    default: co_return std::unexpected(AdapterError(AdapterError::Busy{}));
-    }
+    if (auto refused = kit::admit(state())) co_return std::unexpected(std::move(*refused));
     Object params{{"message", prompt.text}};
     Array images;
     for (const auto& attachment : prompt.attachments) {
@@ -170,14 +150,9 @@ Awaitable<Result<>> Omp2Session::send(Prompt prompt) const {
                                                                 : loa::runtime::text::mime_of(attachment.path);
         if (!mime || !mime->starts_with("image/"))
             co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "attachments other than images"}));
-        std::ifstream file(attachment.path, std::ios::binary);
-        if (!file) co_return std::unexpected(AdapterError(AdapterError::Io{
-            loa::Error(ErrorCode::io, std::format("cannot read {}", attachment.path.string()))}));
-        std::string bytes(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-        if (file.bad()) co_return std::unexpected(AdapterError(AdapterError::Io{
-            loa::Error(ErrorCode::io, std::format("cannot read {}", attachment.path.string()))}));
-        auto encoded = loa::core::base64::encode(std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
-        images.emplace_back(Object{{"data", std::move(encoded)}, {"mimeType", *mime}});
+        auto encoded = kit::read_base64(attachment.path);
+        if (!encoded) co_return std::unexpected(AdapterError::io(std::format("cannot read {}", attachment.path.string())));
+        images.emplace_back(Object{{"data", std::move(*encoded)}, {"mimeType", *mime}});
     }
     if (!images.empty()) params.emplace_back("images", std::move(images));
     auto begun = impl_->shared->with<NodeId>([&](Omp2Mapper& m, const DomWriter& w) { return m.begin(w, prompt); });
@@ -219,13 +194,13 @@ Awaitable<Result<>> Omp2Session::answer(NodeId decision, Answer answer) const {
 Awaitable<Result<>> Omp2Session::set_model(ModelSelection selection) const {
     if (selection.role)
         co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "setting a model role over RPC"}));
-    auto slash = selection.model.find('/');
-    if (slash == std::string::npos)
+    auto split = kit::split_model(selection.model);
+    if (!split)
         co_return std::unexpected(AdapterError(AdapterError::Protocol{
             std::format("omp2 models are `provider/model`, got `{}`", selection.model)}));
     Object params;
-    params.emplace_back("provider", selection.model.substr(0, slash));
-    params.emplace_back("modelId", selection.model.substr(slash + 1));
+    params.emplace_back("provider", std::move(split->first));
+    params.emplace_back("modelId", std::move(split->second));
     auto result = co_await call("set_model", Value(std::move(params)));
     if (!result) co_return std::unexpected(std::move(result).error());
     auto updated = set_root(attr::MODEL, selection.model);
@@ -270,9 +245,7 @@ Awaitable<Result<>> Omp2Session::compact(std::optional<std::string> instructions
 SessionState Omp2Session::state() const { return impl_->shared->state.get(); }
 
 Awaitable<Result<>> Omp2Session::wait_idle() const {
-    auto state = co_await impl_->shared->state.wait_settled();
-    if (state == SessionState::Closed) co_return std::unexpected(AdapterError(AdapterError::Closed{}));
-    co_return Result<>{};
+    co_return kit::settled(co_await impl_->shared->state.wait_settled());
 }
 
 Awaitable<Result<>> Omp2Session::shutdown() const {
@@ -343,7 +316,7 @@ Awaitable<Result<std::pair<std::unique_ptr<Omp2Session>, std::optional<std::stri
 }
 
 Awaitable<Availability> Omp2Adapter::availability() const {
-    auto found = Availability::probe(executable_, {"--version"});
+    auto found = Availability::probe(executable_);
     if (!found.is_ready() || !found.executable) co_return found;
     std::error_code ec;
     auto cwd = std::filesystem::current_path(ec);

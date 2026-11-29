@@ -7,6 +7,7 @@
 #include <thread>
 #include <utility>
 
+#include "../kit/session_util.hpp"
 #include "loa/core/writer.hpp"
 #include "loa/harness/opencode/ids.hpp"
 #include "loa/harness/opencode/mapper.hpp"
@@ -28,6 +29,12 @@ std::string string_at(const Value& v, std::string_view key, std::string fallback
 }
 
 Value object(std::initializer_list<std::pair<std::string, Value>> fields) { return Value(Object(fields)); }
+// `{providerID, modelID}` for a `provider/model` selector.
+std::optional<Value> provider_model(std::string_view model) {
+    auto split = kit::split_model(model);
+    if (!split) return std::nullopt;
+    return object({{"providerID", std::move(split->first)}, {"modelID", std::move(split->second)}});
+}
 Result<> check_supported(const SessionConfig& config) {
     if (!config.host_tools.empty() || !config.disabled_tools.empty())
         return std::unexpected(AdapterError::Unsupported{"opencode", "host tools or disabled tools"});
@@ -124,12 +131,12 @@ Awaitable<Result<>> OpenCodeSession::send(Prompt prompt) const {
     std::string native_id;
     {
         std::lock_guard lock(inner.mutex);
-        if (inner.closed) co_return std::unexpected(AdapterError::Closed{});
-        if (inner.mapper.state() != SessionState::Idle) co_return std::unexpected(AdapterError::Busy{});
+        if (auto refused = kit::admit(inner.closed, inner.mapper.state() == SessionState::Idle))
+            co_return std::unexpected(std::move(*refused));
         if (auto model = inner.mapper.model()) {
-            auto slash = model->find('/');
-            if (slash == std::string::npos) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
-            body.set("model", object({{"providerID", model->substr(0, slash)}, {"modelID", model->substr(slash + 1)}}));
+            auto selector = provider_model(*model);
+            if (!selector) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
+            body.set("model", std::move(*selector));
         }
         if (inner.context) body.set("system", *inner.context);
         if (inner.mode == loa::core::SessionMode::Plan) body.set("agent", "plan");
@@ -193,11 +200,11 @@ Awaitable<Result<>> OpenCodeSession::answer(loa::core::NodeId decision, Answer a
 
 Awaitable<Result<>> OpenCodeSession::set_model(ModelSelection selection) const {
     if (selection.role) co_return std::unexpected(AdapterError::Unsupported{"opencode", "model roles"});
-    if (selection.model.find('/') == std::string::npos) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
+    if (!kit::split_model(selection.model)) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
     auto& inner = *impl_;
     std::lock_guard lock(inner.mutex);
-    if (inner.closed) co_return std::unexpected(AdapterError::Closed{});
-    if (inner.mapper.state() != SessionState::Idle) co_return std::unexpected(AdapterError::Busy{});
+    if (auto refused = kit::admit(inner.closed, inner.mapper.state() == SessionState::Idle))
+        co_return std::unexpected(std::move(*refused));
     DomWriter writer(*inner.sink);
     co_return inner.mapper.set_model(writer, selection.model);
 }
@@ -211,8 +218,8 @@ Awaitable<Result<std::vector<HarnessModel>>> OpenCodeSession::models() const {
 Awaitable<Result<>> OpenCodeSession::set_mode(loa::core::SessionMode mode) const {
     auto& inner = *impl_;
     std::lock_guard lock(inner.mutex);
-    if (inner.closed) co_return std::unexpected(AdapterError::Closed{});
-    if (inner.mapper.state() != SessionState::Idle) co_return std::unexpected(AdapterError::Busy{});
+    if (auto refused = kit::admit(inner.closed, inner.mapper.state() == SessionState::Idle))
+        co_return std::unexpected(std::move(*refused));
     inner.mode = mode;
     DomWriter writer(*inner.sink);
     auto changed = writer.set(inner.mapper.root(), loa::core::attr::MODE, loa::core::Value(mode));
@@ -229,10 +236,9 @@ Awaitable<Result<>> OpenCodeSession::compact(std::optional<std::string> instruct
         id = impl_->mapper.native_id();
         model = impl_->mapper.model().value_or("");
     }
-    auto slash = model.find('/');
-    if (slash == std::string::npos) co_return std::unexpected(AdapterError::Format{"no provider/model is selected"});
-    auto response = impl_->client.request("POST", "/session/" + id + "/summarize",
-        object({{"providerID", model.substr(0, slash)}, {"modelID", model.substr(slash + 1)}}));
+    auto selector = provider_model(model);
+    if (!selector) co_return std::unexpected(AdapterError::Format{"no provider/model is selected"});
+    auto response = impl_->client.request("POST", "/session/" + id + "/summarize", std::move(*selector));
     if (!response) co_return std::unexpected(response.error());
     co_return Result<>{};
 }

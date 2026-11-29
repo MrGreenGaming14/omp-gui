@@ -38,7 +38,7 @@ struct Files {
     loa::runtime::TempDir dir = loa::runtime::TempDir::create().value();
 
     Files() {
-        REQUIRE(loa::runtime::exec::write_executable(dir.path() / "claude", read_file(LOA_HARNESS_FIXTURES "/claude/fake-cli.sh")));
+        REQUIRE(loa::runtime::exec::write_executable(dir.path() / "claude", read_file(loa::harness::test::fixture("claude/fake-cli.sh"))));
     }
     std::vector<std::string> args() const {
         std::vector<std::string> out;

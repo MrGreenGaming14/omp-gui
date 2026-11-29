@@ -2,8 +2,10 @@
 
 // Driving a harness CLI login without a terminal (port of `account_support/cli.rs`).
 
+#include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -26,6 +28,18 @@ class CliLoginCommand final : public loa::contracts::LoginStrategy {
     std::shared_ptr<const ProcessRunner> runner_;
     CommandSpec command_;
 };
+
+// One login kind and the space-separated CLI arguments that start it.
+struct CliLoginArgs {
+    loa::contracts::LoginKind kind;
+    std::string_view args;
+};
+
+// A `CliLoginCommand` running `program` with `kind`'s arguments from `table`; an invalid
+// "login kind" error saying `refusal` when the table lacks `kind`.
+[[nodiscard]] loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>> cli_login(
+    std::shared_ptr<const ProcessRunner> runner, const std::filesystem::path& program, std::span<const CliLoginArgs> table,
+    loa::contracts::LoginKind kind, std::string_view refusal);
 
 // A started CLI login process. Lines it prints become `Progress` updates after escape
 // sequences and carriage returns are removed; the first web URL becomes a `Url` update and

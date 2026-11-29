@@ -23,6 +23,14 @@ std::filesystem::path fake_program(const std::filesystem::path& dir, std::string
 
 } // namespace
 
+namespace {
+
+std::shared_ptr<CliLoginCommand> login_command(const std::filesystem::path& program, std::vector<std::string> args) {
+    return std::make_shared<CliLoginCommand>(std::make_shared<AsioProcessRunner>(), CommandSpec::make(program, std::move(args)));
+}
+
+} // namespace
+
 TEST_CASE("account_support: output captures streams, exit code and env") {
     loa::runtime::Executor exec(2);
     auto dir = loa::runtime::TempDir::create().value();
@@ -155,7 +163,7 @@ TEST_CASE("account_support: cancel kills the login command") {
     auto dir = loa::runtime::TempDir::create().value();
     auto program = fake_program(dir.path(), "codex", "printf 'Code: '\nread code\nexit 0");
     LoginRun run(exec);
-    auto done = run.start(std::make_shared<CliLoginCommand>(std::make_shared<AsioProcessRunner>(), CommandSpec::make(program, {"login"})));
+    auto done = run.start(login_command(program, {"login"}));
     CHECK(std::holds_alternative<login::Prompt>(run.next()));
     run.send(loa::contracts::CancelLogin{});
     CHECK(run.next() == loa::contracts::LoginUpdate{login::Cancelled{}});
@@ -167,12 +175,12 @@ TEST_CASE("account_support: a failed login reports its exit code and last line")
     auto dir = loa::runtime::TempDir::create().value();
     auto program = fake_program(dir.path(), "tool", "echo 'bad token' >&2\nexit 2");
     LoginRun run(exec);
-    auto done = run.start(std::make_shared<CliLoginCommand>(std::make_shared<AsioProcessRunner>(), CommandSpec::make(program, {})));
+    auto done = run.start(login_command(program, {}));
     CHECK(run.next() == loa::contracts::LoginUpdate{login::Progress{"bad token"}});
     CHECK(run.next() == loa::contracts::LoginUpdate{login::Failed{"login exited with code 2: bad token"}});
     done.get();
 
-    auto done2 = run.start(std::make_shared<CliLoginCommand>(std::make_shared<AsioProcessRunner>(), CommandSpec::make(dir.path() / "absent", {})));
+    auto done2 = run.start(login_command(dir.path() / "absent", {}));
     auto failed = run.next();
     REQUIRE(std::holds_alternative<login::Failed>(failed));
     CHECK(std::get<login::Failed>(failed).reason.starts_with("cannot run "));

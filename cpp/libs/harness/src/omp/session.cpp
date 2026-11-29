@@ -6,16 +6,17 @@
 #include <asio/steady_timer.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
-#include <openssl/evp.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <fstream>
-#include <iterator>
+#include <span>
 #include <map>
 #include <mutex>
 
+#include "../kit/session_util.hpp"
+#include "loa/core/base64.hpp"
 #include "loa/core/writer.hpp"
 #include "loa/harness/kit/ledger.hpp"
 #include "loa/harness/kit/mapper.hpp"
@@ -45,12 +46,6 @@ AdapterError rpc_error(const RpcError& error) {
 constexpr std::chrono::seconds RENAME_ACK{30};
 
 AdapterError commit_error(loa::core::CommitError error) { return AdapterError(AdapterError::Commit{std::move(error)}); }
-std::string base64(const std::string& bytes) {
-    std::string out(4 * ((bytes.size() + 2) / 3), '\0');
-    EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.data()),
-                    reinterpret_cast<const unsigned char*>(bytes.data()), static_cast<int>(bytes.size()));
-    return out;
-}
 class AppHost final : public rpc::HostHandler {
   public:
     AppHost(std::string id, std::shared_ptr<const HostTools> handler) : id_(std::move(id)), handler_(std::move(handler)) {}
@@ -61,7 +56,7 @@ class AppHost final : public rpc::HostHandler {
         for (auto& block : *result) {
             if (auto* text = std::get_if<TextBlock>(&block)) blocks.emplace_back(rpc::TextContent{std::move(text->text)});
             else if (auto* image = std::get_if<ImageBlock>(&block))
-                blocks.emplace_back(rpc::ImageContent{base64(std::string(reinterpret_cast<const char*>(image->data.data()), image->data.size())), std::move(image->mime)});
+                blocks.emplace_back(rpc::ImageContent{loa::core::base64::encode(std::span(reinterpret_cast<const std::uint8_t*>(image->data.data()), image->data.size())), std::move(image->mime)});
         }
         co_return rpc::HostToolOutput::blocks(std::move(blocks));
     }
@@ -179,11 +174,9 @@ Awaitable<Result<>> OmpSession::send(Prompt prompt) const {
     std::vector<rpc::ImageContent> images;
     for (const auto& attachment : prompt.attachments) {
         if (!attachment.mime || !attachment.mime->starts_with("image/")) continue;
-        std::ifstream file(attachment.path, std::ios::binary);
-        if (!file) co_return std::unexpected(AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "reading " + attachment.path.string())}));
-        std::string bytes(std::istreambuf_iterator<char>{file}, {});
-        if (!file.eof() && file.fail()) co_return std::unexpected(AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "reading " + attachment.path.string())}));
-        images.push_back({base64(bytes), *attachment.mime});
+        auto encoded = loa::harness::kit::read_base64(attachment.path);
+        if (!encoded) co_return std::unexpected(AdapterError::io("reading " + attachment.path.string()));
+        images.push_back({std::move(*encoded), *attachment.mime});
     }
     auto id = client_.reserve_id();
     if (auto fed = co_await shared_->feed(Sent{id, prompt}); !fed) co_return fed;
@@ -318,7 +311,7 @@ Awaitable<Result<>> OmpSession::shutdown() const {
     co_return Result<>{};
 }
 
-Awaitable<Availability> OmpAdapter::availability() const { co_return Availability::probe(config.executable, {"--version"}); }
+Awaitable<Availability> OmpAdapter::availability() const { co_return Availability::probe(config.executable); }
 Capabilities OmpAdapter::capabilities() const {
     constexpr std::array features{Feature::Rewind, Feature::Compaction, Feature::Subagents, Feature::SubagentMessages,
                                   Feature::OmpTools, Feature::AdvisorRules};
@@ -446,7 +439,7 @@ Result<> OmpAdapter::export_(const loa::core::Dom& dom, const std::filesystem::p
     auto text = native::export_string(dom);
     if (!text) return std::unexpected(text.error());
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
-    if (!file || !(file << *text)) return std::unexpected(AdapterError(AdapterError::Io{loa::Error(loa::ErrorCode::io, "writing " + out.string())}));
+    if (!file || !(file << *text)) return std::unexpected(AdapterError::io("writing " + out.string()));
     return {};
 }
 

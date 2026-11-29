@@ -24,7 +24,7 @@ using loa::settings::models::Result;
 
 constexpr std::array<std::string_view, 6> effort_names{"none", "minimal", "low", "medium", "high", "xhigh"};
 
-AdapterError account_error(const Error& error) { return AdapterError::Protocol{error.to_string()}; }
+using account_support::account_error;
 
 bool contains_ascii_insensitive(std::string_view text, std::string_view needle) {
     return std::search(text.begin(), text.end(), needle.begin(), needle.end(), [](char a, char b) {
@@ -77,14 +77,10 @@ loa::contracts::Awaitable<SignInState> Codex::sign_in_state() const {
 }
 
 loa::contracts::Result<std::unique_ptr<loa::contracts::LoginStrategy>> Codex::login(loa::contracts::LoginKind kind) const {
-    switch (kind) {
-        case loa::contracts::LoginKind::Browser:
-            return std::make_unique<account_support::CliLoginCommand>(runner_, command({"login"}));
-        case loa::contracts::LoginKind::DeviceCode:
-            return std::make_unique<account_support::CliLoginCommand>(runner_, command({"login", "--device-auth"}));
-        default:
-            return std::unexpected(account_error(Error::invalid("login kind", "Codex supports browser and device-code login")));
-    }
+    using loa::contracts::LoginKind;
+    static constexpr std::array<account_support::CliLoginArgs, 2> table{{{LoginKind::Browser, "login"},
+                                                                         {LoginKind::DeviceCode, "login --device-auth"}}};
+    return account_support::cli_login(runner_, program_, table, kind, "Codex supports browser and device-code login");
 }
 
 std::optional<CommandSpec> Codex::logout_command() const { return command({"logout"}); }
@@ -101,14 +97,8 @@ Result<CodexModelSettings> Codex::read_model_settings() const {
 }
 
 Result<> Codex::edit(std::string_view key, std::optional<std::string_view> setting) const {
-    auto loaded = loa::settings::models::load_snapshot(config_path_);
-    if (!loaded) return std::unexpected(std::move(loaded.error()));
-    auto result = account_support::edit_file<account_support::TomlDoc>(
-        loaded->first, loaded->second ? std::string_view(*loaded->second) : std::string_view{}, [key, setting](account_support::TomlDoc& doc) {
-            return doc.set({key}, setting);
-        });
-    if (!result) return std::unexpected(std::move(result.error()));
-    return {};
+    return account_support::edit_path<account_support::TomlDoc>(
+        config_path_, [key, setting](account_support::TomlDoc& doc) { return doc.set({key}, setting); });
 }
 
 Result<> Codex::set_model(std::optional<std::string_view> model) const {

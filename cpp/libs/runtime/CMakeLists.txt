@@ -27,6 +27,7 @@ add_library(loa_runtime STATIC
   src/ssh.cpp
   src/tempfile.cpp
   src/text.cpp
+  src/text_utf8.cpp
   src/time.cpp)
 add_library(loa::runtime ALIAS loa_runtime)
 target_include_directories(loa_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
