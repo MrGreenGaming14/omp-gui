@@ -55,8 +55,7 @@ using kit::jx::sort_json;
 }
 
 Json control_response(std::string_view request_id, std::expected<Json,std::string> outcome) {
-    Json response = outcome ? obj({{"subtype","success"},{"response",std::move(*outcome)}})
-                            : obj({{"subtype","error"},{"error",std::move(outcome.error())}});
+    Json response = outcome ? obj({{"subtype","success"},{"response",std::move(*outcome)}}) : obj({{"subtype","error"},{"error",std::move(outcome.error())}});
     response.set("request_id",Json(request_id));
     Json line=obj({{"response",std::move(response)},{"type","control_response"}});
     sort_json(line); return line;
@@ -209,8 +208,7 @@ Result<> Mapper::end_task(const std::string* task, JobStatus status, const std::
     LOA_CHECK_COMMIT(w().close(it->second,status)); return {};
 }
 
-Result<Mapper::StreamBlock> Mapper::open_message(NodeId turn, std::string_view kind,
-                                                  const std::optional<std::string>& model, std::string_view content) {
+Result<Mapper::StreamBlock> Mapper::open_message(NodeId turn, std::string_view kind, const std::optional<std::string>& model, std::string_view content) {
     Attrs attrs{{std::string(attr::ROLE),Role::Assistant},{std::string(attr::STATUS),MessageStatus::Streaming}};
     if(kind=="thinking") put(attrs,attr::KIND,MessageKind::Thinking);
     if(model) put(attrs,attr::MODEL,*model);

@@ -33,8 +33,7 @@ struct Line {
 
 // The member `key` (the last one, as serde_json keeps for duplicate keys).
 const json::Value* get(const json::Object& map, std::string_view key) {
-    auto it = std::ranges::find_if(map.rbegin(), map.rend(), [&](const auto& m) { return m.first == key; });
-    return it == map.rend() ? nullptr : &it->second;
+    auto it = std::ranges::find_if(map.rbegin(), map.rend(), [&](const auto& m) { return m.first == key; }); return it == map.rend() ? nullptr : &it->second;
 }
 json::Value* get_mut(json::Object& map, std::string_view key) { return const_cast<json::Value*>(get(map, key)); }
 std::optional<std::string_view> str_field(const json::Object& map, std::string_view key) {
@@ -214,10 +213,7 @@ class Importer {
         const std::int64_t ts = entry.ts;
         NodeId turn;
         if (turn_) turn = turn_->node;
-        else {
-            LOA_BIND(started, start_turn({{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), ts}}, ts));
-            turn = *started;
-        }
+        else { LOA_BIND(started, start_turn({{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), ts}}, ts)); turn = *started; }
         std::optional<std::string> model;
         const auto provider = str_field(message, "provider"), model_name = str_field(message, "model");
         if (provider && model_name) model = std::format("{}/{}", *provider, *model_name);
@@ -280,8 +276,7 @@ class Importer {
         if (!call) return ext(entry, "message");
         const std::int64_t ts = entry.ts;
         const bool is_error = flag(message, "isError");
-        LOA_CHECK(insert(*call, ElementKind::Result, marked({{std::string(attr::IS_ERROR), is_error}}, entry),
-                         content_text(get(message, "content")), ts));
+        LOA_CHECK(insert(*call, ElementKind::Result, marked({{std::string(attr::IS_ERROR), is_error}}, entry), content_text(get(message, "content")), ts));
         LOA_CHECK(set(*call, attr::STATUS, is_error ? CallStatus::Error : CallStatus::Done, ts));
         LOA_CHECK(set(*call, attr::ENDED, ts, ts));
         if (turn_) turn_->last_ts = ts;
@@ -292,8 +287,7 @@ class Importer {
         Attrs attrs{{std::string(attr::COVERS), std::move(covers)}, {std::string(attr::CREATED), entry.ts}};
         const json::Value* tokens_value = get(entry.json, "tokensBefore");
         if (auto tokens = tokens_value ? tokens_value->as_i64() : std::nullopt) attrs.emplace(attr::TOKENS_BEFORE, *tokens);
-        LOA_CHECK(insert(session_, ElementKind::Compaction, marked(std::move(attrs), entry), string_field(entry.json, "summary"), entry.ts));
-        return {};
+        LOA_CHECK(insert(session_, ElementKind::Compaction, marked(std::move(attrs), entry), string_field(entry.json, "summary"), entry.ts)); return {};
     }
     Result<NodeId> start_turn(Attrs attrs, std::int64_t ts) {
         LOA_BIND(turn, insert(session_, ElementKind::Turn, std::move(attrs), "", ts));

@@ -111,8 +111,7 @@ class Importer {
         const auto at = static_cast<std::int64_t>(std::min<std::size_t>(index, static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())));
         if (!session_) return session_meta(where, at, kind, std::move(rest));
         if (kind == "turn_context") turn_context(member(rest, "payload"));
-        else if (auto data = take(rest, "payload"); data && data->as_object() &&
-                 kept(kind, sub, Line{at, std::move(*data->as_object()), std::move(rest)}))
+        else if (auto data = take(rest, "payload"); data && data->as_object() && kept(kind, sub, Line{at, std::move(*data->as_object()), std::move(rest)}))
             return;
         ok(w().insert(turn_ ? turn_->node : *session_, ElementKind::Ext, {{std::string(attr::HARNESS), std::string(harness)},
                        {std::string(attr::TYPE), sub ? kind + ":" + *sub : kind}, {std::string(x_line), at}}, std::string(raw)));
@@ -279,10 +278,7 @@ class Importer {
     void turn_context(const J* p) {
         if (!p) return;
         for (auto [field, name, key] : {std::tuple{&model_, attr::MODEL, "model"}, std::tuple{&effort_, attr::EFFORT, "effort"}}) {
-            if (auto value = str_at(p, key); value && field->value_or("") != *value) {
-                *field = *value;
-                ok(w().set(*session_, name, std::string(*value)));
-            }
+            if (auto value = str_at(p, key); value && field->value_or("") != *value) { *field = *value; ok(w().set(*session_, name, std::string(*value))); }
         }
         if (auto value = str_at(p->find("collaboration_mode"), "mode")) {
             auto mode = *value == "plan" ? core::SessionMode::Plan : core::SessionMode::Normal;
@@ -438,8 +434,7 @@ class Exporter {
         } else if (thinking) {
             json::Array summary;
             if (!n.text.empty()) summary.emplace_back(Obj{{"type", "summary_text"}, {"text", n.text}});
-            line = new_line("response_item", Obj{{"type", "reasoning"}, {"summary", std::move(summary)},
-                                                 {"content", nullptr}, {"encrypted_content", nullptr}});
+            line = new_line("response_item", Obj{{"type", "reasoning"}, {"summary", std::move(summary)}, {"content", nullptr}, {"encrypted_content", nullptr}});
         } else {
             const auto role = n.str_attr(attr::ROLE);
             const auto user = role == "user", assistant = role == "assistant";

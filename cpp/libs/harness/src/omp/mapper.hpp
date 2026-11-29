@@ -26,8 +26,7 @@ class Mapper {
     explicit Mapper(loa::core::NodeId session);
     Mapper& titled(bool value);
     [[nodiscard]] loa::Result<std::vector<Reply>> apply(Input input, const loa::core::DomWriter& w);
-    [[nodiscard]] loa::Result<std::optional<Reply>> answer(loa::core::NodeId decision,
-        const loa::contracts::Answer& answer, const loa::core::DomWriter& w);
+    [[nodiscard]] loa::Result<std::optional<Reply>> answer(loa::core::NodeId decision, const loa::contracts::Answer& answer, const loa::core::DomWriter& w);
     [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const { return ledger_; }
     kit::TurnLedger<std::string>& ledger_mut() { return ledger_; }
     [[nodiscard]] loa::contracts::SessionState state() const;

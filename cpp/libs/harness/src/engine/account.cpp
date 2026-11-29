@@ -18,8 +18,7 @@ std::string toml_string(std::string_view s) { std::ostringstream out; out << ::t
 using kit::jx::member;
 namespace login = contracts::login;
 
-Result<runtime::ProcOutput> run_cli(const std::filesystem::path& program, std::vector<std::string> args,
-                                    std::vector<std::pair<std::string, std::string>> env) {
+Result<runtime::ProcOutput> run_cli(const std::filesystem::path& program, std::vector<std::string> args, std::vector<std::pair<std::string, std::string>> env) {
     return runtime::run({.program = program, .args = std::move(args), .env = std::move(env)}, {}, std::chrono::seconds(30));
 }
 
@@ -357,11 +356,9 @@ class Scanner {
         }
         for (int depth = 0; p_ < s_.size();) {
             const char c = s_[p_];
-            if (c == '"' || c == '\'') {
-                string();
-            } else if (c == '#') {
-                p_ = std::min(s_.find('\n', p_), s_.size());
-            } else {
+            if (c == '"' || c == '\'') string();
+            else if (c == '#') p_ = std::min(s_.find('\n', p_), s_.size());
+            else {
                 ++p_;
                 if (c == '[' || c == '{') ++depth;
                 else if ((c == ']' || c == '}') && --depth == 0) return;
@@ -373,9 +370,7 @@ class Scanner {
 };
 
 std::string encode_key(std::string_view key) {
-    const bool bare = !key.empty() && std::ranges::all_of(key, [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-';
-    });
+    const bool bare = !key.empty() && std::ranges::all_of(key, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; });
     return bare ? std::string(key) : toml_string(key);
 }
 
@@ -458,9 +453,8 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     } else {
         const std::string encoded = toml_string(*value);
         const std::string line = encode_key(path.back()) + " = " + encoded + "\n";
-        if (found != items.end()) {
-            text.replace(found->value_start, found->value_end - found->value_start, encoded);
-        } else if (existing == parents.size() && table->contains(path.back())) {
+        if (found != items.end()) text.replace(found->value_start, found->value_end - found->value_start, encoded);
+        else if (existing == parents.size() && table->contains(path.back())) {
             return fail(Errc::unsupported, what_ + ": " + debug(path.back()) + " is not a string setting on its own line");
         } else if (existing == parents.size()) {
             insert_in_section(text, items, parents, line);

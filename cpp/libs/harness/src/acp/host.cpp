@@ -117,9 +117,7 @@ Json exit_json(int status) {
     return Json(Object{{"exitCode", std::move(code)}, {"signal", std::move(signal)}});
 }
 #else
-Json exit_json(DWORD status) {
-    return Json(Object{{"exitCode", Json(static_cast<std::int64_t>(static_cast<std::int32_t>(status)))}, {"signal", Json()}});
-}
+Json exit_json(DWORD status) { return Json(Object{{"exitCode", Json(static_cast<std::int64_t>(static_cast<std::int32_t>(status)))}, {"signal", Json()}}); }
 #endif
 
 } // namespace
@@ -425,14 +423,9 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
         char buf[8192];
         for (;;) {
             const ssize_t n = ::read(master, buf, sizeof(buf));
-            if (n > 0) {
-                std::scoped_lock lock(terminal->mutex);
-                terminal->output.push(std::string_view(buf, static_cast<std::size_t>(n)));
-            } else if (n < 0 && errno == EINTR) {
-                continue;
-            } else {
-                break;
-            }
+            if (n > 0) { std::scoped_lock lock(terminal->mutex); terminal->output.push(std::string_view(buf, static_cast<std::size_t>(n))); }
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
         }
         ::close(master);
         int status = 0;

@@ -47,9 +47,7 @@ enum class Rule { Root, Flatten, Assistant, Element, Ext };
 enum class TargetKind { Unset, Root, Flat, Assistant, Node };
 struct ResolvedRule { Rule rule; std::optional<Element> element; };
 loa::Error bad(std::string_view what) { return ::loa::Error(::loa::Errc::protocol, "malformed omp2 event: " + std::string(what)); }
-loa::Error unknown(Handle h) {
-    return ::loa::Error(::loa::Errc::protocol, "omp2 named node " + std::to_string(h.value) + ", which it never inserted");
-}
+loa::Error unknown(Handle h) { return ::loa::Error(::loa::Errc::protocol, "omp2 named node " + std::to_string(h.value) + ", which it never inserted"); }
 std::string x(std::string_view prop) { return "x-" + std::string(prop); }
 Value handle_value(Handle h) { return Value(static_cast<std::int64_t>(std::min<std::uint64_t>(h.value, std::numeric_limits<std::int64_t>::max()))); }
 std::optional<Value> to_value(const Json& v) {
@@ -556,8 +554,7 @@ struct Omp2Mapper::Impl {
         if (e == Element::Turn || e == Element::Call) attrs.insert_or_assign(std::string(attr::STARTED), w.now());
         if (e == Element::Block) {
             const auto& assistant = tree_.at(*node.parent);
-            for (auto [prop, name] : {std::pair<std::string_view, std::string_view>{"model", attr::MODEL},
-                                      {"provider", "x-provider"}, {"route", "x-route"}}) {
+            for (auto [prop, name] : {std::pair<std::string_view, std::string_view>{"model", attr::MODEL}, {"provider", "x-provider"}, {"route", "x-route"}}) {
                 if (auto v = assistant.prop(prop)) if (auto converted = to_value(*v)) attrs.insert_or_assign(std::string(name), *converted);
             }
             if (!live && !seed_.contains({h, "text"})) {

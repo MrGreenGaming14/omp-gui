@@ -47,9 +47,7 @@ struct Easy {
     }
 };
 
-size_t append_body(char* bytes, size_t size, size_t count, void* data) {
-    static_cast<std::string*>(data)->append(bytes, size * count); return size * count;
-}
+size_t append_body(char* bytes, size_t size, size_t count, void* data) { static_cast<std::string*>(data)->append(bytes, size * count); return size * count; }
 
 } // namespace
 

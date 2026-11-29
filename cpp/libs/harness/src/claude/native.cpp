@@ -275,8 +275,7 @@ class Importer {
             attrs.emplace(attr::STATUS, JobStatus::Running); attrs.emplace(attr::STARTED, ts);
             job = checked(w().insert(node, ElementKind::Job, std::move(attrs)));
         }
-        call_index[std::string(id)] = calls.size(); calls.push_back({node, ts, false, job, input ? std::optional<J>(*input) : std::nullopt});
-        return node;
+        call_index[std::string(id)] = calls.size(); calls.push_back({node, ts, false, job, input ? std::optional<J>(*input) : std::nullopt}); return node;
     }
     void assistant(std::int64_t i, std::string_view raw, const J& object) {
         auto message = field(&object, "message"); auto blocks = field(message, "content");
@@ -486,10 +485,8 @@ class Writer {
         std::string_view type;
         J message;
         if (node.kind == ElementKind::Message) {
-            if (node.str_attr(attr::ROLE) == "assistant") {
-                type = "assistant";
-                message = assistant_message(node, *block(node).as_object());
-            } else {
+            if (node.str_attr(attr::ROLE) == "assistant") { type = "assistant"; message = assistant_message(node, *block(node).as_object()); }
+            else {
                 if (node.str_attr(attr::ROLE) == "system") object_set(extra, "isMeta", J(true));
                 type = "user"; message = J(O{{"role", J("user")}, {"content", J(node.text)}});
             }

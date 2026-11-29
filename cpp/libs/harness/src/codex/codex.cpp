@@ -131,8 +131,7 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     if (mode != contracts::Mode::start && !(dom.root() && dom.root()->str_attr(core::attr::NATIVE_ID)))
         return kit::format("the session has no Codex thread id (`native_id`)");
-    Json client = Object{{"clientInfo", Object{{"name", "loa"}, {"title", "loa"}, {"version", "1"}}},
-                         {"capabilities", Object{{"experimentalApi", true}}}};
+    Json client = Object{{"clientInfo", Object{{"name", "loa"}, {"title", "loa"}, {"version", "1"}}}, {"capabilities", Object{{"experimentalApi", true}}}};
     LOA_CHECK(e.request("initialize", std::move(client)));
     LOA_CHECK(e.notify("initialized", Json()));
     std::string method;
@@ -143,10 +142,8 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     if (!id) return kit::protocol(method + " returned no thread id");
     s.thread = std::string(*id);
     const auto w = e.writer();
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(m, Mapper::start(config, s.thread, str_at(&*opened, "model"), w));
-        s.mapper.emplace(std::move(*m));
-    } else {
+    if (mode == contracts::Mode::start) { LOA_BIND(m, Mapper::start(config, s.thread, str_at(&*opened, "model"), w)); s.mapper.emplace(std::move(*m)); }
+    else {
         if (mode == contracts::Mode::fork) LOA_CHECK(w.set(dom.root()->id, core::attr::NATIVE_ID, s.thread));
         LOA_BIND(m, Mapper::attach(dom, w));
         s.mapper.emplace(std::move(*m));
@@ -208,16 +205,9 @@ void decode(Engine& e, State& s, Json frame) {
     const auto method = std::string(str_at(&frame, "method").value_or(""));
     const Json* params = frame.find("params");
     auto reply = s.mapper->handle(id, method, params ? *params : Json(), e.writer());
-    if (!reply && id) {
-        Reply error{Reply::Kind::Error, *id};
-        error.code = -32602;
-        error.message = reply.error().msg;
-        dispatch(e, std::move(error));
-    } else if (!reply) {
-        runtime::log::warn("codex", "couldn't record an event: " + reply.error().msg);
-    } else if (*reply) {
-        dispatch(e, std::move(**reply));
-    }
+    if (!reply && id) { Reply error{Reply::Kind::Error, *id}; error.code = -32602; error.message = reply.error().msg; dispatch(e, std::move(error)); }
+    else if (!reply) runtime::log::warn("codex", "couldn't record an event: " + reply.error().msg);
+    else if (*reply) dispatch(e, std::move(**reply));
 }
 
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
@@ -279,8 +269,7 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     contracts::AccountOps ops;
     ops.status = [program] { return sign_in(program); };
     ops.login = [program](contracts::LoginKind kind, contracts::LoginChannel& channel) {
-        static constexpr account::CliLoginArgs table[] = {{contracts::LoginKind::Browser, "login"},
-                                                          {contracts::LoginKind::DeviceCode, "login --device-auth"}};
+        static constexpr account::CliLoginArgs table[] = {{contracts::LoginKind::Browser, "login"}, {contracts::LoginKind::DeviceCode, "login --device-auth"}};
         return account::cli_login(program, table, kind, "Codex supports browser and device-code login", channel);
     };
     ops.logout = [program]() -> Result<> {

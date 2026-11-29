@@ -119,9 +119,8 @@ class Writer {
         const loa::core::Value* cost_attr = usage ? usage->attr(attr::COST) : nullptr;
         const double cost = cost_attr ? cost_attr->as_float().value_or(0.0) : 0.0;
         std::string_view stop_reason = "stop";
-        if (has_call) {
-            stop_reason = "toolUse";
-        } else if (const Node* node = dom.get(turn)) {
+        if (has_call) stop_reason = "toolUse";
+        else if (const Node* node = dom.get(turn)) {
             const auto status = node->str_attr(attr::STATUS);
             if (status == "error") stop_reason = "error";
             else if (status == "cancelled") stop_reason = "aborted";
@@ -132,8 +131,7 @@ class Writer {
             {"totalTokens", count(attr::INPUT_TOKENS) + count(attr::OUTPUT_TOKENS)},
             {"cost", json::Object{{"input", 0}, {"output", 0}, {"cacheRead", 0}, {"cacheWrite", 0}, {"total", cost}}}};
         json::Object message{{"role", "assistant"}, {"content", std::move(content)}, {"api", "unknown"},
-                             {"provider", provider}, {"model", model_name}, {"usage", std::move(usage_json)},
-                             {"stopReason", stop_reason}, {"timestamp", ts}};
+                             {"provider", provider}, {"model", model_name}, {"usage", std::move(usage_json)}, {"stopReason", stop_reason}, {"timestamp", ts}};
         emit(first, ts, "message", {{"message", std::move(message)}});
         for (const Node* call : group) {
             if (call->kind != ElementKind::Call) continue;
@@ -160,11 +158,9 @@ Result<std::string> export_string(const Dom& dom) {
         const auto line = node.int_attr(X_LINE);
         if (!line) continue;
         std::string_view raw;
-        if (node.kind == ElementKind::Ext) {
-            raw = node.text;
-        } else if (auto entry = node.str_attr(X_ENTRY)) {
-            raw = *entry;
-        } else {
+        if (node.kind == ElementKind::Ext) raw = node.text;
+        else if (auto entry = node.str_attr(X_ENTRY)) raw = *entry;
+        else {
             return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::format("<{}> {} has {} but no {}", loa::core::as_str(node.kind),
                                                                     loa::core::to_string(node.id), X_LINE, X_ENTRY))));
         }

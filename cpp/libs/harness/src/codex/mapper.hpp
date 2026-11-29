@@ -26,8 +26,7 @@ class Mapper {
     using NodeId = loa::core::NodeId;
 
   public:
-    static R<Mapper> start(const loa::contracts::SessionConfig& config, std::string_view thread_id,
-                           std::optional<std::string_view> model, const W& w);
+    static R<Mapper> start(const loa::contracts::SessionConfig& config, std::string_view thread_id, std::optional<std::string_view> model, const W& w);
     static R<Mapper> attach(const loa::core::Dom& dom, const W& w);
     [[nodiscard]] loa::contracts::SessionState state() const { return ledger_.state(); }
     [[nodiscard]] std::optional<std::string_view> turn_id() const { return turn_id_; }
@@ -67,8 +66,7 @@ class Mapper {
     R<> unwait(NodeId decision, const W& w);
     void forget(NodeId decision);
     R<std::pair<NodeId, std::optional<NodeId>>> decision_target(const Json& params, const W& w);
-    R<> decide(const Json& id, const Json& params, loa::core::DecisionKind kind, loa::core::Attrs attrs, std::string text,
-               Pending pending, const W& w);
+    R<> decide(const Json& id, const Json& params, loa::core::DecisionKind kind, loa::core::Attrs attrs, std::string text, Pending pending, const W& w);
     R<std::optional<Reply>> approval(Json id, const Json& params, std::string title, std::string body, Pending pending, const W& w);
     loa::harness::kit::TurnLedger<std::string> ledger_;
     std::optional<std::string> model_;

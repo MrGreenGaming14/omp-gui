@@ -19,9 +19,7 @@ std::optional<std::string_view> str(const Json& v, std::string_view key) {
     return s ? std::optional<std::string_view>(*s) : std::nullopt;
 }
 std::string_view text(const Json& v, std::string_view key) { return str(v, key).value_or(""); }
-std::optional<std::int64_t> integer(const Json& v, std::string_view key) {
-    const Json* found = at(v, key); return found ? found->as_i64() : std::nullopt;
-}
+std::optional<std::int64_t> integer(const Json& v, std::string_view key) { const Json* found = at(v, key); return found ? found->as_i64() : std::nullopt; }
 const json::Array& array(const Json* v) { static const json::Array empty; return v && v->as_array() ? *v->as_array() : empty; }
 std::string dump(const Json* v) { return v ? canonical(*v) : std::string{}; }
 std::string first_line(std::string_view s) { return std::string(s.substr(0, s.find('\n'))); }
@@ -65,8 +63,7 @@ Result<Mapper> Mapper::start(const loa::contracts::SessionConfig& config, std::s
     std::optional<std::string> chosen = model ? std::optional<std::string>(*model) : config.model;
     Attrs attrs{{std::string(attr::ID), config.session_id}, {std::string(attr::HARNESS), HARNESS},
                 {std::string(attr::NODE), config.node}, {std::string(attr::CREATED), w.now()},
-                {std::string(attr::SCHEMA), SCHEMA_VERSION}, {std::string(attr::CWD), config.cwd.string()},
-                {std::string(attr::NATIVE_ID), thread_id}};
+                {std::string(attr::SCHEMA), SCHEMA_VERSION}, {std::string(attr::CWD), config.cwd.string()}, {std::string(attr::NATIVE_ID), thread_id}};
     if (config.project) attrs.emplace(attr::PROJECT, *config.project);
     if (chosen) attrs.emplace(attr::MODEL, *chosen);
     if (config.model_role) attrs.emplace(attr::MODEL_ROLE, *config.model_role);
@@ -145,19 +142,12 @@ Result<> Mapper::set_model(std::string_view model, const DomWriter& w) {
     LOA_CHECK_COMMIT(w.set(ledger_.session, attr::MODEL, model));
     model_ = model; return {};
 }
-Result<> Mapper::set_effort(std::string_view effort, const DomWriter& w) {
-    LOA_CHECK_COMMIT(w.set(ledger_.session, attr::EFFORT, effort)); return {};
-}
+Result<> Mapper::set_effort(std::string_view effort, const DomWriter& w) { LOA_CHECK_COMMIT(w.set(ledger_.session, attr::EFFORT, effort)); return {}; }
 Result<> Mapper::set_mode(SessionMode mode, const DomWriter& w) { LOA_CHECK_COMMIT(w.set(ledger_.session, attr::MODE, mode)); return {}; }
 Result<NodeId> Mapper::ensure_turn(std::optional<std::string_view> id, const DomWriter& w) {
     bool open = !ledger_.turn() || (id && turn_id_ && *id != *turn_id_);
-    if (open) {
-        LOA_CHECK(end_turn(TurnStatus::Done, w));
-        LOA_BIND(node, ledger_.begin_with(w, nullptr));
-        LOA_CHECK(opened(*node, id, false, w));
-    } else if (id) {
-        LOA_CHECK(turn_accepted(*id, w));
-    }
+    if (open) { LOA_CHECK(end_turn(TurnStatus::Done, w)); LOA_BIND(node, ledger_.begin_with(w, nullptr)); LOA_CHECK(opened(*node, id, false, w)); }
+    else if (id) LOA_CHECK(turn_accepted(*id, w));
     if (const auto* turn = ledger_.turn()) return turn->node;
     return kit::protocol("no turn");
 }
@@ -225,8 +215,7 @@ Result<bool> Mapper::start_call(std::optional<std::string_view> turn, const Json
             tool += c;
         }
         title = first_line(text(item, "prompt"));
-        input = json::Object{{"prompt", at(item, "prompt") ? *at(item, "prompt") : Json{}},
-                             {"model", at(item, "model") ? *at(item, "model") : Json{}},
+        input = json::Object{{"prompt", at(item, "prompt") ? *at(item, "prompt") : Json{}}, {"model", at(item, "model") ? *at(item, "model") : Json{}},
                              {"receiverThreadIds", at(item, "receiverThreadIds") ? *at(item, "receiverThreadIds") : Json{}}};
     } else if (type == "webSearch" || type == "imageView") {
         tool = type == "webSearch" ? "web_search" : "view_image";
@@ -574,8 +563,7 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
                                 {std::string(attr::FIELDS), dump(at(params, "requestedSchema"))}}, std::move(message), std::move(pending), w));
             } else {
                 pending.kind = PendingKind::Url;
-                LOA_CHECK(decide(*id, params, DecisionKind::Approval,
-                               {{std::string(attr::TITLE), server}, {std::string(attr::OPTIONS), options(false)}},
+                LOA_CHECK(decide(*id, params, DecisionKind::Approval, {{std::string(attr::TITLE), server}, {std::string(attr::OPTIONS), options(false)}},
                                message + "\n\n" + std::string(text(params, "url")), std::move(pending), w));
             }
             return std::nullopt;
@@ -585,13 +573,9 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
         reply.message = std::string(method) + " isn't supported"; return reply;
     }
     if (state() == loa::contracts::SessionState::Closed) return std::nullopt;
-    if (method == "turn/started") {
-        const Json* turn = at(params, "turn");
-        LOA_BIND(node, ensure_turn(turn ? str(*turn, "id") : std::nullopt, w));
-    } else if (method == "turn/completed") {
-        const Json* turn = at(params, "turn");
-        LOA_CHECK(turn_completed(turn ? *turn : Json{}, w));
-    } else if (method == "item/started" || method == "item/completed") {
+    if (method == "turn/started") { const Json* turn = at(params, "turn"); LOA_BIND(node, ensure_turn(turn ? str(*turn, "id") : std::nullopt, w)); }
+    else if (method == "turn/completed") { const Json* turn = at(params, "turn"); LOA_CHECK(turn_completed(turn ? *turn : Json{}, w)); }
+    else if (method == "item/started" || method == "item/completed") {
         LOA_CHECK(item(params, method == "item/started", w));
     } else if (method == "item/agentMessage/delta" || method == "item/plan/delta" ||
                method == "item/reasoning/summaryTextDelta" || method == "item/reasoning/textDelta") {

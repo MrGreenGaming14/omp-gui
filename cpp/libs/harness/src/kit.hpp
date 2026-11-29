@@ -229,8 +229,7 @@ template <typename K> class TurnLedger {
 [[nodiscard]] std::optional<contracts::NativeSession> native_at(std::string_view harness, std::filesystem::path path,
                                                                 std::optional<std::string> project, std::optional<std::string> title);
 // Files exactly `depth` folders below `dir` whose name passes `keep`.
-[[nodiscard]] std::vector<std::filesystem::path> walk(const std::filesystem::path& dir, std::size_t depth,
-                                                      const std::function<bool(std::string_view)>& keep);
+[[nodiscard]] std::vector<std::filesystem::path> walk(const std::filesystem::path& dir, std::size_t depth, const std::function<bool(std::string_view)>& keep);
 [[nodiscard]] std::optional<std::string> parent_name(const std::filesystem::path& path);
 // `$variable` when set and non-empty, else `$HOME/fallback`.
 [[nodiscard]] std::filesystem::path config_dir(const char* variable, std::string_view fallback);
@@ -242,8 +241,7 @@ namespace residual {
 [[nodiscard]] Obj take(Obj& obj, std::span<const std::string_view> keep);
 [[nodiscard]] Obj restore(const core::Node& node, std::string_view harness);
 [[nodiscard]] std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std::string_view> parts, std::string_view separator);
-[[nodiscard]] std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator,
-                                                                      std::span<const core::Value> lengths);
+[[nodiscard]] std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator, std::span<const core::Value> lengths);
 } // namespace residual
 
 } // namespace loa::harness::kit

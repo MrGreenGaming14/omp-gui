@@ -35,11 +35,7 @@ std::string join(const std::vector<std::string>& parts, std::string_view sep) {
 std::optional<std::string> opt(const J& j, std::string_view key) { auto* s = str(field(j, key)); return s ? std::optional(*s) : std::nullopt; }
 bool flag(const J& j, std::string_view key) { auto* v = field(j, key); return v && v->as_bool() && *v->as_bool(); }
 std::optional<std::uint64_t> count(const J& j, std::string_view key) { auto* v = field(j, key); return v ? v->as_u64() : std::nullopt; }
-const Array& items(const J& j, std::string_view key) {
-    static const Array none;
-    auto* v = field(j, key);
-    return v && v->as_array() ? *v->as_array() : none;
-}
+const Array& items(const J& j, std::string_view key) { static const Array none; auto* v = field(j, key); return v && v->as_array() ? *v->as_array() : none; }
 std::vector<std::string> strings(const J& j, std::string_view key) {
     std::vector<std::string> out;
     for (const auto& v : items(j, key)) if (auto* s = v.as_string()) out.push_back(*s);
@@ -460,9 +456,8 @@ Mapper::Result Mapper::ui(const Writer& w, const J& r) {
         kind = DecisionKind::Plan; body = opt(r, "prefill").value_or(""); timeout.reset();
     } else if (method == "ask") {
         auto qs = questions(r);
-        if (qs.size() == 1) {
-            const auto& q = qs.front(); title = q.header.value_or(q.question); body = q.question; options = q.labels; multi = q.multi;
-        } else {
+        if (qs.size() == 1) { const auto& q = qs.front(); title = q.header.value_or(q.question); body = q.question; options = q.labels; multi = q.multi; }
+        else {
             kind = DecisionKind::Form; title = "Questions"; body.clear();
             for (const auto& q : qs) { if (!body.empty()) body += '\n'; body += q.question; }
             fields = form_fields(qs);

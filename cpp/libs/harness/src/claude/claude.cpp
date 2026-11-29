@@ -44,8 +44,7 @@ std::vector<std::string> command_args(const contracts::SessionConfig& config, co
                                                      {"command", stdio->command}, {"env", std::move(env)}, {"type", "stdio"}});
         } else {
             const auto& http = std::get<contracts::McpHttp>(server.transport);
-            servers.emplace_back(server.name, Object{{"headers", Object(http.headers.begin(), http.headers.end())},
-                                                     {"type", "http"}, {"url", http.url}});
+            servers.emplace_back(server.name, Object{{"headers", Object(http.headers.begin(), http.headers.end())}, {"type", "http"}, {"url", http.url}});
         }
     }
     if (!config.host_tools.empty())
@@ -136,13 +135,8 @@ Framing framing() {
 }
 
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(m, Mapper::create(&e.sink(), e.config()));
-        s.mapper.emplace(std::move(*m));
-    } else {
-        LOA_BIND(m, Mapper::attach(&e.sink(), dom));
-        s.mapper.emplace(std::move(*m));
-    }
+    if (mode == contracts::Mode::start) { LOA_BIND(m, Mapper::create(&e.sink(), e.config())); s.mapper.emplace(std::move(*m)); }
+    else { LOA_BIND(m, Mapper::attach(&e.sink(), dom)); s.mapper.emplace(std::move(*m)); }
     LOA_BIND(init, control(e, "initialize", Object{{"hooks", nullptr}}));
     if (const Json* list = init->find("models"); list && list->as_array()) {
         s.models.emplace();
@@ -168,8 +162,7 @@ Result<Json> prompt_content(const contracts::Prompt& prompt) {
         if (mime.starts_with("image/") && mime != "image/svg+xml") {
             auto encoded = kit::read_base64(a.path);
             if (!encoded) return fail(Errc::io, "reading attachment " + a.path.string() + " failed");
-            blocks.emplace_back(Object{{"type", "image"},
-                                       {"source", Object{{"type", "base64"}, {"media_type", mime}, {"data", std::move(*encoded)}}}});
+            blocks.emplace_back(Object{{"type", "image"}, {"source", Object{{"type", "base64"}, {"media_type", mime}, {"data", std::move(*encoded)}}}});
         } else {
             blocks.emplace_back(Object{{"type", "text"}, {"text", "Attached file: " + a.path.string()}});
         }
@@ -211,9 +204,8 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
 void decode(Engine& e, State& s, Json frame) {
     auto out = s.mapper->handle(std::move(frame));
     if (!out || !*out) return;
-    if (auto* write = std::get_if<Write>(&**out)) {
-        (void)e.write(write->value);
-    } else if (auto* call = std::get_if<Mcp>(&**out)) {
+    if (auto* write = std::get_if<Write>(&**out)) (void)e.write(write->value);
+    else if (auto* call = std::get_if<Mcp>(&**out)) {
         e.spawn([&e, request = std::move(*call)] {
             Json reply = request.server == HOST_SERVER ? mcp_handle(e, request.message)
                              : Json(Object{{"jsonrpc", "2.0"}, {"id", request.message.find("id") ? *request.message.find("id") : Json()},

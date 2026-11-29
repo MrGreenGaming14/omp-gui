@@ -74,10 +74,7 @@ Result<runtime::ProcSpec> spawn_spec(const contracts::SessionConfig& c, std::opt
     std::string prompt;
     for (const auto* part : {&c.context, &c.instructions})
         if (*part && !kit::trim(**part).empty()) prompt += (prompt.empty() ? "" : "\n\n") + **part;
-    if (!prompt.empty()) {
-        LOA_BIND(file, state_file("context-" + file_safe(c.session_id) + ".md", prompt));
-        arg("--append-system-prompt", file->string());
-    }
+    if (!prompt.empty()) { LOA_BIND(file, state_file("context-" + file_safe(c.session_id) + ".md", prompt)); arg("--append-system-prompt", file->string()); }
     arg("--approval-mode", c.approval_mode.value_or(std::string(APPROVAL_MODES[0])));
     if (c.model) arg("--model", *c.model);
     if (resume) arg("--resume", *resume);
@@ -274,12 +271,8 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     LOA_BIND(state, command(e, "get_state"));
     const auto w = e.writer();
     core::NodeId root;
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(r, kit::insert_root(w, HARNESS, config));
-        root = *r;
-    } else {
-        root = dom.root()->id;
-    }
+    if (mode == contracts::Mode::start) { LOA_BIND(r, kit::insert_root(w, HARNESS, config)); root = *r; }
+    else root = dom.root()->id;
     if (auto id = str_at(&*state, "sessionId"); id && !id->empty()) LOA_CHECK(w.set(root, core::attr::NATIVE_ID, std::string(*id)));
     if (auto file = str_at(&*state, "sessionFile")) LOA_CHECK(w.set(root, native::X_SESSION_FILE, std::string(*file)));
     if (auto model = selector(state->find("model"))) LOA_CHECK(w.set(root, core::attr::MODEL, *model));

@@ -64,9 +64,7 @@ class JsonDoc {
     [[nodiscard]] std::optional<std::string> get(std::initializer_list<std::string_view> p) const { return get(KeyPath(p.begin(), p.size())); }
     // Creates parents; `nullopt` removes the key; a non-object parent is `unsupported`.
     [[nodiscard]] Result<> set(KeyPath path, std::optional<std::string_view> value);
-    [[nodiscard]] Result<> set(std::initializer_list<std::string_view> p, std::optional<std::string_view> v) {
-        return set(KeyPath(p.begin(), p.size()), v);
-    }
+    [[nodiscard]] Result<> set(std::initializer_list<std::string_view> p, std::optional<std::string_view> v) { return set(KeyPath(p.begin(), p.size()), v); }
     [[nodiscard]] std::string render() const;
     [[nodiscard]] const runtime::json::Object& root() const noexcept { return root_; }
 
@@ -83,9 +81,7 @@ class TomlDoc {
     [[nodiscard]] std::optional<std::string> get(KeyPath path) const;
     [[nodiscard]] std::optional<std::string> get(std::initializer_list<std::string_view> p) const { return get(KeyPath(p.begin(), p.size())); }
     [[nodiscard]] Result<> set(KeyPath path, std::optional<std::string_view> value);
-    [[nodiscard]] Result<> set(std::initializer_list<std::string_view> p, std::optional<std::string_view> v) {
-        return set(KeyPath(p.begin(), p.size()), v);
-    }
+    [[nodiscard]] Result<> set(std::initializer_list<std::string_view> p, std::optional<std::string_view> v) { return set(KeyPath(p.begin(), p.size()), v); }
     [[nodiscard]] std::string render() const { return text_; }
 
   private:

@@ -153,8 +153,7 @@ Dialect dialect() {
         if (const char* password = std::getenv("OPENCODE_SERVER_PASSWORD"); password && *password) {
             const char* user = std::getenv("OPENCODE_SERVER_USERNAME");
             const std::string pair = std::string(user && *user ? user : "opencode") + ":" + password;
-            launch.headers.emplace_back("Authorization",
-                                        "Basic " + core::base64::encode({reinterpret_cast<const std::uint8_t*>(pair.data()), pair.size()}));
+            launch.headers.emplace_back("Authorization", "Basic " + core::base64::encode({reinterpret_cast<const std::uint8_t*>(pair.data()), pair.size()}));
         }
         return launch;
     };
@@ -166,8 +165,7 @@ Dialect dialect() {
     };
     d.state = [s] { return s->mapper ? s->mapper->state() : contracts::SessionState::Idle; };
     d.models = [](Engine& e) { return models(e); };
-    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true, .mcp_servers = true};
-    return d;
+    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true, .mcp_servers = true}; return d;
 }
 
 } // namespace
@@ -191,8 +189,7 @@ Harness opencode_row() {
             auto health = e ? (*e)->http("GET", "/global/health") : Result<Json>(std::unexpected(e.error()));
             if (!health) health = e ? (*e)->http("GET", "/config/providers") : health;
             if (!health)
-                return {health.error().code == Errc::rejected ? contracts::AvailabilityStatus::Incompatible
-                                                              : contracts::AvailabilityStatus::Unreachable,
+                return {health.error().code == Errc::rejected ? contracts::AvailabilityStatus::Incompatible : contracts::AvailabilityStatus::Unreachable,
                         "no OpenCode server at " + base + "; start `opencode serve`", {}, {}};
             auto version = str_at(&*health, "version");
             return {contracts::AvailabilityStatus::Ready, std::string(version.value_or(base)), {},

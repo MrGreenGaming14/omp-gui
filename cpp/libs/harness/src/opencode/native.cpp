@@ -143,10 +143,7 @@ class Context {
         };
         const auto input = text(ElementKind::Input);
         if (status == "pending") put(part, "/state/raw", input);
-        else {
-            auto decoded = kit::jx::parse_object(input);
-            put(part, "/state/input", decoded ? std::move(*decoded) : Value(json::Object{{"raw", input}}));
-        }
+        else { auto decoded = kit::jx::parse_object(input); put(part, "/state/input", decoded ? std::move(*decoded) : Value(json::Object{{"raw", input}})); }
         if (auto title = node.str_attr(attr::TITLE)) put(part, "/state/title", *title);
         if (status == "completed") put(part, "/state/output", text(ElementKind::Result));
         else if (status == "error") put(part, "/state/error", text(ElementKind::Result));

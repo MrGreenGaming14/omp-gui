@@ -155,10 +155,8 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     LOA_BIND(host, Host::create(config.cwd));
     s.host = std::move(*host);
     std::optional<std::string> native;
-    if (mode == contracts::Mode::start) {
-        LOA_BIND(root, kit::insert_root(e.writer(), HARNESS, config));
-        s.mapper.emplace(*root, config.model);
-    } else {
+    if (mode == contracts::Mode::start) { LOA_BIND(root, kit::insert_root(e.writer(), HARNESS, config)); s.mapper.emplace(*root, config.model); }
+    else {
         auto id = dom.root() ? dom.root()->str_attr(core::attr::NATIVE_ID) : std::nullopt;
         if (!id) return kit::format("the session has no native_id");
         native = std::string(*id);
@@ -257,8 +255,7 @@ Dialect dialect() {
     d.launch = [](const contracts::SessionConfig& c, contracts::Mode, const core::Dom&) -> Result<contracts::Launch> {
         if (!c.host_tools.empty()) return kit::unsupported(HARNESS, "host tools");
         auto [program, args] = agent_launch(c.executable);
-        return contracts::Launch{{.program = program, .args = std::move(args), .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd},
-                                 contracts::Wire::json_rpc};
+        return contracts::Launch{{.program = program, .args = std::move(args), .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd}, contracts::Wire::json_rpc};
     };
     d.open = [s](Engine& e, contracts::Mode mode, const core::Dom& dom) { return open(e, *s, mode, dom); };
     d.send = [s](Engine& e, const contracts::Command& c) { return send(e, *s, c); };
@@ -286,8 +283,7 @@ Harness acp_row() {
             auto [program, args] = agent_launch(exe);
             if (!runtime::exec::which(program))
                 return contracts::Availability{contracts::AvailabilityStatus::NotInstalled,
-                                               exe ? "`" + program.string() + "` not found" : "no ACP agent on PATH (looked for opencode, gemini)",
-                                               {}, {}};
+                                               exe ? "`" + program.string() + "` not found" : "no ACP agent on PATH (looked for opencode, gemini)", {}, {}};
             return contracts::Availability{contracts::AvailabilityStatus::Ready, program.stem().string(), program, {}};
         };
         return ops;
