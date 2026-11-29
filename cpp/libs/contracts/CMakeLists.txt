@@ -15,5 +15,3 @@ loa_add_test(contracts
     tests/contracts_test.cpp
     tests/surface_test.cpp
   LINK loa::contracts)
-target_compile_definitions(loa_contracts_tests PRIVATE
-  LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

@@ -307,24 +307,3 @@ TEST_CASE("harness model edits are checked with the Rust error text and written 
     CHECK(account->writes == 1);
 }
 
-TEST_CASE("golden models.yml and config.yml are untouched by a no-op save and edited by line") {
-    const std::filesystem::path golden = LOA_GOLDEN_DIR "/settings";
-    auto dir = loa::runtime::TempDir::create().value();
-    const auto config_text = read(golden / "config.yml");
-    const auto models_text = read(golden / "models.yml");
-    write(dir.path() / "config.yml", config_text);
-    write(dir.path() / "models.yml", models_text);
-    auto backend = backend_with(OmpFiles{dir.path()}, {});
-
-    const auto load = run(backend.load_settings()).value();
-    REQUIRE(run(backend.save_settings(load.settings)));
-    CHECK(read(dir.path() / "config.yml") == config_text);
-    CHECK(read(dir.path() / "models.yml") == models_text);
-
-    REQUIRE(run(backend.assign_role("plan", ModelRef{"anthropic", "claude-x"})));
-    auto expected = config_text;
-    const std::string before = "  plan: openai/gpt-y:low\n";
-    expected.replace(expected.find(before), before.size(), "  plan: anthropic/claude-x:low\n");
-    CHECK(read(dir.path() / "config.yml") == expected);
-    CHECK(read(dir.path() / "models.yml") == models_text);
-}

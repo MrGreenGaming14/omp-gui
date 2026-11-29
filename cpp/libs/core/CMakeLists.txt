@@ -20,5 +20,4 @@ if(LOA_CORE_TESTKIT)
   target_link_libraries(loa_core_testkit PUBLIC loa::core)
 
   loa_add_test(core SOURCES tests/core_test.cpp LINK loa::core_testkit loa::runtime)
-  target_compile_definitions(loa_core_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
 endif()

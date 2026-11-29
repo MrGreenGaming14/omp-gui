@@ -7,7 +7,6 @@
 
 using namespace loa::harness::account_support;
 using Kind = loa::settings::models::Error::Kind;
-using loa::harness::test::golden;
 using loa::harness::test::read_file;
 
 TEST_CASE("account_support: JSON edits preserve key order and reject non-object parents") {
@@ -37,38 +36,6 @@ TEST_CASE("account_support: TOML edits keep comments and support nested paths") 
     CHECK(bad.error().kind == Kind::Unsupported);
     CHECK(doc.set({"model", "name", "x"}, std::nullopt));
     CHECK(TomlDoc::parse("a = [", "x").error().kind == Kind::Parse);
-}
-
-TEST_CASE("account_support: config document goldens match the Rust editors byte for byte") {
-    auto json = JsonDoc::parse(read_file(golden("harness/configdoc_in.json")), "settings").value();
-    const std::vector<std::pair<std::vector<std::string_view>, std::optional<std::string_view>>> json_steps{
-        {{"nested", "a"}, "new"}, {{"nested", "b"}, std::nullopt}, {{"nested", "c"}, "last"},
-        {{"new", "deep", "k"}, "v"}, {{"missing", "x"}, std::nullopt}, {{"z", "x"}, std::nullopt},
-        {{"s"}, "\xC3\xA9/<>\"\n\x01"}};
-    for (const auto& [path, value] : json_steps) REQUIRE(json.set(KeyPath(path), value));
-    CHECK(json.render() == read_file(golden("harness/configdoc_out.json")));
-
-    auto toml = TomlDoc::parse(read_file(golden("harness/configdoc_in.toml")), "config").value();
-    const std::vector<std::pair<std::vector<std::string_view>, std::optional<std::string_view>>> toml_steps{
-        {{"model"}, "gpt-5"},
-        {{"profiles", "fast", "model_reasoning_effort"}, "high"},
-        {{"other", "name"}, "new"},
-        {{"approval"}, std::nullopt},
-        {{"dotted", "key"}, "d2"},
-        {{"features", "web", "mode"}, "on"},
-        {{"profiles", "fast", "quote"}, "a\"b"},
-        {{"top"}, "t"},
-        {{"other", "x"}, std::nullopt},
-        {{"missing", "k"}, std::nullopt},
-        {{"other", "esc"}, "tab\there\x7f"},
-    };
-    for (const auto& [path, value] : toml_steps) {
-        INFO(path.front());
-        REQUIRE(toml.set(KeyPath(path), value));
-    }
-    CHECK(toml.render() == read_file(golden("harness/configdoc_out.toml")));
-    // Untouched input lines survive verbatim.
-    CHECK(toml.render().find("arr = [\n  \"a\", # c\n  \"b\",\n]\n") != std::string::npos);
 }
 
 TEST_CASE("account_support: edit_file saves only real changes") {

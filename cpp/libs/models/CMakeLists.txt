@@ -13,4 +13,3 @@ loa_add_test(models
   SOURCES tests/service_test.cpp tests/testing_test.cpp tests/harness_accounts_test.cpp
   # The real harness accounts, as crates/loa-harness/tests/models_service.rs uses them.
   LINK loa::models loa::models_testing loa::harness)
-target_compile_definitions(loa_models_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")

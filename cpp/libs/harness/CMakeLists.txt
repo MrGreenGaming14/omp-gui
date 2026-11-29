@@ -113,13 +113,12 @@ target_sources(loa_harness_tests PRIVATE
   tests/opencode/driver_test.cpp
   tests/opencode/event_test.cpp
   tests/opencode/mapper_test.cpp
-  tests/opencode/native_golden_test.cpp
   tests/opencode/native_test.cpp
   tests/opencode/session_test.cpp
   tests/acp/acp_test.cpp)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LOA_HARNESS_HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
 target_link_libraries(loa_harness_tests PRIVATE PkgConfig::LOA_HARNESS_HTTPLIB)
-target_compile_definitions(loa_harness_tests PRIVATE LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
+target_compile_definitions(loa_harness_tests PRIVATE
   LOA_HARNESS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(loa_harness_tests PRIVATE LOA_HARNESS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

@@ -20,7 +20,7 @@ using namespace loa::core;
 using namespace loa::harness::omp2;
 using namespace loa::harness::testing;
 using loa::harness::test::block_on;
-using loa::harness::test::golden;
+using loa::harness::test::fixture;
 using loa::harness::test::read_file;
 namespace json = loa::runtime::json;
 namespace fs = std::filesystem;
@@ -93,7 +93,7 @@ loa::contracts::SessionConfig config(const fs::path& cwd) {
 } // namespace
 
 TEST_CASE("omp2: all transcript fixtures replay to their goldens") {
-    const auto dir = golden("harness/omp2");
+    const auto dir = fixture("omp2");
     REQUIRE(fs::is_directory(dir));
     std::vector<fs::path> fixtures;
     for (const auto& file : fs::directory_iterator(dir))
