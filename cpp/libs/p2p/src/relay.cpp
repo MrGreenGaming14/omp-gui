@@ -4,7 +4,6 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <openssl/evp.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -47,10 +46,9 @@ std::span<const std::uint8_t> bytes(std::string_view s) { return {reinterpret_ca
 
 std::string ws_accept(const std::string& key) {
     const std::string joined = key + WS_GUID;
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned len = 0;
-    EVP_Digest(joined.data(), joined.size(), digest, &len, EVP_sha1(), nullptr);
-    return core::base64::encode({digest, len});
+    std::array<std::uint8_t, 20> digest{};
+    gnutls_hash_fast(GNUTLS_DIG_SHA1, joined.data(), joined.size(), digest.data());
+    return core::base64::encode(digest);
 }
 
 std::optional<std::uint64_t> read_varint(std::span<const std::uint8_t>& in) {

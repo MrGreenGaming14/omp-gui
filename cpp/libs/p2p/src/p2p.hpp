@@ -37,7 +37,7 @@ auto guard(F&& f) -> Result<std::invoke_result_t<F>> {
     }
 }
 
-// ---- transports (transport.cpp, quic.cpp, relay.cpp, mux.cpp) ----
+// ---- transports (transport.cpp, quic.cpp, relay.cpp) ----
 
 // A connection to one peer on one protocol label.
 class Conn {
@@ -49,7 +49,6 @@ class Conn {
     virtual Result<Stream> open_stream() = 0;
     virtual Result<Stream> accept_stream() = 0;
     virtual void close(std::uint32_t code, std::string_view reason) = 0;
-    virtual std::string closed() = 0; // blocks until either side closed; the reason
 };
 using Connection = std::shared_ptr<Conn>;
 
@@ -82,30 +81,6 @@ class Net {
     std::shared_ptr<Tcp> tcp_;
 };
 [[nodiscard]] Result<> check_alpn(const NodeId& peer, std::string_view asked, std::string_view got);
-
-// A byte pipe yamux runs over (a TLS socket).
-class Socket {
-  public:
-    virtual ~Socket() = default;
-    virtual Result<std::size_t> read(std::span<std::uint8_t> buf) = 0; // 0 at end of stream
-    virtual Result<> write_all(std::span<const std::uint8_t> data) = 0;
-    virtual void shutdown() = 0; // ends both directions and wakes a blocked `read`
-};
-// One yamux session over `socket`: client streams odd, server even.
-class Mux {
-  public:
-    struct Impl;
-    static std::shared_ptr<Mux> start(std::shared_ptr<Socket> socket, bool client);
-    ~Mux();
-    Result<Stream> open();
-    Result<Stream> accept();      // fails once the connection ended
-    void close(std::string reason); // go-away, then shut the socket
-    std::string closed();
-
-  private:
-    explicit Mux(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
-    std::shared_ptr<Impl> impl_;
-};
 
 // ---- discovery (discovery.cpp) ----
 

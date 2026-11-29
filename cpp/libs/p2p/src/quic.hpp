@@ -135,12 +135,20 @@ struct SessionRef {
     std::optional<Key> expected, proved;
 };
 
+using Endpoint = asio::ip::udp::endpoint; // also holds TCP addresses
+// `ip:port` or `[ipv6]:port`.
+[[nodiscard]] Result<Endpoint> parse_endpoint(std::string_view text);
+[[nodiscard]] SocketAddr endpoint_text(const Endpoint& ep);
+
 struct FreeCredentials {
     void operator()(gnutls_certificate_credentials_t c) const { gnutls_certificate_free_credentials(c); }
 };
 using Credentials = std::unique_ptr<std::remove_pointer_t<gnutls_certificate_credentials_t>, FreeCredentials>;
 // The endpoint's raw-public-key credentials, shared by its sessions.
-[[nodiscard]] Result<Credentials> make_credentials(const Key& seed, const Key& public_key);
+[[nodiscard]] Result<Credentials> make_credentials(const Key& seed);
+// A TLS 1.3 session on `creds` offering `alpns`; `ref` receives the key the peer proves.
+[[nodiscard]] Result<gnutls_session_t> tls_session(bool server, unsigned flags, gnutls_certificate_credentials_t creds,
+                                                   const std::vector<std::string>& alpns, SessionRef& ref);
 
 class Engine;
 
@@ -173,7 +181,6 @@ class Conn : public std::enable_shared_from_this<Conn> {
     Result<std::size_t> read(StreamState& s, std::span<std::uint8_t> buf);
     void drop_recv(StreamState& s);
     void close(std::uint32_t code, std::string_view reason);
-    std::string closed();
     [[nodiscard]] Key remote_key();
     [[nodiscard]] std::string alpn();
     [[nodiscard]] bool via_relay();
@@ -283,10 +290,6 @@ class Engine : public std::enable_shared_from_this<Engine> {
 } // namespace loa::p2p::quic
 
 namespace loa::p2p {
-
-// The DER SubjectPublicKeyInfo of an Ed25519 key, before its 32 key bytes.
-inline constexpr std::array<std::uint8_t, 12> ED25519_SPKI_PREFIX{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03,
-                                                                  0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
 
 // One UDP endpoint serving every label in `alpns`.
 class Quic {

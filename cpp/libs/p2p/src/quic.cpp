@@ -86,7 +86,7 @@ Engine::Engine(Config c, Credentials creds_)
 
 Result<std::shared_ptr<Engine>> Engine::start(Config config) {
     const auto identity = trust::NodeIdentity::from_secret_bytes(config.seed);
-    auto creds = make_credentials(config.seed, identity.public_key().as_bytes());
+    auto creds = make_credentials(config.seed);
     if (!creds) return std::unexpected(creds.error());
     const auto bind = config.bind;
     auto engine = std::make_shared<Engine>(std::move(config), std::move(*creds));
@@ -371,7 +371,8 @@ constexpr std::size_t MAX_VECS = 16;
 constexpr std::size_t MAX_PACKET = 1500;
 constexpr std::size_t MAX_BATCH = 64;
 
-constexpr auto& SPKI_PREFIX = ED25519_SPKI_PREFIX;
+// The DER SubjectPublicKeyInfo of an Ed25519 key, before its 32 key bytes.
+constexpr std::array<std::uint8_t, 12> SPKI_PREFIX{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
 constexpr std::array<std::uint8_t, 16> PKCS8_PREFIX{0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
                                                     0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20};
 constexpr char PRIORITY[] =
@@ -535,7 +536,8 @@ ngtcp2_tstamp now_ts() {
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-Result<Credentials> make_credentials(const Key& seed, const Key& public_key) {
+Result<Credentials> make_credentials(const Key& seed) {
+    const auto public_key = trust::NodeIdentity::from_secret_bytes(seed).public_key().as_bytes();
     std::vector<std::uint8_t> spki(SPKI_PREFIX.begin(), SPKI_PREFIX.end());
     spki.insert(spki.end(), public_key.begin(), public_key.end());
     std::vector<std::uint8_t> pkcs8(PKCS8_PREFIX.begin(), PKCS8_PREFIX.end());
@@ -552,6 +554,27 @@ Result<Credentials> make_credentials(const Key& seed, const Key& public_key) {
     return creds;
 }
 
+Result<gnutls_session_t> tls_session(bool server, unsigned flags, gnutls_certificate_credentials_t creds,
+                                     const std::vector<std::string>& alpns, SessionRef& ref) {
+    gnutls_session_t tls = nullptr;
+    if (int rv = gnutls_init(&tls, (server ? GNUTLS_SERVER : GNUTLS_CLIENT) | GNUTLS_ENABLE_RAWPK | flags); rv < 0)
+        return tls_error("init", rv);
+    std::vector<gnutls_datum_t> protocols;
+    for (const auto& a : alpns)
+        protocols.push_back({reinterpret_cast<unsigned char*>(const_cast<char*>(a.data())), static_cast<unsigned>(a.size())});
+    int rv = gnutls_priority_set_direct(tls, PRIORITY, nullptr);
+    if (rv >= 0) rv = gnutls_credentials_set(tls, GNUTLS_CRD_CERTIFICATE, creds);
+    if (rv >= 0 && !protocols.empty())
+        rv = gnutls_alpn_set_protocols(tls, protocols.data(), static_cast<unsigned>(protocols.size()), GNUTLS_ALPN_MANDATORY);
+    if (rv < 0) {
+        gnutls_deinit(tls);
+        return tls_error("setup", rv);
+    }
+    if (server) gnutls_certificate_server_set_request(tls, GNUTLS_CERT_REQUIRE);
+    gnutls_session_set_ptr(tls, &ref);
+    return tls;
+}
+
 Conn::Conn(Engine& e, std::weak_ptr<Engine> weak, bool is_server, Address l, Address r)
     : engine(e), server(is_server), local(l), remote(r), weak_(std::move(weak)), timer_(std::in_place, e.io) {
     ref.ref.get_conn = [](ngtcp2_crypto_conn_ref* r) { return static_cast<Conn*>(r->user_data)->conn; };
@@ -565,23 +588,11 @@ Conn::~Conn() {
 
 Result<> Conn::init(const std::vector<std::string>& alpns, const ngtcp2_cid& dcid, const ngtcp2_cid& scid, std::uint32_t version,
                     const ngtcp2_pkt_hd* hd) {
-    gnutls_session_t s = nullptr;
-    if (int rv = gnutls_init(&s, (server ? GNUTLS_SERVER : GNUTLS_CLIENT) | GNUTLS_ENABLE_RAWPK | GNUTLS_NO_END_OF_EARLY_DATA); rv < 0)
-        return tls_error("init", rv);
-    tls = s;
+    auto session = tls_session(server, GNUTLS_NO_END_OF_EARLY_DATA, engine.creds.get(), alpns, ref);
+    if (!session) return std::unexpected(session.error());
+    tls = *session;
     if ((server ? ngtcp2_crypto_gnutls_configure_server_session(tls) : ngtcp2_crypto_gnutls_configure_client_session(tls)) != 0)
         return tls_error("QUIC session", GNUTLS_E_INTERNAL_ERROR);
-    if (int rv = gnutls_priority_set_direct(tls, PRIORITY, nullptr); rv < 0) return tls_error("priority", rv);
-    if (int rv = gnutls_credentials_set(tls, GNUTLS_CRD_CERTIFICATE, engine.creds.get()); rv < 0) return tls_error("credentials", rv);
-    if (server) gnutls_certificate_server_set_request(tls, GNUTLS_CERT_REQUIRE);
-    std::vector<gnutls_datum_t> protocols;
-    for (const auto& a : alpns)
-        protocols.push_back({reinterpret_cast<unsigned char*>(const_cast<char*>(a.data())), static_cast<unsigned>(a.size())});
-    if (!protocols.empty())
-        if (int rv = gnutls_alpn_set_protocols(tls, protocols.data(), static_cast<unsigned>(protocols.size()), GNUTLS_ALPN_MANDATORY);
-            rv < 0)
-            return tls_error("ALPN", rv);
-    gnutls_session_set_ptr(tls, &ref);
     if (hd) engine.add_cid(hd->dcid, shared_from_this());
 
     const auto& options = engine.config.options;
@@ -955,12 +966,6 @@ void Conn::close(std::uint32_t code, std::string_view reason) {
         engine_ref->post([self = shared_from_this(), code, why = std::string(reason)] { self->close_now(code, why); });
 }
 
-std::string Conn::closed() {
-    std::unique_lock lock(mutex);
-    cv.wait(lock, [&] { return state == State::closed; });
-    return close_reason;
-}
-
 Key Conn::remote_key() {
     std::scoped_lock lock(mutex);
     return ref.proved.value_or(Key{});
@@ -1008,7 +1013,6 @@ class QuicConnection final : public Conn {
     Result<Stream> open_stream() override { return split(c_->open_bi()); }
     Result<Stream> accept_stream() override { return split(c_->accept_bi()); }
     void close(std::uint32_t code, std::string_view reason) override { c_->close(code, reason); }
-    std::string closed() override { return c_->closed(); }
 
   private:
     Result<Stream> split(Result<std::shared_ptr<StreamState>> s) const {
@@ -1019,21 +1023,30 @@ class QuicConnection final : public Conn {
     NodeId remote_;
 };
 
-std::optional<asio::ip::udp::endpoint> parse_socket_addr(std::string_view text) {
+} // namespace
+
+namespace quic {
+
+Result<Endpoint> parse_endpoint(std::string_view text) {
     const auto colon = text.rfind(':');
-    if (colon == std::string_view::npos) return std::nullopt;
     auto host = text.substr(0, colon);
     if (host.size() >= 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
     std::uint16_t port = 0;
-    const auto digits = text.substr(colon + 1);
-    if (std::from_chars(digits.data(), digits.data() + digits.size(), port).ec != std::errc{}) return std::nullopt;
-    std::error_code ec;
-    const auto address = asio::ip::make_address(std::string(host), ec);
-    if (ec) return std::nullopt;
-    return asio::ip::udp::endpoint(address, port);
+    const auto digits = colon == std::string_view::npos ? std::string_view() : text.substr(colon + 1);
+    const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), port);
+    std::error_code bad;
+    const auto address = asio::ip::make_address(std::string(host), bad);
+    if (digits.empty() || ec != std::errc{} || end != digits.data() + digits.size() || bad)
+        return fail(Errc::invalid_argument, std::format("invalid address \"{}\"", text));
+    return Endpoint(address, port);
 }
 
-} // namespace
+SocketAddr endpoint_text(const Endpoint& ep) {
+    const auto ip = ep.address().to_string();
+    return ep.address().is_v6() ? std::format("[{}]:{}", ip, ep.port()) : std::format("{}:{}", ip, ep.port());
+}
+
+} // namespace quic
 
 Quic::~Quic() { engine_->shutdown(); }
 
@@ -1046,7 +1059,7 @@ Result<std::shared_ptr<Quic>> Quic::bind(const std::array<std::uint8_t, 32>& see
         if (!url) return std::unexpected(url.error());
         config.relay = std::move(*url);
     }
-    const auto at = parse_socket_addr(bind);
+    const auto at = quic::parse_endpoint(bind);
     if (!at || !at->address().is_v4())
         return fail(Errc::invalid_argument, std::format("invalid address \"{}\": the QUIC endpoint binds IPv4", bind));
     config.bind = *at;
@@ -1065,7 +1078,7 @@ Result<Connection> Quic::dial(const NodeId& peer, std::span<const SocketAddr> hi
     };
     std::vector<quic::Address> direct;
     for (const auto& hint : hints) {
-        const auto at = parse_socket_addr(hint);
+        const auto at = quic::parse_endpoint(hint);
         if (!at) return connect_error("invalid address hint: " + hint);
         if (at->address().is_v4()) direct.push_back(quic::Address::of(*at)); // the socket is IPv4
     }
