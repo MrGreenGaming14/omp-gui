@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "loa/contracts/harness.hpp"
+#include "loa/contracts/tools.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
 
@@ -30,6 +31,10 @@ class Dom;
 namespace loa::runtime {
 class Process;
 } // namespace loa::runtime
+
+namespace loa::harness {
+struct Harness;
+}
 
 namespace loa::sandbox {
 
@@ -306,10 +311,10 @@ class Service {
     // Every kind, `deep` checked. Blocking.
     [[nodiscard]] std::vector<ProviderStatus> probe() const;
 
-    // The `sandbox_task` host tool for a new session whose worker runs on `adapter` with
-    // `templ`'s settings in `templ.cwd`. None when no provider can run here.
-    [[nodiscard]] std::optional<std::pair<contracts::HostToolSpec, std::shared_ptr<const contracts::HostTools>>> host_tool(
-        std::shared_ptr<const contracts::Adapter> adapter, const contracts::SessionConfig& templ) const;
+    // The `sandbox_task` host tool for a new session whose worker runs on `harness` with
+    // `templ`'s settings in `templ.cwd`; a call blocks until the worker is done. None when no
+    // provider can run here.
+    [[nodiscard]] std::optional<contracts::ToolSpec> host_tool(const harness::Harness& harness, const contracts::SessionConfig& templ) const;
 
   private:
     Config config_;

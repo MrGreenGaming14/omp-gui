@@ -33,7 +33,7 @@ struct SessionInfo {
 
 struct Service::Inner {
     std::shared_ptr<bus::Bus> bus;
-    bus::Store store;
+    Path journals;
     Path dir;
     Summarize summarize;
     ServiceConfig config;

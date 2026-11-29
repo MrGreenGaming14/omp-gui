@@ -99,10 +99,7 @@ std::optional<SessionInfo> info_of(const core::Dom& dom) {
             }
     return SessionInfo{std::string(*id), std::move(*project), root->int_attr(attr::CREATED).value_or(0), std::move(title)};
 }
-Error journal_error(const bus::JournalError& e) { return Error(Errc::io, bus::to_string(e)); }
-bool missing(const bus::JournalError& e) {
-    return std::holds_alternative<bus::journal_error::NotFound>(e) || std::holds_alternative<bus::journal_error::InvalidSessionId>(e);
-}
+bool missing(const Error& e) { return e.code == Errc::not_found || e.code == Errc::invalid_argument; }
 DomPtr live(const bus::Bus& bus, std::string_view session) {
     auto writer = bus.get(session);
     return writer ? writer->with_dom([](const core::Dom& d) { return std::make_shared<const core::Dom>(d); }) : nullptr;
@@ -133,15 +130,17 @@ std::optional<std::string> decode_name(std::string_view stem) {
 
 Result<DomPtr> Service::Inner::load(std::string_view session) const {
     if (auto dom = live(*bus, session)) return dom;
-    auto info = store.inspect(session);
+    if (!bus::Journal::validate_id(session)) return DomPtr{};
+    const auto dir = journals / session;
+    auto info = bus::Journal::inspect(dir);
     if (!info && missing(info.error())) return DomPtr{};
-    if (!info) return std::unexpected(journal_error(info.error()));
+    if (!info) return std::unexpected(info.error());
     {
         std::lock_guard lock(mutex);
         if (auto it = cache.find(session); it != cache.end() && it->second.first == info->last_seq) return it->second.second;
     }
-    auto read = store.read(session);
-    if (!read) return std::unexpected(journal_error(read.error()));
+    auto read = bus::Journal::read_dom(dir);
+    if (!read) return std::unexpected(read.error());
     auto dom = std::make_shared<const core::Dom>(std::move(*read));
     std::lock_guard lock(mutex);
     cache.insert_or_assign(std::string(session), std::pair{dom->seq(), dom});
@@ -151,15 +150,11 @@ Result<DomPtr> Service::Inner::load(std::string_view session) const {
 Result<std::vector<std::pair<SessionInfo, DomPtr>>> Service::Inner::all() const {
     std::vector<std::string> ids;
     for (const auto& id : bus->ids()) ids.push_back(id.str());
-    auto listings = store.list();
-    if (!listings) return std::unexpected(journal_error(listings.error()));
-    for (const auto& l : *listings) {
-        if (const auto* info = std::get_if<bus::SessionInfo>(&l)) {
-            if (std::ranges::find(ids, info->id) == ids.end()) ids.push_back(info->id);
-        } else {
-            const auto& bad = std::get<bus::listing::Unreadable>(l);
-            runtime::log::warn("loa_projects", "skipping an unreadable session journal: session=" + bad.id + " error=" + bus::to_string(bad.error));
-        }
+    auto listings = bus::Journal::list(journals);
+    if (!listings) return std::unexpected(listings.error());
+    for (const auto& meta : *listings) {
+        if (!meta.error.empty()) runtime::log::warn("loa_projects", "skipping an unreadable session journal: session=" + meta.id + " error=" + meta.error);
+        else if (std::ranges::find(ids, meta.id) == ids.end()) ids.push_back(meta.id);
     }
     std::vector<std::pair<SessionInfo, DomPtr>> out;
     for (const auto& id : ids) {
@@ -174,20 +169,19 @@ Result<std::vector<std::pair<SessionInfo, DomPtr>>> Service::Inner::all() const 
 Result<> Service::Inner::commit(std::string_view session, core::Draft draft) const {
     if (auto writer = bus->get(session)) {
         auto patch = writer->commit_at(std::move(draft), core::now_ms());
-        if (!patch) return fail(Errc::internal, core::to_string(patch.error()));
+        if (!patch) return std::unexpected(patch.error());
         return {};
     }
-    auto opened = store.open(session);
-    if (!opened) return missing(opened.error()) ? fail(Errc::not_found, "no session " + std::string(session)) : std::unexpected(journal_error(opened.error()));
-    auto& journal = opened->first;
-    auto dom = journal.load();
-    if (!dom) return std::unexpected(journal_error(dom.error()));
+    auto opened = bus::Journal::validate_id(session).and_then([&] { return bus::Journal::open(journals / session); });
+    if (!opened) return missing(opened.error()) ? fail(Errc::not_found, "no session " + std::string(session)) : std::unexpected(opened.error());
+    auto dom = opened->load();
+    if (!dom) return std::unexpected(dom.error());
     auto patch = dom->commit(std::move(draft), core::now_ms());
-    if (!patch) return fail(Errc::internal, core::to_string(core::CommitError{core::commit_error::Apply{patch.error()}}));
-    if (auto r = journal.append_applied(*patch, *dom); !r) return std::unexpected(journal_error(r.error()));
-    if (auto r = journal.sync(); !r) return std::unexpected(journal_error(r.error()));
-    const auto seq = journal.last_seq();
-    { auto release = std::move(opened->first); } // closes the journal and its lock before caching
+    if (!patch) return std::unexpected(patch.error());
+    if (auto r = opened->append(*patch, &*dom); !r) return std::unexpected(r.error());
+    if (auto r = opened->sync(); !r) return std::unexpected(r.error());
+    const auto seq = opened->last_seq();
+    { auto release = std::move(*opened); } // closes the journal and its lock before caching
     std::lock_guard lock(mutex);
     cache.insert_or_assign(std::string(session), std::pair{seq, std::make_shared<const core::Dom>(std::move(*dom))});
     return {};
@@ -297,9 +291,9 @@ std::optional<std::string> blank_to_none(std::optional<std::string_view> name) {
 
 // ---- Service ----
 
-Service::Service(std::shared_ptr<bus::Bus> bus, bus::Store store, Path dir, Summarize summarize, ServiceConfig config,
+Service::Service(std::shared_ptr<bus::Bus> bus, Path journals, Path dir, Summarize summarize, ServiceConfig config,
                  std::function<void(const RebuildOutcome&)> on_rebuilt)
-    : inner_(std::make_shared<Inner>(std::move(bus), std::move(store), std::move(dir), std::move(summarize), config, std::move(on_rebuilt))) {
+    : inner_(std::make_shared<Inner>(std::move(bus), std::move(journals), std::move(dir), std::move(summarize), config, std::move(on_rebuilt))) {
     inner_->worker = std::jthread([inner = inner_.get()](std::stop_token stop) { inner->run(stop); });
 }
 
@@ -457,15 +451,14 @@ Result<std::optional<std::string>> Service::context(std::string_view project, st
 }
 
 Result<std::map<std::string, std::string>> Service::native_sessions(std::string_view harness) const {
-    auto listings = inner_->store.list();
-    if (!listings) return std::unexpected(journal_error(listings.error()));
+    auto listings = bus::Journal::list(inner_->journals);
+    if (!listings) return std::unexpected(listings.error());
     std::map<std::string, std::string> out;
-    for (const auto& l : *listings) {
-        const auto* info = std::get_if<bus::SessionInfo>(&l);
-        auto dom = info ? inner_->load(info->id) : Result<DomPtr>(DomPtr{});
+    for (const auto& meta : *listings) {
+        auto dom = meta.error.empty() ? inner_->load(meta.id) : Result<DomPtr>(DomPtr{});
         const auto* root = dom && *dom ? (*dom)->root() : nullptr;
         if (root && root->str_attr(attr::HARNESS) == harness)
-            if (auto id = root->str_attr(attr::NATIVE_ID)) out.try_emplace(std::string(*id), info->id);
+            if (auto id = root->str_attr(attr::NATIVE_ID)) out.try_emplace(std::string(*id), meta.id);
     }
     return out;
 }

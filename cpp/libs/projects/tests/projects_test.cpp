@@ -5,9 +5,8 @@
 #include <random>
 #include <thread>
 
+#include "loa/bus/bus.hpp"
 #include "loa/bus/journal.hpp"
-#include "loa/bus/testkit.hpp"
-#include "loa/bus/writer.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/projects/projects.hpp"
 
@@ -30,7 +29,7 @@ core::Attrs attrs(std::initializer_list<std::pair<std::string_view, Value>> pair
 struct Env {
     fs::path dir = fs::temp_directory_path() / ("loa-proj-" + std::to_string(std::random_device{}()));
     std::shared_ptr<bus::Bus> b = std::make_shared<bus::Bus>();
-    bus::Store store = bus::Store::make((fs::create_directories(dir), dir / "sessions")).value();
+    fs::path journals = (fs::create_directories(dir / "sessions"), dir / "sessions");
     std::atomic<int> calls = 0;
     bool failing = false;
     std::mutex m;
@@ -40,7 +39,7 @@ struct Env {
 
     Env() {
         service.emplace(
-            b, store, dir / "projects",
+            b, journals, dir / "projects",
             [this](std::optional<std::string> model, const std::string&, const std::string&) -> Result<std::pair<std::string, std::optional<std::string>>> {
                 const int n = ++calls;
                 if (failing) return fail(Errc::io, "model unavailable");
@@ -57,11 +56,10 @@ struct Env {
         fs::remove_all(dir);
     }
     core::NodeId session(const std::string& id, std::optional<std::string> project, const std::string& cwd, std::int64_t at) {
-        auto journal = std::make_shared<bus::JournalWriter>(store.create(id).value(), bus::SyncPolicy{});
+        auto journal = std::make_unique<bus::Journal>(bus::Journal::create(journals / id, {.id = id}).value());
         bus::NodeKey key;
         key.bytes.fill(1);
-        auto& w = writers[id] = b->open({bus::SessionId(id), key, key, core::Dom{}, std::make_unique<bus::JournalPersist>(journal),
-                                         std::make_shared<bus::testkit::AllowAll>()}).value();
+        auto& w = writers[id] = b->open({bus::SessionId(id), key, key, core::Dom{}, std::move(journal), {}}).value();
         auto a = attrs({{attr::ID, Value(id)}, {attr::HARNESS, Value("omp")}, {attr::NODE, Value("n")}, {attr::CREATED, Value(at)}, {attr::CWD, Value(cwd)}});
         if (project) a.insert_or_assign(std::string(attr::PROJECT), Value(*project));
         return w->commit_at(Draft::insert(core::NodeId::DOCUMENT, K::Session, std::move(a)), at).value().node;
@@ -185,7 +183,7 @@ TEST_CASE("digest rebuild is debounced, include/exclude, context and search") {
     CHECK(read.text.starts_with("session #"));
     CHECK(read.next_offset);
     CHECK(s.read("other", "a", std::nullopt, 0, 0).error().code == Errc::not_found);
-    CHECK(s.tools()->specs().size() == 2);
+    CHECK(s.tools().size() == 2);
 
     env.failing = true;
     env.turn("a", root, "more", 5);

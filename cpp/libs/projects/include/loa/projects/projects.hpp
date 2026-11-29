@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "loa/bus/bus.hpp"
-#include "loa/bus/store.hpp"
+#include "loa/bus/journal.hpp"
 #include "loa/contracts/tools.hpp"
 #include "loa/core/dom.hpp"
 #include "loa/runtime/error.hpp"
@@ -186,8 +186,9 @@ struct ServiceConfig {
 
 class Service {
   public:
-    // `settings_dir` holds the project files. Outcomes go to `on_rebuilt` on the worker thread.
-    Service(std::shared_ptr<bus::Bus> bus, bus::Store store, Path settings_dir, Summarize summarize, ServiceConfig config = {},
+    // `journals` is the session library's root (`<journals>/<session id>`); `settings_dir` holds
+    // the project files. Outcomes go to `on_rebuilt` on the worker thread.
+    Service(std::shared_ptr<bus::Bus> bus, Path journals, Path settings_dir, Summarize summarize, ServiceConfig config = {},
             std::function<void(const RebuildOutcome&)> on_rebuilt = {});
     ~Service();
     Service(const Service&) = delete;
@@ -219,7 +220,7 @@ class Service {
     [[nodiscard]] Result<ReadPage> read(std::string_view project, std::string_view session, std::optional<core::NodeId> node,
                                         std::size_t offset, std::size_t max_bytes) const;
     // `project_search` and `project_read`, for the calling session's project.
-    [[nodiscard]] std::shared_ptr<contracts::ToolSet> tools() const;
+    [[nodiscard]] std::vector<contracts::ToolSpec> tools() const;
     // Native ids already in Loa for `harness`, mapped to their session ids.
     [[nodiscard]] Result<std::map<std::string, std::string>> native_sessions(std::string_view harness) const;
 

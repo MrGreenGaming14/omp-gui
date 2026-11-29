@@ -1,20 +1,16 @@
 #include <doctest/doctest.h>
 
-#include <asio.hpp>
-
 #include "fixture.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/executor.hpp"
 
 using namespace loa::mcp;
 namespace json = loa::runtime::json;
 
 TEST_CASE("ToolSetMcp::handle") {
-    loa::runtime::Executor exec(1);
     const auto mcp = ToolSetMcp(fixture::tools(), "fx").with_instructions("use echo");
     McpLifecycle lifecycle;
     auto send = [&](std::string_view text) -> std::string {
-        auto answer = asio::co_spawn(exec.context(), mcp.handle(*json::parse(text), {}, lifecycle), asio::use_future).get();
+        auto answer = mcp.handle(*json::parse(text), {}, lifecycle);
         return answer ? json::dump(*answer) : "none";
     };
     const std::string meta = R"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}})";

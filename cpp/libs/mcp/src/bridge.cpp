@@ -1,19 +1,18 @@
 #include "loa/mcp/server.hpp"
 
-#include <asio.hpp>
-#include <asio/experimental/channel.hpp>
-
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
 #include <iterator>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <system_error>
+#include <thread>
 #include <variant>
 
-#include "loa/harness/omp/rpc/rpc.hpp"
-#include "loa/harness/omp/rpc/typed.hpp"
-#include "loa/runtime/executor.hpp"
+#include "loa/runtime/proc.hpp"
 #include "loa/runtime/util.hpp"
 
 #include <unistd.h>
@@ -21,13 +20,10 @@
 namespace loa::mcp::bridge {
 
 namespace json = loa::runtime::json;
-namespace rpc = loa::harness::omp::rpc;
 namespace fs = std::filesystem;
-using contracts::Awaitable;
-using contracts::HostToolSpec;
 using contracts::TextBlock;
 using contracts::ToolOutput;
-using contracts::ToolResult;
+using contracts::ToolSpec;
 
 namespace {
 
@@ -71,15 +67,18 @@ std::string bridge_config() {
     return json::dump(json::Object{{"astGrep", json::Object{{"enabled", true}}}, {"tools", json::Object{{"xdev", false}}}});
 }
 
-Result<std::vector<HostToolSpec>> select_tools(const json::Array& dumped, std::span<const std::string> wanted) {
-    std::vector<HostToolSpec> out;
+Result<std::vector<ToolSpec>> select_tools(const json::Array& dumped, std::span<const std::string> wanted) {
+    std::vector<ToolSpec> out;
     for (const auto& name : wanted) {
         auto found = std::ranges::find_if(dumped, [&](const json::Value& tool) { return str(&tool, "name") && *str(&tool, "name") == name; });
         if (found == dumped.end()) return fail(Errc::io, "unknown tool `" + name + "`");
         const auto* schema = found->find("parameters");
         if (!schema || !schema->is_object()) return fail(Errc::io, "omp reported no schema for `" + name + "`");
         const auto* description = str(&*found, "description");
-        out.push_back(HostToolSpec{name, description ? *description : std::string(), json::dump(*schema)});
+        out.push_back(ToolSpec{.name = name,
+                               .description = description ? *description : std::string(),
+                               .input_schema = json::dump(*schema),
+                               .destructive = std::ranges::find(MUTATING_TOOLS, name) != MUTATING_TOOLS.end()});
     }
     return out;
 }
@@ -241,26 +240,6 @@ Result<std::unique_ptr<HttpServer>> start_provider(std::string_view token) {
 
 namespace {
 
-using Strand = asio::strand<asio::any_io_executor>;
-
-// What a call waits on: omp's frames, or the response to its prompt (by command id).
-struct Ack {
-    std::string id;
-    rpc::RpcResult<rpc::PromptAck> result;
-};
-using Wake = std::variant<std::optional<rpc::Incoming>, Ack>;
-using Inbox = asio::experimental::channel<void(asio::error_code, Wake)>;
-
-// Forwards every omp frame into the inbox until the stream ends.
-Awaitable<void> pump(std::shared_ptr<rpc::Events> events, std::shared_ptr<Inbox> inbox) {
-    for (;;) {
-        auto frame = co_await events->recv();
-        const bool end = !frame;
-        auto [ec] = co_await inbox->async_send(asio::error_code{}, Wake(std::move(frame)), asio::as_tuple(asio::use_awaitable));
-        if (ec || end) co_return;
-    }
-}
-
 Result<> write_file(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
@@ -269,196 +248,269 @@ Result<> write_file(const fs::path& path, const std::string& text) {
     return {};
 }
 
-struct Launched {
-    rpc::RpcClient rpc;
-    rpc::Events events;
+// `rpc_chunk` frames joined back into the frame they split; none while a sequence is incomplete
+// or after a broken one.
+class Chunks {
+  public:
+    std::optional<json::Value> push(const json::Value& frame) {
+        const auto* id = str(&frame, "chunkId");
+        const auto* data = str(&frame, "data");
+        const auto index = frame.find("index") ? frame.find("index")->as_u64() : std::nullopt;
+        const auto count = frame.find("count") ? frame.find("count")->as_u64() : std::nullopt;
+        auto decoded = data ? base64_decode(*data) : std::nullopt;
+        if (!id || !index || !count || !decoded || (*index == 0 ? false : *id != id_ || *index != next_)) return drop();
+        if (*index == 0) {
+            id_ = *id;
+            bytes_.clear();
+        }
+        bytes_ += *decoded;
+        next_ = *index + 1;
+        if (next_ < *count) return std::nullopt;
+        auto parsed = json::parse(bytes_);
+        drop();
+        return parsed ? std::optional(std::move(*parsed)) : std::nullopt;
+    }
+
+  private:
+    std::optional<json::Value> drop() {
+        id_.clear();
+        bytes_.clear();
+        next_ = 0;
+        return std::nullopt;
+    }
+    std::string id_, bytes_;
+    std::uint64_t next_ = 0;
+};
+
+} // namespace
+
+// omp in RPC mode: commands written to stdin, frames read off stdout by a reader thread.
+struct OmpExecutor::Impl {
+    runtime::Process proc;
     std::unique_ptr<HttpServer> provider;
+    std::mutex mutex;
+    std::condition_variable arrived;
+    std::deque<json::Value> frames;
+    bool closed = false;
+    std::string stderr_text;
+    std::thread out_reader, err_reader;
+    std::mutex call_lock; // one call at a time
+    std::uint64_t ids = 0, calls = 0;
+    std::size_t history_bytes = 0;
+
+    Impl(runtime::Process process, std::unique_ptr<HttpServer> server) : proc(std::move(process)), provider(std::move(server)) {
+        out_reader = std::thread([this] {
+            std::string buffer;
+            std::array<char, 64 * 1024> chunk{};
+            Chunks chunks;
+            for (;;) {
+                auto n = proc.read_out(chunk);
+                if (!n || *n == 0) break;
+                buffer.append(chunk.data(), *n);
+                std::size_t start = 0;
+                for (auto end = buffer.find('\n'); end != std::string::npos; end = buffer.find('\n', start)) {
+                    auto frame = json::parse(std::string_view(buffer).substr(start, end - start));
+                    start = end + 1;
+                    if (!frame) continue;
+                    const auto* type = str(&*frame, "type");
+                    auto whole = type && *type == "rpc_chunk" ? chunks.push(*frame) : std::optional(std::move(*frame));
+                    if (!whole) continue;
+                    std::scoped_lock lock(mutex);
+                    frames.push_back(std::move(*whole));
+                    arrived.notify_all();
+                }
+                buffer.erase(0, start);
+            }
+            std::scoped_lock lock(mutex);
+            closed = true;
+            arrived.notify_all();
+        });
+        err_reader = std::thread([this] {
+            std::array<char, 4096> chunk{};
+            for (;;) {
+                auto n = proc.read_err(chunk);
+                if (!n || *n == 0) break;
+                std::scoped_lock lock(mutex);
+                stderr_text.append(chunk.data(), *n);
+                if (stderr_text.size() > 16384) stderr_text.erase(0, stderr_text.size() - 16384);
+            }
+        });
+    }
+
+    ~Impl() {
+        proc.kill_tree();
+        if (out_reader.joinable()) out_reader.join();
+        if (err_reader.joinable()) err_reader.join();
+    }
+
+    // The next frame; an error once omp has exited and every frame was read.
+    Result<json::Value> next() {
+        std::unique_lock lock(mutex);
+        arrived.wait(lock, [&] { return closed || !frames.empty(); });
+        if (frames.empty()) return fail(Errc::io, stderr_text.empty() ? "omp exited" : "omp exited: " + stderr_text);
+        auto frame = std::move(frames.front());
+        frames.pop_front();
+        return frame;
+    }
+
+    // Writes command `type`; its id.
+    Result<std::string> send(std::string_view type, json::Object fields = {}) {
+        std::string id = "loa-omp-bridge-" + std::to_string(++ids);
+        fields.insert(fields.begin(), {{"type", type}, {"id", id}});
+        auto written = proc.write(json::dump(json::Value(std::move(fields))) + "\n");
+        if (!written) return std::unexpected(written.error());
+        return id;
+    }
+
+    // The `data` of a response to `id`; an error response fails with omp's message.
+    static std::optional<Result<json::Value>> response_to(const json::Value& frame, std::string_view id) {
+        const auto* type = str(&frame, "type");
+        const auto* of = str(&frame, "id");
+        if (!type || *type != "response" || !of || *of != id) return std::nullopt;
+        const auto* success = frame.find("success");
+        if (success && success->as_bool() && *success->as_bool()) {
+            const auto* data = frame.find("data");
+            return Result<json::Value>(data ? *data : json::Value{});
+        }
+        const auto* error = str(&frame, "error");
+        return Result<json::Value>(fail(Errc::io, error ? *error : "omp rejected the command"));
+    }
+
+    // Sends `type` and waits for its response, skipping other frames.
+    Result<json::Value> request(std::string_view type, json::Object fields = {}) {
+        auto id = send(type, std::move(fields));
+        if (!id) return std::unexpected(id.error());
+        for (;;) {
+            auto frame = next();
+            if (!frame) return std::unexpected(frame.error());
+            if (auto answer = response_to(*frame, *id)) return std::move(*answer);
+        }
+    }
+
+    // Runs one tool through a prompt the provider answers with that call.
+    Result<ToolOutput> run(const std::string& name, json::Object arguments);
+};
+
+namespace {
+
+struct Launched {
+    std::unique_ptr<OmpExecutor::Impl> impl;
     json::Array dumped;
 };
 
-// Starts omp against the provider and returns `get_state`'s `dumpTools`; `tools` limits omp to those.
-Awaitable<Result<Launched>> launch(OmpBridgeConfig config, std::optional<std::vector<std::string>> tools) {
+// Starts omp against the provider and reads `get_state`'s `dumpTools`; `tools` limits omp to those.
+Result<Launched> launch(const OmpBridgeConfig& config, const std::optional<std::vector<std::string>>& tools) {
     const std::string token = runtime::text::random_hex(16);
     auto provider = start_provider(token);
-    if (!provider) co_return std::unexpected(provider.error());
+    if (!provider) return std::unexpected(provider.error());
     const fs::path agent_dir = config.state_dir / "agent";
     std::error_code ec;
     fs::create_directories(agent_dir, ec);
-    if (ec) co_return fail(Errc::io, ec.message());
+    if (ec) return fail(Errc::io, ec.message());
     const fs::path overlay = config.state_dir / "bridge-config.yml";
     for (auto written : {write_file(agent_dir / "models.yml", models_config("http://127.0.0.1:" + std::to_string((*provider)->port()) + "/v1")), write_file(overlay, bridge_config())})
-        if (!written) co_return std::unexpected(written.error());
+        if (!written) return std::unexpected(written.error());
 
-    rpc::SpawnOptions options(config.program);
-    options.no_ui = true;
-    options.args = {"--no-session", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-title", "--offline",
-                    "--auto-approve", "--model", std::string(PROVIDER_ID) + "/" + std::string(MODEL_ID), "--config", overlay.string()};
-    for (const auto& extra : config.config_overlays) options.args.insert(options.args.end(), {"--config", extra.string()});
-    if (tools) options.args.insert(options.args.end(), {"--tools", join(*tools)});
-    options.cwd = config.cwd;
-    options.env = {{"PI_CODING_AGENT_DIR", agent_dir.string()}, {std::string(TOKEN_ENV), token}};
-    options.env.insert(options.env.end(), config.env.begin(), config.env.end());
-    for (auto name : INHERITED_SESSION_ENV) options.env_remove.emplace_back(name);
-    auto spawned = co_await rpc::RpcClient::spawn(std::move(options));
-    if (!spawned) co_return fail(Errc::io, spawned.error().message());
-    auto state = co_await spawned->client.request<rpc::SessionState>(rpc::command::GetState{});
-    if (!state) co_return fail(Errc::io, state.error().message());
-    auto dump = std::ranges::find_if(state->extra, [](const auto& entry) { return entry.first == "dumpTools"; });
-    if (dump == state->extra.end() || !dump->second.as_array()) co_return fail(Errc::io, "get_state has no dumpTools");
-    co_return Launched{std::move(spawned->client), std::move(spawned->events), std::move(*provider), std::move(*dump->second.as_array())};
+    runtime::ProcSpec spec{.program = config.program,
+                           .args = {"--mode", "rpc", "--no-ui", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
+                                    "--no-context-files", "--no-title", "--offline", "--auto-approve", "--model",
+                                    std::string(PROVIDER_ID) + "/" + std::string(MODEL_ID), "--config", overlay.string()},
+                           .env = {{"PI_CODING_AGENT_DIR", agent_dir.string()}, {std::string(TOKEN_ENV), token}},
+                           .cwd = config.cwd,
+                           .in = runtime::Stdio::pipe};
+    for (const auto& extra : config.config_overlays) spec.args.insert(spec.args.end(), {"--config", extra.string()});
+    if (tools) spec.args.insert(spec.args.end(), {"--tools", join(*tools)});
+    spec.env.insert(spec.env.end(), config.env.begin(), config.env.end());
+    for (auto name : INHERITED_SESSION_ENV) spec.env_remove.emplace_back(name);
+    auto process = runtime::Process::spawn(spec);
+    if (!process) return fail(Errc::io, "starting omp: " + process.error().msg);
+    auto impl = std::make_unique<OmpExecutor::Impl>(std::move(*process), std::move(*provider));
+    auto state = impl->request("get_state");
+    if (!state) return std::unexpected(state.error());
+    const auto* dump = state->find("dumpTools");
+    if (!dump || !dump->as_array()) return fail(Errc::io, "get_state has no dumpTools");
+    auto dumped = *dump->as_array();
+    return Launched{std::move(impl), std::move(dumped)};
 }
 
 } // namespace
 
-struct OmpExecutor::Impl {
-    Strand strand;
-    rpc::RpcClient rpc;
-    std::shared_ptr<Inbox> inbox;
-    // One call at a time: a slot in this channel is the lock.
-    asio::experimental::channel<void(asio::error_code)> lock;
-    std::unique_ptr<HttpServer> provider;
-    std::uint64_t calls = 0;
-    std::size_t history_bytes = 0;
-
-    Impl(Strand strand, rpc::RpcClient rpc, std::unique_ptr<HttpServer> provider)
-        : strand(strand), rpc(std::move(rpc)), inbox(std::make_shared<Inbox>(strand, 1024)), lock(strand, 1), provider(std::move(provider)) {}
-
-    ~Impl() {
-        rpc.kill();
-        asio::post(strand, [inbox = inbox] { inbox->close(); });
-    }
-
-    // Runs one tool through a prompt the provider answers with that call; on `strand`.
-    Awaitable<ToolResult> run(std::string name, json::Object arguments);
-};
-
-Awaitable<ToolResult> OmpExecutor::Impl::run(std::string name, json::Object arguments) {
-    co_await asio::this_coro::throw_if_cancelled(false);
-    auto [locked] = co_await lock.async_send(asio::error_code{}, asio::as_tuple(asio::use_awaitable));
-    if (locked) co_return std::unexpected(std::string("tool call cancelled"));
-    struct Unlock {
-        asio::experimental::channel<void(asio::error_code)>& lock;
-        ~Unlock() { lock.try_receive([](asio::error_code) {}); }
-    } unlock{lock};
-
+Result<ToolOutput> OmpExecutor::Impl::run(const std::string& name, json::Object arguments) {
+    std::scoped_lock serial(call_lock);
     if (history_bytes > HISTORY_BUDGET_BYTES) {
-        auto fresh = co_await rpc.request(rpc::command::NewSession{});
-        if (!fresh) co_return std::unexpected(fresh.error().message());
+        if (auto fresh = request("new_session"); !fresh) return std::unexpected(fresh.error());
         history_bytes = 0;
     }
     const std::string call_id = "loa-omp-bridge-call-" + std::to_string(++calls);
-    const std::string id = rpc.reserve_id();
-    // Spawned so the prompt is sent even if this call is cancelled.
-    asio::co_spawn(
-        strand,
-        [client = rpc, inbox = inbox, id, message = call_prompt(call_id, name, std::move(arguments))]() -> Awaitable<void> {
-            auto result = co_await client.request_as<rpc::PromptAck>(id, rpc::command::Prompt{message, {}, std::nullopt});
-            co_await inbox->async_send(asio::error_code{}, Wake(Ack{id, std::move(result)}), asio::as_tuple(asio::use_awaitable));
-        },
-        asio::detached);
+    auto id = send("prompt", {{"message", call_prompt(call_id, name, std::move(arguments))}});
+    if (!id) return std::unexpected(id.error());
 
-    bool acked = false, aborted = false;
     std::optional<ToolOutput> output;
     std::optional<std::string> rejection;
-    auto not_run = [&](const std::string& reason) { return "omp ended the turn without running `" + name + "`: " + reason; };
+    auto not_run = [&](const std::string& reason) { return fail(Errc::io, "omp ended the turn without running `" + name + "`: " + reason); };
     for (;;) {
-        auto cancelled = (co_await asio::this_coro::cancellation_state).cancelled();
-        if (!aborted && cancelled != asio::cancellation_type::none) {
-            aborted = true;
-            co_await asio::this_coro::reset_cancellation_state();
-            co_await asio::this_coro::throw_if_cancelled(false);
-            auto stopped = co_await rpc.request(rpc::command::Abort{});
-            if (!stopped) co_return std::unexpected(stopped.error().message());
-        }
-        auto [ec, wake] = co_await inbox->async_receive(asio::as_tuple(asio::use_awaitable));
-        if (ec == asio::error::operation_aborted) continue;
-        if (ec) co_return std::unexpected(std::string("omp exited"));
-        if (auto* ack = std::get_if<Ack>(&wake)) {
-            if (ack->id != id || acked) continue;
-            acked = true;
-            if (!ack->result) rejection = ack->result.error().message();
-            else if (ack->result->agent_invoked == false) {
-                if (output) co_return std::move(*output);
-                co_return std::unexpected(not_run("omp handled the prompt without an agent turn"));
+        auto frame = next();
+        if (!frame) return std::unexpected(frame.error());
+        if (auto ack = response_to(*frame, *id)) {
+            if (!*ack) rejection = ack->error().msg;
+            else if (const auto* invoked = (*ack)->find("agentInvoked"); invoked && invoked->as_bool() && !*invoked->as_bool()) {
+                if (output) return std::move(*output);
+                return not_run("omp handled the prompt without an agent turn");
             }
             continue;
         }
-        auto& incoming = std::get<std::optional<rpc::Incoming>>(wake);
-        if (!incoming) co_return std::unexpected(std::string("omp exited"));
-        if (auto* exited = std::get_if<rpc::incoming::Exited>(&*incoming)) co_return std::unexpected("omp exited: " + exited->stderr);
-        auto* event = std::get_if<rpc::incoming::Event>(&*incoming);
-        if (!event) continue;
-        if (auto* end = std::get_if<rpc::event::ToolExecutionEnd>(&event->event); end && end->tool_call_id == call_id) {
-            output = tool_output(end->result ? &*end->result : nullptr, end->is_error);
+        const auto* type = str(&*frame, "type");
+        if (!type) continue;
+        if (const auto* tool_call = str(&*frame, "toolCallId"); *type == "tool_execution_end" && tool_call && *tool_call == call_id) {
+            const auto* is_error = frame->find("isError");
+            output = tool_output(frame->find("result"), is_error && is_error->as_bool() && *is_error->as_bool());
             for (const auto& block : output->blocks) {
                 const auto* text = std::get_if<TextBlock>(&block);
                 history_bytes += text ? text->text.size() : std::get<contracts::ImageBlock>(block).data.size();
             }
-        } else if (auto* done = std::get_if<rpc::event::PromptResult>(&event->event); done && done->id == id) {
-            if (aborted) co_return std::unexpected(std::string("tool call cancelled"));
-            constexpr std::array<std::string_view, 3> STATUS = {"completed", "aborted", "error"};
-            const std::string status = "turn " + std::string(STATUS[static_cast<std::size_t>(done->status)]);
-            if (output) co_return std::move(*output);
-            co_return std::unexpected(rejection ? *rejection : not_run(done->error ? status + ": " + done->error->message : status));
+        } else if (const auto* of = str(&*frame, "id"); *type == "prompt_result" && of && *of == *id) {
+            if (output) return std::move(*output);
+            if (rejection) return fail(Errc::io, *rejection);
+            const auto* status = str(&*frame, "status");
+            const auto* error = frame->find("error");
+            const auto* message = str(error, "message");
+            const std::string why = "turn " + (status ? *status : std::string("ended"));
+            return not_run(message ? why + ": " + *message : why);
         }
     }
 }
 
-namespace {
-
-struct OmpTool final : contracts::DynTool {
-    HostToolSpec spec_;
-    std::shared_ptr<OmpExecutor> executor;
-
-    OmpTool(HostToolSpec spec, std::shared_ptr<OmpExecutor> executor) : spec_(std::move(spec)), executor(std::move(executor)) {}
-    [[nodiscard]] HostToolSpec spec() const override { return spec_; }
-    [[nodiscard]] contracts::ToolAnnotations annotations() const override {
-        return {.destructive = std::ranges::find(MUTATING_TOOLS, spec_.name) != MUTATING_TOOLS.end()};
-    }
-    [[nodiscard]] Awaitable<ToolResult> call(const contracts::CallCtx&, json::Value args) const override {
-        if (!args.as_object()) return contracts::ready(std::unexpected(std::string("arguments must be a JSON object")));
-        return executor->call(spec_.name, std::move(*args.as_object()));
-    }
-};
-
-} // namespace
-
-OmpExecutor::OmpExecutor(std::unique_ptr<Impl> impl, std::vector<HostToolSpec> tools) : impl_(std::move(impl)), tools_(std::move(tools)) {}
+OmpExecutor::OmpExecutor(std::unique_ptr<Impl> impl, std::vector<ToolSpec> tools) : impl_(std::move(impl)), tools_(std::move(tools)) {}
 OmpExecutor::~OmpExecutor() = default;
 
-Awaitable<Result<std::shared_ptr<OmpExecutor>>> OmpExecutor::start(OmpBridgeConfig config) {
-    Strand strand = asio::make_strand(co_await asio::this_coro::executor);
+Result<std::shared_ptr<OmpExecutor>> OmpExecutor::start(OmpBridgeConfig config) {
     auto tools = config.tools;
-    auto launched = co_await asio::co_spawn(strand, launch(std::move(config), tools), asio::use_awaitable);
-    if (!launched) co_return std::unexpected(std::move(launched).error());
+    auto launched = launch(config, tools);
+    if (!launched) return std::unexpected(std::move(launched).error());
     auto selected = select_tools(launched->dumped, tools);
-    if (!selected) co_return std::unexpected(std::move(selected).error());
-    auto impl = std::make_unique<Impl>(strand, std::move(launched->rpc), std::move(launched->provider));
-    asio::co_spawn(strand, pump(std::make_shared<rpc::Events>(std::move(launched->events)), impl->inbox), asio::detached);
-    co_return std::make_shared<OmpExecutor>(std::move(impl), std::move(*selected));
+    if (!selected) return std::unexpected(std::move(selected).error());
+    return std::make_shared<OmpExecutor>(std::move(launched->impl), std::move(*selected));
 }
 
-contracts::ToolSet OmpExecutor::tool_set() {
-    contracts::ToolSet set;
-    for (const auto& spec : tools_) set.add(std::make_shared<OmpTool>(spec, shared_from_this()));
-    return set;
+std::vector<ToolSpec> OmpExecutor::tools() {
+    auto out = tools_;
+    for (auto& spec : out)
+        spec.run = [self = shared_from_this(), name = spec.name](const contracts::CallCtx&, const json::Value& args) -> Result<ToolOutput> {
+            if (!args.as_object()) return fail(Errc::invalid_argument, "arguments must be a JSON object");
+            return self->call(name, *args.as_object());
+        };
+    return out;
 }
 
-Awaitable<ToolResult> OmpExecutor::call(std::string name, json::Object arguments) {
-    // Keeps the executor alive for the call; runs on the session strand, where its channels live.
-    auto self = shared_from_this();
-    co_return co_await asio::co_spawn(self->impl_->strand, self->impl_->run(std::move(name), std::move(arguments)), asio::use_awaitable);
-}
+Result<ToolOutput> OmpExecutor::call(const std::string& name, json::Object arguments) { return impl_->run(name, std::move(arguments)); }
 
-Awaitable<Result<std::vector<HostToolSpec>>> list_omp_tools(OmpBridgeConfig config) {
-    Strand strand = asio::make_strand(co_await asio::this_coro::executor);
-    auto launched = co_await asio::co_spawn(strand, launch(std::move(config), std::nullopt), asio::use_awaitable);
-    if (!launched) co_return std::unexpected(std::move(launched).error());
+Result<std::vector<ToolSpec>> list_omp_tools(OmpBridgeConfig config) {
+    auto launched = launch(config, std::nullopt);
+    if (!launched) return std::unexpected(std::move(launched).error());
     std::vector<std::string> names;
     for (const auto& tool : launched->dumped)
         if (const auto* name = str(&tool, "name")) names.push_back(*name);
-    launched->rpc.kill();
-    co_return select_tools(launched->dumped, names);
+    return select_tools(launched->dumped, names);
 }
 
 int run_cli(std::span<const std::string> args) {
@@ -467,9 +519,8 @@ int run_cli(std::span<const std::string> args) {
         std::cerr << config.error() << "\n" << USAGE << "\n";
         return 2;
     }
-    runtime::Executor exec(2);
-    auto executor = asio::co_spawn(exec.context(), OmpExecutor::start(std::move(*config)), asio::use_future).get();
-    Result<> served = executor ? ToolSetMcp((*executor)->tool_set(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve(exec, STDIN_FILENO, STDOUT_FILENO)
+    auto executor = OmpExecutor::start(std::move(*config));
+    Result<> served = executor ? ToolSetMcp((*executor)->tools(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve(STDIN_FILENO, STDOUT_FILENO)
                                    : Result<>(std::unexpected(executor.error()));
     if (!served) {
         std::cerr << "loa omp-bridge: " << served.error().msg << "\n";

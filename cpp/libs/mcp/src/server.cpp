@@ -1,12 +1,12 @@
-// A `ToolSet` served over MCP: the protocol state machine, newline-delimited stdio, and streamable
-// HTTP on cpp-httplib.
+// Tools served over MCP: the protocol state machine, newline-delimited stdio, and streamable HTTP on
+// cpp-httplib.
 
-#include <asio.hpp>
 #include <httplib.h>
 
 #include <unistd.h>
 
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -14,7 +14,6 @@
 
 #include "loa/core/base64.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/executor.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/util.hpp"
 
@@ -127,25 +126,23 @@ struct Step {
     bool modern = false;
 };
 
-Json list_tools(const contracts::ToolSet& tools) {
+using Tools = std::vector<contracts::ToolSpec>;
+
+Json list_tools(const Tools& tools) {
     json::Array out;
-    for (const auto& spec : tools.specs()) {
+    for (const auto& spec : tools) {
         auto schema = json::parse(spec.input_schema);
-        const auto* tool = tools.get(spec.name);
-        const auto hints = tool ? tool->annotations() : contracts::ToolAnnotations{};
-        json::Object entry{{"name", spec.name}};
-        if (hints.title) entry.emplace_back("title", *hints.title);
-        entry.emplace_back("description", spec.description);
+        json::Object entry{{"name", spec.name}, {"description", spec.description}};
         entry.emplace_back("inputSchema", schema && schema->is_object() ? std::move(*schema) : Json(json::Object{}));
-        if (hints != contracts::ToolAnnotations{}) // no hints means MCP's defaults, not an explicit "safe"
-            entry.emplace_back("annotations", json::Object{{"readOnlyHint", hints.read_only}, {"destructiveHint", hints.destructive}});
+        if (spec.read_only || spec.destructive) // no hints means MCP's defaults, not an explicit "safe"
+            entry.emplace_back("annotations", json::Object{{"readOnlyHint", spec.read_only}, {"destructiveHint", spec.destructive}});
         out.emplace_back(std::move(entry));
     }
     return json::Object{{"tools", std::move(out)}};
 }
 
 // The protocol state machine for one request at `lifecycle`.
-Step step(const contracts::ToolSet& tools, const std::string& name, const std::optional<std::string>& instructions, const Json& message,
+Step step(const Tools& tools, const std::string& name, const std::optional<std::string>& instructions, const Json& message,
           McpLifecycle& lifecycle) {
     using Phase = McpLifecycle::Phase;
     const std::string method = *str(&message, "method");
@@ -183,52 +180,47 @@ Step step(const contracts::ToolSet& tools, const std::string& name, const std::o
     if (method == "tools/call") {
         const auto* tool = str(params, "name");
         if (!tool) return {failure(id, -32602, "missing tool name")};
-        if (!tools.get(*tool)) return {failure(id, -32602, "unknown tool: " + *tool)};
+        if (!contracts::find_tool(tools, *tool)) return {failure(id, -32602, "unknown tool: " + *tool)};
         return {std::nullopt, true, modern};
     }
     return {failure(id, -32601, method)};
 }
 
-contracts::Awaitable<Json> run_call(std::shared_ptr<const contracts::ToolSet> tools, Json message, contracts::CallCtx ctx, bool modern) {
+Json run_call(const Tools& tools, const Json& message, const contracts::CallCtx& ctx, bool modern) {
     const Json id = *message.find("id");
     const Json* params = message.find("params");
     const auto* arguments = params->find("arguments");
-    Json args = arguments && arguments->is_object() ? *arguments : Json(json::Object{});
+    const Json args = arguments && arguments->is_object() ? *arguments : Json(json::Object{});
+    const auto* tool = contracts::find_tool(tools, *str(params, "name"));
     Json answer;
     try {
-        auto result = co_await tools->call(ctx, *str(params, "name"), std::move(args));
-        answer = to_result(result ? std::move(*result) : contracts::ToolOutput::error(std::move(result).error()));
+        auto result = tool->run ? tool->run(ctx, args) : fail(Errc::unsupported, "`" + tool->name + "` can't run here");
+        answer = to_result(result ? std::move(*result) : contracts::ToolOutput::error(std::move(result).error().msg));
     } catch (const std::exception& e) {
-        co_return failure(id, -32603, e.what());
+        return failure(id, -32603, e.what());
     }
-    co_return reply(id, modern ? complete(std::move(answer), false) : std::move(answer));
+    return reply(id, modern ? complete(std::move(answer), false) : std::move(answer));
 }
 
 } // namespace
 
-contracts::Awaitable<std::optional<Json>> ToolSetMcp::handle(Json message, contracts::CallCtx ctx, McpLifecycle& lifecycle) const {
-    if (!is_request(message)) co_return std::nullopt;
+std::optional<Json> ToolSetMcp::handle(const Json& message, const contracts::CallCtx& ctx, McpLifecycle& lifecycle) const {
+    if (!is_request(message)) return std::nullopt;
     auto s = step(*tools_, name_, instructions_, message, lifecycle);
-    if (!s.call) co_return std::move(s.answer);
-    co_return co_await run_call(tools_, std::move(message), std::move(ctx), s.modern);
+    if (!s.call) return std::move(s.answer);
+    return run_call(*tools_, message, ctx, s.modern);
 }
 
 // ---- stdio ----
 
 namespace {
 
-// Calls in flight on a stdio connection, and the writer they share.
+// Calls in flight on a stdio connection (by request id), and the writer they share.
 struct StdioState {
-    struct Call {
-        explicit Call(asio::io_context& context) : strand(asio::make_strand(context)) {}
-        asio::cancellation_signal signal;
-        asio::strand<asio::io_context::executor_type> strand;
-        bool answered = false;
-    };
     int out_fd;
     std::mutex mutex;
     std::condition_variable idle;
-    std::map<std::string, std::shared_ptr<Call>> calls;
+    std::map<std::string, bool> calls; // id -> answered
 
     void write_locked(const Json& message) {
         const std::string line = json::dump(message) + "\n";
@@ -239,15 +231,11 @@ struct StdioState {
             done += static_cast<std::size_t>(n);
         }
     }
-    static void cancel(const std::shared_ptr<Call>& call) {
-        call->answered = true;
-        asio::post(call->strand, [call] { call->signal.emit(asio::cancellation_type::terminal); });
-    }
 };
 
 } // namespace
 
-Result<> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) const {
+Result<> ToolSetMcp::serve(int in_fd, int out_fd) const {
     auto state = std::make_shared<StdioState>(out_fd);
     McpLifecycle lifecycle; // advanced only on this thread, message by message
     auto dispatch = [&](Json message) {
@@ -255,9 +243,9 @@ Result<> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) const
             const auto* request = message.find("params") ? message.find("params")->find("requestId") : nullptr;
             std::scoped_lock lock(state->mutex);
             auto it = request ? state->calls.find(json::dump(*request)) : state->calls.end();
-            if (it == state->calls.end() || it->second->answered) return;
+            if (it == state->calls.end() || it->second) return;
             state->write_locked(reply(*request, to_result(contracts::ToolOutput::error("tool call cancelled"))));
-            StdioState::cancel(it->second);
+            it->second = true;
             return;
         }
         if (!is_request(message)) return;
@@ -268,19 +256,17 @@ Result<> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) const
             return;
         }
         const std::string key = json::dump(*message.find("id"));
-        auto call = std::make_shared<StdioState::Call>(exec.context());
         {
             std::scoped_lock lock(state->mutex);
-            state->calls[key] = call;
+            state->calls[key] = false;
         }
-        asio::co_spawn(call->strand, run_call(tools_, std::move(message), {}, s.modern),
-                       asio::bind_cancellation_slot(call->signal.slot(), [state, call, key](std::exception_ptr, Json answer) {
-                           std::scoped_lock lock(state->mutex);
-                           if (!call->answered && !answer.is_null()) state->write_locked(answer);
-                           call->answered = true;
-                           state->calls.erase(key);
-                           state->idle.notify_all();
-                       }));
+        std::thread([state, tools = tools_, message = std::move(message), key, modern = s.modern] {
+            auto answer = run_call(*tools, message, {}, modern);
+            std::scoped_lock lock(state->mutex);
+            if (!state->calls[key]) state->write_locked(answer);
+            state->calls.erase(key);
+            state->idle.notify_all();
+        }).detach();
     };
 
     std::string buffer;
@@ -302,9 +288,9 @@ Result<> ToolSetMcp::serve(runtime::Executor& exec, int in_fd, int out_fd) const
         }
         buffer.erase(0, start);
     }
-    // The client left: cancel what still runs and wait for it to wind down.
+    // The client left: drop the answers still pending and wait for the calls to wind down.
     std::unique_lock lock(state->mutex);
-    for (auto& [key, call] : state->calls) StdioState::cancel(call);
+    for (auto& [key, answered] : state->calls) answered = true;
     state->idle.wait(lock, [&] { return state->calls.empty(); });
     if (failed) return fail(Errc::io, "MCP transport error: " + *failed);
     return {};
@@ -318,8 +304,8 @@ HttpResponse json_response(int status, const Json& body) { return {.status = sta
 
 } // namespace
 
-Result<ToolSetMcpHttp> ToolSetMcp::serve_http(runtime::Executor& exec, const std::string& host, std::uint16_t port, HttpAuth auth) const {
-    auto handler = [self = *this, context = &exec.context(), auth = std::move(auth)](const HttpRequest& request) {
+Result<ToolSetMcpHttp> ToolSetMcp::serve_http(const std::string& host, std::uint16_t port, HttpAuth auth) const {
+    auto handler = [self = *this, auth = std::move(auth)](const HttpRequest& request) {
         contracts::CallCtx ctx;
         if (auth) {
             auto admitted = auth(request.headers);
@@ -341,7 +327,7 @@ Result<ToolSetMcpHttp> ToolSetMcp::serve_http(runtime::Executor& exec, const std
         const bool initialize = *str(&*message, "method") == "initialize";
         if (!initialize && !meta) lifecycle = {McpLifecycle::Phase::Session, header ? *header : std::string(V_2025_03_26)};
         const bool modern = lifecycle.phase == McpLifecycle::Phase::Fresh && !initialize;
-        auto answer = asio::co_spawn(*context, self.handle(std::move(*message), std::move(ctx), lifecycle), asio::use_future).get();
+        auto answer = self.handle(*message, ctx, lifecycle);
         HttpResponse response{.body = json::dump(*answer), .content_type = "application/json"};
         if (initialize) response.headers.emplace_back("Mcp-Session-Id", runtime::text::random_hex(16));
         if (const auto* error = modern ? answer->find("error") : nullptr) { // off the session, errors map to HTTP statuses

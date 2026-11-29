@@ -9,7 +9,6 @@
 #include <iterator>
 #include <sstream>
 
-#include "loa/harness/omp/rpc/frames.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
 #include <toml++/toml.hpp>
@@ -346,11 +345,34 @@ contracts::ToolOutput CallToolResult::to_output() const {
 
 } // namespace model
 
+std::optional<std::string> base64_decode(std::string_view text) {
+    // Strict standard alphabet, four-character groups, canonical padding.
+    static constexpr std::string_view ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (text.size() % 4 != 0) return std::nullopt;
+    std::string out;
+    out.reserve(text.size() / 4 * 3);
+    for (std::size_t i = 0; i < text.size(); i += 4) {
+        const bool pad2 = text[i + 2] == '=', pad3 = text[i + 3] == '=';
+        if ((pad2 && !pad3) || ((pad2 || pad3) && i + 4 != text.size())) return std::nullopt;
+        std::uint32_t group = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const auto pos = (k == 2 && pad2) || (k == 3 && pad3) ? 0 : ALPHABET.find(text[i + k]);
+            if (pos == std::string_view::npos) return std::nullopt;
+            group = group << 6 | static_cast<std::uint32_t>(pos);
+        }
+        if ((pad2 && (group & 0xffff)) || (pad3 && (group & 0xff))) return std::nullopt;
+        out.push_back(static_cast<char>(group >> 16));
+        if (!pad2) out.push_back(static_cast<char>(group >> 8 & 0xff));
+        if (!pad3) out.push_back(static_cast<char>(group & 0xff));
+    }
+    return out;
+}
+
 std::optional<contracts::OutputBlock> image(std::string_view data, std::string_view mime) {
-    std::string bytes;
-    if (!harness::omp::rpc::base64_decode(data, bytes)) return std::nullopt;
-    const auto* begin = reinterpret_cast<const std::byte*>(bytes.data());
-    return contracts::ImageBlock{std::string(mime), std::vector<std::byte>(begin, begin + bytes.size())};
+    auto bytes = base64_decode(data);
+    if (!bytes) return std::nullopt;
+    const auto* begin = reinterpret_cast<const std::byte*>(bytes->data());
+    return contracts::ImageBlock{std::string(mime), std::vector<std::byte>(begin, begin + bytes->size())};
 }
 
 // ---- imports ----

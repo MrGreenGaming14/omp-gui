@@ -1,7 +1,7 @@
 #pragma once
 
-// The MCP server side: a `ToolSet` served over stdio or streamable HTTP, the small HTTP server it
-// runs on, and the omp bridge serving omp's own tools to other harnesses.
+// The MCP server side: tools served over stdio or streamable HTTP, the small HTTP server it runs
+// on, and the omp bridge serving omp's own tools to other harnesses.
 
 #include <array>
 #include <cstdint>
@@ -15,16 +15,10 @@
 #include <utility>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/harness.hpp"
-#include "loa/contracts/output.hpp"
 #include "loa/contracts/tools.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
-
-namespace loa::runtime {
-class Executor;
-}
 
 namespace loa::mcp {
 
@@ -86,8 +80,10 @@ class HttpServer {
     std::uint16_t port_ = 0;
 };
 
-// ---- ToolSet over MCP ----
+// ---- tools over MCP ----
 
+// Standard base64; none when `text` isn't valid.
+[[nodiscard]] std::optional<std::string> base64_decode(std::string_view text);
 // An image block from base64 `data`; none when it doesn't decode.
 [[nodiscard]] std::optional<contracts::OutputBlock> image(std::string_view data, std::string_view mime);
 // The MCP `CallToolResult` wire object for `output`.
@@ -107,11 +103,11 @@ struct McpLifecycle {
 
 class ToolSetMcpHttp;
 
-// An MCP server offering the tools of a `ToolSet`. Copies share the tools.
+// An MCP server offering `tools`. Copies share the tools.
 class ToolSetMcp {
   public:
-    ToolSetMcp(contracts::ToolSet tools, std::string_view name)
-        : tools_(std::make_shared<const contracts::ToolSet>(std::move(tools))), name_(name) {}
+    ToolSetMcp(std::vector<contracts::ToolSpec> tools, std::string_view name)
+        : tools_(std::make_shared<const std::vector<contracts::ToolSpec>>(std::move(tools))), name_(name) {}
     [[nodiscard]] ToolSetMcp with_instructions(std::string_view text) const {
         auto out = *this;
         out.instructions_ = std::string(text);
@@ -119,18 +115,19 @@ class ToolSetMcp {
     }
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
 
-    // Answers one JSON-RPC message at `lifecycle`, which it advances; none for notifications and responses.
-    [[nodiscard]] contracts::Awaitable<std::optional<runtime::json::Value>> handle(runtime::json::Value message, contracts::CallCtx ctx,
-                                                                                  McpLifecycle& lifecycle) const;
-    // Newline-delimited JSON-RPC on `in_fd`/`out_fd` until the client leaves, calls running on `exec`.
-    // `notifications/cancelled` answers the call with "tool call cancelled" and cancels it.
-    [[nodiscard]] Result<> serve(runtime::Executor& exec, int in_fd, int out_fd) const;
+    // Answers one JSON-RPC message at `lifecycle`, which it advances, running a called tool on the
+    // calling thread; none for notifications and responses.
+    [[nodiscard]] std::optional<runtime::json::Value> handle(const runtime::json::Value& message, const contracts::CallCtx& ctx,
+                                                             McpLifecycle& lifecycle) const;
+    // Newline-delimited JSON-RPC on `in_fd`/`out_fd` until the client leaves, each call on its own
+    // thread. `notifications/cancelled` answers the call with "tool call cancelled" at once and
+    // drops its eventual result.
+    [[nodiscard]] Result<> serve(int in_fd, int out_fd) const;
     // Streamable HTTP (JSON responses) at `http://host:port/mcp` (`0`: a free port).
-    [[nodiscard]] Result<ToolSetMcpHttp> serve_http(runtime::Executor& exec, const std::string& host, std::uint16_t port,
-                                                    HttpAuth auth = {}) const;
+    [[nodiscard]] Result<ToolSetMcpHttp> serve_http(const std::string& host, std::uint16_t port, HttpAuth auth = {}) const;
 
   private:
-    std::shared_ptr<const contracts::ToolSet> tools_;
+    std::shared_ptr<const std::vector<contracts::ToolSpec>> tools_;
     std::string name_;
     std::optional<std::string> instructions_;
 };
@@ -192,21 +189,21 @@ class OmpExecutor : public std::enable_shared_from_this<OmpExecutor> {
   public:
     struct Impl;
     // Starts the scripted provider and omp, reading each tool's schema from omp.
-    [[nodiscard]] static contracts::Awaitable<Result<std::shared_ptr<OmpExecutor>>> start(OmpBridgeConfig config);
-    OmpExecutor(std::unique_ptr<Impl> impl, std::vector<contracts::HostToolSpec> tools);
+    [[nodiscard]] static Result<std::shared_ptr<OmpExecutor>> start(OmpBridgeConfig config);
+    OmpExecutor(std::unique_ptr<Impl> impl, std::vector<contracts::ToolSpec> tools);
     ~OmpExecutor();
-    [[nodiscard]] const std::vector<contracts::HostToolSpec>& tools() const noexcept { return tools_; }
-    [[nodiscard]] contracts::ToolSet tool_set();
-    // Cancelling the coroutine aborts omp's turn.
-    [[nodiscard]] contracts::Awaitable<contracts::ToolResult> call(std::string name, runtime::json::Object arguments);
+    // The selected tools, each running through this executor (which it keeps alive).
+    [[nodiscard]] std::vector<contracts::ToolSpec> tools();
+    // Blocks until omp's turn running the call ends.
+    [[nodiscard]] Result<contracts::ToolOutput> call(const std::string& name, runtime::json::Object arguments);
 
   private:
     std::unique_ptr<Impl> impl_;
-    std::vector<contracts::HostToolSpec> tools_;
+    std::vector<contracts::ToolSpec> tools_; // without `run`
 };
 
-// Every tool omp enables by default, with its schema; `config.tools` is ignored.
-[[nodiscard]] contracts::Awaitable<Result<std::vector<contracts::HostToolSpec>>> list_omp_tools(OmpBridgeConfig config);
+// Every tool omp enables by default, with its schema and no `run`; `config.tools` is ignored.
+[[nodiscard]] Result<std::vector<contracts::ToolSpec>> list_omp_tools(OmpBridgeConfig config);
 
 // `loa omp-bridge`: serves on stdin and stdout until the client leaves; the exit code.
 [[nodiscard]] int run_cli(std::span<const std::string> args);
