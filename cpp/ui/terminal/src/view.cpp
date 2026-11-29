@@ -334,16 +334,17 @@ void TerminalView::render(const State& state) {
     row->setSpacing(px(theme::sp(SpaceRole::Xs)));
     std::vector<w::Tab> tabs;
     for (const auto id : state.tabs()) {
-        auto* close = w::icon_button(Icon::X, "Close terminal", [this, id] { emit message(msg::Close{id}); });
+        auto* close = w::icon_button(Icon::X, TextRole::Caption, "Close terminal", [this, id] { emit message(msg::Close{id}); });
         tabs.push_back(w::Tab{*state.title(id), std::nullopt, state.active() == id, [this, id] { emit message(msg::Select{id}); }, close});
     }
     row->addWidget(w::tab_strip(tabs));
-    row->addWidget(w::icon_button(Icon::Plus, "New terminal", [this] { emit message(msg::NewTab{}); }));
+    row->addWidget(w::icon_button(Icon::Plus, TextRole::Caption, "New terminal", [this] { emit message(msg::NewTab{}); }));
     row->addStretch(1);
-    layout_->replaceWidget(bar_, bar);
+    delete layout_->replaceWidget(bar_, bar); // the returned old item is ours to free
     bar_->hide();
     bar_->deleteLater();
     bar_ = bar;
+    bar_->show(); // replaced while shown: Qt's queued show can be overtaken by the next render
 
     auto* body = static_cast<QVBoxLayout*>(body_->layout());
     for (auto* old : body_->findChildren<QWidget*>(QStringLiteral("terminal-extra"), Qt::FindDirectChildrenOnly)) {

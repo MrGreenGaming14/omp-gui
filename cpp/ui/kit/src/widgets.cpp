@@ -121,9 +121,13 @@ QPushButton* text_button(std::string_view s, ButtonKind kind, Callback on, QWidg
 }
 
 QPushButton* icon_button(Icon icon, std::string_view tip, Callback on, QWidget* parent) {
+    return icon_button(icon, TextRole::Body, tip, std::move(on), parent);
+}
+
+QPushButton* icon_button(Icon icon, TextRole size, std::string_view tip, Callback on, QWidget* parent) {
     auto* b = new QPushButton(parent);
-    b->setIcon(qicon(icon, TextRole::Body, Tone::Muted));
-    const int s = static_cast<int>(std::lround(theme::text_size(TextRole::Body)));
+    b->setIcon(qicon(icon, size, Tone::Muted));
+    const int s = static_cast<int>(std::lround(theme::text_size(size)));
     b->setIconSize(QSize(s, s));
     b->setToolTip(qs(tip));
     b->setAccessibleName(qs(tip));
