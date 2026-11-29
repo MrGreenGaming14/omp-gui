@@ -1,6 +1,8 @@
 #include "loa/ui/surface/view.hpp"
 
+#include <bit>
 #include <cmath>
+#include <functional>
 #include <format>
 
 #include <QFocusEvent>
@@ -16,6 +18,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -90,8 +93,24 @@ QLineEdit* field(std::string_view placeholder) {
 QPushButton* choice(std::string_view label, std::function<void()> on) {
     auto* b = kit::widgets::text_button(label, ButtonKind::row(false), std::move(on));
     b->setFont(kit::qt::font(th::TextRole::Caption));
-    b->setFixedHeight(line_height(th::TextRole::Caption));
     return b;
+}
+
+// Styles `b` as a row button, selected or not, padded only across like Rust's `pad_x(S)`, one
+// line of `role` text high.
+void style_pad_x(QPushButton& b, bool selected, th::TextRole role) {
+    kit::qt::style_button(b, ButtonKind::row(selected));
+    const QString key = b.property("loa_kit").toString();
+    b.setStyleSheet(b.styleSheet() +
+                    QStringLiteral("*[loa_kit=\"%1\"] { padding-top: 0px; padding-bottom: 0px; }").arg(key));
+    b.setFixedHeight(line_height(role));
+}
+
+// A scroll area drawn over its parent's background, as iced's `scrollable`.
+void see_through(QScrollArea& scroll) {
+    scroll.viewport()->setAutoFillBackground(false);
+    if (auto* w = scroll.widget()) w->setAutoFillBackground(false);
+    scroll.setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
 }
 
 // Rust `theme::list_row`: a full-width row padded [Xs, S].
@@ -284,8 +303,10 @@ DocumentView::DocumentView(QWidget* parent) : QScrollArea(parent) {
     setFrameShape(QFrame::NoFrame);
     content_ = new QWidget;
     pages_ = new QVBoxLayout(content_);
-    pages_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    // Rust: a plain column of pages, no padding, from the left edge.
+    pages_->setContentsMargins(0, 0, 0, 0);
     setWidget(content_);
+    see_through(*this);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { scrolled(); });
 }
 
@@ -296,8 +317,26 @@ void DocumentView::scrolled() {
 }
 
 void DocumentView::render(const DocumentMode& mode) {
+    std::vector<std::uintptr_t> key;
+    float zoom_bits = mode.zoom();
+    key.push_back(std::bit_cast<std::uint32_t>(zoom_bits));
+    key.push_back(mode.loading());
+    key.push_back(reinterpret_cast<std::uintptr_t>(mode.failure()));
+    key.push_back(reinterpret_cast<std::uintptr_t>(mode.image()));
+    if (const auto* pages = mode.pages())
+        for (std::size_t i = 0; i < pages->sizes().size(); ++i) {
+            const auto* rendered = pages->rendered(i);
+            key.push_back(rendered ? reinterpret_cast<std::uintptr_t>(rendered->second.data.data()) : 0);
+        }
+    if (key == drawn_) return;
+    drawn_ = std::move(key);
+    const int scroll = verticalScrollBar()->value();
     clear(pages_);
+    // Keeps the reader's place while the new pages are laid out.
+    QTimer::singleShot(0, this, [this, scroll] { verticalScrollBar()->setValue(scroll); });
     pages_->setSpacing(static_cast<int>(std::lround(page_gap())));
+    // Loading and failures sit in the middle of the tab; pages from the top left.
+    pages_->setAlignment(mode.loading() || mode.failure() ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignTop);
     const float zoom = mode.zoom();
     const auto zoomed = [zoom](Size s) { return QSize(static_cast<int>(s.width * zoom), static_cast<int>(s.height * zoom)); };
     if (mode.loading()) {
@@ -389,14 +428,21 @@ void TabView::render(const State& state) {
         body_->setCurrentWidget(viewer_);
     } else if (const auto* doc = state.document()) {
         viewer_->render(nullptr);
-        const auto zoom = [this](std::string_view label, Message m) {
+        // Rust: three label-size row buttons padded only across, side by side without a gap.
+        auto* zooms = new QWidget;
+        auto* zr = new QHBoxLayout(zooms);
+        zr->setContentsMargins(0, 0, 0, 0);
+        zr->setSpacing(0);
+        const auto zoom = [this, zr](std::string_view label, Message m) {
             auto* b = kit::widgets::text_button(label, ButtonKind::row(false), [this, m] { emit message(m); });
             b->setAccessibleName(qs(label));
-            return b;
+            style_pad_x(*b, false, th::TextRole::Label);
+            zr->addWidget(b);
         };
-        chips_->addWidget(zoom("\u2212", msg::ZoomOut{}));
-        chips_->addWidget(zoom(std::format("{:.0f}%", doc->zoom() * 100.0F), msg::ZoomReset{}));
-        chips_->addWidget(zoom("+", msg::ZoomIn{}));
+        zoom("\u2212", msg::ZoomOut{});
+        zoom(std::format("{:.0f}%", doc->zoom() * 100.0F), msg::ZoomReset{});
+        zoom("+", msg::ZoomIn{});
+        chips_->addWidget(zooms);
         document_->render(*doc);
         body_->setCurrentWidget(document_);
     }
@@ -429,6 +475,7 @@ PickerView::PickerView(QWidget* parent) : QWidget(parent) {
     list_->setSpacing(0);
     list_->setAlignment(Qt::AlignTop);
     scroll->setWidget(listed);
+    see_through(*scroll);
     // About seven rows of entries show before the list scrolls.
     scroll->setFixedHeight(static_cast<int>(7.0F * (th::text_size(th::TextRole::Label) + 3.0F * th::sp(th::SpaceRole::Xs))));
     // Rust: a card padded half the extra-small space.
@@ -503,6 +550,7 @@ PanelView::PanelView(QWidget* parent) : QWidget(parent) {
     launcher_->setWidgetResizable(true);
     launcher_->setFrameShape(QFrame::NoFrame);
     launcher_->setWidget(build_launcher());
+    see_through(*launcher_);
     body_->addWidget(launcher_);
     body_->addWidget(tab_);
     col->addWidget(body_, 1);
@@ -639,8 +687,8 @@ void PanelView::render_launcher(const Panel& panel) {
         browser_note_->setStyleSheet(qs("color: " + kit::qt::css(kit::color(Tone::Warn))));
     }
     const auto& missing = capture.virtual_display_missing;
-    kit::qt::style_button(*screencast_, ButtonKind::row(capture.selected == Capture::Screencast));
-    kit::qt::style_button(*virtual_display_, ButtonKind::row(capture.selected == Capture::VirtualDisplay));
+    style_pad_x(*screencast_, capture.selected == Capture::Screencast, th::TextRole::Caption);
+    style_pad_x(*virtual_display_, capture.selected == Capture::VirtualDisplay, th::TextRole::Caption);
     virtual_display_->setEnabled(!missing);
     std::optional<std::string> note;
     if (missing) {
