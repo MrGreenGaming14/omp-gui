@@ -234,11 +234,7 @@ struct AddedProtocol {
 // A peer asked this node's harness to run a prompt, or answered a waiting decision, in one of its sessions.
 struct PromptRequested { NodeId peer; std::string session, text; friend bool operator==(const PromptRequested&, const PromptRequested&) = default; };
 struct AnswerRequested {
-    NodeId peer;
-    std::string session;
-    core::NodeId decision;
-    std::vector<std::string> values;
-    std::optional<std::string> reason;
+    NodeId peer; std::string session; core::NodeId decision; std::vector<std::string> values; std::optional<std::string> reason;
     friend bool operator==(const AnswerRequested&, const AnswerRequested&) = default;
 };
 namespace node_event {
