@@ -433,6 +433,16 @@ QWidget* State::view_tab(std::string_view id, const Ctx&, const Emit& send) cons
     return view;
 }
 
+// The tab keeps its view: a new one per render lost the focus of the URL, path and address fields
+// after every keystroke.
+bool State::redraw_tab(std::string_view id, QWidget& drawn, const Ctx&) const {
+    if (id != TAB) return false;
+    auto* view = qobject_cast<loa::ui::surface::PanelView*>(&drawn);
+    if (!view) return false;
+    view->render(panel_);
+    return true;
+}
+
 void State::contribute(contracts::SessionConfig& config, const Target& target, const Ctx&) const {
     if (!target.capabilities || target.capabilities->host_tools || !target.capabilities->mcp_servers) return;
     if (endpoint_)

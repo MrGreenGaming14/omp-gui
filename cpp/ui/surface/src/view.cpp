@@ -37,6 +37,11 @@ using Icon = loa::view::theme::Icon;
 // An object, not a function, so argument-dependent lookup can't pick `kit::theme::sp` instead.
 constexpr auto sp = [](th::SpaceRole r) { return static_cast<int>(std::lround(th::sp(r))); };
 
+// iced's default line height, relative to the text size.
+constexpr float ICED_LINE_HEIGHT = 1.3F;
+// The height of one line of `role` text as iced lays it out.
+int line_height(th::TextRole role) { return static_cast<int>(std::lround(ICED_LINE_HEIGHT * th::text_size(role))); }
+
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
 // Removes every item of `layout`. Widgets are hidden at once: `deleteLater` only runs on the next
@@ -70,12 +75,34 @@ QLabel* icon_label(Icon icon, th::TextRole role = th::TextRole::Body, Tone tone 
     return l;
 }
 
+// Rust `theme::field`: label-size text padded [Xs, S] inside a one-pixel border.
 QLineEdit* field(std::string_view placeholder) {
     auto* e = new QLineEdit;
     e->setPlaceholderText(qs(placeholder));
     e->setAccessibleName(qs(placeholder));
     e->setFont(kit::qt::font(th::TextRole::Label));
+    e->setStyleSheet(QStringLiteral("QLineEdit { padding: 0px %1px; }").arg(sp(th::SpaceRole::S)));
+    e->setFixedHeight(line_height(th::TextRole::Label) + 2 * sp(th::SpaceRole::Xs) + 2);
     return e;
+}
+
+// Rust `theme::choice`: caption-size text padded only across.
+QPushButton* choice(std::string_view label, std::function<void()> on) {
+    auto* b = kit::widgets::text_button(label, ButtonKind::row(false), std::move(on));
+    b->setFont(kit::qt::font(th::TextRole::Caption));
+    b->setFixedHeight(line_height(th::TextRole::Caption));
+    return b;
+}
+
+// Rust `theme::list_row`: a full-width row padded [Xs, S].
+QPushButton* list_row(QLayout* content) {
+    auto* b = new kit::LayoutButton;
+    content->setContentsMargins(sp(th::SpaceRole::S), sp(th::SpaceRole::Xs), sp(th::SpaceRole::S), sp(th::SpaceRole::Xs));
+    b->setLayout(content);
+    b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    b->setMinimumHeight(content->sizeHint().height());
+    kit::qt::style_button(*b, ButtonKind::row(false));
+    return b;
 }
 
 void set_text(QLineEdit* e, const std::string& s) {
@@ -395,6 +422,7 @@ PickerView::PickerView(QWidget* parent) : QWidget(parent) {
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* listed = new QWidget;
     list_ = new QVBoxLayout(listed);
     list_->setContentsMargins(0, 0, 0, 0);
@@ -403,7 +431,14 @@ PickerView::PickerView(QWidget* parent) : QWidget(parent) {
     scroll->setWidget(listed);
     // About seven rows of entries show before the list scrolls.
     scroll->setFixedHeight(static_cast<int>(7.0F * (th::text_size(th::TextRole::Label) + 3.0F * th::sp(th::SpaceRole::Xs))));
-    auto* card = kit::widgets::card(scroll);
+    // Rust: a card padded half the extra-small space.
+    auto* card = new QWidget;
+    card->setObjectName(QStringLiteral("loa-surface-picker-list"));
+    auto* framed = new QVBoxLayout(card);
+    const int pad = static_cast<int>(std::lround(th::sp(th::SpaceRole::Xs) / 2.0F));
+    framed->setContentsMargins(pad, pad, pad, pad);
+    framed->addWidget(scroll);
+    kit::qt::style_container(*card, kit::Surface::Card);
     col->addWidget(card);
     error_ = warning("");
     col->addWidget(error_);
@@ -413,11 +448,21 @@ void PickerView::render(const FilePicker& picker) {
     up_->setEnabled(picker.has_parent());
     set_text(path_, picker.path());
     clear(list_);
-    if (picker.entries().empty()) list_->addWidget(hint("No folders or documents here"));
+    if (picker.entries().empty()) {
+        auto* empty = hint("No folders or documents here");
+        empty->setContentsMargins(sp(th::SpaceRole::S), sp(th::SpaceRole::Xs), sp(th::SpaceRole::S), sp(th::SpaceRole::Xs));
+        list_->addWidget(empty);
+    }
     for (const auto& entry : picker.entries()) {
         picker::Message m = entry.is_dir ? picker::Message{picker::msg::Enter{entry.path}} : picker::Message{picker::msg::Choose{entry.path}};
-        list_->addWidget(kit::widgets::menu_row(entry.is_dir ? Icon::Folder : Icon::FileText, entry.name, false,
-                                                [this, m] { emit message(m); }));
+        auto* r = new QHBoxLayout;
+        r->setSpacing(sp(th::SpaceRole::S));
+        r->addWidget(icon_label(entry.is_dir ? Icon::Folder : Icon::FileText));
+        r->addWidget(body(entry.name), 1);
+        auto* row = list_row(r);
+        row->setAccessibleName(qs(entry.name));
+        connect(row, &QPushButton::clicked, this, [this, m] { emit message(m); });
+        list_->addWidget(row);
     }
     error_->setVisible(picker.error().has_value());
     error_->setText(picker.error() ? qs(*picker.error()) : QString());
@@ -486,10 +531,8 @@ QWidget* PanelView::build_launcher() {
     ur->addWidget(url_, 1);
     ur->addWidget(open_);
     browser_note_ = hint("");
-    screencast_ = kit::widgets::text_button("Headless screencast", ButtonKind::row(false),
-                                            [this] { emit message(msg::Capture{Capture::Screencast}); });
-    virtual_display_ = kit::widgets::text_button("Headed on a virtual display", ButtonKind::row(false),
-                                                 [this] { emit message(msg::Capture{Capture::VirtualDisplay}); });
+    screencast_ = choice("Headless screencast", [this] { emit message(msg::Capture{Capture::Screencast}); });
+    virtual_display_ = choice("Headed on a virtual display", [this] { emit message(msg::Capture{Capture::VirtualDisplay}); });
     auto* choices = new QWidget;
     auto* cr = new QHBoxLayout(choices);
     cr->setContentsMargins(0, 0, 0, 0);
@@ -609,6 +652,8 @@ void PanelView::render_launcher(const Panel& panel) {
     }
     capture_note_->setVisible(note.has_value());
     capture_note_->setText(note ? qs(*note) : QString());
+    // Rust: the missing virtual display is a warning, the other notes hints.
+    capture_note_->setStyleSheet(qs("color: " + kit::qt::css(kit::color(missing ? Tone::Warn : Tone::Muted))));
 
 #if defined(LOA_REMOTE_VIDEO)
     const auto& video = panel.video();
