@@ -490,9 +490,8 @@ void AppView::apply(const UiOp& op) {
                        switch (p.target) {
                        case ui_op::Pane::Target::Palette: palette_->apply(task); break;
                        case ui_op::Pane::Target::Diff: diff_->apply(task); break;
-                       // The frame's own operations (tab strip scrolls, the system theme query)
-                       // land on its next render.
-                       case ui_op::Pane::Target::Shell:
+                       // The frame focuses its search; its tab strip scrolls land on its next render.
+                       case ui_op::Pane::Target::Shell: shell_->apply(task); break;
                        case ui_op::Pane::Target::Files: break;
                        }
                    },
@@ -619,6 +618,8 @@ void AppHost::open_window(const ui_op::OpenWindow& op) {
         main_ = window;
         // Desktop theme switches (Rust: `iced::system::theme_changes`).
         window->installEventFilter(this);
+        // Global shortcuts, whichever widget holds focus (see `eventFilter`).
+        qApp->installEventFilter(this);
         theme_watch_ = kit::qt::watch_desktop_theme([this, alive = std::weak_ptr<bool>(alive_)] {
             if (alive.lock()) query_system_theme();
         });
@@ -713,14 +714,26 @@ void AppHost::query_system_theme() {
 
 bool AppHost::eventFilter(QObject* watched, QEvent* event) {
     if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
-    // With no focus widget (the focused one was rebuilt away) keys land on the window itself;
-    // the keymap is global, so hand them to the view (Rust resolves every window key event).
-    if (watched == main_ && view_ && event->type() == QEvent::KeyPress && QApplication::focusWidget() == nullptr) {
-        static bool forwarding = false;
-        if (forwarding) return false;
-        forwarding = true;
-        QCoreApplication::sendEvent(view_, event);
-        forwarding = false;
+    // The keymap is global (Rust resolves every key event of the window): a chord with Ctrl, Alt or
+    // the logo key that the keymap binds runs before the focused widget sees it, and with no focus
+    // widget at all (it was rebuilt away) keys landing on the window reach the view.
+    if (event->type() == QEvent::KeyPress && main_ && view_) {
+        auto* w = qobject_cast<QWidget*>(watched);
+        if (!w || w->window() != main_) return false;
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (watched == main_ && QApplication::focusWidget() == nullptr) {
+            if (auto press = ui::shell::to_key_press(*key)) {
+                emitter()(msg::Keyboard{std::move(*press)});
+                return true;
+            }
+            return false;
+        }
+        if (!(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) return false;
+        auto press = ui::shell::to_key_press(*key);
+        if (!press) return false;
+        const auto scope = app_->palette.is_open() ? ui::shell::palette::Scope::Palette : ui::shell::palette::Scope::Global;
+        if (!app_->ctx.keymap.resolve(*press, scope)) return false;
+        emitter()(msg::Keyboard{std::move(*press)});
         return true;
     }
     return QObject::eventFilter(watched, event);

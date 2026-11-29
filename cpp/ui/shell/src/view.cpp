@@ -5,6 +5,8 @@
 #include <format>
 
 #include <QAction>
+#include <QApplication>
+#include <QPointer>
 #include <QEnterEvent>
 #include <QFrame>
 #include <QPainter>
@@ -364,7 +366,10 @@ void ShellView::resizeEvent(QResizeEvent* event) {
 QWidget* ShellView::edge(layout::Pane pane) { return new Edge(this, pane, [this](layout::Message m) { send(std::move(m)); }); }
 
 void ShellView::render(const layout::State& state) {
-    // The persistent pieces survive the rebuild so focus and caret stay put.
+    // The persistent pieces survive the rebuild; unparenting drops focus, so the focused one gets it back.
+    QPointer<QWidget> focused = QApplication::focusWidget();
+    const auto inside = [&](QWidget* piece) { return piece && focused && (piece == focused || piece->isAncestorOf(focused)); };
+    const bool keep_focus = inside(search_) || inside(center_) || inside(panel_body_);
     search_->setParent(nullptr);
     if (center_) center_->setParent(nullptr);
     if (panel_body_) panel_body_->setParent(nullptr);
@@ -402,6 +407,26 @@ void ShellView::render(const layout::State& state) {
             panel->setFixedWidth(px(std::min(state.shown_panel_width(), 1.0e6F)));
             frame_->addWidget(panel);
         }
+    }
+    // Show the new frame now rather than on the next event-loop turn, so focus goes straight back
+    // and no keystroke lands on the bare window in between.
+    if (isVisible())
+        for (int i = 0; i < frame_->count(); ++i)
+            if (auto* w = frame_->itemAt(i)->widget()) w->show();
+    QPointer<QWidget> target = focus_search_ ? QPointer<QWidget>(search_) : keep_focus ? focused : QPointer<QWidget>();
+    if (target && target->isVisible()) {
+        target->setFocus();
+        focus_search_ = false;
+    }
+}
+
+void ShellView::apply(const Task& task) {
+    for (const auto& o : task.ops) {
+        const auto* f = std::get_if<op::Focus>(&o);
+        if (!f || f->id != sidebar::SEARCH_ID) continue;
+        // Not placed yet (the frame is hidden): the next render focuses it.
+        if (search_->isVisible()) search_->setFocus();
+        else focus_search_ = true;
     }
 }
 
