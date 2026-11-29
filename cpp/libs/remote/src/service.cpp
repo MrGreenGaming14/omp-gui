@@ -18,13 +18,8 @@ using loa::runtime::json::Object;
 using loa::runtime::json::Value;
 
 std::string_view to_string(EntryKind kind) noexcept {
-    switch (kind) {
-    case EntryKind::file: return "file";
-    case EntryKind::dir: return "dir";
-    case EntryKind::symlink: return "symlink";
-    case EntryKind::other: return "other";
-    }
-    return "other";
+    constexpr std::string_view NAMES[] = {"file", "dir", "symlink", "other"};
+    return NAMES[static_cast<std::size_t>(kind)];
 }
 
 std::string_view to_string(WriteMode mode) noexcept { return mode == WriteMode::atomic ? "atomic" : "in_place"; }
