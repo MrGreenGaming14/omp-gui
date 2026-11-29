@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <future>
 
 #include "loa/runtime/fs.hpp"
@@ -255,9 +254,7 @@ namespace {
 constexpr std::size_t CHUNK = 512 * 1024; // file bytes per frame, well under the frame limit
 
 // A refusal sent to the requester as the reply's error.
-struct Refusal {
-    std::string text;
-};
+struct Refusal { std::string text; };
 [[noreturn]] void refuse(std::string text) { throw Refusal{std::move(text)}; }
 
 std::string io_text(const std::error_code& ec) { return std::format("{} (os error {})", ec.message(), ec.value()); }
@@ -265,9 +262,10 @@ std::string too_big(std::string_view verb) {
     return std::format("files over {} MiB can't be {} over the peer link", MAX_FOLDER_FILE >> 20, verb);
 }
 
-pb::FolderReply done() {
+// A reply with only `done` or `ready` set.
+pb::FolderReply flagged(bool ready) {
     pb::FolderReply reply;
-    reply.set_done(true);
+    ready ? reply.set_ready(true) : reply.set_done(true);
     return reply;
 }
 
@@ -308,14 +306,11 @@ pb::FolderReply list_dir(const stdfs::path& dir) {
         const auto size = !is_dir && stdfs::is_regular_file(status) ? stdfs::file_size(entry.path(), ec) : 0;
         entries.push_back({entry.path().filename().string(), is_dir, ec ? 0 : size});
     }
-    const auto lower = [](std::string s) {
-        std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return s;
-    };
+    const auto lower = [](unsigned char c) { return std::tolower(c); };
     std::ranges::sort(entries, [&](const FolderEntry& a, const FolderEntry& b) {
-        return a.dir != b.dir ? a.dir : lower(a.name) < lower(b.name);
+        return a.dir != b.dir ? a.dir : std::ranges::lexicographical_compare(a.name, b.name, {}, lower, lower);
     });
-    auto reply = done();
+    auto reply = flagged(false);
     for (const auto& e : entries) {
         auto* out = reply.add_entries();
         out->set_name(e.name);
@@ -329,10 +324,10 @@ void send_file(SendHalf& tx, const stdfs::path& path) {
     std::error_code ec;
     if (!stdfs::is_regular_file(path, ec)) refuse(ec ? io_text(ec) : "not a file");
     if (stdfs::file_size(path, ec) > MAX_FOLDER_FILE) refuse(too_big("opened"));
-    std::ifstream in(path, std::ios::binary);
-    if (!in) refuse(io_text(std::error_code(errno, std::generic_category())));
-    const std::string data(std::istreambuf_iterator<char>(in), {});
-    if (data.empty()) must(wire::send(tx, done()));
+    auto read = runtime::fs::read_optional(path);
+    if (!read || !*read) refuse(read ? "not a file" : read.error().msg);
+    const auto& data = **read;
+    if (data.empty()) must(wire::send(tx, flagged(false)));
     for (std::size_t at = 0; at < data.size(); at += CHUNK) {
         pb::FolderReply reply;
         reply.set_data(data.substr(at, CHUNK));
@@ -351,9 +346,7 @@ void answer_folder(Parts& parts, const NodeId& peer, Stream& stream, const pb::F
         return parts.access->allows(peer, Request::folder(write ? Action::write : Action::read, path));
     };
     const auto target = resolve_in(covered, write, request.folder(), request.path());
-    pb::FolderReply ready;
-    ready.set_ready(true);
-    must(wire::send(tx, ready));
+    must(wire::send(tx, flagged(true)));
     if (request.op() == "list") return must(wire::send(tx, list_dir(target)));
     if (!write) return send_file(tx, target);
     std::string data;
@@ -364,7 +357,7 @@ void answer_folder(Parts& parts, const NodeId& peer, Stream& stream, const pb::F
         data += chunk->data();
     }
     if (auto written = runtime::fs::write_atomic(target, data); !written) refuse(written.error().msg);
-    must(wire::send(tx, done()));
+    must(wire::send(tx, flagged(false)));
 }
 
 Result<> serve_folder(Parts& parts, const Connection& conn, Stream stream) {

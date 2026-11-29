@@ -19,8 +19,6 @@ using core::ElementKind;
 using runtime::time::now_ms;
 using trust::Action;
 
-// ---------------------------------------------------------------- local sessions
-
 namespace {
 
 // The first line of the turn's user message.
@@ -29,45 +27,6 @@ std::string preview(const core::Dom& dom, core::NodeId turn) {
         if (n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == "user") return runtime::text::first_line(n.text, PREVIEW_CHARS);
     return {};
 }
-
-} // namespace
-
-std::optional<LocalSession> LocalSession::from_dom(const core::Dom& dom) {
-    auto facts = trust::SessionFacts::from_dom(dom);
-    const auto* root = dom.root();
-    if (!facts || !root) return std::nullopt;
-    LocalSession out{std::move(*facts), std::string(root->str_attr(attr::TITLE).value_or("")),
-                     std::string(root->str_attr(attr::HARNESS).value_or("")), dom.seq(), {}};
-    for (const auto* turn : dom.children_of_kind(root->id, ElementKind::Turn)) out.turns.push_back({turn->id, preview(dom, turn->id)});
-    return out;
-}
-
-std::string LocalSession::label() const {
-    if (!title.empty()) return title;
-    if (!turns.empty() && !turns.front().preview.empty()) return turns.front().preview;
-    return facts.id;
-}
-
-std::vector<LocalSession> BusSessions::sessions() const {
-    std::vector<LocalSession> out;
-    for (const auto& id : bus_->ids()) {
-        auto writer = bus_->get(id.as_str());
-        if (!writer || !writer->is_writer()) continue;
-        if (auto session = writer->with_dom([](const core::Dom& dom) { return LocalSession::from_dom(dom); }))
-            out.push_back(std::move(*session));
-    }
-    std::ranges::sort(out, [](const LocalSession& a, const LocalSession& b) {
-        return a.facts.created_ms != b.facts.created_ms ? a.facts.created_ms > b.facts.created_ms : a.facts.id < b.facts.id;
-    });
-    return out;
-}
-
-std::shared_ptr<bus::SessionWriter> BusSessions::writer(std::string_view id) const {
-    auto writer = bus_->get(id);
-    return writer && writer->is_writer() ? writer : nullptr;
-}
-
-namespace {
 
 // A drive request's draft travels as a bus patch with sequence 0.
 std::string draft_wire(const Draft& draft) { return wire::to_wire(core::Patch{0, draft.node, now_ms(), draft.op}); }
@@ -400,6 +359,43 @@ pb::Frame once(Parts& parts, const NodeId& peer, const pb::Frame& frame) {
 
 
 } // namespace
+
+// ---------------------------------------------------------------- local sessions
+
+std::optional<LocalSession> LocalSession::from_dom(const core::Dom& dom) {
+    auto facts = trust::SessionFacts::from_dom(dom);
+    const auto* root = dom.root();
+    if (!facts || !root) return std::nullopt;
+    LocalSession out{std::move(*facts), std::string(root->str_attr(attr::TITLE).value_or("")),
+                     std::string(root->str_attr(attr::HARNESS).value_or("")), dom.seq(), {}};
+    for (const auto* turn : dom.children_of_kind(root->id, ElementKind::Turn)) out.turns.push_back({turn->id, preview(dom, turn->id)});
+    return out;
+}
+
+std::string LocalSession::label() const {
+    if (!title.empty()) return title;
+    if (!turns.empty() && !turns.front().preview.empty()) return turns.front().preview;
+    return facts.id;
+}
+
+std::vector<LocalSession> BusSessions::sessions() const {
+    std::vector<LocalSession> out;
+    for (const auto& id : bus_->ids()) {
+        auto writer = bus_->get(id.as_str());
+        if (!writer || !writer->is_writer()) continue;
+        if (auto session = writer->with_dom([](const core::Dom& dom) { return LocalSession::from_dom(dom); }))
+            out.push_back(std::move(*session));
+    }
+    std::ranges::sort(out, [](const LocalSession& a, const LocalSession& b) {
+        return a.facts.created_ms != b.facts.created_ms ? a.facts.created_ms > b.facts.created_ms : a.facts.id < b.facts.id;
+    });
+    return out;
+}
+
+std::shared_ptr<bus::SessionWriter> BusSessions::writer(std::string_view id) const {
+    auto writer = bus_->get(id);
+    return writer && writer->is_writer() ? writer : nullptr;
+}
 
 Result<> serve_session(Parts& parts, const Connection& conn, Stream stream) {
     return guard([&] {

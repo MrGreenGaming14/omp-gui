@@ -70,16 +70,6 @@ struct Parts::Tasks {
     }
 };
 
-namespace {
-
-template <class T>
-void sort_unique(std::vector<T>& items) {
-    std::ranges::sort(items);
-    items.erase(std::unique(items.begin(), items.end()), items.end());
-}
-
-} // namespace
-
 Result<std::shared_ptr<Node>> Node::open(NodeConfig config, const trust::NodeIdentity& identity, trust::KeySource key_source,
                                          std::shared_ptr<LocalSessions> sessions) {
     auto grants = trust::Store::open(config.data_dir / "grants.sqlite", identity);
@@ -131,6 +121,12 @@ NodeEvents Node::events() {
 }
 
 namespace {
+
+template <class T>
+void sort_unique(std::vector<T>& items) {
+    std::ranges::sort(items);
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+}
 
 // Serves every stream of an accepted connection with its protocol row, each on its own thread.
 void route(const std::weak_ptr<Parts>& weak, const std::vector<Protocol>& table, const Connection& conn) {

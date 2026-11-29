@@ -72,8 +72,9 @@ struct RelayConfig {
 
 // Whether an optional discovery source works here (`off`: turned off or not installed).
 struct Availability {
-    enum class State { off, active, failed };
-    State state = State::off; std::string detail; friend bool operator==(const Availability&, const Availability&) = default;
+    enum class State { off, active, failed } state = State::off;
+    std::string detail;
+    friend bool operator==(const Availability&, const Availability&) = default;
 };
 
 enum class NearbySource { mdns, tailscale, incoming };
