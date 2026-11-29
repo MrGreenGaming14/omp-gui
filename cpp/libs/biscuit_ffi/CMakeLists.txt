@@ -1,5 +1,4 @@
-# loa_biscuit_ffi: C++ wrapper over the biscuit-capi fork in fork/ (biscuit-auth
-# 6.0), prebuilt by cargo into the shared Rust FFI target directory.
+# loa_biscuit_capi: the biscuit-capi fork in fork/ (biscuit-auth 6.0), prebuilt by cargo into the shared Rust FFI target directory.
 include(ExternalProject)
 
 find_program(LOA_CARGO cargo REQUIRED)
@@ -33,10 +32,5 @@ find_package(Threads REQUIRED)
 target_link_libraries(loa_biscuit_capi INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m)
 add_dependencies(loa_biscuit_capi loa_biscuit_capi_cargo)
 
-add_library(loa_biscuit_ffi STATIC src/biscuit.cpp)
-add_library(loa::biscuit_ffi ALIAS loa_biscuit_ffi)
-target_include_directories(loa_biscuit_ffi PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(loa_biscuit_ffi PUBLIC loa_biscuit_capi)
-target_compile_features(loa_biscuit_ffi PUBLIC cxx_std_23)
-
-loa_add_test(biscuit_ffi SOURCES tests/biscuit_ffi_tests.cpp LINK loa::biscuit_ffi)
+# The C header next to the crate; only loa_trust includes it.
+target_include_directories(loa_biscuit_capi INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")

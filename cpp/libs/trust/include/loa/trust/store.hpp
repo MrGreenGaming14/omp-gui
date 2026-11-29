@@ -1,55 +1,38 @@
 #pragma once
 
+// One node's grants: those it issued, those it holds, revocations, verification and renewal.
+
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
-#include <variant>
 #include <vector>
 
+#include "loa/runtime/db.hpp"
 #include "loa/trust/token.hpp"
-
-struct sqlite3;
-
-namespace loa::runtime::json {
-class Value;
-}
 
 namespace loa::trust {
 
 // What a new grant gives.
 struct GrantSpec {
     std::vector<Scope> scopes;
-    // Lifetime of each token; renewal hands out a new one.
-    std::int64_t ttl_ms = 0;
-    // Whether the holder may re-share a narrower grant.
-    bool reshare = false;
-    // When the grant ends: no token outlives it. None renews until revoked.
-    std::optional<std::int64_t> until_ms;
-
+    std::int64_t ttl_ms = 0;              // lifetime of each token; renewal hands out a new one
+    bool reshare = false;                 // whether the holder may re-share a narrower grant
+    std::optional<std::int64_t> until_ms; // when the grant ends; none renews until revoked
     friend bool operator==(const GrantSpec&, const GrantSpec&) = default;
 };
 
+// How a re-share narrows the grant it is cut from.
 struct Narrowing {
-    // Restrict to these scopes; none keeps the parent's.
-    std::optional<std::vector<Scope>> scopes;
-    // Lifetime of each token, capped by the parent token's expiry.
-    std::int64_t ttl_ms = 0;
+    std::optional<std::vector<Scope>> scopes; // none keeps the parent's
+    std::int64_t ttl_ms = 0;                  // capped by the parent token's expiry
     bool reshare = false;
-
     friend bool operator==(const Narrowing&, const Narrowing&) = default;
 };
-
-// The stored definition of an issued grant: JSON tagged `"kind": "root"` or `"reshare"`.
-using Definition = std::variant<GrantSpec, Narrowing>;
-
-// The serde JSON forms stored in `grants_issued.spec`.
-[[nodiscard]] runtime::json::Value scope_to_json(const Scope& scope);
-[[nodiscard]] std::string definition_to_json(const Definition& definition);
-[[nodiscard]] Result<Definition> definition_from_json(std::string_view text);
 
 // A token minted for a holder.
 struct IssuedGrant {
@@ -57,26 +40,20 @@ struct IssuedGrant {
     PublicKey holder;
     std::vector<std::uint8_t> token;
     std::int64_t expires_ms = 0;
-
     friend bool operator==(const IssuedGrant&, const IssuedGrant&) = default;
 };
 
 // A grant this node holds.
 struct ReceivedGrant {
     GrantId id;
-    // Who renews it: the root, or the peer that re-shared it.
-    PublicKey issuer;
-    // The node whose resources it covers and that verifies it.
-    PublicKey root;
+    PublicKey issuer; // who renews it: the root, or the peer that re-shared it
+    PublicKey root;   // the node whose resources it covers and that verifies it
     std::vector<std::uint8_t> token;
     std::int64_t expires_ms = 0;
     bool reshare = false;
-    // When the issuer refused to renew it.
-    std::optional<std::int64_t> refused_ms;
+    std::optional<std::int64_t> refused_ms; // when the issuer refused to renew it
 
-    // The rights its root signed into it.
     [[nodiscard]] Result<std::vector<Scope>> scopes() const { return token_scopes(token, root); }
-
     friend bool operator==(const ReceivedGrant&, const ReceivedGrant&) = default;
 };
 
@@ -84,81 +61,86 @@ struct ReceivedGrant {
 struct IssuedRecord {
     GrantId id;
     PublicKey holder;
-    // The rights given; none for a re-share that keeps its parent's.
-    std::optional<std::vector<Scope>> scopes;
+    std::optional<std::vector<Scope>> scopes; // none for a re-share that keeps its parent's
     std::int64_t ttl_ms = 0;
     bool reshare = false;
-    // When a root grant ends; none until revoked (and for re-shares).
-    std::optional<std::int64_t> until_ms;
-    // The received grant a re-share was cut from.
-    std::optional<GrantId> parent;
+    std::optional<std::int64_t> until_ms; // root grants only
+    std::optional<GrantId> parent;        // the received grant a re-share was cut from
     std::int64_t created_ms = 0;
     std::optional<std::int64_t> revoked_ms;
-
     friend bool operator==(const IssuedRecord&, const IssuedRecord&) = default;
 };
 
-// One node's grant tables. Thread-safe: every call takes the connection lock.
-class GrantStore final : public Revocations {
+// What happened to one held grant in a renewal round.
+struct RenewOutcome {
+    enum class Kind { renewed, refused, failed }; // refused: final, not asked again; failed: retried next round
+    GrantId grant;
+    Kind kind = Kind::failed;
+    std::int64_t expires_ms = 0; // renewed only
+    std::string reason;
+    friend bool operator==(const RenewOutcome&, const RenewOutcome&) = default;
+};
+
+// Asks `issuer` for a fresh token of `grant`; `Errc::rejected` means the issuer refused for good.
+using FetchRenewal = std::function<Result<std::vector<std::uint8_t>>(const PublicKey& issuer, const GrantId& grant)>;
+
+// Thread-safe: every call takes the store's lock. Issuer-side refusals are `permission_denied`
+// (revoked, ended, not the holder, may not re-share) or `not_found` (unknown grant).
+class Store {
   public:
-    // The schema text executed on open, identical to the Rust store's.
-    static const std::string_view SCHEMA;
+    // ":memory:" for a private in-memory store.
+    [[nodiscard]] static Result<std::unique_ptr<Store>> open(const std::filesystem::path& path, NodeIdentity identity);
 
-    [[nodiscard]] static Result<GrantStore> open(const std::filesystem::path& path);
-    [[nodiscard]] static Result<GrantStore> open_in_memory() { return open(":memory:"); }
+    [[nodiscard]] const NodeIdentity& identity() const noexcept { return identity_; }
+    [[nodiscard]] const PublicKey& key() const noexcept { return identity_.public_key(); }
 
-    GrantStore(GrantStore&&) noexcept;
-    GrantStore& operator=(GrantStore&&) noexcept;
-    ~GrantStore() override;
-
-    // Writes one `grants_issued` row for `issued`. `issue` and `reshare` call it.
-    Result<IssuedGrant> insert_issued(const IssuedGrant& issued, const Definition& definition,
-                                      const GrantId* parent, std::int64_t now_ms) const;
-
+    // ---- issuer side ----
     // Creates a grant for `holder` and mints its first token.
-    [[nodiscard]] Result<IssuedGrant> issue(const NodeIdentity& issuer, const PublicKey& holder, GrantSpec spec,
-                                            std::int64_t now_ms) const;
-    // Mints a fresh token for an active grant this node issued, for its holder only.
-    [[nodiscard]] Result<IssuedGrant> renew(const NodeIdentity& issuer, const GrantId& id, const PublicKey& requester,
-                                            std::int64_t now_ms) const;
-    [[nodiscard]] Result<IssuedGrant> extend(const NodeIdentity& issuer, const GrantId& id,
-                                             std::optional<std::int64_t> until_ms, std::int64_t now_ms) const;
-    [[nodiscard]] Result<IssuedGrant> reshare(const NodeIdentity& holder, const GrantId& parent,
-                                              const PublicKey& new_holder, Narrowing narrowing,
-                                              std::int64_t now_ms) const;
-    Result<void> revoke(const PublicKey& issuer, const GrantId& id, std::int64_t now_ms) const;
-    // Records a revocation notice from a peer, so this node denies re-shares of it at once.
-    Result<void> record_revocation(const GrantId& id, const PublicKey& issuer, std::int64_t revoked_ms) const;
-    // Every grant this node issued, oldest first (by `created_ms`, then id).
+    [[nodiscard]] Result<IssuedGrant> issue(const PublicKey& holder, GrantSpec spec, std::int64_t now_ms);
+    // A fresh token for an active grant this node issued, for its holder only.
+    [[nodiscard]] Result<IssuedGrant> renew(const GrantId& id, const PublicKey& requester, std::int64_t now_ms);
+    // Moves the end of a root grant and mints a fresh token.
+    [[nodiscard]] Result<IssuedGrant> extend(const GrantId& id, std::optional<std::int64_t> until_ms, std::int64_t now_ms);
+    // Cuts a narrower grant for `new_holder` from held grant `parent`.
+    [[nodiscard]] Result<IssuedGrant> reshare(const GrantId& parent, const PublicKey& new_holder, Narrowing narrowing,
+                                              std::int64_t now_ms);
+    [[nodiscard]] Result<> revoke(const GrantId& id, std::int64_t now_ms);
+    // Every grant this node issued, oldest first.
     [[nodiscard]] Result<std::vector<IssuedRecord>> issued() const;
 
-    Result<ReceivedGrant> receive(const PublicKey& own, const PublicKey& root, std::span<const std::uint8_t> token) const;
-    // `receive`, accepting only a fresher token for `expected` from the same issuer.
-    Result<ReceivedGrant> receive_renewal(const PublicKey& own, const PublicKey& root, const GrantId& expected,
-                                          std::span<const std::uint8_t> token) const;
-    // Marks a held grant as refused by its issuer: renewal stops trying.
-    Result<void> mark_refused(const GrantId& id, std::int64_t now_ms) const;
-    [[nodiscard]] Result<std::optional<ReceivedGrant>> received(const GrantId& id) const;
-    // Every grant this node holds, soonest expiry first.
-    [[nodiscard]] Result<std::vector<ReceivedGrant>> received_all() const;
-
+    // ---- verifier side ----
+    // Records a revocation notice, so re-shares of it are denied at once.
+    [[nodiscard]] Result<> record_revocation(const GrantId& id, const PublicKey& issuer, std::int64_t revoked_ms);
     // A read failure counts as revoked: an unchecked token must not pass.
-    [[nodiscard]] bool is_revoked(const GrantId& grant) const override;
+    [[nodiscard]] bool is_revoked(const GrantId& grant) const;
+    // A token rooted at this node, presented by `requester` with its proof over `challenge`.
+    [[nodiscard]] Result<VerifiedGrant> verify(std::span<const std::uint8_t> token, const Proof& proof,
+                                               const PublicKey& requester, const Challenge& challenge,
+                                               std::int64_t now_ms) const;
 
-    // The connection, for inspection; owned by the store.
-    [[nodiscard]] sqlite3* connection() const noexcept;
+    // ---- holder side ----
+    // Stores a token held by this node; with `renewal_of`, only a fresher token of that grant from the same issuer.
+    [[nodiscard]] Result<ReceivedGrant> receive(const PublicKey& root, std::span<const std::uint8_t> token,
+                                                const GrantId* renewal_of = nullptr);
+    // Marks a held grant as refused by its issuer: renewal stops trying.
+    [[nodiscard]] Result<> mark_refused(const GrantId& id, std::int64_t now_ms);
+    [[nodiscard]] Result<std::optional<ReceivedGrant>> received(const GrantId& id) const;
+    // Every held grant, soonest expiry first.
+    [[nodiscard]] Result<std::vector<ReceivedGrant>> received_all() const;
+    // When the next held grant falls within `margin_ms` of expiring; none when nothing renews.
+    [[nodiscard]] std::optional<std::int64_t> next_renewal(std::int64_t margin_ms) const;
+    // Renews every held grant due at `now_ms`.
+    [[nodiscard]] Result<std::vector<RenewOutcome>> renew_due(const FetchRenewal& fetch, std::int64_t now_ms,
+                                                              std::int64_t margin_ms);
 
   private:
-    struct Impl;
-    explicit GrantStore(std::unique_ptr<Impl> impl);
+    Store(runtime::Db db, NodeIdentity identity) : db_(std::move(db)), identity_(std::move(identity)) {}
+    Result<IssuedGrant> reshare_token(const GrantId& parent, GrantId id, const PublicKey& new_holder,
+                                      const Narrowing& narrowing, std::int64_t now_ms) const;
 
-    // These throw `TrustError`.
-    IssuedGrant attenuate_from(const NodeIdentity& holder, const GrantId& parent, GrantId id,
-                               const PublicKey& new_holder, const Narrowing& narrowing, std::int64_t now_ms) const;
-    ReceivedGrant receive_checked(const PublicKey& own, const PublicKey& root, std::span<const std::uint8_t> token,
-                                  const GrantId* expected) const;
-
-    std::unique_ptr<Impl> impl_;
+    mutable std::recursive_mutex mutex_;
+    mutable runtime::Db db_;
+    NodeIdentity identity_;
 };
 
 } // namespace loa::trust
