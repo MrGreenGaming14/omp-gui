@@ -14,7 +14,7 @@
 #include "loa/runtime/tempfile.hpp"
 #include "loa/sandbox/isolation.hpp"
 #include "loa/sandbox/service.hpp"
-#include "offload.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "process.hpp"
 
 namespace loa::sandbox {
@@ -205,7 +205,7 @@ Awaitable<ProviderStatus> DockerFactory::probe(const Machine& machine, const San
     const auto program = machine.which("docker");
     if (!program) co_return status(kind(), Availability::Unavailable, "Docker is not installed");
     if (!machine.stub) co_return status(kind(), Availability::Unavailable, std::string(NO_STUB));
-    auto version = co_await detail::offload([program = *program] { return server_version(program); });
+    auto version = co_await loa::runtime::offload([program = *program] { return server_version(program); });
     if (!version) co_return status(kind(), Availability::Unavailable, "The Docker daemon is not reachable: " + version.error().message());
     co_return status(kind(), Availability::Ready, std::format("Docker {}, default image {}", *version, config.docker_image));
 }
@@ -278,7 +278,7 @@ Result<std::unique_ptr<Sandbox>> SshProvider::start_blocking(const SandboxSpec& 
 }
 
 Awaitable<Result<std::unique_ptr<Sandbox>>> SshProvider::start(const SandboxSpec& spec) const {
-    co_return co_await detail::offload([this, spec] { return start_blocking(spec); });
+    co_return co_await loa::runtime::offload([this, spec] { return start_blocking(spec); });
 }
 
 std::vector<std::string> SshFactory::hosts(const SandboxConfig& config) {
@@ -388,7 +388,7 @@ Result<> serve_stub_blocking(Channel channel, const fs::path& stub) {
 
 Awaitable<Result<>> serve_stub(Channel channel, fs::path stub) {
     auto shared = std::make_shared<Channel>(std::move(channel));
-    co_return co_await detail::offload([shared, stub = std::move(stub)] { return serve_stub_blocking(std::move(*shared), stub); });
+    co_return co_await loa::runtime::offload([shared, stub = std::move(stub)] { return serve_stub_blocking(std::move(*shared), stub); });
 }
 
 Awaitable<ProviderStatus> PeerFactory::probe(const Machine& machine, const SandboxConfig&) const {

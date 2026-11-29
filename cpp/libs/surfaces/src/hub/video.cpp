@@ -4,7 +4,7 @@
 
 #include "loa/runtime/log.hpp"
 #include "loa/surfaces/hub/service.hpp"
-#include "off_thread.hpp"
+#include "loa/runtime/asio/offload.hpp"
 
 namespace loa::surfaces::hub {
 
@@ -18,7 +18,7 @@ loa::contracts::Awaitable<std::shared_ptr<const video::LiveVideo>> RemoteVideo::
         std::lock_guard lock(mutex_);
         if (encoders_) co_return encoders_;
     }
-    auto probed = co_await detail::off_thread<std::shared_ptr<const video::LiveVideo>>(
+    auto probed = co_await loa::runtime::offload(
         [ffmpeg = ffmpeg_] { return std::make_shared<const video::LiveVideo>(video::LiveVideo::probe(ffmpeg)); });
     std::lock_guard lock(mutex_);
     if (!encoders_) encoders_ = std::move(probed);

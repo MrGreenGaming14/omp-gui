@@ -46,6 +46,7 @@ loa_add_test(runtime
     tests/headers_test.cpp
     tests/util_test.cpp
     tests/diff_test.cpp
+    tests/offload_test.cpp
   LINK loa::runtime)
 target_compile_definitions(loa_runtime_tests PRIVATE
   LOA_RUNTIME_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include/loa/runtime"

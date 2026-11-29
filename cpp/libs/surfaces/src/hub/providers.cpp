@@ -11,7 +11,7 @@
 #include "loa/surfaces/browser/server.hpp"
 #include "loa/surfaces/hub/mcp.hpp"
 #include "loa/surfaces/hub/mcp_surface.hpp"
-#include "off_thread.hpp"
+#include "loa/runtime/asio/offload.hpp"
 
 namespace loa::surfaces::hub {
 
@@ -248,7 +248,7 @@ Awaitable<std::vector<std::pair<std::string, std::string>>> McpDeclared::refresh
     }
     using Declared = std::map<std::string, std::vector<cs::SurfaceInfo>>;
     using Failed = std::vector<std::pair<std::string, std::string>>;
-    auto [declared, failed] = co_await detail::off_thread<std::pair<Declared, Failed>>([manager = std::move(manager)] {
+    auto [declared, failed] = co_await loa::runtime::offload([manager = std::move(manager)] {
         Declared declared;
         Failed failed;
         for (auto& view : manager.view(mcp::AllowAll{})) {
