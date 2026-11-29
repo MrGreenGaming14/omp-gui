@@ -129,7 +129,7 @@ void PeersView::render(const State& state) {
                              field("Address (optional)", state.add_address, [post](std::string a) { post(Message::local(l::Address{std::move(a)})); },
                                    "loa-peers-address"),
                              invalid ? kw::label("Invalid public key", TextRole::Caption, Tone::Danger) : nullptr,
-                             action("Add peer", ButtonKind::primary(), state.key_valid() ? send(l::AddPeer{}) : Callback{})},
+                             hrow({action("Add peer", ButtonKind::primary(), state.key_valid() ? send(l::AddPeer{}) : Callback{})})},
                             spi(SpaceRole::S));
 
     // Peers' sessions and folders.

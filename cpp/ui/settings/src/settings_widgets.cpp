@@ -16,21 +16,57 @@
 
 namespace loa::ui::settings::sw {
 
+namespace {
+
+// Dynamic property on a row whose last layout item is the gap `box` added: iced rows of
+// shrinking items pack to the left, while a Qt box spreads extra width over its children.
+constexpr const char* AUTO_GAP = "loaAutoGap";
+
+bool fills_width(const QWidget& w) { return (w.sizePolicy().horizontalPolicy() & QSizePolicy::ExpandFlag) != 0; }
+
+} // namespace
+
 QWidget* box(QBoxLayout::Direction dir, std::initializer_list<QWidget*> items, int spacing) {
     auto* w = new QWidget;
     auto* l = new QBoxLayout(dir, w);
     l->setContentsMargins(0, 0, 0, 0);
     l->setSpacing(spacing);
+    bool fills = false;
     for (auto* item : items)
-        if (item) l->addWidget(item);
+        if (item) {
+            l->addWidget(item);
+            fills = fills || fills_width(*item);
+        }
+    if (dir == QBoxLayout::LeftToRight && !fills) {
+        l->addStretch(1);
+        w->setProperty(AUTO_GAP, true);
+    }
     return w;
 }
 
 void add(QWidget* parent, QWidget* w) {
-    if (w && parent->layout()) parent->layout()->addWidget(w);
+    if (!w || !parent->layout()) return;
+    auto* l = qobject_cast<QBoxLayout*>(parent->layout());
+    if (!l || !parent->property(AUTO_GAP).toBool()) {
+        parent->layout()->addWidget(w);
+        return;
+    }
+    if (fills_width(*w)) {
+        // A filling child takes the spare width itself, as in iced.
+        delete l->takeAt(l->count() - 1);
+        parent->setProperty(AUTO_GAP, false);
+        l->addWidget(w);
+    } else {
+        l->insertWidget(l->count() - 1, w);
+    }
 }
 
 void stretch(QWidget* parent) {
+    // The automatic trailing gap becomes the explicit one: later items go after it.
+    if (parent->property(AUTO_GAP).toBool()) {
+        parent->setProperty(AUTO_GAP, false);
+        return;
+    }
     if (auto* l = qobject_cast<QBoxLayout*>(parent->layout())) l->addStretch(1);
 }
 
@@ -106,6 +142,8 @@ QScrollArea* scroll(QWidget* content, bool center) {
     l->setContentsMargins(m, m, m, m);
     if (center) {
         content->setMaximumWidth(px(theme::width(LayoutRole::ContentWidth)));
+        // iced `max_width` on a filling column: as wide as allowed, not as wide as its text wants.
+        content->setSizePolicy(QSizePolicy::Expanding, content->sizePolicy().verticalPolicy());
         l->addStretch(1);
         l->addWidget(content, 100, Qt::AlignTop);
         l->addStretch(1);
@@ -113,6 +151,10 @@ QScrollArea* scroll(QWidget* content, bool center) {
         l->addWidget(content, 0, Qt::AlignTop);
     }
     area->setWidget(inner);
+    // iced scrollables scroll one way and draw no fill of their own.
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    inner->setAutoFillBackground(false);
+    area->viewport()->setAutoFillBackground(false);
     return area;
 }
 

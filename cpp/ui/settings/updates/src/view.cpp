@@ -222,10 +222,10 @@ void UpdatesView::render(const State& state) {
                             spi(SpaceRole::M)));
         }
     }
-
-    auto* content = vcol({head,
-                          kw::label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.",
-                                    TextRole::Label, Tone::Muted),
+    auto* blurb = kw::label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.",
+                            TextRole::Label, Tone::Muted);
+    blurb->setWordWrap(true);
+    auto* content = vcol({head, blurb,
                           section("Products", products),
                           d.github_requests_left ? caption(std::format("GitHub API: {} requests left this hour", *d.github_requests_left)) : nullptr,
                           section("Peers", peers)},

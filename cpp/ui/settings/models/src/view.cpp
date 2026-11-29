@@ -160,6 +160,7 @@ void show_in(QScrollArea* scroll, QWidget* content) {
         old->deleteLater();
     }
     scroll->setWidget(content);
+    content->setAutoFillBackground(false);
     scroll->verticalScrollBar()->setValue(y);
     if (!focused.isEmpty())
         if (auto* f = content->findChild<QLineEdit*>(focused)) {
@@ -174,6 +175,8 @@ QScrollArea* make_scroll(QWidget* owner, std::string_view name) {
     auto* s = new QScrollArea(owner);
     s->setWidgetResizable(true);
     s->setFrameShape(QFrame::NoFrame);
+    s->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    s->viewport()->setAutoFillBackground(false);
     s->setAccessibleName(qs(name));
     l->addWidget(s);
     return s;
