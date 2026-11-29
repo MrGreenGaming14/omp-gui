@@ -19,9 +19,8 @@ KeySource credential_source(const models_yml::ModelsYml& models, std::string_vie
         case models_yml::ApiKeySetting::Kind::Literal: return KeySource::config_entry();
         }
     }
-    for (std::string_view name : environment_names) {
+    for (std::string_view name : environment_names)
         if (env.contains(name)) return KeySource::environment(std::string(name));
-    }
     return KeySource::not_configured();
 }
 
@@ -93,9 +92,8 @@ std::span<const std::string_view> builtin_environment_names(std::string_view pro
         {"amazon-bedrock", {"AWS_BEARER_TOKEN_BEDROCK"}, 1},
         {"google-vertex", {"GOOGLE_CLOUD_API_KEY"}, 1},
     }};
-    for (const Entry& e : TABLE) {
+    for (const Entry& e : TABLE)
         if (e.provider == provider) return {e.names.data(), e.count};
-    }
     return {};
 }
 

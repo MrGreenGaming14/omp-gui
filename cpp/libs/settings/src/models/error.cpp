@@ -2,6 +2,7 @@
 
 #include <utility>
 #include "loa/runtime/text_utf8.hpp"
+#include "text_util.hpp"
 
 namespace loa::settings::models {
 
@@ -35,8 +36,6 @@ std::string Error::to_string() const {
         return path.string() + " already exists";
     case Kind::Process:
         return "cannot run " + program + ": " + message;
-    case Kind::Rpc:
-        return rpc.to_string();
     }
     return {};
 }
@@ -56,7 +55,6 @@ loa::Error Error::to_error() const {
     case Kind::ChangedOnDisk:
     case Kind::Rejected:
     case Kind::Process:
-    case Kind::Rpc:
         code = ErrorCode::internal;
         break;
     case Kind::Invalid:
@@ -72,9 +70,7 @@ loa::Error Error::to_error() const {
 namespace {
 
 Result<std::optional<std::string>> text(const std::filesystem::path& path, const std::optional<std::string>& bytes) {
-    if (!bytes) {
-        return std::optional<std::string>{};
-    }
+    if (!bytes) return std::optional<std::string>{};
     if (!loa::runtime::text::valid_utf8(*bytes)) {
         return std::unexpected(Error::io(path, loa::Error(ErrorCode::io, "stream did not contain valid UTF-8")));
     }
@@ -85,32 +81,21 @@ Result<std::optional<std::string>> text(const std::filesystem::path& path, const
 
 Result<std::optional<std::string>> read_optional(const std::filesystem::path& path) {
     auto bytes = runtime::fs::read_optional(path);
-    if (!bytes) {
-        return std::unexpected(Error::io(path, bytes.error()));
-    }
+    if (!bytes) return std::unexpected(Error::io(path, bytes.error()));
     return text(path, *bytes);
 }
 
 Result<std::pair<runtime::fs::Snapshot, std::optional<std::string>>> load_snapshot(const std::filesystem::path& path) {
     auto snapshot = runtime::fs::Snapshot::load(path);
-    if (!snapshot) {
-        return std::unexpected(Error::io(path, snapshot.error()));
-    }
-    auto t = text(path, snapshot->contents());
-    if (!t) {
-        return std::unexpected(std::move(t.error()));
-    }
+    if (!snapshot) return std::unexpected(Error::io(path, snapshot.error()));
+    LOA_SETTINGS_TRY(t, text(path, snapshot->contents()));
     return std::pair{std::move(*snapshot), std::move(*t)};
 }
 
 Result<> save_snapshot(runtime::fs::Snapshot& snapshot, std::string_view text) {
     auto saved = snapshot.save(text);
-    if (!saved) {
-        return std::unexpected(Error::io(snapshot.path(), saved.error()));
-    }
-    if (!*saved) {
-        return std::unexpected(Error::changed_on_disk(snapshot.path()));
-    }
+    if (!saved) return std::unexpected(Error::io(snapshot.path(), saved.error()));
+    if (!*saved) return std::unexpected(Error::changed_on_disk(snapshot.path()));
     return {};
 }
 

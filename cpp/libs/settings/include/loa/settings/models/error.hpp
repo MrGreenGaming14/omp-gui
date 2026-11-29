@@ -52,7 +52,6 @@ struct Error {
         Rejected,      // what, message: omp itself rejected the edited file
         AlreadyExists, // path
         Process,       // program, message
-        Rpc,           // rpc
     };
 
     Kind kind = Kind::Invalid;
@@ -63,7 +62,6 @@ struct Error {
     std::string field;
     std::string program;
     loa::Error source;
-    RpcError rpc;
 
     [[nodiscard]] static Error io(std::filesystem::path path, loa::Error source) {
         return {.kind = Kind::Io, .path = std::move(path), .source = std::move(source)};
@@ -86,7 +84,6 @@ struct Error {
     [[nodiscard]] static Error process(std::string program, std::string message) {
         return {.kind = Kind::Process, .message = std::move(message), .program = std::move(program)};
     }
-    [[nodiscard]] static Error from_rpc(RpcError rpc) { return {.kind = Kind::Rpc, .rpc = std::move(rpc)}; }
 
     // The Rust `Display` text.
     [[nodiscard]] std::string to_string() const;

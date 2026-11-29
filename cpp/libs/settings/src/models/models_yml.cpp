@@ -60,22 +60,17 @@ Result<Yaml> positive_int(std::string_view field, std::uint64_t n) {
 }
 
 Result<Yaml> modalities_yaml(const std::vector<Modality>& m) {
-    if (std::find(m.begin(), m.end(), Modality::Text) == m.end()) {
-        return std::unexpected(Error::invalid("input", "must include text"));
-    }
+    if (std::find(m.begin(), m.end(), Modality::Text) == m.end()) return std::unexpected(Error::invalid("input", "must include text"));
     std::vector<Modality> seen;
-    for (Modality x : m) {
+    for (Modality x : m)
         if (std::find(seen.begin(), seen.end(), x) == seen.end()) seen.push_back(x);
-    }
     yaml::Array items;
     for (Modality x : seen) items.emplace_back(as_str(x));
     return Yaml(std::move(items));
 }
 
 Result<Yaml> number_yaml(std::string_view field, double v) {
-    if (!std::isfinite(v) || v < 0.0) {
-        return std::unexpected(Error::invalid(std::string(field), "must be a non-negative number"));
-    }
+    if (!std::isfinite(v) || v < 0.0) return std::unexpected(Error::invalid(std::string(field), "must be a non-negative number"));
     if (std::trunc(v) == v && v < 9.0e15) {
         // Whole numbers are written as YAML integers; the conversion is exact below 2^53.
         return Yaml(static_cast<std::int64_t>(v));
@@ -243,9 +238,8 @@ ProviderEntry read_provider(std::string_view id, const Yaml& v) {
     auto get = [&](std::string_view k) -> const Yaml* { return is_map ? v.get(k) : nullptr; };
     ProviderEntry e{.id = std::string(id)};
     if (const Yaml* m = get("modelOverrides"); m && m->as_hash()) {
-        for (const auto& [k, o] : *m->as_hash()) {
+        for (const auto& [k, o] : *m->as_hash())
             if (const auto* s = k.as_str()) e.overrides.emplace_back(*s, read_override(o));
-        }
     }
     e.base_url = read_str(get("baseUrl"));
     e.api = read_str(get("api"));
@@ -254,9 +248,8 @@ ProviderEntry read_provider(std::string_view id, const Yaml& v) {
     e.auth_header = read_bool(get("authHeader"));
     if (const Yaml* d = get("discovery"); d && d->as_hash()) e.discovery = read_str(d->get("type"));
     if (const Yaml* ms = get("models"); ms && ms->as_vec()) {
-        for (const Yaml& m : *ms->as_vec()) {
+        for (const Yaml& m : *ms->as_vec())
             if (auto model = read_model(m)) e.models.push_back(std::move(*model));
-        }
     }
     return e;
 }
@@ -346,9 +339,8 @@ std::vector<ProviderEntry> ModelsYml::providers() const {
     std::vector<ProviderEntry> out;
     const Yaml* map = doc_.get({"providers"});
     if (!map || !map->as_hash()) return out;
-    for (const auto& [k, v] : *map->as_hash()) {
+    for (const auto& [k, v] : *map->as_hash())
         if (const auto* id = k.as_str()) out.push_back(read_provider(*id, v));
-    }
     return out;
 }
 
@@ -366,9 +358,8 @@ Result<> ModelsYml::set_custom_provider(const CustomProvider& p) {
             return std::unexpected(Error::invalid("baseUrl", "must be an http or https URL"));
         }
     }
-    if (p.api) {
+    if (p.api)
         if (auto r = check_api(*p.api); !r) return r;
-    }
     if (p.discovery && !contains(DISCOVERY_TYPES, *p.discovery)) {
         return std::unexpected(
             Error::invalid("discovery", "`" + *p.discovery + "` is not a discovery type omp knows"));
@@ -424,9 +415,7 @@ Result<> ModelsYml::set_override(std::string_view provider, std::string_view mod
     auto value = field.yaml();
     if (!value) return std::unexpected(value.error());
     YamlDocument next = doc_;
-    if (auto r = next.set({"providers", provider, "modelOverrides", model, as_str(field.key())}, std::move(*value)); !r) {
-        return r;
-    }
+    if (auto r = next.set({"providers", provider, "modelOverrides", model, as_str(field.key())}, std::move(*value)); !r) return r;
     doc_ = std::move(next);
     return {};
 }

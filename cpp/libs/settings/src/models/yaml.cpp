@@ -30,9 +30,7 @@ std::optional<std::int64_t> parse_int(std::string_view s, int radix) {
         negative = s[0] == '-';
         s.remove_prefix(1);
     }
-    if (s.empty()) {
-        return std::nullopt;
-    }
+    if (s.empty()) return std::nullopt;
     // Accumulate as a negative number so i64::MIN fits.
     std::int64_t acc = 0;
     const std::int64_t min = std::numeric_limits<std::int64_t>::min();
@@ -47,18 +45,12 @@ std::optional<std::int64_t> parse_int(std::string_view s, int radix) {
         } else {
             return std::nullopt;
         }
-        if (d >= radix) {
-            return std::nullopt;
-        }
-        if (acc < (min + d) / radix) {
-            return std::nullopt;
-        }
+        if (d >= radix) return std::nullopt;
+        if (acc < (min + d) / radix) return std::nullopt;
         acc = acc * radix - d;
     }
     if (!negative) {
-        if (acc == min) {
-            return std::nullopt;
-        }
+        if (acc == min) return std::nullopt;
         acc = -acc;
     }
     return acc;
@@ -68,9 +60,7 @@ std::optional<std::int64_t> parse_int(std::string_view s, int radix) {
 // the caller's digit check).
 bool rust_float_syntax(std::string_view s) {
     std::size_t i = 0;
-    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
-        ++i;
-    }
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
     std::size_t digits = 0;
     while (i < s.size() && is_digit(s[i])) {
         ++i;
@@ -83,22 +73,16 @@ bool rust_float_syntax(std::string_view s) {
             ++digits;
         }
     }
-    if (digits == 0) {
-        return false;
-    }
+    if (digits == 0) return false;
     if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
         ++i;
-        if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
-            ++i;
-        }
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
         std::size_t exp = 0;
         while (i < s.size() && is_digit(s[i])) {
             ++i;
             ++exp;
         }
-        if (exp == 0) {
-            return false;
-        }
+        if (exp == 0) return false;
     }
     return i == s.size();
 }
@@ -107,15 +91,9 @@ std::optional<double> parse_f64(std::string_view v) {
     if (v == ".inf" || v == ".Inf" || v == ".INF" || v == "+.inf" || v == "+.Inf" || v == "+.INF") {
         return std::numeric_limits<double>::infinity();
     }
-    if (v == "-.inf" || v == "-.Inf" || v == "-.INF") {
-        return -std::numeric_limits<double>::infinity();
-    }
-    if (v == ".nan" || v == ".NaN" || v == ".NAN") {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    if (!std::ranges::any_of(v, is_digit) || !rust_float_syntax(v)) {
-        return std::nullopt;
-    }
+    if (v == "-.inf" || v == "-.Inf" || v == "-.INF") return -std::numeric_limits<double>::infinity();
+    if (v == ".nan" || v == ".NaN" || v == ".NAN") return std::numeric_limits<double>::quiet_NaN();
+    if (!std::ranges::any_of(v, is_digit) || !rust_float_syntax(v)) return std::nullopt;
     const std::string text(v);
     return std::strtod(text.c_str(), nullptr);
 }
@@ -124,67 +102,40 @@ std::optional<double> parse_f64(std::string_view v) {
 
 Yaml Yaml::from_str(std::string_view v) {
     if (v.starts_with("0x")) {
-        if (auto i = parse_int(v.substr(2), 16)) {
-            return Yaml(*i);
-        }
+        if (auto i = parse_int(v.substr(2), 16)) return Yaml(*i);
     } else if (v.starts_with("0o")) {
-        if (auto i = parse_int(v.substr(2), 8)) {
-            return Yaml(*i);
-        }
+        if (auto i = parse_int(v.substr(2), 8)) return Yaml(*i);
     } else if (v.starts_with('+')) {
-        if (auto i = parse_int(v.substr(1), 10)) {
-            return Yaml(*i);
-        }
+        if (auto i = parse_int(v.substr(1), 10)) return Yaml(*i);
     }
-    if (v.empty() || v == "~" || v == "null") {
-        return Yaml(Null{});
-    }
-    if (v == "true" || v == "True" || v == "TRUE") {
-        return Yaml(true);
-    }
-    if (v == "false" || v == "False" || v == "FALSE") {
-        return Yaml(false);
-    }
-    if (auto i = parse_int(v, 10)) {
-        return Yaml(*i);
-    }
-    if (parse_f64(v)) {
-        return Yaml(Real{std::string(v)});
-    }
+    if (v.empty() || v == "~" || v == "null") return Yaml(Null{});
+    if (v == "true" || v == "True" || v == "TRUE") return Yaml(true);
+    if (v == "false" || v == "False" || v == "FALSE") return Yaml(false);
+    if (auto i = parse_int(v, 10)) return Yaml(*i);
+    if (parse_f64(v)) return Yaml(Real{std::string(v)});
     return Yaml(std::string(v));
 }
 
 std::optional<std::int64_t> Yaml::as_i64() const noexcept {
-    if (const auto* i = std::get_if<std::int64_t>(&v_)) {
-        return *i;
-    }
+    if (const auto* i = std::get_if<std::int64_t>(&v_)) return *i;
     return std::nullopt;
 }
 
 std::optional<bool> Yaml::as_bool() const noexcept {
-    if (const auto* b = std::get_if<bool>(&v_)) {
-        return *b;
-    }
+    if (const auto* b = std::get_if<bool>(&v_)) return *b;
     return std::nullopt;
 }
 
 std::optional<double> Yaml::as_f64() const noexcept {
-    if (const auto* r = std::get_if<Real>(&v_)) {
-        return parse_f64(r->text);
-    }
+    if (const auto* r = std::get_if<Real>(&v_)) return parse_f64(r->text);
     return std::nullopt;
 }
 
 const Yaml* Yaml::get(std::string_view key) const noexcept {
     const auto* h = as_hash();
-    if (!h) {
-        return nullptr;
-    }
-    for (const auto& [k, v] : *h) {
-        if (const auto* s = k.as_str(); s && *s == key) {
-            return &v;
-        }
-    }
+    if (!h) return nullptr;
+    for (const auto& [k, v] : *h)
+        if (const auto* s = k.as_str(); s && *s == key) return &v;
     return nullptr;
 }
 
@@ -250,30 +201,20 @@ class Loader final : public YAML::EventHandler {
 
   private:
     static Yaml resolve(const std::string& tag, const std::string& v) {
-        if (tag == "?") {
-            return Yaml::from_str(v);
-        }
+        if (tag == "?") return Yaml::from_str(v);
         if (tag.starts_with(CORE_TAG)) {
             const std::string_view suffix = std::string_view(tag).substr(CORE_TAG.size());
             if (suffix == "bool") {
-                if (v == "true" || v == "True" || v == "TRUE") {
-                    return Yaml(true);
-                }
-                if (v == "false" || v == "False" || v == "FALSE") {
-                    return Yaml(false);
-                }
+                if (v == "true" || v == "True" || v == "TRUE") return Yaml(true);
+                if (v == "false" || v == "False" || v == "FALSE") return Yaml(false);
                 return Yaml(Yaml::BadValue{});
             }
             if (suffix == "int") {
                 auto i = parse_int(v, 10);
                 return i ? Yaml(*i) : Yaml(Yaml::BadValue{});
             }
-            if (suffix == "float") {
-                return parse_f64(v) ? Yaml(Yaml::Real{v}) : Yaml(Yaml::BadValue{});
-            }
-            if (suffix == "null") {
-                return v == "~" || v == "null" ? Yaml(Yaml::Null{}) : Yaml(Yaml::BadValue{});
-            }
+            if (suffix == "float") return parse_f64(v) ? Yaml(Yaml::Real{v}) : Yaml(Yaml::BadValue{});
+            if (suffix == "null") return v == "~" || v == "null" ? Yaml(Yaml::Null{}) : Yaml(Yaml::BadValue{});
         }
         // Quoted and block scalars ("!"), `!!str` and unknown tags.
         return Yaml(v);
@@ -286,12 +227,8 @@ class Loader final : public YAML::EventHandler {
     }
 
     void insert(Yaml node, YAML::anchor_t anchor) {
-        if (error) {
-            return;
-        }
-        if (anchor > 0) {
-            anchors_[anchor] = node;
-        }
+        if (error) return;
+        if (anchor > 0) anchors_[anchor] = node;
         if (stack_.empty()) {
             stack_.emplace_back(std::move(node), 0);
             return;
@@ -330,17 +267,12 @@ std::expected<std::vector<Yaml>, std::string> load_all(std::string_view text) {
     Loader loader(text);
     try {
         YAML::Parser parser(in);
-        while (parser.HandleNextDocument(loader)) {
-            if (loader.error) {
-                return std::unexpected(*loader.error);
-            }
-        }
+        while (parser.HandleNextDocument(loader))
+            if (loader.error) return std::unexpected(*loader.error);
     } catch (const YAML::Exception& e) {
         return std::unexpected(std::string(e.what()));
     }
-    if (loader.error) {
-        return std::unexpected(*loader.error);
-    }
+    if (loader.error) return std::unexpected(*loader.error);
     return std::move(loader.docs);
 }
 
@@ -349,9 +281,7 @@ namespace {
 std::string join(std::span<const std::string_view> path, std::size_t n) {
     std::string out;
     for (std::size_t i = 0; i < n && i < path.size(); ++i) {
-        if (i > 0) {
-            out += '.';
-        }
+        if (i > 0) out += '.';
         out += path[i];
     }
     return out;
@@ -366,9 +296,7 @@ Hash::iterator find_key(Hash& h, std::string_view key) {
 
 bool is_content(std::string_view line) {
     std::string_view t = line;
-    while (!t.empty() && t.front() == ' ') {
-        t.remove_prefix(1);
-    }
+    while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
     return !detail::trim(t).empty() && !t.starts_with('#');
 }
 
@@ -379,9 +307,7 @@ bool is_doc_marker(std::string_view line) {
 
 std::size_t indent_of(std::string_view line) {
     std::size_t n = 0;
-    while (n < line.size() && line[n] == ' ') {
-        ++n;
-    }
+    while (n < line.size() && line[n] == ' ') ++n;
     return n;
 }
 
@@ -396,15 +322,9 @@ std::optional<std::string_view> first_content_line(std::string_view text) {
     while (start < text.size()) {
         auto nl = text.find('\n', start);
         std::string_view line = text.substr(start, nl == std::string_view::npos ? std::string_view::npos : nl - start);
-        if (line.ends_with('\r')) {
-            line.remove_suffix(1);
-        }
-        if (is_content(line) && !is_doc_marker(line)) {
-            return line;
-        }
-        if (nl == std::string_view::npos) {
-            break;
-        }
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (is_content(line) && !is_doc_marker(line)) return line;
+        if (nl == std::string_view::npos) break;
         start = nl + 1;
     }
     return std::nullopt;
@@ -412,19 +332,11 @@ std::optional<std::string_view> first_content_line(std::string_view text) {
 
 Result<Yaml> load_root(std::string_view text, const std::string& what) {
     auto docs = load_all(text);
-    if (!docs) {
-        return std::unexpected(Error::parse(what, docs.error()));
-    }
-    if (docs->empty()) {
-        return Yaml(Hash{});
-    }
-    if (docs->size() > 1) {
-        return std::unexpected(Error::unsupported(what, "it holds several YAML documents"));
-    }
+    if (!docs) return std::unexpected(Error::parse(what, docs.error()));
+    if (docs->empty()) return Yaml(Hash{});
+    if (docs->size() > 1) return std::unexpected(Error::unsupported(what, "it holds several YAML documents"));
     Yaml root = std::move(docs->front());
-    if (root.is_null()) {
-        return Yaml(Hash{});
-    }
+    if (root.is_null()) return Yaml(Hash{});
     if (root.as_hash()) {
         const auto first = first_content_line(text);
         if (first && detail::trim_start(*first).starts_with('{')) {
@@ -438,13 +350,9 @@ Result<Yaml> load_root(std::string_view text, const std::string& what) {
 Result<> model_set(Yaml& root, std::span<const std::string_view> path, Yaml value, const std::string& what) {
     Yaml* node = &root;
     for (std::size_t depth = 0; depth < path.size(); ++depth) {
-        if (node->is_null()) {
-            *node = Yaml(Hash{});
-        }
+        if (node->is_null()) *node = Yaml(Hash{});
         Hash* map = node->as_mut_hash();
-        if (!map) {
-            return std::unexpected(Error::unsupported(what, "`" + join(path, depth) + "` is not a mapping"));
-        }
+        if (!map) return std::unexpected(Error::unsupported(what, "`" + join(path, depth) + "` is not a mapping"));
         auto it = find_key(*map, path[depth]);
         if (depth + 1 == path.size()) {
             // hashlink `replace`: an existing key keeps its position.
@@ -466,23 +374,15 @@ Result<> model_set(Yaml& root, std::span<const std::string_view> path, Yaml valu
 
 std::optional<std::size_t> model_remove_go(Yaml& node, std::span<const std::string_view> path, std::size_t depth) {
     Hash* map = node.as_mut_hash();
-    if (!map) {
-        return std::nullopt;
-    }
+    if (!map) return std::nullopt;
     auto it = find_key(*map, path[depth]);
     if (depth + 1 == path.size()) {
-        if (it != map->end()) {
-            map->erase(it);
-        }
+        if (it != map->end()) map->erase(it);
         return depth;
     }
-    if (it == map->end()) {
-        return std::nullopt;
-    }
+    if (it == map->end()) return std::nullopt;
     auto removed = model_remove_go(it->second, path, depth + 1);
-    if (!removed) {
-        return std::nullopt;
-    }
+    if (!removed) return std::nullopt;
     if (const auto* h = it->second.as_hash(); h && h->empty()) {
         map->erase(it);
         return depth;
@@ -521,32 +421,21 @@ std::string json_quote(std::string_view s) {
 bool ascii_alnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
 
 bool plain_safe(std::string_view s) {
-    if (s.empty()) {
-        return false;
-    }
+    if (s.empty()) return false;
     const char first = s.front();
-    if (!(ascii_alnum(first) || first == '_' || first == '.' || first == '/' || first == '$' || first == '~')) {
-        return false;
-    }
+    if (!(ascii_alnum(first) || first == '_' || first == '.' || first == '/' || first == '$' || first == '~')) return false;
     if (s.ends_with(':') || s.ends_with(' ') || s.find(": ") != std::string_view::npos || s.find(" #") != std::string_view::npos ||
         s.find("  ") != std::string_view::npos) {
         return false;
     }
     constexpr std::string_view ALLOWED = "_-./@+$~:() *,";
-    if (!std::ranges::all_of(s, [&](char c) { return ascii_alnum(c) || ALLOWED.find(c) != std::string_view::npos; })) {
-        return false;
-    }
+    if (!std::ranges::all_of(s, [&](char c) { return ascii_alnum(c) || ALLOWED.find(c) != std::string_view::npos; })) return false;
     std::string lower(s);
     std::ranges::transform(lower, lower.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
-    for (std::string_view word : {"y", "n", "yes", "no", "on", "off", "true", "false", "null", "~"}) {
-        if (lower == word) {
-            return false;
-        }
-    }
+    for (std::string_view word : {"y", "n", "yes", "no", "on", "off", "true", "false", "null", "~"})
+        if (lower == word) return false;
     auto docs = load_all("k: " + std::string(s) + "\n");
-    if (!docs || docs->empty()) {
-        return false;
-    }
+    if (!docs || docs->empty()) return false;
     const Yaml* v = docs->front().get("k");
     return v && v->as_str() && *v->as_str() == s;
 }
@@ -580,9 +469,7 @@ std::optional<std::string> render_inline(const Yaml& value) {
 }
 
 std::string render_key(const Yaml& key) {
-    if (const auto* s = key.as_str()) {
-        return render_string(*s);
-    }
+    if (const auto* s = key.as_str()) return render_string(*s);
     return render_inline(key).value_or("null");
 }
 
@@ -606,9 +493,7 @@ void render_entry(const std::string& key, const Yaml& value, std::size_t indent,
 void render_block(const Yaml& value, std::size_t indent, std::size_t unit, std::vector<std::string>& out) {
     const std::string pad(indent, ' ');
     if (const auto* map = value.as_hash()) {
-        for (const auto& [k, v] : *map) {
-            render_entry(render_key(k), v, indent, unit, out);
-        }
+        for (const auto& [k, v] : *map) render_entry(render_key(k), v, indent, unit, out);
     } else if (const auto* items = value.as_vec()) {
         for (const auto& item : *items) {
             if (auto s = render_inline(item)) {
@@ -662,23 +547,17 @@ std::optional<std::pair<std::string, std::size_t>> plain_key(std::string_view re
         const char b = rest[i];
         if (b == ':' && (i + 1 == rest.size() || rest[i + 1] == ' ' || rest[i + 1] == '\t')) {
             const std::string_view key = detail::trim_end(rest.substr(0, i));
-            if (key.empty() || key.find(" #") != std::string_view::npos) {
-                return std::nullopt;
-            }
+            if (key.empty() || key.find(" #") != std::string_view::npos) return std::nullopt;
             return std::pair{std::string(key), key.size()};
         }
-        if (b == '#' && i > 0 && rest[i - 1] == ' ') {
-            return std::nullopt;
-        }
+        if (b == '#' && i > 0 && rest[i - 1] == ' ') return std::nullopt;
     }
     return std::nullopt;
 }
 
 std::optional<std::pair<std::string, std::size_t>> parse_key(std::string_view line, std::size_t indent) {
     const std::string_view rest = line.substr(indent);
-    if (rest.empty()) {
-        return std::nullopt;
-    }
+    if (rest.empty()) return std::nullopt;
     std::string key;
     std::size_t consumed = 0;
     switch (rest.front()) {
@@ -696,13 +575,9 @@ std::optional<std::pair<std::string, std::size_t>> parse_key(std::string_view li
                 break;
             }
         }
-        if (!close) {
-            return std::nullopt;
-        }
+        if (!close) return std::nullopt;
         auto parsed = json::parse(rest.substr(0, *close + 1));
-        if (!parsed || !parsed->as_string()) {
-            return std::nullopt;
-        }
+        if (!parsed || !parsed->as_string()) return std::nullopt;
         key = *parsed->as_string();
         consumed = *close + 1;
         break;
@@ -710,9 +585,7 @@ std::optional<std::pair<std::string, std::size_t>> parse_key(std::string_view li
     case '\'': {
         std::size_t i = 1;
         while (true) {
-            if (i >= rest.size()) {
-                return std::nullopt;
-            }
+            if (i >= rest.size()) return std::nullopt;
             if (rest[i] == '\'') {
                 if (i + 1 < rest.size() && rest[i + 1] == '\'') {
                     key += '\'';
@@ -740,26 +613,18 @@ std::optional<std::pair<std::string, std::size_t>> parse_key(std::string_view li
     case '`':
         return std::nullopt;
     default: {
-        if (rest.front() == '-' && (rest == "-" || rest.starts_with("- "))) {
-            return std::nullopt;
-        }
+        if (rest.front() == '-' && (rest == "-" || rest.starts_with("- "))) return std::nullopt;
         auto plain = plain_key(rest);
-        if (!plain) {
-            return std::nullopt;
-        }
+        if (!plain) return std::nullopt;
         key = std::move(plain->first);
         consumed = plain->second;
     }
     }
     const std::string_view after = rest.substr(consumed);
     const auto colon = after.find_first_not_of(' ');
-    if (colon == std::string_view::npos || after[colon] != ':') {
-        return std::nullopt;
-    }
+    if (colon == std::string_view::npos || after[colon] != ':') return std::nullopt;
     const std::string_view tail = after.substr(colon + 1);
-    if (!(tail.empty() || tail.starts_with(' ') || tail.starts_with('\t'))) {
-        return std::nullopt;
-    }
+    if (!(tail.empty() || tail.starts_with(' ') || tail.starts_with('\t'))) return std::nullopt;
     return std::pair{std::move(key), indent + consumed + colon + 1};
 }
 
@@ -809,15 +674,10 @@ class Editor {
     }
 
     Result<std::string> set(std::span<const std::string_view> path, const Yaml& expected_root) const {
-        auto walked = walk(path);
-        if (!walked) {
-            return std::unexpected(std::move(walked.error()));
-        }
+        LOA_SETTINGS_TRY(walked, walk(path));
         auto& [depth, region, entry] = *walked;
         const Yaml* value = get_path(expected_root, path.first(depth + 1));
-        if (!value) {
-            return std::unexpected(unsupported("edited key missing from the result"));
-        }
+        if (!value) return std::unexpected(unsupported("edited key missing from the result"));
         if (entry) {
             if (depth + 1 < path.size() && !entry->inline_value.empty()) {
                 return std::unexpected(unsupported("`" + join(path, depth + 1) +
@@ -829,17 +689,10 @@ class Editor {
     }
 
     Result<std::string> remove(std::span<const std::string_view> path) const {
-        auto walked = walk(path);
-        if (!walked) {
-            return std::unexpected(std::move(walked.error()));
-        }
+        LOA_SETTINGS_TRY(walked, walk(path));
         auto& [depth, region, entry] = *walked;
-        if (!entry) {
-            return std::unexpected(unsupported("`" + join(path, depth + 1) + "` not found in the text"));
-        }
-        if (depth + 1 != path.size()) {
-            return std::unexpected(unsupported("`" + join(path, depth + 1) + "` is not a block mapping"));
-        }
+        if (!entry) return std::unexpected(unsupported("`" + join(path, depth + 1) + "` not found in the text"));
+        if (depth + 1 != path.size()) return std::unexpected(unsupported("`" + join(path, depth + 1) + "` is not a block mapping"));
         const std::size_t start = lines_[entry->line].start;
         const std::size_t end = span_end(entry->body_end);
         std::string out;
@@ -859,13 +712,9 @@ class Editor {
         std::optional<std::size_t> prev;
         for (std::size_t i = 0; i < lines_.size(); ++i) {
             const auto l = line(i);
-            if (!is_content(l) || is_doc_marker(l)) {
-                continue;
-            }
+            if (!is_content(l) || is_doc_marker(l)) continue;
             const auto ind = indent_of(l);
-            if (prev && ind > *prev) {
-                return ind - *prev;
-            }
+            if (prev && ind > *prev) return ind - *prev;
             prev = ind;
         }
         return 2;
@@ -879,9 +728,7 @@ class Editor {
     std::optional<std::size_t> key_indent(Region region) const {
         for (std::size_t i = region.start; i < region.end; ++i) {
             const auto l = line(i);
-            if (is_content(l) && !is_doc_marker(l)) {
-                return indent_of(l);
-            }
+            if (is_content(l) && !is_doc_marker(l)) return indent_of(l);
         }
         return std::nullopt;
     }
@@ -890,9 +737,7 @@ class Editor {
     Result<std::vector<std::pair<std::string, Entry>>> entries(Region region) const {
         std::vector<std::pair<std::string, Entry>> out;
         const auto key_indent_opt = key_indent(region);
-        if (!key_indent_opt) {
-            return out;
-        }
+        if (!key_indent_opt) return out;
         const std::size_t key_ind = *key_indent_opt;
         std::size_t i = region.start;
         while (i < region.end) {
@@ -951,30 +796,20 @@ class Editor {
     }
 
     Result<std::optional<Entry>> find(Region region, std::string_view key) const {
-        auto all = entries(region);
-        if (!all) {
-            return std::unexpected(std::move(all.error()));
-        }
-        for (auto& [k, e] : *all) {
-            if (k == key) {
-                return std::optional<Entry>(std::move(e));
-            }
-        }
+        LOA_SETTINGS_TRY(all, entries(region));
+        for (auto& [k, e] : *all)
+            if (k == key) return std::optional<Entry>(std::move(e));
         return std::optional<Entry>{};
     }
 
     // The region of a block mapping value, when `entry` holds one.
     std::optional<Region> child_mapping(const Entry& entry) const {
-        if (!entry.inline_value.empty() || entry.body_end <= entry.line + 1) {
-            return std::nullopt;
-        }
+        if (!entry.inline_value.empty() || entry.body_end <= entry.line + 1) return std::nullopt;
         const Region region{entry.line + 1, entry.body_end};
         for (std::size_t i = region.start; i < region.end; ++i) {
             const auto l = line(i);
             if (is_content(l)) {
-                if (is_seq_item(l) || indent_of(l) <= entry.indent) {
-                    return std::nullopt;
-                }
+                if (is_seq_item(l) || indent_of(l) <= entry.indent) return std::nullopt;
                 return region;
             }
         }
@@ -991,10 +826,7 @@ class Editor {
     Result<Walked> walk(std::span<const std::string_view> path) const {
         Region region = root_region();
         for (std::size_t depth = 0; depth < path.size(); ++depth) {
-            auto entry = find(region, path[depth]);
-            if (!entry) {
-                return std::unexpected(std::move(entry.error()));
-            }
+            LOA_SETTINGS_TRY(entry, find(region, path[depth]));
             if (depth + 1 < path.size() && *entry) {
                 if (auto child = child_mapping(**entry)) {
                     region = *child;
@@ -1025,10 +857,7 @@ class Editor {
         const std::size_t indent = key_indent(region).value_or(0);
         std::vector<std::string> new_lines;
         render_entry(render_string(key), value, indent, unit_, new_lines);
-        auto all = entries(region);
-        if (!all) {
-            return std::unexpected(std::move(all.error()));
-        }
+        LOA_SETTINGS_TRY(all, entries(region));
         std::size_t at = 0;
         if (!all->empty()) {
             // After the body of the last entry of this mapping, before any trailing comments.
@@ -1041,9 +870,7 @@ class Editor {
         std::string out;
         out.reserve(text_.size() + 64);
         out.append(text_.substr(0, at));
-        if (at > 0 && !text_.substr(0, at).ends_with('\n')) {
-            out.append(newline_);
-        }
+        if (at > 0 && !text_.substr(0, at).ends_with('\n')) out.append(newline_);
         for (const auto& l : new_lines) {
             out.append(l);
             out.append(newline_);
@@ -1058,9 +885,7 @@ class Editor {
         out.append(text_.substr(0, start));
         for (std::size_t n = 0; n < new_lines.size(); ++n) {
             out.append(new_lines[n]);
-            if (n + 1 < new_lines.size() || trailing_newline) {
-                out.append(newline_);
-            }
+            if (n + 1 < new_lines.size() || trailing_newline) out.append(newline_);
         }
         out.append(text_.substr(end));
         return out;
@@ -1079,60 +904,37 @@ const Yaml* get_path(const Yaml& root, std::span<const std::string_view> path) {
     const Yaml* node = &root;
     for (const auto key : path) {
         node = node->get(key);
-        if (!node) {
-            return nullptr;
-        }
+        if (!node) return nullptr;
     }
     return node;
 }
 
 Result<YamlDocument> YamlDocument::parse(std::string_view text, std::string_view what) {
-    auto root = load_root(text, std::string(what));
-    if (!root) {
-        return std::unexpected(std::move(root.error()));
-    }
+    LOA_SETTINGS_TRY(root, load_root(text, std::string(what)));
     return YamlDocument(std::string(text), std::move(*root), std::string(what));
 }
 
 Result<> YamlDocument::set(std::span<const std::string_view> path, Yaml value) {
-    if (path.empty()) {
-        return std::unexpected(Error::invalid("path", "empty key path"));
-    }
+    if (path.empty()) return std::unexpected(Error::invalid("path", "empty key path"));
     Yaml expected = root_;
-    if (auto ok = model_set(expected, path, std::move(value), what_); !ok) {
-        return ok;
-    }
-    if (expected == root_) {
-        return {};
-    }
-    auto text = Editor(text_, what_).set(path, expected);
-    if (!text) {
-        return std::unexpected(std::move(text.error()));
-    }
+    if (auto ok = model_set(expected, path, std::move(value), what_); !ok) return ok;
+    if (expected == root_) return {};
+    LOA_SETTINGS_TRY(text, Editor(text_, what_).set(path, expected));
     return commit(std::move(*text), std::move(expected));
 }
 
 Result<bool> YamlDocument::remove(std::span<const std::string_view> path) {
-    if (path.empty() || !get_path(root_, path)) {
-        return false;
-    }
+    if (path.empty() || !get_path(root_, path)) return false;
     Yaml expected = root_;
     const std::size_t removed_depth = model_remove(expected, path);
-    auto text = Editor(text_, what_).remove(path.first(removed_depth + 1));
-    if (!text) {
-        return std::unexpected(std::move(text.error()));
-    }
-    if (auto ok = commit(std::move(*text), std::move(expected)); !ok) {
-        return std::unexpected(std::move(ok.error()));
-    }
+    LOA_SETTINGS_TRY(text, Editor(text_, what_).remove(path.first(removed_depth + 1)));
+    LOA_SETTINGS_OK(commit(std::move(*text), std::move(expected)));
     return true;
 }
 
 Result<> YamlDocument::commit(std::string text, Yaml expected) {
     auto parsed = load_root(text, what_);
-    if (!parsed || *parsed != expected) {
-        return std::unexpected(Error::edit_check(what_));
-    }
+    if (!parsed || *parsed != expected) return std::unexpected(Error::edit_check(what_));
     text_ = std::move(text);
     root_ = std::move(*parsed);
     return {};
@@ -1144,9 +946,7 @@ Yaml ystrs(std::span<const std::string> items) { return Yaml(Array(items.begin()
 
 Yaml ystrs(std::initializer_list<std::string_view> items) {
     Array out;
-    for (const auto s : items) {
-        out.emplace_back(std::string(s));
-    }
+    for (const auto s : items) out.emplace_back(std::string(s));
     return Yaml(std::move(out));
 }
 
@@ -1173,18 +973,14 @@ json::Value to_json(const Yaml& value) {
                 return json::Value(v);
             } else if constexpr (std::is_same_v<T, Yaml::Real>) {
                 auto f = parse_f64(v.text);
-                if (!f || !std::isfinite(*f)) {
-                    return json::Value();
-                }
+                if (!f || !std::isfinite(*f)) return json::Value();
                 return json::Value(*f);
             } else if constexpr (std::is_same_v<T, bool>) {
                 return json::Value(v);
             } else if constexpr (std::is_same_v<T, Array>) {
                 json::Array out;
                 out.reserve(v.size());
-                for (const auto& item : v) {
-                    out.push_back(to_json(item));
-                }
+                for (const auto& item : v) out.push_back(to_json(item));
                 return json::Value(std::move(out));
             } else if constexpr (std::is_same_v<T, Hash>) {
                 json::Value out{json::Object{}};

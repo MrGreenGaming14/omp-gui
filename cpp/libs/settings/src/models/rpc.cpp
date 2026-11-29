@@ -191,9 +191,8 @@ std::expected<ModelInfo, loa::Error> model_info_from_json(const json::Value& v) 
         LOA_TRY(thinking, thinking_config_from_json(*t));
         m.thinking = std::move(thinking);
     }
-    for (const auto& [key, value] : *obj) {
+    for (const auto& [key, value] : *obj)
         if (std::find(known.begin(), known.end(), key) == known.end()) m.extra.emplace_back(key, value);
-    }
     return m;
 }
 

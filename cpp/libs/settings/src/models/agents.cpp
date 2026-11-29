@@ -22,11 +22,8 @@ using detail::trim_end;
 
 std::vector<std::string> strings_of(const yaml::Array& items) {
     std::vector<std::string> out;
-    for (const auto& item : items) {
-        if (const auto* s = item.as_str()) {
-            out.push_back(*s);
-        }
-    }
+    for (const auto& item : items)
+        if (const auto* s = item.as_str()) out.push_back(*s);
     return out;
 }
 
@@ -40,21 +37,13 @@ bool exists_no_follow(const stdfs::path& path) {
 }
 
 std::optional<std::string> safe_stem_problem(std::string_view name) {
-    if (name.empty()) {
-        return "is required";
-    }
-    if (name.size() > MAX_NAME_LEN) {
-        return "must be at most " + std::to_string(MAX_NAME_LEN) + " characters";
-    }
-    if (name.front() == '.') {
-        return "must not start with '.'";
-    }
+    if (name.empty()) return "is required";
+    if (name.size() > MAX_NAME_LEN) return "must be at most " + std::to_string(MAX_NAME_LEN) + " characters";
+    if (name.front() == '.') return "must not start with '.'";
     const bool safe = std::ranges::all_of(name, [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
     });
-    if (!safe) {
-        return "may only contain ASCII letters, digits, '-', '_' and '.'";
-    }
+    if (!safe) return "may only contain ASCII letters, digits, '-', '_' and '.'";
     return std::nullopt;
 }
 
@@ -74,9 +63,7 @@ void scan(const stdfs::path& dir, AgentSource source, AgentList& out) {
     std::error_code ec;
     stdfs::directory_iterator it(dir, ec);
     if (ec) {
-        if (ec != std::errc::no_such_file_or_directory) {
-            out.broken.emplace_back(dir, Error::io(dir, io_error(ec)));
-        }
+        if (ec != std::errc::no_such_file_or_directory) out.broken.emplace_back(dir, Error::io(dir, io_error(ec)));
         return;
     }
     for (const auto& entry : it) {
@@ -91,9 +78,7 @@ void scan(const stdfs::path& dir, AgentSource source, AgentList& out) {
             continue;
         }
         std::error_code type_ec;
-        if (!stdfs::is_regular_file(path, type_ec)) {
-            continue;
-        }
+        if (!stdfs::is_regular_file(path, type_ec)) continue;
         auto text = read_optional(path);
         if (!text) {
             out.broken.emplace_back(path, std::move(text.error()));
@@ -115,28 +100,17 @@ void scan(const stdfs::path& dir, AgentSource source, AgentList& out) {
 } // namespace
 
 Result<AgentDefinition> AgentDefinition::create(std::string_view name, std::string_view description) {
-    auto front = yaml::YamlDocument::parse("", "agent");
-    if (!front) {
-        return std::unexpected(std::move(front.error()));
-    }
+    LOA_SETTINGS_TRY(front, yaml::YamlDocument::parse("", "agent"));
     AgentDefinition def("---\n", "---\n", false, std::move(*front), {});
-    if (auto ok = def.set_name(name); !ok) {
-        return std::unexpected(std::move(ok.error()));
-    }
-    if (auto ok = def.set_description(description); !ok) {
-        return std::unexpected(std::move(ok.error()));
-    }
+    LOA_SETTINGS_OK(def.set_name(name));
+    LOA_SETTINGS_OK(def.set_description(description));
     return def;
 }
 
 std::optional<std::string_view> AgentDefinition::str_key(std::string_view key) const {
     const Yaml* v = front_.get({key});
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (const auto* s = v->as_str()) {
-        return std::string_view(*s);
-    }
+    if (v == nullptr) return std::nullopt;
+    if (const auto* s = v->as_str()) return std::string_view(*s);
     return std::nullopt;
 }
 
@@ -148,29 +122,17 @@ std::optional<std::string_view> AgentDefinition::thinking_level() const { return
 
 std::optional<ModelSpec> AgentDefinition::model() const {
     const Yaml* v = front_.get({"model"});
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (const auto* s = v->as_str()) {
-        return ModelSpec::one(*s);
-    }
-    if (const auto* items = v->as_vec()) {
-        return ModelSpec::chain(strings_of(*items));
-    }
+    if (v == nullptr) return std::nullopt;
+    if (const auto* s = v->as_str()) return ModelSpec::one(*s);
+    if (const auto* items = v->as_vec()) return ModelSpec::chain(strings_of(*items));
     return std::nullopt;
 }
 
 std::optional<std::vector<std::string>> AgentDefinition::list_key(std::string_view key) const {
     const Yaml* v = front_.get({key});
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (const auto* items = v->as_vec()) {
-        return strings_of(*items);
-    }
-    if (const auto* s = v->as_str()) {
-        return std::vector<std::string>{*s};
-    }
+    if (v == nullptr) return std::nullopt;
+    if (const auto* items = v->as_vec()) return strings_of(*items);
+    if (const auto* s = v->as_str()) return std::vector<std::string>{*s};
     return std::nullopt;
 }
 
@@ -182,10 +144,7 @@ Result<> AgentDefinition::set_description(std::string_view description) {
 
 Result<> AgentDefinition::set_model(std::optional<ModelSpec> model) {
     if (!model) {
-        auto removed = front_.remove({"model"});
-        if (!removed) {
-            return std::unexpected(std::move(removed.error()));
-        }
+        LOA_SETTINGS_TRY(removed, front_.remove({"model"}));
         return {};
     }
     if (model->kind == ModelSpec::Kind::One) {
@@ -196,10 +155,7 @@ Result<> AgentDefinition::set_model(std::optional<ModelSpec> model) {
 
 Result<> AgentDefinition::set_thinking_level(std::optional<std::string_view> level) {
     if (!level) {
-        auto removed = front_.remove({"thinkingLevel"});
-        if (!removed) {
-            return std::unexpected(std::move(removed.error()));
-        }
+        LOA_SETTINGS_TRY(removed, front_.remove({"thinkingLevel"}));
         return {};
     }
     return front_.set({"thinkingLevel"}, yaml::ystr(std::string(*level)));
@@ -207,10 +163,7 @@ Result<> AgentDefinition::set_thinking_level(std::optional<std::string_view> lev
 
 Result<> AgentDefinition::set_list(std::string_view key, std::optional<std::vector<std::string>> list) {
     if (!list) {
-        auto removed = front_.remove({key});
-        if (!removed) {
-            return std::unexpected(std::move(removed.error()));
-        }
+        LOA_SETTINGS_TRY(removed, front_.remove({key}));
         return {};
     }
     return front_.set({key}, yaml::ystrs(std::span<const std::string>(*list)));
@@ -236,9 +189,7 @@ Result<AgentDefinition> parse(std::string_view text) {
     std::size_t pos = 0;
     // The next line including its `\n`, empty at the end.
     const auto next_line = [&]() -> std::optional<std::string_view> {
-        if (pos >= text.size()) {
-            return std::nullopt;
-        }
+        if (pos >= text.size()) return std::nullopt;
         const auto nl = text.find('\n', pos);
         const std::size_t end = nl == std::string_view::npos ? text.size() : nl + 1;
         const auto line = text.substr(pos, end - pos);
@@ -246,9 +197,7 @@ Result<AgentDefinition> parse(std::string_view text) {
         return line;
     };
     const auto open = next_line();
-    if (!open || trim_end(*open) != "---") {
-        return bad("the first line must be `---`");
-    }
+    if (!open || trim_end(*open) != "---") return bad("the first line must be `---`");
     const bool crlf = open->ends_with("\r\n");
     std::string front;
     std::optional<std::string_view> close;
@@ -259,31 +208,20 @@ Result<AgentDefinition> parse(std::string_view text) {
         }
         front += *line;
     }
-    if (!close) {
-        return bad("the frontmatter is not closed by a `---` line");
-    }
-    if (crlf) {
-        front = replace_all(front, "\r\n", "\n");
-    }
-    auto doc = yaml::YamlDocument::parse(front, "agent frontmatter");
-    if (!doc) {
-        return std::unexpected(std::move(doc.error()));
-    }
+    if (!close) return bad("the frontmatter is not closed by a `---` line");
+    if (crlf) front = replace_all(front, "\r\n", "\n");
+    LOA_SETTINGS_TRY(doc, yaml::YamlDocument::parse(front, "agent frontmatter"));
     return AgentDefinition(std::string(*open), std::string(*close), crlf, std::move(*doc), std::string(text.substr(pos)));
 }
 
 AgentList list(const std::filesystem::path& agent_dir, const std::optional<std::filesystem::path>& project) {
     AgentList out;
     scan(agent_dir / "agents", AgentSource::User, out);
-    if (project) {
-        scan(*project / ".omp" / "agents", AgentSource::Project, out);
-    }
+    if (project) scan(*project / ".omp" / "agents", AgentSource::Project, out);
     std::ranges::stable_sort(out.files, [](const AgentFile& a, const AgentFile& b) {
         const auto la = lower(a.definition.name());
         const auto lb = lower(b.definition.name());
-        if (la != lb) {
-            return la < lb;
-        }
+        if (la != lb) return la < lb;
         return a.path < b.path;
     });
     std::ranges::stable_sort(out.broken, [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -297,18 +235,11 @@ std::vector<FieldError> validate(const AgentDefinition& def, std::span<const std
         return std::ranges::find(list, item) != list.end();
     };
     const std::string_view name = def.name();
-    if (auto problem = safe_stem_problem(name)) {
-        errors.push_back({"name", "name " + *problem});
-    }
-    if (trim(def.description()).empty()) {
-        errors.push_back({"description", "description is required"});
-    }
+    if (auto problem = safe_stem_problem(name)) errors.push_back({"name", "name " + *problem});
+    if (trim(def.description()).empty()) errors.push_back({"description", "description is required"});
     if (auto tools = def.tools(); tools && !known_tools.empty()) {
-        for (const auto& tool : *tools) {
-            if (!contains(known_tools, tool)) {
-                errors.push_back({"tools", "unknown tool '" + tool + "'"});
-            }
-        }
+        for (const auto& tool : *tools)
+            if (!contains(known_tools, tool)) errors.push_back({"tools", "unknown tool '" + tool + "'"});
     }
     if (auto spawns = def.spawns()) {
         for (const auto& spawn : *spawns) {
@@ -333,25 +264,17 @@ std::vector<FieldError> validate(const AgentDefinition& def, std::span<const std
 
 Result<std::filesystem::path> write(const std::filesystem::path& dir, const AgentDefinition& def, Overwrite overwrite) {
     const std::string_view name = def.name();
-    if (auto problem = safe_stem_problem(name)) {
-        return std::unexpected(Error::invalid("name", *problem));
-    }
+    if (auto problem = safe_stem_problem(name)) return std::unexpected(Error::invalid("name", *problem));
     const auto path = dir / (std::string(name) + ".md");
     if (overwrite == Overwrite::No) {
         for (const auto& candidate : {path, disabled_twin(path)}) {
-            if (exists_no_follow(candidate)) {
-                return std::unexpected(Error::already_exists(candidate));
-            }
+            if (exists_no_follow(candidate)) return std::unexpected(Error::already_exists(candidate));
         }
     }
     std::error_code ec;
     stdfs::create_directories(dir, ec);
-    if (ec) {
-        return std::unexpected(Error::io(path, io_error(ec)));
-    }
-    if (auto ok = runtime::fs::write_atomic(path, def.to_text()); !ok) {
-        return std::unexpected(Error::io(path, ok.error()));
-    }
+    if (ec) return std::unexpected(Error::io(path, io_error(ec)));
+    if (auto ok = runtime::fs::write_atomic(path, def.to_text()); !ok) return std::unexpected(Error::io(path, ok.error()));
     return path;
 }
 
@@ -360,32 +283,24 @@ Result<std::filesystem::path> set_enabled(const std::filesystem::path& path, boo
     stdfs::path target;
     if (enabled) {
         constexpr std::string_view suffix = ".disabled";
-        if (!name.ends_with(suffix) || !std::string_view(name).substr(0, name.size() - suffix.size()).ends_with(".md")) {
-            return path;
-        }
+        if (!name.ends_with(suffix) || !std::string_view(name).substr(0, name.size() - suffix.size()).ends_with(".md")) return path;
         target = name.substr(0, name.size() - suffix.size());
     } else if (name.ends_with(".md")) {
         target = disabled_twin(path);
     } else {
         return path;
     }
-    if (exists_no_follow(target)) {
-        return std::unexpected(Error::already_exists(target));
-    }
+    if (exists_no_follow(target)) return std::unexpected(Error::already_exists(target));
     std::error_code ec;
     stdfs::rename(path, target, ec);
-    if (ec) {
-        return std::unexpected(Error::io(path, io_error(ec)));
-    }
+    if (ec) return std::unexpected(Error::io(path, io_error(ec)));
     return target;
 }
 
 Result<> remove(const std::filesystem::path& path) {
     std::error_code ec;
     if (!stdfs::remove(path, ec)) {
-        if (!ec) {
-            ec = std::make_error_code(std::errc::no_such_file_or_directory);
-        }
+        if (!ec) ec = std::make_error_code(std::errc::no_such_file_or_directory);
         return std::unexpected(Error::io(path, io_error(ec)));
     }
     return {};

@@ -514,9 +514,8 @@ Result<Config> decode(toml::Table doc) {
     } catch (DecodeError& e) {
         return std::unexpected(ConfigError::invalid(join(e.path), std::move(e.message)));
     }
-    for (auto& path : decoder.ignored) {
+    for (auto& path : decoder.ignored)
         if (const Value* v = lookup(doc, path)) config.unknown.push_back(UnknownKey{std::move(path), *v});
-    }
     if (auto valid = config.validate(); !valid) return std::unexpected(std::move(valid.error()));
     return config;
 }

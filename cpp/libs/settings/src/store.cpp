@@ -8,6 +8,7 @@
 
 #include "loa/runtime/fs.hpp"
 #include "loa/settings/app/codec.hpp"
+#include "models/text_util.hpp"
 
 namespace loa::settings::app {
 namespace fs = std::filesystem;
@@ -65,10 +66,8 @@ Result<Config> ConfigStore::load() const {
         cache_->entry.reset();
         return Config{};
     }
-    auto doc = parse(**text);
-    if (!doc) return std::unexpected(std::move(doc.error()));
-    auto version = version_of(*doc);
-    if (!version) return std::unexpected(std::move(version.error()));
+    LOA_SETTINGS_TRY(doc, parse(**text));
+    LOA_SETTINGS_TRY(version, version_of(*doc));
     if (*version > CURRENT_VERSION) {
         ConfigError e;
         e.kind = ConfigError::Kind::TooNew;
@@ -92,8 +91,7 @@ Result<Config> ConfigStore::load() const {
 
 Result<> ConfigStore::save(const Config& config) const {
     if (auto valid = config.validate(); !valid) return valid;
-    auto text = encode(config);
-    if (!text) return std::unexpected(std::move(text.error()));
+    LOA_SETTINGS_TRY(text, encode(config));
     std::lock_guard lock(cache_->mutex);
     cache_->entry.reset();
     if (auto written = loa::runtime::fs::write_atomic(path_, *text); !written) {

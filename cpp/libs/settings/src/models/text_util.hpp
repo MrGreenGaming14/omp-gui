@@ -4,8 +4,17 @@
 // `char::is_whitespace` and `char::is_control`. Internal to `loa_settings`.
 
 #include <cstdint>
+#include <expected>
+#include <utility>
 #include <string>
 #include <string_view>
+
+// `auto var = expr;` returning its error early; `LOA_SETTINGS_OK` does the same for a value it drops.
+#define LOA_SETTINGS_TRY(var, expr)                                                                                    \
+    auto var = (expr);                                                                                                 \
+    if (!var) return std::unexpected(std::move(var.error()))
+#define LOA_SETTINGS_OK(expr)                                                                                          \
+    if (auto loa_ok_ = (expr); !loa_ok_) return std::unexpected(std::move(loa_ok_.error()))
 
 namespace loa::settings::models::detail {
 
