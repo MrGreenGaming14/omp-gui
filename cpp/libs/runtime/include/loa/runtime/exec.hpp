@@ -54,8 +54,8 @@ auto retry_busy(F&& spawn) -> decltype(spawn()) {
 // `resolve` searching `path_var` (a child's own `PATH`) instead of the process `PATH` when given.
 [[nodiscard]] Path resolve_in(const Path& program, std::optional<std::string_view> path_var);
 
-// Whether the environment variable `name` is `PATH`.
-[[nodiscard]] inline bool is_path_var(std::string_view name) noexcept { return name == "PATH"; }
+// Whether the environment variable `name` is `PATH`: case-insensitive on Windows, exact elsewhere.
+[[nodiscard]] bool is_path_var(std::string_view name) noexcept;
 
 // The process environment (`environ`).
 [[nodiscard]] char* const* process_env() noexcept;

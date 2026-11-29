@@ -32,6 +32,34 @@ std::optional<std::string_view> env_view(const char* key) {
     return v == nullptr ? std::nullopt : std::optional<std::string_view>(v);
 }
 
+std::optional<Path> first_executable(const Path& base, [[maybe_unused]] std::optional<std::string_view> pathext,
+                                     [[maybe_unused]] bool searched) {
+#ifdef _WIN32
+    const bool has_ext = base.has_extension();
+    if (has_ext && is_executable(base)) return base;
+    if (searched || !has_ext) {
+        std::string exts(pathext.value_or(""));
+        if (exts.find_first_not_of(" \t") == std::string::npos) exts = ".COM;.EXE;.BAT;.CMD";
+        for (auto part : exts | std::views::split(';')) {
+            std::string ext(part.begin(), part.end());
+            ext.erase(0, ext.find_first_not_of(" \t"));
+            ext.erase(ext.find_last_not_of(" \t") + 1);
+            if (ext.empty()) continue;
+            std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            auto name = base.native();
+            if (!ext.starts_with('.')) name += L".";
+            name += Path(ext).native();
+            Path candidate(name);
+            if (is_executable(candidate)) return candidate;
+        }
+    }
+    return std::nullopt;
+#else
+    if (is_executable(base)) return base;
+    return std::nullopt;
+#endif
+}
+
 struct Spawned {
     pid_t pid = -1;
     int stdin_w = -1;
@@ -199,14 +227,20 @@ bool is_executable(const Path& file) {
     return ::stat(file.c_str(), &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0;
 }
 
-std::optional<Path> which_in(const Path& program, std::optional<std::string_view> path_var, std::optional<std::string_view>) {
+std::optional<Path> which_in(const Path& program, std::optional<std::string_view> path_var, std::optional<std::string_view> pathext) {
     if (program.empty()) return std::nullopt;
     const auto parts = std::distance(program.begin(), program.end());
-    if (parts > 1 || program.has_root_directory()) return is_executable(program) ? std::optional(program) : std::nullopt;
+    if (parts > 1 || program.has_root_directory()) return first_executable(program, pathext, false);
     if (!path_var) return std::nullopt;
-    for (auto part : *path_var | std::views::split(':')) {
+#ifdef _WIN32
+    constexpr char sep = ';';
+#else
+    constexpr char sep = ':';
+#endif
+    for (auto part : *path_var | std::views::split(sep)) {
         std::string_view dir(part.begin(), part.end());
-        if (!dir.empty() && is_executable(Path(dir) / program)) return Path(dir) / program;
+        if (dir.empty()) continue;
+        if (auto found = first_executable(Path(dir) / program, pathext, true)) return found;
     }
     return std::nullopt;
 }
@@ -228,6 +262,15 @@ std::vector<char*> c_strings(std::vector<std::string>& items) {
 Path resolve_in(const Path& program, std::optional<std::string_view> path_var) {
     auto found = which_in(program, path_var ? path_var : env_view("PATH"), env_view("PATHEXT"));
     return found ? *found : program;
+}
+
+bool is_path_var(std::string_view name) noexcept {
+#ifdef _WIN32
+    return name.size() == 4 && std::ranges::equal(name, std::string_view("PATH"),
+                                                   [](char a, char b) { return std::toupper(a) == b; });
+#else
+    return name == "PATH";
+#endif
 }
 
 Command command(const Path& program, std::vector<std::string> args, std::vector<std::pair<std::string, std::string>> env,
