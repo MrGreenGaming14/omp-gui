@@ -110,45 +110,33 @@ std::string peer_reason(ngtcp2_conn* conn) {
 
 } // namespace
 
-// A path endpoint: a real socket address, or a relay peer's synthetic one.
-struct Address {
-    sockaddr_storage storage{};
-    socklen_t len = 0;
+// Path endpoints are real socket addresses or, for relay peers, `fd15:7e1a:7b0e::<index>` port 1 (0 = this node).
+using Address = Endpoint;
 
-    static Address of(const void* addr, std::size_t len) {
-        Address a;
-        std::memcpy(&a.storage, addr, len);
-        a.len = static_cast<socklen_t>(len);
-        return a;
-    }
-    static Address of(const Endpoint& ep) { return of(ep.data(), ep.size()); }
-    static Address of(const ngtcp2_addr& addr) { return of(addr.addr, addr.addrlen); }
-    // `fd15:7e1a:7b0e::<index>` port 1: the relay path to peer `index` (0 = this node).
-    static Address relay(std::uint32_t index) {
-        sockaddr_in6 sin6{};
-        sin6.sin6_family = AF_INET6;
-        sin6.sin6_port = htons(1);
-        std::memcpy(sin6.sin6_addr.s6_addr, RELAY_PREFIX.data(), RELAY_PREFIX.size());
-        for (int i = 0; i < 4; ++i) sin6.sin6_addr.s6_addr[12 + i] = static_cast<std::uint8_t>(index >> (24 - 8 * i));
-        return of(&sin6, sizeof sin6);
-    }
-    [[nodiscard]] std::optional<std::uint32_t> relay_index() const {
-        if (storage.ss_family != AF_INET6) return std::nullopt;
-        const auto& sin6 = reinterpret_cast<const sockaddr_in6&>(storage);
-        if (std::memcmp(sin6.sin6_addr.s6_addr, RELAY_PREFIX.data(), RELAY_PREFIX.size()) != 0) return std::nullopt;
-        std::uint32_t index = 0;
-        for (int i = 0; i < 4; ++i) index = index << 8 | sin6.sin6_addr.s6_addr[12 + i];
-        return index;
-    }
-    [[nodiscard]] Endpoint endpoint() const {
-        Endpoint ep;
-        std::memcpy(ep.data(), &storage, len);
-        ep.resize(len);
-        return ep;
-    }
-    [[nodiscard]] sockaddr* sa() { return reinterpret_cast<sockaddr*>(&storage); }
-    [[nodiscard]] ngtcp2_addr addr() { return {sa(), len}; }
-};
+Address relay_address(std::uint32_t index) {
+    asio::ip::address_v6::bytes_type b{};
+    std::ranges::copy(RELAY_PREFIX, b.begin());
+    for (int i = 0; i < 4; ++i) b[12 + i] = static_cast<std::uint8_t>(index >> (24 - 8 * i));
+    return {asio::ip::address_v6(b), 1};
+}
+
+std::optional<std::uint32_t> relay_index(const Address& at) {
+    if (!at.address().is_v6()) return std::nullopt;
+    const auto b = at.address().to_v6().to_bytes();
+    if (!std::equal(RELAY_PREFIX.begin(), RELAY_PREFIX.end(), b.begin())) return std::nullopt;
+    std::uint32_t index = 0;
+    for (int i = 0; i < 4; ++i) index = index << 8 | b[12 + i];
+    return index;
+}
+
+Address address_of(const ngtcp2_addr& addr) {
+    Address at;
+    std::memcpy(at.data(), addr.addr, addr.addrlen);
+    at.resize(addr.addrlen);
+    return at;
+}
+
+ngtcp2_addr ngtcp2_of(Address& at) { return {at.data(), static_cast<ngtcp2_socklen>(at.size())}; }
 
 struct StreamState {
     std::int64_t id = 0;
@@ -234,13 +222,13 @@ class Engine : public std::enable_shared_from_this<Engine> {
         socket.non_blocking(true, ec);
         const int one = 1;
         (void)::setsockopt(socket.native_handle(), SOL_UDP, UDP_GRO, &one, sizeof one);
-        engine->local_ = Address::of(socket.local_endpoint());
+        engine->local_ = socket.local_endpoint();
         auto* raw = engine.get();
         if (engine->config.relay)
             engine->relay_ = Relay::start(*engine->config.relay, trust::NodeIdentity::from_secret_bytes(engine->config.seed),
                                           [raw](const Key& from, std::vector<std::uint8_t> packet) {
                                               asio::post(raw->io, [raw, from, packet = std::move(packet)] {
-                                                  raw->deliver(Address::relay(0), raw->relay_address(from), packet);
+                                                  raw->deliver(relay_address(0), raw->relay_peer(from), packet);
                                               });
                                           });
         asio::post(engine->io, [raw] { raw->receive(); });
@@ -295,21 +283,21 @@ class Engine : public std::enable_shared_from_this<Engine> {
     // ---- I/O thread ----
 
     void send_packet(const Address& to, std::span<const std::uint8_t> data) {
-        if (const auto index = to.relay_index()) {
+        if (const auto index = relay_index(to)) {
             if (relay_ && *index > 0 && *index <= relay_peers_.size()) relay_->send(relay_peers_[*index - 1], data);
             return;
         }
         std::error_code ec;
-        socket_.send_to(asio::buffer(data.data(), data.size()), to.endpoint(), 0, ec);
+        socket_.send_to(asio::buffer(data.data(), data.size()), to, 0, ec);
     }
 
     // `data` is packets of `segment` bytes (the last may be shorter): one GSO send when possible.
     void send_batch(const Address& to, std::span<const std::uint8_t> data, std::size_t segment) {
-        if (data.size() > segment && gso_ && !to.relay_index()) {
+        if (data.size() > segment && gso_ && !relay_index(to)) {
             Address dest = to;
             iovec iov{const_cast<std::uint8_t*>(data.data()), data.size()};
             alignas(cmsghdr) char control[CMSG_SPACE(sizeof(std::uint16_t))] = {};
-            msghdr msg{.msg_name = dest.sa(), .msg_namelen = dest.len, .msg_iov = &iov, .msg_iovlen = 1,
+            msghdr msg{.msg_name = dest.data(), .msg_namelen = static_cast<socklen_t>(dest.size()), .msg_iov = &iov, .msg_iovlen = 1,
                        .msg_control = control, .msg_controllen = sizeof control, .msg_flags = 0};
             auto* c = CMSG_FIRSTHDR(&msg);
             c->cmsg_level = SOL_UDP;
@@ -360,13 +348,13 @@ class Engine : public std::enable_shared_from_this<Engine> {
     ssize_t receive_one(Address& from, std::size_t& segment) {
         iovec iov{rx_buffer_.data(), rx_buffer_.size()};
         alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
-        msghdr msg{.msg_name = &from.storage, .msg_namelen = sizeof from.storage, .msg_iov = &iov, .msg_iovlen = 1,
+        msghdr msg{.msg_name = from.data(), .msg_namelen = static_cast<socklen_t>(from.capacity()), .msg_iov = &iov, .msg_iovlen = 1,
                    .msg_control = control, .msg_controllen = sizeof control, .msg_flags = 0};
         ssize_t n;
         do n = ::recvmsg(socket_.native_handle(), &msg, 0);
         while (n < 0 && (errno == EINTR || errno == ECONNREFUSED));
         if (n < 0) return -1;
-        from.len = msg.msg_namelen;
+        from.resize(msg.msg_namelen);
         segment = static_cast<std::size_t>(n);
         for (auto* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c))
             if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO) {
@@ -388,10 +376,10 @@ class Engine : public std::enable_shared_from_this<Engine> {
     std::shared_ptr<Conn> accept(const Address& local, const Address& remote, std::span<const std::uint8_t> data);
     std::shared_ptr<Conn> launch(const Key& peer, const Address& to, const std::string& alpn, const Notify& notify);
 
-    Address relay_address(const Key& peer) {
+    Address relay_peer(const Key& peer) {
         auto [it, added] = relay_index_.try_emplace(peer, static_cast<std::uint32_t>(relay_peers_.size() + 1));
         if (added) relay_peers_.push_back(peer);
-        return Address::relay(it->second);
+        return relay_address(it->second);
     }
 
     asio::ip::udp::socket socket_;
@@ -419,7 +407,7 @@ class TxBatch {
     std::uint8_t* room() { return buffer().data() + used_; }
     void commit(const Address& to, std::size_t n) {
         auto& buf = buffer();
-        if (used_ > 0 && (n > segment_ || to.len != to_.len || std::memcmp(&to.storage, &to_.storage, to.len) != 0)) {
+        if (used_ > 0 && (n > segment_ || to != to_)) {
             std::array<std::uint8_t, MAX_PACKET> packet;
             std::memcpy(packet.data(), buf.data() + used_, n);
             send();
@@ -478,7 +466,7 @@ class Conn final : public p2p::Conn, public std::enable_shared_from_this<Conn> {
     }
     TransportKind kind() const override {
         std::scoped_lock lock(mutex);
-        return remote_ep.relay_index() ? TransportKind::relay : TransportKind::quic;
+        return relay_index(remote_ep) ? TransportKind::relay : TransportKind::quic;
     }
     Result<Stream> open_stream() override { return split(open_bi()); }
     Result<Stream> accept_stream() override { return split(accept_bi()); }
@@ -500,7 +488,7 @@ class Conn final : public p2p::Conn, public std::enable_shared_from_this<Conn> {
         std::unique_lock lock(mutex);
         if (!live()) return;
         Address l = from_local, r = from_remote;
-        ngtcp2_path path{l.addr(), r.addr(), nullptr};
+        ngtcp2_path path{ngtcp2_of(l), ngtcp2_of(r), nullptr};
         ngtcp2_pkt_info info{};
         if (const int rv = ngtcp2_conn_read_pkt(conn, &path, &info, data.data(), data.size(), now_ts()); rv != 0)
             read_failed_locked(rv);
@@ -571,7 +559,7 @@ class Conn final : public p2p::Conn, public std::enable_shared_from_this<Conn> {
             params.stateless_reset_token_present = 1;
         }
         const auto cb = callbacks(server);
-        ngtcp2_path path{local_ep.addr(), remote_ep.addr(), nullptr};
+        ngtcp2_path path{ngtcp2_of(local_ep), ngtcp2_of(remote_ep), nullptr};
         const int rv = server ? ngtcp2_conn_server_new(&conn, &dcid, &scid, &path, version, &cb, &settings, &params, nullptr, this)
                               : ngtcp2_conn_client_new(&conn, &dcid, &scid, &path, version, &cb, &settings, &params, nullptr, this);
         if (rv != 0) return fail(Errc::io, std::format("QUIC: {}", ngtcp2_strerror(rv)));
@@ -723,7 +711,7 @@ class Conn final : public p2p::Conn, public std::enable_shared_from_this<Conn> {
         ngtcp2_path_storage_zero(&ps);
         ngtcp2_pkt_info info{};
         const auto n = ngtcp2_conn_write_connection_close(conn, &ps.path, &info, buf.data(), buf.size(), &error, now_ts());
-        if (n > 0) engine.send_packet(Address::of(ps.path.remote), {buf.data(), static_cast<std::size_t>(n)});
+        if (n > 0) engine.send_packet(address_of(ps.path.remote), {buf.data(), static_cast<std::size_t>(n)});
     }
 
     void terminate_locked(std::string reason) {
@@ -784,7 +772,7 @@ class Conn final : public p2p::Conn, public std::enable_shared_from_this<Conn> {
                 return abort_locked(static_cast<int>(n));
             }
             if (n == 0) break;
-            batch.commit(Address::of(ps.path.remote), static_cast<std::size_t>(n));
+            batch.commit(address_of(ps.path.remote), static_cast<std::size_t>(n));
         }
         ngtcp2_conn_update_pkt_tx_time(conn, ts);
         arm_timer_locked();
@@ -1011,7 +999,7 @@ std::shared_ptr<Conn> Engine::accept(const Address& local, const Address& remote
 }
 
 std::shared_ptr<Conn> Engine::launch(const Key& peer, const Address& to, const std::string& alpn, const Notify& notify) {
-    auto conn = std::make_shared<Conn>(*this, false, to.relay_index() ? Address::relay(0) : local_, to);
+    auto conn = std::make_shared<Conn>(*this, false, relay_index(to) ? relay_address(0) : local_, to);
     conn->on_handshake = notify;
     if (auto r = conn->init_client(peer, alpn); !r) {
         retire(conn);
@@ -1043,7 +1031,7 @@ Result<std::shared_ptr<Conn>> Engine::dial(const Key& peer, const std::vector<Ad
                     std::scoped_lock lock(race->mutex);
                     if (race->done || race->winner) return;
                 }
-                auto conn = launch(peer, to ? *to : relay_address(peer), alpn, notify);
+                auto conn = launch(peer, to ? *to : relay_peer(peer), alpn, notify);
                 if (!conn) return;
                 std::unique_lock lock(race->mutex);
                 if (!race->done) return race->attempts.push_back(conn);
@@ -1165,7 +1153,7 @@ Result<Connection> Quic::dial(const NodeId& peer, std::span<const SocketAddr> hi
     for (const auto& hint : hints) {
         const auto at = quic::parse_endpoint(hint);
         if (!at) return connect_error("invalid address hint: " + hint);
-        if (at->address().is_v4()) direct.push_back(quic::Address::of(*at)); // the socket is IPv4
+        if (at->address().is_v4()) direct.push_back(*at); // the socket is IPv4
     }
     auto dialed = engine_->dial(peer.as_bytes(), direct, std::string(alpn));
     if (!dialed) return connect_error(dialed.error().msg);
