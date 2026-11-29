@@ -91,6 +91,7 @@ Measure with `cpp/scripts/include_trace.py build <tu>` (preprocessed lines and w
 - **Third-party types in public headers** are forward-declared from one place. For toml++, that place is `loa/runtime/toml_fwd.hpp`.
 - **Polymorphic classes built on templates** (`TypedArea<Derived>`, `Tool<A>`) declare their destructor in the header and define it out of line (`State::~State() = default;` in the `.cpp`). Otherwise every TU that destroys a `unique_ptr<State>` instantiates the whole vtable, including the `std::visit` dispatch. `app/src/areas.cpp` used to instantiate all 12 areas this way.
 - **Inline code** in a header must stay small and non-template-heavy. Move `std::visit` dispatch and large lambdas into the `.cpp`.
+- **Large message variants are `loa::runtime::Thin<...>`** (`loa/runtime/thin.hpp`), not `std::variant`. Copy, move, destroy and `==` are declared in the header and compiled once, in the family's own `.cpp`: include `loa/runtime/thin_impl.hpp` and write `LOA_THIN_INSTANTIATE(Family);` (plus `LOA_THIN_INSTANTIATE_EQ` / `_DEFAULT` when used). Storage stays inline, with no allocation. Construct as before (`Message{msg::X{...}}`). Dispatch through the unqualified, ADL-found `visit(f, m)`, `get_if<T>(&m)`, `get<T>(m)` and `holds_alternative<T>(m)`, never `std::`. These also work on plain `std::variant`. A nested `std::variant` makes every TU that moves the outer message instantiate the whole tree; for `models.cpp`, `app::Message` alone was 9k of its 30k weak symbols.
 
 ### Precompiled header candidates
 

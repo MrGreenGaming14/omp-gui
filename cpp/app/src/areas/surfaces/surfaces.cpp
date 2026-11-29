@@ -104,8 +104,8 @@ loa::runtime::Task hub_events(hub::HubEventReceiver events, Task::Emit send, std
 
 // Server starts and tool changes don't change the surfaces a server declares.
 bool rereads(const mcp::Event& event) {
-    if (std::holds_alternative<mcp::event::ToolsChanged>(event)) return false;
-    if (const auto* status = std::get_if<mcp::event::Status>(&event)) return status->status.kind != mcp::Status::Kind::Starting;
+    if (holds_alternative<mcp::event::ToolsChanged>(event)) return false;
+    if (const auto* status = get_if<mcp::event::Status>(&event)) return status->status.kind != mcp::Status::Kind::Starting;
     return true;
 }
 
@@ -237,7 +237,7 @@ Task State::set_video(bool enabled, Ctx& ctx) {
 }
 
 Task State::panel_event(vs::Intent intent, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](vs::intent::OpenBrowser& i) { return opening(hub_, hub::open_request::Url{std::move(i.url)}); },
             [&](vs::intent::OpenDocument& i) { return opening(hub_, hub::open_request::File{std::move(i.path)}); },
@@ -341,7 +341,7 @@ Task State::launcher(Ctx& ctx) {
 }
 
 Task State::update_typed(Message m, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Panel& p) {
                 auto [task, event] = panel_.update(std::move(p.message));
@@ -363,7 +363,7 @@ Task State::update_typed(Message m, Ctx& ctx) {
                 return list();
             },
             [&](msg::Hub& h) {
-                return std::visit(overloaded{
+                return visit(overloaded{
                                       [&](hub::hub_event::Opened& e) {
                                           auto opened = hub_->opened(e.info.uri);
                                           if (!opened) return Task::none();
@@ -460,10 +460,10 @@ std::optional<HostToolSet> State::host_tools(const contracts::SessionConfig&, co
 }
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
-    if (const auto* activated = std::get_if<app_runtime::session_event::Activated>(&event); activated && activated->id) {
+    if (const auto* activated = get_if<app_runtime::session_event::Activated>(&event); activated && activated->id) {
         for (const auto& uri : std::exchange(unrecorded_, {}))
             if (auto opened = hub_->opened(uri)) record(*opened, ctx);
-    } else if (const auto* closed = std::get_if<app_runtime::session_event::Closed>(&event)) {
+    } else if (const auto* closed = get_if<app_runtime::session_event::Closed>(&event)) {
         for (auto& [_, nodes] : recorded_) std::erase_if(nodes, [&](const auto& entry) { return entry.first == closed->id; });
     }
     return Task::none();

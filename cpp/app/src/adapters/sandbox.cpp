@@ -60,7 +60,7 @@ sandbox::Result<std::shared_ptr<core::PatchSink>> LibraryJournal::open(std::stri
 
 bool NodeLink::running() const {
     auto node = slot_.get();
-    return node && std::holds_alternative<p2p::endpoint::Listening>(node->status().endpoint);
+    return node && holds_alternative<p2p::endpoint::Listening>(node->status().endpoint);
 }
 
 std::vector<std::string> NodeLink::peers() const {

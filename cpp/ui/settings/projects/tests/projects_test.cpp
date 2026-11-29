@@ -321,7 +321,7 @@ TEST_CASE("projects create: needs a name and a folder and one try at a time") {
     send(c::local::Instructions{"Use rustls.\n"});
     auto created = send(c::local::Create{});
     REQUIRE(created);
-    REQUIRE(std::holds_alternative<ci::Create>(*created));
+    REQUIRE(holds_alternative<ci::Create>(*created));
     const auto& create = std::get<ci::Create>(*created);
     CHECK(create.name == "Launch");
     CHECK(create.settings.folder == std::optional<std::string>("/work/launch"));

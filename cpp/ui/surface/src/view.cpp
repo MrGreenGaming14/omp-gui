@@ -690,7 +690,7 @@ void PanelView::render_launcher(const Panel& panel) {
     }
     status_->setVisible(panel.error() || panel.pending());
 
-    const auto* ready = std::get_if<loa::view::surface::browser_status::Ready>(&panel.browser());
+    const auto* ready = get_if<loa::view::surface::browser_status::Ready>(&panel.browser());
     set_text(url_, panel.url());
     open_->setEnabled(ready && panel.url().find_first_not_of(" \t\r\n") != std::string::npos);
     const auto& capture = panel.capture();

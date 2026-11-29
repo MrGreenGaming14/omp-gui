@@ -277,7 +277,7 @@ DiffView::DiffView(QWidget* parent) : QWidget(parent) {
 
 void DiffView::apply(const diff::Task& task) {
     for (const auto& op : task.ops)
-        if (const auto* s = std::get_if<shell::op::SnapTo>(&op); s && s->id == diff::SCROLL_ID) body_->snap_top();
+        if (const auto* s = get_if<shell::op::SnapTo>(&op); s && s->id == diff::SCROLL_ID) body_->snap_top();
 }
 
 void DiffView::render(const diff::State& state) {
@@ -389,17 +389,17 @@ void DiffView::render(const diff::State& state) {
     for (auto k = range.start; k < range.end; ++k) {
         const auto& r = state.rows()[k];
         Item it;
-        if (const auto* h = std::get_if<diff::row::Hunk>(&r)) {
+        if (const auto* h = get_if<diff::row::Hunk>(&r)) {
             it.kind = Item::Kind::Hunk;
             it.text = qs(std::format("@@ -{},{} +{},{} @@ {}", h->hunk.old_start, h->hunk.old_len, h->hunk.new_start, h->hunk.new_len, file->section(h->hunk)));
-        } else if (const auto* fo = std::get_if<diff::row::Fold>(&r)) {
+        } else if (const auto* fo = get_if<diff::row::Fold>(&r)) {
             it.kind = Item::Kind::Fold;
             it.fold = fo->fold;
             it.text = fo->hidden == 1 ? QStringLiteral("Expand 1 unchanged line") : qs(std::format("Expand {} unchanged lines", fo->hidden));
-        } else if (const auto* ln = std::get_if<diff::row::Line>(&r)) {
+        } else if (const auto* ln = get_if<diff::row::Line>(&r)) {
             it.kind = Item::Kind::Line;
             it.a = side(*file, ln->line, true, true);
-        } else if (const auto* pr = std::get_if<diff::row::Pair>(&r)) {
+        } else if (const auto* pr = get_if<diff::row::Pair>(&r)) {
             it.kind = Item::Kind::Pair;
             if (pr->old_line) it.a = side(*file, *pr->old_line, true, false);
             if (pr->new_line) it.b = side(*file, *pr->new_line, false, false);
@@ -479,20 +479,20 @@ void SessionTreeView::render(const session_tree::State& state) {
             }
             return row_button(name, selected, [this, i] { emit message(session_tree::msg::Select{i}); });
         };
-        if (const auto* s = std::get_if<k::Session>(&r.kind)) {
+        if (const auto* s = get_if<k::Session>(&r.kind)) {
             if (!state.has_subtree(i)) l->addWidget(spacer(indent()));
             else
                 l->addWidget(w::icon_button(s->collapsed ? Icon::ChevronRight : Icon::ChevronDown, s->collapsed ? "Expand" : "Collapse",
                                             [this, i] { emit message(session_tree::msg::Toggle{i}); }));
             l->addWidget(pick(s->title.empty() ? s->id : s->title, s->current, s->on_path), 1);
             if (!s->current) l->addWidget(pw::action("Open", [this, i] { emit message(session_tree::msg::Open{i}); }));
-        } else if (const auto* f = std::get_if<k::ForkPoint>(&r.kind)) {
+        } else if (const auto* f = get_if<k::ForkPoint>(&r.kind)) {
             l->setSpacing(px(theme::sp(SpaceRole::S))); // Rust: the fork point row is spaced S, the others Xs
             auto* icon = new QLabel;
             icon->setPixmap(kit::muted(Icon::GitCompare, theme::text_size(TextRole::Caption)));
             l->addWidget(icon);
             l->addWidget(w::label(f->first_line ? std::string(*f->first_line) : std::format("at #{}", f->seq), TextRole::Label, Tone::Muted), 1);
-        } else if (const auto* t = std::get_if<k::Turn>(&r.kind)) {
+        } else if (const auto* t = get_if<k::Turn>(&r.kind)) {
             l->addWidget(pick(t->first_line, false, false), 1);
             l->addWidget(pw::action("Rewind", [this, i] { emit message(session_tree::msg::Rewind{i}); }));
             l->addWidget(pw::action("Fork", [this, i] { emit message(session_tree::msg::Fork{i}); }));

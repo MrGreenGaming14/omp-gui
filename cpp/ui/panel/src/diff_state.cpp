@@ -33,9 +33,9 @@ Range State::visible_rows() const {
 }
 
 std::pair<Task, std::optional<Event>> State::update(Message message) {
-    if (const auto* m = std::get_if<msg::SelectFile>(&message)) {
+    if (const auto* m = get_if<msg::SelectFile>(&message)) {
         if (m->index < files_.size() && m->index != selected_) return {select(m->index), std::nullopt};
-    } else if (const auto* m = std::get_if<msg::SetMode>(&message)) {
+    } else if (const auto* m = get_if<msg::SetMode>(&message)) {
         if (m->mode != mode_) {
             // Rows map to a similar fraction in both modes, so the same part stays in view.
             const auto rh = row_height();
@@ -44,14 +44,14 @@ std::pair<Task, std::optional<Event>> State::update(Message message) {
             rebuild_rows();
             scroll_offset_ = fraction * static_cast<float>(rows_.size()) * rh;
         }
-    } else if (const auto* m = std::get_if<msg::Expand>(&message)) {
+    } else if (const auto* m = get_if<msg::Expand>(&message)) {
         if (selected_ < files_.size() && files_[selected_].expand(m->fold)) rebuild_rows();
-    } else if (const auto* m = std::get_if<msg::Scrolled>(&message)) {
+    } else if (const auto* m = get_if<msg::Scrolled>(&message)) {
         scroll_offset_ = m->offset;
         viewport_height_ = m->height;
-    } else if (std::holds_alternative<msg::Open>(message)) {
+    } else if (holds_alternative<msg::Open>(message)) {
         if (const auto* f = selected()) return {Task::none(), Event{loa::view::panel::diff_intent::OpenFile{std::string(f->path())}}};
-    } else if (std::holds_alternative<msg::ToggleCollapsed>(message)) {
+    } else if (holds_alternative<msg::ToggleCollapsed>(message)) {
         collapsed_ = !collapsed_;
     }
     return {Task::none(), std::nullopt};

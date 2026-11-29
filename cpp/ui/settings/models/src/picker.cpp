@@ -111,7 +111,7 @@ std::optional<Intent> State::pick(std::size_t index) const {
     namespace vi = loa::view::settings::models::picker::intent;
     if (index >= rows_.size()) return std::nullopt;
     const auto row = rows_[index];
-    if (std::holds_alternative<loa::view::settings::models::picker::target::Session>(target_)) {
+    if (holds_alternative<loa::view::settings::models::picker::target::Session>(target_)) {
         if (row.kind == Row::Kind::Role) {
             const auto& role = catalog_.roles[row.index];
             return vi::SetSessionModel{{role.model, role.role}};
@@ -127,7 +127,7 @@ std::optional<Intent> State::pick(std::size_t index) const {
 void State::refilter() {
     const auto query = lower(query_);
     rows_.clear();
-    if (std::holds_alternative<loa::view::settings::models::picker::target::Session>(target_)) {
+    if (holds_alternative<loa::view::settings::models::picker::target::Session>(target_)) {
         for (std::size_t i = 0; i < catalog_.roles.size(); ++i) {
             const auto& r = catalog_.roles[i];
             if (matches(query, lower(r.role + " " + r.model.selector()))) rows_.push_back(Row::role(i));
@@ -141,7 +141,7 @@ void State::refilter() {
 }
 
 std::optional<Intent> State::reduce(Local m) {
-    return std::visit(
+    return visit(
         [this](auto&& l) -> std::optional<Intent> {
             using T = std::decay_t<decltype(l)>;
             if constexpr (std::is_same_v<T, local::Query>) {
@@ -162,6 +162,6 @@ std::optional<Intent> State::reduce(Local m) {
         std::move(m));
 }
 
-bool State::guard(const Intent& e) const { return std::holds_alternative<loa::view::settings::models::picker::intent::Close>(e); }
+bool State::guard(const Intent& e) const { return holds_alternative<loa::view::settings::models::picker::intent::Close>(e); }
 
 } // namespace loa::ui::settings::models::picker

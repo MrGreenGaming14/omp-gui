@@ -26,7 +26,7 @@ std::vector<p2p::LocalSession> LibrarySessions::sessions() const {
     if (!listings) return {};
     std::vector<p2p::LocalSession> out;
     for (const auto& listing : *listings) {
-        const auto* info = std::get_if<bus::SessionInfo>(&listing);
+        const auto* info = get_if<bus::SessionInfo>(&listing);
         if (!info) continue;
         std::optional<p2p::LocalSession> session;
         if (auto live = library_->live(info->id)) {

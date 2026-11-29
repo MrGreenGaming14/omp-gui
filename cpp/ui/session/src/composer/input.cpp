@@ -10,7 +10,7 @@
 namespace loa::ui::session::composer {
 
 EditKind edit_kind(const Edit& edit) {
-    return std::visit(
+    return visit(
         []<class E>(const E& e) -> EditKind {
             if constexpr (std::is_same_v<E, edit::Insert>) {
                 return EditKind::insert(utf8::is_space(e.c));

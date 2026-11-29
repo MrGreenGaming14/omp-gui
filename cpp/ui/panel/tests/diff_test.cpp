@@ -16,13 +16,13 @@ using Hunks = std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t
 Hunks hunks(const std::vector<Row>& rows) {
     Hunks out;
     for (const auto& r : rows)
-        if (const auto* h = std::get_if<row::Hunk>(&r)) out.emplace_back(h->hunk.old_start, h->hunk.old_len, h->hunk.new_start, h->hunk.new_len);
+        if (const auto* h = get_if<row::Hunk>(&r)) out.emplace_back(h->hunk.old_start, h->hunk.old_len, h->hunk.new_start, h->hunk.new_len);
     return out;
 }
 std::vector<std::size_t> folds(const std::vector<Row>& rows) {
     std::vector<std::size_t> out;
     for (const auto& r : rows)
-        if (const auto* f = std::get_if<row::Fold>(&r)) out.push_back(f->hidden);
+        if (const auto* f = get_if<row::Fold>(&r)) out.push_back(f->hidden);
     return out;
 }
 std::string context(std::size_t from, std::size_t to) {
@@ -102,7 +102,7 @@ TEST_CASE("parses unified diffs") {
     const auto& lib = (*parsed)[0];
     std::vector<std::string_view> sections;
     for (const auto& r : lib.unified_rows())
-        if (const auto* h = std::get_if<row::Hunk>(&r)) sections.push_back(lib.section(h->hunk));
+        if (const auto* h = get_if<row::Hunk>(&r)) sections.push_back(lib.section(h->hunk));
     CHECK(sections == std::vector<std::string_view>{"fn compute() {", "impl Thing {"});
     auto emph = [&](std::size_t i) {
         std::vector<std::string_view> out;
@@ -119,7 +119,7 @@ TEST_CASE("parses unified diffs") {
     CHECK(emph(3).empty());
     std::vector<row::Pair> split;
     for (const auto& r : lib.split_rows())
-        if (const auto* p = std::get_if<row::Pair>(&r)) split.push_back(*p);
+        if (const auto* p = get_if<row::Pair>(&r)) split.push_back(*p);
     REQUIRE(split.size() >= 3);
     CHECK(split[0] == row::Pair{0, 0});
     CHECK(split[1] == row::Pair{1, 2});
@@ -167,7 +167,7 @@ TEST_CASE("state: open, modes, collapse and notes") {
     CHECK(state.update(msg::Open{}).second == Event{loa::view::panel::diff_intent::OpenFile{"a"}});
     (void)state.update(msg::SetMode{Mode::Split});
     CHECK(state.mode() == Mode::Split);
-    CHECK(std::holds_alternative<row::Pair>(state.rows()[1]));
+    CHECK(holds_alternative<row::Pair>(state.rows()[1]));
     (void)state.update(msg::ToggleCollapsed{});
     CHECK(state.collapsed());
     CHECK_FALSE(state.update(msg::SelectFile{1}).first.empty());

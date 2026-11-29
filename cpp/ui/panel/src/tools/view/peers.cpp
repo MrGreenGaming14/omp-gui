@@ -46,7 +46,7 @@ Peers::Peers(const State& s, const Emit& send) {
     std::vector<QWidget*> items{head};
     for (const auto& line : matrix.rows) {
         std::string name;
-        if (const auto* b = std::get_if<tool_id::Builtin>(&line.tool.value)) name = b->name;
+        if (const auto* b = get_if<tool_id::Builtin>(&line.tool.value)) name = b->name;
         else {
             const auto& m = std::get<tool_id::Mcp>(line.tool.value);
             name = m.server + " / " + m.tool;

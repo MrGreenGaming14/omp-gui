@@ -171,7 +171,7 @@ std::optional<MouseButton> KeyMap::button(int b) {
 }
 
 std::pair<float, float> KeyMap::scroll_pixels(ScrollDelta delta) {
-    if (const auto* l = std::get_if<scroll_delta::Lines>(&delta)) return {-l->x * LINE_PX, -l->y * LINE_PX};
+    if (const auto* l = get_if<scroll_delta::Lines>(&delta)) return {-l->x * LINE_PX, -l->y * LINE_PX};
     const auto& p = std::get<scroll_delta::Pixels>(delta);
     return {-p.x, -p.y};
 }

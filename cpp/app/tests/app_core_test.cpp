@@ -173,7 +173,7 @@ TEST_CASE("a broken key store falls back to a memory key with a warning") {
     REQUIRE(loaded.has_value());
     REQUIRE(loaded->second.size() == 1);
     CHECK(loaded->second[0].starts_with("Neither the OS keychain nor the key file works ("));
-    CHECK(std::holds_alternative<loa::trust::key_source::Memory>(loaded->first.node.key_source));
+    CHECK(holds_alternative<loa::trust::key_source::Memory>(loaded->first.node.key_source));
 }
 
 TEST_CASE("the app starts from the central config (golden from F5)") {
@@ -292,17 +292,17 @@ TEST_CASE("detached tabs open a window and reattach to the panel") {
     auto open = app.open_main();
     REQUIRE(app.windows.main.has_value());
     REQUIRE(open.ops.size() == 1);
-    CHECK(std::get<ui_op::OpenWindow>(open.ops[0]).id == *app.windows.main);
+    CHECK(get<ui_op::OpenWindow>(open.ops[0]).id == *app.windows.main);
 
     auto task = app.update(msg::Window{window_msg::Detach{"files"}});
     REQUIRE(app.windows.detached.size() == 1);
     const auto id = app.windows.detached[0].first;
-    CHECK(std::get<ui_op::OpenWindow>(task.ops.at(0)).id == id);
+    CHECK(get<ui_op::OpenWindow>(task.ops.at(0)).id == id);
     CHECK(app.ctx.shell.is_detached("files"));
     CHECK(app.title(id) == "Files — Loa");
     // Detaching again focuses the window.
     auto again = app.update(msg::Window{window_msg::Detach{"files"}});
-    CHECK(std::holds_alternative<ui_op::FocusWindow>(again.ops.at(0)));
+    CHECK(holds_alternative<ui_op::FocusWindow>(again.ops.at(0)));
 
     (void)app.update(msg::Window{window_msg::Reattach{id}});
     CHECK(app.windows.detached.empty());
@@ -311,7 +311,7 @@ TEST_CASE("detached tabs open a window and reattach to the panel") {
 
     // Closing the main window quits.
     auto quit = app.update(msg::Window{window_msg::Closed{*app.windows.main}});
-    CHECK(std::holds_alternative<ui_op::Exit>(quit.ops.at(0)));
+    CHECK(holds_alternative<ui_op::Exit>(quit.ops.at(0)));
 }
 
 namespace {
@@ -343,7 +343,7 @@ class Tools final : public TypedArea<Tools> {
     }
 
     Task update_typed(Message message, Ctx&) {
-        seen.emplace_back(std::holds_alternative<Ping>(message) ? "ping" : "open-message");
+        seen.emplace_back(holds_alternative<Ping>(message) ? "ping" : "open-message");
         return Task::none();
     }
 

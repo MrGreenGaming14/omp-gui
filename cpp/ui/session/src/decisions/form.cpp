@@ -125,16 +125,16 @@ FieldValue initial_value(const FieldType& ty, const Json* def) {
 std::expected<std::optional<Json>, FieldError> convert(const Field& field, const FieldValue& value) {
     std::optional<Json> out;
     const auto k = field.ty.kind;
-    if (const auto* b = std::get_if<value::Bool>(&value); b && k == FieldType::Kind::Boolean) {
+    if (const auto* b = get_if<value::Bool>(&value); b && k == FieldType::Kind::Boolean) {
         out = Json(b->on);
-    } else if (const auto* c = std::get_if<value::Choice>(&value); c && k == FieldType::Kind::Enum) {
+    } else if (const auto* c = get_if<value::Choice>(&value); c && k == FieldType::Kind::Enum) {
         if (c->index && *c->index < field.ty.values.size()) out = field.ty.values[*c->index];
-    } else if (const auto* p = std::get_if<value::Picks>(&value); p && k == FieldType::Kind::Multi) {
+    } else if (const auto* p = get_if<value::Picks>(&value); p && k == FieldType::Kind::Multi) {
         json::Array chosen;
         for (std::size_t i = 0; i < field.ty.values.size() && i < p->picks.size(); ++i)
             if (p->picks[i]) chosen.push_back(field.ty.values[i]);
         if (!chosen.empty()) out = Json(std::move(chosen));
-    } else if (const auto* t = std::get_if<value::Text>(&value); t && !trim(t->text).empty()) {
+    } else if (const auto* t = get_if<value::Text>(&value); t && !trim(t->text).empty()) {
         const auto raw = trim(t->text);
         if (k == FieldType::Kind::Number) {
             const auto v = parse_f64(raw);
@@ -191,7 +191,7 @@ void Form::set(std::size_t index, FieldValue value) {
 
 void Form::toggle(std::size_t index, std::size_t option) {
     if (index >= values.size()) return;
-    const auto* p = std::get_if<value::Picks>(&values[index]);
+    const auto* p = get_if<value::Picks>(&values[index]);
     if (!p || option >= p->picks.size()) return;
     auto picks = p->picks;
     picks[option] = !picks[option];

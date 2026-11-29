@@ -37,7 +37,7 @@ shown::Workflow to_view(const domain::Workflow& workflow) {
         if (!selector) return std::unexpected(std::move(selector.error()));
         out.models.push_back(std::move(*selector));
     }
-    out.rules = std::visit(
+    out.rules = visit(
         [](auto&& rules) -> domain::Rules {
             using R = std::decay_t<decltype(rules)>;
             if constexpr (std::is_same_v<R, shown::rules::Managed>) {

@@ -483,7 +483,7 @@ void AppView::render_overlay(const App& app) {
     auto* body = column(frame, theme::SpaceRole::M);
     // Usage is a dialog as tall as its rows, padded L; Settings and Configs are fixed windows whose
     // side nav brings its own padding (Rust `usage::view`, `window_frame`).
-    if (std::holds_alternative<overlay::Usage>(*overlay)) {
+    if (holds_alternative<overlay::Usage>(*overlay)) {
         const int pad = px(theme::sp(theme::SpaceRole::L));
         body->setContentsMargins(pad, pad, pad, pad);
         frame->setFixedWidth(px(theme::width(theme::LayoutRole::DialogWidth)));
@@ -496,7 +496,7 @@ void AppView::render_overlay(const App& app) {
         into->addWidget(widgets::section_header(title, {widgets::icon_button(loa::view::theme::Icon::X, "Close", close)}));
     };
     const auto& ctx = app.ctx;
-    std::visit(overloaded{
+    visit(overloaded{
                    [&](const overlay::Usage&) { body->addWidget(usage::view(app.usage, loa::runtime::time::now_ms(), emit_), 1); },
                    [&](const overlay::Settings& s) {
                        // Rust `window_frame` has no padding; `side_nav` pads its own panes.
@@ -612,7 +612,7 @@ void AppView::render_overlay(const App& app) {
 }
 
 void AppView::apply(const UiOp& op) {
-    std::visit(overloaded{
+    visit(overloaded{
                    [&](const ui_op::Pane& p) {
                        ui::shell::Task task{{p.op}};
                        switch (p.target) {
@@ -716,7 +716,7 @@ void AppHost::dispatch(Message message) {
             std::free(name);
             return out;
         };
-        std::visit(
+        visit(
             [&](const auto& m) {
                 std::string what = demangle(typeid(m).name());
                 if constexpr (std::is_same_v<std::decay_t<decltype(m)>, msg::Area>)
@@ -727,9 +727,9 @@ void AppHost::dispatch(Message message) {
     }
     // Terminal messages (every key and PTY read) touch only the terminal pane; a full render per key rebuilt the
     // start page and fell behind typing.
-    const bool terminal = std::holds_alternative<msg::Terminal>(message);
-    const auto* composer = std::get_if<msg::Composer>(&message);
-    const bool edit = composer && std::holds_alternative<ui::session::composer::msg::Edit>(composer->message);
+    const bool terminal = holds_alternative<msg::Terminal>(message);
+    const auto* composer = get_if<msg::Composer>(&message);
+    const bool edit = composer && holds_alternative<ui::session::composer::msg::Edit>(composer->message);
     auto task = app_->update(std::move(message));
     if (terminal) {
         run(std::move(task));
@@ -739,7 +739,7 @@ void AppHost::dispatch(Message message) {
     // A keystroke that only changed the editor redraws the composer alone, like iced redrawing
     // one widget: rebuilding the whole frame per key makes typing lag behind the keyboard.
     const bool composer_only = edit && task.messages.empty() && task.jobs.empty() &&
-                               std::ranges::all_of(task.ops, [](const UiOp& op) { return std::holds_alternative<ui_op::Composer>(op); });
+                               std::ranges::all_of(task.ops, [](const UiOp& op) { return holds_alternative<ui_op::Composer>(op); });
     run(std::move(task));
     mark(composer_only ? DIRTY_COMPOSER : DIRTY_FULL);
 }
@@ -785,7 +785,7 @@ void AppHost::run(Task task) {
     // The executor logs what a job throws.
     for (auto& job : task.jobs) job(emitter(), bridge_.executor());
     for (auto& op : task.ops) {
-        std::visit(overloaded{
+        visit(overloaded{
                        [&](const ui_op::OpenWindow& o) { open_window(o); },
                        [&](const ui_op::FocusWindow& f) {
                            if (auto it = detached_.find(f.id); it != detached_.end() && it->second) {
@@ -819,7 +819,7 @@ void AppHost::run(Task task) {
                        },
                        [&](const ui_op::Pane& p) {
                            // The shell asks for the desktop's light/dark mode (Rust: `iced::system::theme()`).
-                           if (std::holds_alternative<ui::shell::op::QuerySystemTheme>(p.op)) query_system_theme();
+                           if (holds_alternative<ui::shell::op::QuerySystemTheme>(p.op)) query_system_theme();
                            else if (view_) view_->apply(op);
                        },
                        [&](const auto&) {
@@ -883,7 +883,7 @@ void AppHost::render_detached() {
         }));
         layout->addWidget(header);
         QWidget* body = nullptr;
-        if (const auto* tab = std::get_if<detached::Tab>(&what)) {
+        if (const auto* tab = get_if<detached::Tab>(&what)) {
             for (const auto& area : app_->areas.iter())
                 if ((body = area->view_tab(tab->id, app_->ctx, emitter()))) break;
         } else {
@@ -979,7 +979,7 @@ bool AppHost::eventFilter(QObject* watched, QEvent* event) {
 void AppHost::resubscribe() {
     std::map<std::string, Subscription> wanted;
     for (auto& sub : app_->subscription()) {
-        auto key = std::visit([](const auto& s) { return s.key; }, sub);
+        auto key = visit([](const auto& s) { return s.key; }, sub);
         wanted.emplace(std::move(key), std::move(sub));
     }
     for (auto it = subscriptions_.begin(); it != subscriptions_.end();) {
@@ -994,7 +994,7 @@ void AppHost::resubscribe() {
     for (auto& [key, sub] : wanted) {
         if (subscriptions_.contains(key)) continue;
         Running running;
-        std::visit(overloaded{
+        visit(overloaded{
                        [&](subscription::Every& every) {
                            auto* timer = new QTimer(this);
                            timer->setInterval(static_cast<int>(every.period.count()));

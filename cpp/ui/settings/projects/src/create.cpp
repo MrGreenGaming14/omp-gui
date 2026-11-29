@@ -11,7 +11,7 @@ namespace ci = loa::view::settings::projects::create_intent;
 State::State(std::string folder) : folder_(std::move(folder)) {}
 
 std::optional<CreateIntent> State::update(Message m) {
-    if (auto* l = std::get_if<Local>(&m)) return reduce(std::move(*l));
+    if (auto* l = get_if<Local>(&m)) return reduce(std::move(*l));
     auto e = std::get<CreateIntent>(std::move(m));
     if (guard(e)) return e;
     return std::nullopt;
@@ -35,11 +35,11 @@ std::optional<std::string_view> State::error() const {
 bool State::can_create() const { return !creating_ && !str::trim(name_).empty() && !str::trim(folder_).empty(); }
 
 std::optional<CreateIntent> State::reduce(Local m) {
-    if (auto* a = std::get_if<local::Name>(&m)) name_ = std::move(a->name);
-    else if (auto* b = std::get_if<local::Folder>(&m)) folder_ = std::move(b->folder);
-    else if (std::holds_alternative<local::ChooseFolder>(m)) return CreateIntent{ci::ChooseFolder{str::trimmed(folder_)}};
-    else if (auto* c = std::get_if<local::Instructions>(&m)) instructions_ = std::move(c->text);
-    else if (std::holds_alternative<local::Create>(m) && can_create()) {
+    if (auto* a = get_if<local::Name>(&m)) name_ = std::move(a->name);
+    else if (auto* b = get_if<local::Folder>(&m)) folder_ = std::move(b->folder);
+    else if (holds_alternative<local::ChooseFolder>(m)) return CreateIntent{ci::ChooseFolder{str::trimmed(folder_)}};
+    else if (auto* c = get_if<local::Instructions>(&m)) instructions_ = std::move(c->text);
+    else if (holds_alternative<local::Create>(m) && can_create()) {
         creating_ = true;
         error_.reset();
         loa::view::settings::projects::ProjectSettings settings;
@@ -50,6 +50,6 @@ std::optional<CreateIntent> State::reduce(Local m) {
     return std::nullopt;
 }
 
-bool State::guard(const CreateIntent& e) const { return std::holds_alternative<ci::Cancel>(e); }
+bool State::guard(const CreateIntent& e) const { return holds_alternative<ci::Cancel>(e); }
 
 } // namespace loa::ui::settings::projects::create

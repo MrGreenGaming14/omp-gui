@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "loa/view/theme.hpp"
+#include "loa/runtime/thin.hpp"
 
 namespace loa::app {
 
@@ -145,7 +146,7 @@ struct Closed {
 } // namespace window_msg
 
 using WindowMessage =
-    std::variant<window_msg::OpenConfigs, window_msg::PickDoc, window_msg::ToggleDocFull, window_msg::OpenSettings,
+    loa::runtime::Thin<window_msg::OpenConfigs, window_msg::PickDoc, window_msg::ToggleDocFull, window_msg::OpenSettings,
                  window_msg::CloseOverlay, window_msg::SetTheme, window_msg::Detach, window_msg::Show,
                  window_msg::ReattachTab, window_msg::Reattach, window_msg::Closed>;
 

@@ -60,15 +60,15 @@ TEST_CASE("panes resize within bounds, go full and follow the theme") {
     CHECK(!state.full()); // closing the panel leaves its full screen
     const auto events = send(state, {msg::SystemTheme{theme::Mode::Light}, msg::SetTheme{ThemeRef{"dark"}}, msg::SetTheme{ThemeRef{"nope"}}});
     REQUIRE(events.size() == 3);
-    CHECK(std::holds_alternative<in::ThemeChanged>(events[0]));
-    CHECK(std::holds_alternative<in::SetTheme>(events[1]));
-    CHECK(std::holds_alternative<in::SetTheme>(events[2]));
+    CHECK(holds_alternative<in::ThemeChanged>(events[0]));
+    CHECK(holds_alternative<in::SetTheme>(events[1]));
+    CHECK(holds_alternative<in::SetTheme>(events[2]));
     CHECK(state.theme_state().variant() == theme::Variant::Light); // unknown themes fall back to the system
     CHECK(state.theme_state().errors().size() == 1);
     Appearance dark;
     dark.theme = ThemeRef{"dark"};
     const auto changed = state.set_appearance(dark);
-    CHECK((changed && std::holds_alternative<in::ThemeChanged>(*changed)));
+    CHECK((changed && holds_alternative<in::ThemeChanged>(*changed)));
     CHECK(!state.set_appearance(dark)); // a config change re-applies the appearance once
 }
 

@@ -21,7 +21,7 @@ shown::ModelSpec model_to_view(domain::ModelSpec model) {
 }
 
 domain::ModelSpec model_from_view(shown::ModelSpec model) {
-    if (auto* one = std::get_if<std::string>(&model.value)) return domain::ModelSpec::one(std::move(*one));
+    if (auto* one = get_if<std::string>(&model.value)) return domain::ModelSpec::one(std::move(*one));
     return domain::ModelSpec::chain(std::get<std::vector<std::string>>(std::move(model.value)));
 }
 

@@ -26,6 +26,7 @@ add_library(loa_app STATIC
   src/app_workspace.cpp
   src/application.cpp
   src/area.cpp
+  src/message.cpp
   src/areas/peers/adapter.cpp
   src/areas/peers/folder.cpp
   src/areas/peers/peers.cpp

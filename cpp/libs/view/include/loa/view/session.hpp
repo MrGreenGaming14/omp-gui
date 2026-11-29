@@ -18,6 +18,7 @@
 #include "loa/contracts/harness.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/value.hpp"
+#include "loa/runtime/thin.hpp"
 
 namespace loa::view::session {
 
@@ -197,7 +198,7 @@ struct OpenRules {
 };
 } // namespace intent
 
-using Intent = std::variant<intent::Submit, intent::Stop, intent::QueueChanged, intent::FilesRequested,
+using Intent = loa::runtime::Thin<intent::Submit, intent::Stop, intent::QueueChanged, intent::FilesRequested,
                             intent::ModelChanged, intent::EffortChanged, intent::ModeChanged, intent::AccessChanged,
                             intent::HarnessChanged, intent::ModelAction, intent::OpenWorkspace, intent::FolderPicked,
                             intent::BrowseFolders, intent::PasteImage, intent::ProjectPicked, intent::WorkflowPicked,

@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 #include "loa/ui/session/transcript/rows.hpp"
+#include "loa/runtime/thin_impl.hpp"
 
 namespace loa::ui::session::transcript {
 
@@ -58,7 +59,7 @@ void State::load(const core::Dom& dom) {
 }
 
 void State::apply(const core::Patch& patch, const core::Dom& dom) {
-    std::visit(
+    visit(
         [&](const auto& op) {
             using T = std::decay_t<decltype(op)>;
             if constexpr (std::is_same_v<T, core::op::Insert>) {
@@ -88,7 +89,7 @@ void State::apply(const core::Patch& patch, const core::Dom& dom) {
 
 std::pair<Task, std::optional<Event>> State::update(Message message) {
     namespace intent = loa::view::session::transcript::intent;
-    return std::visit(
+    return visit(
         [&](auto&& m) -> std::pair<Task, std::optional<Event>> {
             using T = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<T, msg::Scrolled>) {
@@ -305,3 +306,6 @@ float State::estimate(const core::Dom& dom, const Item& row) const {
 }
 
 } // namespace loa::ui::session::transcript
+
+LOA_THIN_INSTANTIATE(loa::ui::session::transcript::Message);
+LOA_THIN_INSTANTIATE_EQ(loa::ui::session::transcript::Message);

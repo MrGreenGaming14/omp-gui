@@ -35,7 +35,7 @@ Subscriptions sessions(const app_runtime::Sessions& sessions) {
             return std::make_unique<app_runtime::WriterFeed>(writer, bus::Policy::coalescing(FEED_CAPACITY));
         };
         auto map = [id = id](app_runtime::Feed feed) -> std::optional<Message> {
-            if (std::holds_alternative<app_runtime::feed::Ended>(feed)) return std::nullopt;
+            if (holds_alternative<app_runtime::feed::Ended>(feed)) return std::nullopt;
             return msg::Session{lifecycle::msg::Feed{id, std::move(feed)}};
         };
         out.push_back(watch_feed(ptr_key("session", writer), std::move(open), std::move(map)));

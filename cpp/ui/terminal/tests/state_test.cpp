@@ -65,7 +65,7 @@ TEST_CASE("messages queue input and write the clipboard") {
         for (const auto& m : c.messages) {
             const auto task = s.update(m);
             for (const auto& o : task.ops)
-                if (const auto* w = std::get_if<op::WriteClipboard>(&o)) clipped.push_back(w->text);
+                if (const auto* w = get_if<op::WriteClipboard>(&o)) clipped.push_back(w->text);
         }
         std::vector<Input> sent;
         const auto queue = s.input(ID);
@@ -86,7 +86,7 @@ TEST_CASE("paste reads the clipboard through a message") {
 #endif
     const auto task = s.update(key("V", clip));
     REQUIRE(task.ops.size() == 1);
-    const auto* read = std::get_if<op::ReadClipboard>(&task.ops[0]);
+    const auto* read = get_if<op::ReadClipboard>(&task.ops[0]);
     REQUIRE(read);
     CHECK(read->tab == ID);
     (void)s.update(msg::Paste{ID, "ls"});
@@ -127,7 +127,7 @@ TEST_CASE("an opened channel runs the tab and a closed tab hangs it up") {
     const auto task = s.update(msg::Opened{id, channel});
     CHECK(*s.status(id) == Status::running());
     REQUIRE(task.ops.size() == 1);
-    const auto* drive = std::get_if<op::Drive>(&task.ops[0]);
+    const auto* drive = get_if<op::Drive>(&task.ops[0]);
     REQUIRE(drive);
     CHECK(drive->channel->reader);
     CHECK_FALSE(channel->reader);

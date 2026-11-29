@@ -30,15 +30,15 @@ std::string_view label(Access a) {
 State::State() : rules_(empty_managed()) {}
 
 std::optional<Intent> State::update(Message m) {
-    if (auto* l = std::get_if<Local>(&m)) return reduce(std::move(*l));
+    if (auto* l = get_if<Local>(&m)) return reduce(std::move(*l));
     auto e = std::get<Intent>(std::move(m));
     if (guard(e)) return e;
     return std::nullopt;
 }
 
 bool State::guard(const Intent& e) const {
-    if (std::holds_alternative<vs::intent::Close>(e)) return true;
-    return std::holds_alternative<vs::intent::Reload>(e) && error_ && std::holds_alternative<vs::error::ChangedOnDisk>(*error_);
+    if (holds_alternative<vs::intent::Close>(e)) return true;
+    return holds_alternative<vs::intent::Reload>(e) && error_ && holds_alternative<vs::error::ChangedOnDisk>(*error_);
 }
 
 std::optional<std::string_view> State::selected() const {
@@ -75,11 +75,11 @@ bool State::edit(std::string_view role) {
 }
 
 void State::set_rules(Rules rules) {
-    text_ = std::visit(overloaded{[](const vs::rules::Managed& r) { return r.notes; }, [](const vs::rules::HandWritten& r) { return r.text; },
+    text_ = visit(overloaded{[](const vs::rules::Managed& r) { return r.notes; }, [](const vs::rules::HandWritten& r) { return r.text; },
                                   [](const vs::rules::External& r) { return r.text; }, [](const vs::rules::None&) { return std::string(); }},
                        rules);
     block_text_.clear();
-    if (const auto* m = std::get_if<vs::rules::Managed>(&rules))
+    if (const auto* m = get_if<vs::rules::Managed>(&rules))
         for (const auto& b : m->fields.blocks) block_text_.push_back({b.text, false});
     rules_ = std::move(rules);
     text_dirty_ = false;
@@ -88,11 +88,11 @@ void State::set_rules(Rules rules) {
 Draft State::draft() const {
     Rules rules = rules_;
     if (text_dirty_) {
-        std::visit(overloaded{[&](vs::rules::Managed& r) { r.notes = text_; }, [&](vs::rules::HandWritten& r) { r.text = text_; },
+        visit(overloaded{[&](vs::rules::Managed& r) { r.notes = text_; }, [&](vs::rules::HandWritten& r) { r.text = text_; },
                               [&](vs::rules::External& r) { r.text = text_; }, [](vs::rules::None&) {}},
                    rules);
     }
-    if (auto* m = std::get_if<vs::rules::Managed>(&rules)) {
+    if (auto* m = get_if<vs::rules::Managed>(&rules)) {
         const auto n = std::min(m->fields.blocks.size(), block_text_.size());
         for (std::size_t i = 0; i < n; ++i)
             if (block_text_[i].dirty) m->fields.blocks[i].text = block_text_[i].content;
@@ -112,7 +112,7 @@ Draft State::draft() const {
 }
 
 Access State::access(std::string_view agent) const {
-    const auto* m = std::get_if<vs::rules::Managed>(&rules_);
+    const auto* m = get_if<vs::rules::Managed>(&rules_);
     if (!m) return Access::Unspecified;
     if (std::ranges::find(m->allowed, agent) != m->allowed.end()) return Access::Allow;
     if (std::ranges::find(m->disallowed, agent) != m->disallowed.end()) return Access::Disallow;
@@ -122,9 +122,9 @@ Access State::access(std::string_view agent) const {
 std::optional<Intent> State::reduce(Local m) {
     namespace l = local;
     using R = std::optional<Intent>;
-    auto* managed = std::get_if<vs::rules::Managed>(&rules_);
+    auto* managed = get_if<vs::rules::Managed>(&rules_);
     auto erase_at = [](auto& v, std::size_t i) { v.erase(v.begin() + static_cast<std::ptrdiff_t>(i)); };
-    return std::visit(
+    return visit(
         overloaded{
             [&](l::Open& a) -> R {
                 if (edit(a.role)) return Intent{vs::intent::Open{std::move(a.role)}};
@@ -135,7 +135,7 @@ std::optional<Intent> State::reduce(Local m) {
                 return Intent{vs::intent::New{}};
             },
             [&](l::Role& a) -> R {
-                if (!std::holds_alternative<vs::rules::External>(rules_)) role_ = std::move(a.value);
+                if (!holds_alternative<vs::rules::External>(rules_)) role_ = std::move(a.value);
                 return std::nullopt;
             },
             [&](l::Models& a) -> R {
@@ -214,17 +214,17 @@ std::optional<Intent> State::reduce(Local m) {
             },
             [&](l::CopyFrom& a) -> R {
                 const auto it = std::ranges::find_if(entries_, [&](const Workflow& w) {
-                    return w.role == a.role && !std::holds_alternative<vs::rules::None>(w.rules);
+                    return w.role == a.role && !holds_alternative<vs::rules::None>(w.rules);
                 });
                 if (it == entries_.end()) return std::nullopt;
                 const Workflow entry = *it;
                 Rules rules;
-                if (const auto* src = std::get_if<vs::rules::Managed>(&entry.rules)) {
+                if (const auto* src = get_if<vs::rules::Managed>(&entry.rules)) {
                     auto copy = *src;
                     copy.name = std::format("{} copy", src->name);
                     rules = std::move(copy);
                 } else {
-                    const auto* ext = std::get_if<vs::rules::External>(&entry.rules);
+                    const auto* ext = get_if<vs::rules::External>(&entry.rules);
                     vs::rules::Managed copy;
                     copy.name = std::format("{} copy", a.role);
                     copy.notes = ext ? ext->text : std::get<vs::rules::HandWritten>(entry.rules).text;

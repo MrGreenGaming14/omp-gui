@@ -64,7 +64,7 @@ struct Peer {
     std::string key() { return node().key().to_string(); }
     std::string udp() {
         auto status = node().status();
-        const auto* l = std::get_if<p2p::endpoint::Listening>(&status.endpoint);
+        const auto* l = get_if<p2p::endpoint::Listening>(&status.endpoint);
         REQUIRE_MESSAGE(l != nullptr, "the endpoint listens");
         return l->udp.at(0);
     }

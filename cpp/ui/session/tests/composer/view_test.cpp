@@ -85,7 +85,7 @@ TEST_CASE("typing, undo and send run through the state") {
     send->click();
     QApplication::processEvents();
     REQUIRE(h.intents.size() == 1);
-    CHECK(std::get<intent::Submit>(h.intents[0]).prompt.text == "hello \nx");
+    CHECK(get<intent::Submit>(h.intents[0]).prompt.text == "hello \nx");
     CHECK(h.view.editor()->toPlainText().isEmpty());
     CHECK_MESSAGE(find<QPushButton>(h.view, "composer stop"), "the stop button shows while the send starts");
 }

@@ -46,39 +46,39 @@ Intent Panel::start(std::string what, Intent intent) {
 std::pair<panel::Task, std::optional<Intent>> Panel::update(panel::Message message) {
     namespace m = panel::msg;
     std::optional<Intent> event;
-    if (auto* s = std::get_if<m::Surface>(&message)) {
+    if (auto* s = get_if<m::Surface>(&message)) {
         auto i = index(s->uri);
         if (!i) return {};
         auto [task, ev] = tabs_[*i].state.update(std::move(s->message));
         return {panel::Task::of(s->uri, std::move(task)), std::move(ev)};
     }
-    if (auto* s = std::get_if<m::Select>(&message)) {
+    if (auto* s = get_if<m::Select>(&message)) {
         if (index(s->uri)) active_ = std::move(s->uri);
-    } else if (std::holds_alternative<m::Launcher>(message)) {
+    } else if (holds_alternative<m::Launcher>(message)) {
         active_.reset();
-    } else if (auto* c = std::get_if<m::Close>(&message)) {
+    } else if (auto* c = get_if<m::Close>(&message)) {
         detach(c->uri);
         event = intent::Close{std::move(c->uri)};
-    } else if (auto* u = std::get_if<m::Url>(&message)) {
+    } else if (auto* u = get_if<m::Url>(&message)) {
         url_ = std::move(u->url);
-    } else if (std::holds_alternative<m::OpenUrl>(message)) {
+    } else if (holds_alternative<m::OpenUrl>(message)) {
         std::string url = trim(url_);
-        const bool ready = !url.empty() && !std::holds_alternative<loa::view::surface::browser_status::Missing>(browser_);
+        const bool ready = !url.empty() && !holds_alternative<loa::view::surface::browser_status::Missing>(browser_);
         if (ready) event = start("Opening " + url, intent::OpenBrowser{url});
-    } else if (auto* p = std::get_if<m::Picker>(&message)) {
+    } else if (auto* p = get_if<m::Picker>(&message)) {
         if (auto path = picker_.update(std::move(p->message))) event = start("Opening " + path->string(), intent::OpenDocument{*path});
-    } else if (auto* a = std::get_if<m::Address>(&message)) {
+    } else if (auto* a = get_if<m::Address>(&message)) {
         address_ = std::move(a->address);
-    } else if (auto* p = std::get_if<m::Password>(&message)) {
+    } else if (auto* p = get_if<m::Password>(&message)) {
         password_ = std::move(p->password);
-    } else if (std::holds_alternative<m::Connect>(message)) {
+    } else if (holds_alternative<m::Connect>(message)) {
         std::string address = trim(address_);
         if (!address.empty()) {
             std::optional<std::string> password;
             if (!password_.empty()) password = std::exchange(password_, {});
             event = start("Connecting to " + address, intent::OpenVm{address, std::move(password)});
         }
-    } else if (auto* o = std::get_if<m::OpenAvailable>(&message)) {
+    } else if (auto* o = get_if<m::OpenAvailable>(&message)) {
         if (index(o->uri)) {
             active_ = std::move(o->uri);
         } else {
@@ -87,14 +87,14 @@ std::pair<panel::Task, std::optional<Intent>> Panel::update(panel::Message messa
         }
     }
 #if defined(LOA_REMOTE_VIDEO)
-    else if (auto* v = std::get_if<m::Video>(&message)) {
+    else if (auto* v = get_if<m::Video>(&message)) {
         if (v->enabled != video_.enabled) {
             video_.enabled = v->enabled;
             event = intent::SetVideo{v->enabled};
         }
     }
 #endif
-    else if (auto* c = std::get_if<m::Capture>(&message)) {
+    else if (auto* c = get_if<m::Capture>(&message)) {
         const bool blocked = c->capture == Capture::VirtualDisplay && capture_.virtual_display_missing.has_value();
         if (c->capture != capture_.selected && !blocked) {
             capture_.selected = c->capture;

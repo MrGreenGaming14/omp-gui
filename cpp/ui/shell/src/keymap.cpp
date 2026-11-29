@@ -83,16 +83,16 @@ bool is_modifier_key(Named n) { return n >= Named::Shift; }
 std::string_view name(Named n) { return NAMED_NAMES[static_cast<std::size_t>(n)]; }
 
 Chord Chord::make(ChordKey key, Modifiers modifiers) {
-    if (const auto* c = std::get_if<char32_t>(&key)) key = detail::to_lower(*c);
+    if (const auto* c = get_if<char32_t>(&key)) key = detail::to_lower(*c);
     return Chord{key, modifiers & (Modifiers::ctrl() | Modifiers::alt() | Modifiers::shift() | Modifiers::logo())};
 }
 
 std::optional<Chord> Chord::from_event(const KeyPress& event) {
     ChordKey k;
-    if (const auto* n = std::get_if<Named>(&event.key)) {
+    if (const auto* n = get_if<Named>(&event.key)) {
         if (is_modifier_key(*n)) return std::nullopt;
         k = *n;
-    } else if (const auto* text = std::get_if<std::string>(&event.key)) {
+    } else if (const auto* text = get_if<std::string>(&event.key)) {
         if (event.latin) {
             k = *event.latin;
         } else {
@@ -111,7 +111,7 @@ std::string Chord::label(Platform platform) const {
     std::string out;
     for (const auto& m : MODIFIERS)
         if (modifiers.contains(m.m)) out += pick(m.word, m.glyph);
-    if (const auto* c = std::get_if<char32_t>(&key)) {
+    if (const auto* c = get_if<char32_t>(&key)) {
         detail::push_utf8(out, detail::to_upper(*c));
     } else {
         const auto n = std::get<Named>(key);

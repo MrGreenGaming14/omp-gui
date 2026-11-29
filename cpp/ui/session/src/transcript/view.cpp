@@ -377,7 +377,7 @@ struct Prose {
     }
 
     QWidget* block(const md::Block& b, std::size_t index, float spacing, QWidget* parent) {
-        return std::visit(
+        return visit(
             [&](const auto& x) -> QWidget* {
                 using T = std::decay_t<decltype(x)>;
                 if constexpr (std::is_same_v<T, md::Paragraph>) {
@@ -583,7 +583,7 @@ void mix_node(std::size_t& h, const core::Node& n) {
     mix(h, std::hash<std::string>{}(n.text));
     for (const auto& [name, value] : n.attrs) {
         mix(h, std::hash<std::string>{}(name));
-        std::visit(
+        visit(
             [&](const auto& v) {
                 using T = std::decay_t<decltype(v)>;
                 if constexpr (std::is_same_v<T, core::Value::Bytes> || std::is_same_v<T, core::Value::List>) mix(h, v.size());
@@ -696,7 +696,7 @@ void TranscriptView::render(const State& state, const core::Dom& dom) {
 void TranscriptView::apply(const Task& task) {
     auto* bar = scroll_->verticalScrollBar();
     for (const auto& o : task.ops) {
-        std::visit(
+        visit(
             [&](const auto& x) {
                 using T = std::decay_t<decltype(x)>;
                 if constexpr (std::is_same_v<T, op::SnapToEnd>) bar->setValue(bar->maximum());

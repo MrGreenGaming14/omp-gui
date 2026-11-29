@@ -282,7 +282,7 @@ void TestApp::key(palette::Named named, palette::Modifiers modifiers) {
 void TestApp::pump_feeds() {
     std::map<std::string, Subscription> wanted;
     for (auto& sub : app->subscription()) {
-        auto key = std::visit([](const auto& s) { return s.key; }, sub);
+        auto key = visit([](const auto& s) { return s.key; }, sub);
         wanted.emplace(std::move(key), std::move(sub));
     }
     std::erase_if(feeds_, [&](const auto& feed) { return !wanted.contains(feed.first); });
@@ -290,7 +290,7 @@ void TestApp::pump_feeds() {
     for (auto& [key, sub] : wanted) {
         if (feeds_.contains(key)) continue;
         auto feed = std::make_unique<Feed>();
-        if (auto* every = std::get_if<subscription::Every>(&sub)) {
+        if (auto* every = get_if<subscription::Every>(&sub)) {
             feed->every = std::move(every->message);
             feed->period = every->period;
             feed->due = now + every->period;

@@ -104,7 +104,7 @@ std::vector<imp::Found> picked(std::span<const imp::Found> found, std::span<cons
 std::vector<std::tuple<vp::ImportSource, std::string, vp::ImportOutcome>> outcomes(const imp::ImportReport& report) {
     std::vector<std::tuple<vp::ImportSource, std::string, vp::ImportOutcome>> out;
     for (const auto& entry : report.entries) {
-        vp::ImportOutcome outcome = std::visit(
+        vp::ImportOutcome outcome = visit(
             overloaded{
                 [](const imp::outcome::Imported&) -> vp::ImportOutcome { return vp::import_outcome::Imported{}; },
                 [](const imp::outcome::Duplicate& d) -> vp::ImportOutcome {
@@ -135,9 +135,9 @@ std::vector<vp::PeerTools> peer_tools(std::span<const trust::IssuedRecord> issue
             });
         };
         const bool drive = may(trust::Action::drive, [](const trust::Resource& resource) {
-            return std::holds_alternative<trust::resource::Session>(resource) || std::holds_alternative<trust::resource::Prompt>(resource) ||
-                   std::holds_alternative<trust::resource::Project>(resource) ||
-                   std::holds_alternative<trust::resource::FutureSessions>(resource);
+            return holds_alternative<trust::resource::Session>(resource) || holds_alternative<trust::resource::Prompt>(resource) ||
+                   holds_alternative<trust::resource::Project>(resource) ||
+                   holds_alternative<trust::resource::FutureSessions>(resource);
         });
         std::vector<vp::ToolRule> rules;
         if (drive) {
@@ -148,14 +148,14 @@ std::vector<vp::PeerTools> peer_tools(std::span<const trust::IssuedRecord> issue
                     if (server.name == trust::REMOTE_SERVER) {
                         const auto action = tool.name == remote::REMOTE_BASH ? trust::Action::exec : trust::Action::read;
                         allowed = may(action, [&](const trust::Resource& resource) {
-                            const auto* ssh = std::get_if<trust::resource::Ssh>(&resource);
+                            const auto* ssh = get_if<trust::resource::Ssh>(&resource);
                             return ssh && std::ranges::find(hosts, ssh->host) != hosts.end();
                         });
                     } else if (tool.name.starts_with(SURFACE_TOOL_PREFIX)) {
                         const auto action = tool.name == "surface_screenshot" ? trust::Action::view : trust::Action::drive;
                         const std::string prefix = "surface://" + server.name + "/";
                         allowed = may(action, [&](const trust::Resource& resource) {
-                            const auto* surface = std::get_if<trust::resource::Surface>(&resource);
+                            const auto* surface = get_if<trust::resource::Surface>(&resource);
                             return surface && surface->uri.starts_with(prefix);
                         });
                     }

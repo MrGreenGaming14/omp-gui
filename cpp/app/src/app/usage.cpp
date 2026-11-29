@@ -158,7 +158,7 @@ Task State::refresh() {
 }
 
 std::pair<Task, std::optional<Event>> State::update(Message message) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](usage::msg::Refresh&) -> std::pair<Task, std::optional<Event>> { return {refresh(), std::nullopt}; },
             [&](usage::msg::Loaded& l) -> std::pair<Task, std::optional<Event>> {

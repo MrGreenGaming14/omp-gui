@@ -45,7 +45,7 @@ std::optional<Intent> local(State& s, Local m) { return s.update(Message{std::mo
 
 rules::Managed managed(const State& s) {
     const auto rules = s.draft().workflow.rules;
-    REQUIRE(std::holds_alternative<rules::Managed>(rules));
+    REQUIRE(holds_alternative<rules::Managed>(rules));
     return std::get<rules::Managed>(rules);
 }
 
@@ -72,10 +72,10 @@ TEST_CASE("workflows: edit managed and save") {
     local(s, local::Name{"Review"});
     auto saved = local(s, local::Save{});
     REQUIRE(saved);
-    REQUIRE(std::holds_alternative<in::Save>(*saved));
+    REQUIRE(holds_alternative<in::Save>(*saved));
     const auto& save = std::get<in::Save>(*saved);
     CHECK(save.previous_role == std::optional<std::string>("RESEARCH"));
-    REQUIRE(std::holds_alternative<rules::Managed>(save.draft.workflow.rules));
+    REQUIRE(holds_alternative<rules::Managed>(save.draft.workflow.rules));
     const auto& m = std::get<rules::Managed>(save.draft.workflow.rules);
     CHECK(m.name == "Review");
     CHECK(m.allowed == Strings{"critic"});
@@ -91,7 +91,7 @@ TEST_CASE("workflows: hand-written edit is saved as raw text") {
     REQUIRE(saved);
     const auto& save = std::get<in::Save>(*saved);
     CHECK(save.previous_role == std::optional<std::string>("DEEP"));
-    REQUIRE(std::holds_alternative<rules::HandWritten>(save.draft.workflow.rules));
+    REQUIRE(holds_alternative<rules::HandWritten>(save.draft.workflow.rules));
     const auto& text = std::get<rules::HandWritten>(save.draft.workflow.rules).text;
     CHECK(text.find("New ") != std::string::npos);
     CHECK(text.find("## Deep Mode") != std::string::npos);
@@ -204,7 +204,7 @@ TEST_CASE("workflows: external rules are raw and cannot be renamed") {
     CHECK(s.draft().workflow.rules == Rules{rules::External{"External\n"}});
     local(s, local::Text{"New " + s.text()});
     const auto rules = s.draft().workflow.rules;
-    REQUIRE(std::holds_alternative<rules::External>(rules));
+    REQUIRE(holds_alternative<rules::External>(rules));
     const auto& text = std::get<rules::External>(rules).text;
     CHECK(text.find("New ") != std::string::npos);
     CHECK(text.find("External") != std::string::npos);

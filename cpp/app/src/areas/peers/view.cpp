@@ -219,7 +219,7 @@ QWidget* State::folder_view(const Browser& browser, const Emit& send) {
         preview = widgets::card(widgets::label("Pick a file to open it here", TextRole::Label, kit::Tone::Muted));
     } else {
         const auto& file = *browser.file;
-        const auto* text = std::get_if<std::string>(&file.preview);
+        const auto* text = get_if<std::string>(&file.preview);
         const bool editable = browser.can_write && text;
         auto* body = new QWidget;
         auto* body_layout = column(body, SpaceRole::S);

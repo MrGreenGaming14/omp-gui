@@ -110,7 +110,7 @@ void create_project(TestApp& test, const std::string& name, const fs::path& fold
 std::vector<std::string> listed_history(const TestApp& test) {
     const auto* history = projects(test).screen()->omp_history();
     REQUIRE(history != nullptr);
-    const auto* ready = std::get_if<vs::omp_history::Ready>(history);
+    const auto* ready = get_if<vs::omp_history::Ready>(history);
     REQUIRE_MESSAGE(ready != nullptr, "expected a loaded terminal history");
     std::vector<std::string> ids;
     for (const auto& row : ready->rows) ids.push_back(row.id);

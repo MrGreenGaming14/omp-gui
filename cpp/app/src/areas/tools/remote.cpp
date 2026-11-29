@@ -30,7 +30,7 @@ std::string prefixed(std::uint64_t id) { return std::string(REQUEST_PREFIX) + st
 // session's (else any session's) running turn.
 const app_runtime::Session* target_session(const remote::Prompt& prompt, const Ctx& ctx) {
     const auto& sessions = ctx.runtime.sessions();
-    if (const auto* request = std::get_if<remote::ApprovalRequest>(&prompt)) return sessions.get(request->session_id);
+    if (const auto* request = get_if<remote::ApprovalRequest>(&prompt)) return sessions.get(request->session_id);
     if (const auto* active = sessions.active(); active && active->is_busy()) return active;
     for (const auto& [_, session] : sessions.iter())
         if (session.is_busy()) return &session;
@@ -182,7 +182,7 @@ std::expected<void, std::string> Remote::answer_card(const app_runtime::SessionI
         }
     bool taken = false;
     if (kind) {
-        if (std::holds_alternative<remote::HostKeyPrompt>(*kind)) {
+        if (holds_alternative<remote::HostKeyPrompt>(*kind)) {
             taken = queue->answer(*id, value == TRUST);
         } else {
             auto approval = remote::Approval::from_answer(value, answer.reason).value_or(remote::Approval::deny(answer.reason));
@@ -231,7 +231,7 @@ std::expected<std::vector<vp::AuditRow>, std::string> Remote::audit(const std::s
 }
 
 std::pair<core::DecisionKind, core::Value> decision_options(const remote::Prompt& prompt) {
-    if (std::holds_alternative<remote::HostKeyPrompt>(prompt))
+    if (holds_alternative<remote::HostKeyPrompt>(prompt))
         return {core::DecisionKind::Question, core::Value(std::vector<std::string>{std::string(TRUST), std::string(REJECT)})};
     return {core::DecisionKind::Approval,
             core::Value(std::vector<std::string>{std::string(core::answer::ALLOW_ONCE), std::string(core::answer::ALLOW_SESSION),
@@ -239,7 +239,7 @@ std::pair<core::DecisionKind, core::Value> decision_options(const remote::Prompt
 }
 
 std::string title(const remote::Prompt& prompt) {
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [](const remote::HostKeyPrompt& p) {
                               if (p.change.kind == remote::HostKeyChange::Kind::new_key) return "Trust the host key of " + p.host + "?";
                               return "The host key of " + p.host + " CHANGED";
@@ -257,7 +257,7 @@ std::string title(const remote::Prompt& prompt) {
 }
 
 std::string body(const remote::Prompt& prompt) {
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [](const remote::HostKeyPrompt& p) {
                               std::string out = remote::host_name(p.hostname, p.port) + " presented " + p.key_type + " key\n" + p.fingerprint;
                               if (p.change.kind == remote::HostKeyChange::Kind::new_key) {
@@ -279,7 +279,7 @@ std::string body(const remote::Prompt& prompt) {
 }
 
 vp::RemotePrompt panel_prompt(const remote::PromptView& prompt) {
-    const auto kind = std::holds_alternative<remote::HostKeyPrompt>(prompt.prompt) ? vp::PromptKind::HostKey : vp::PromptKind::Approval;
+    const auto kind = holds_alternative<remote::HostKeyPrompt>(prompt.prompt) ? vp::PromptKind::HostKey : vp::PromptKind::Approval;
     return {prompt.id, kind, title(prompt.prompt), body(prompt.prompt)};
 }
 

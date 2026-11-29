@@ -53,7 +53,7 @@ void Ctx::end_session(std::string_view id, bool delete_) {
     const bool was_active = runtime.sessions().is_active(id);
     auto transition = runtime.dispatch(app_runtime::command::Close{SessionId(id), delete_});
     std::erase_if(transition.events, [&](app_runtime::RuntimeEvent& event) {
-        if (auto* notice = std::get_if<app_runtime::runtime_event::Notice>(&event)) {
+        if (auto* notice = get_if<app_runtime::runtime_event::Notice>(&event)) {
             notice_ = notice->text;
             return true;
         }

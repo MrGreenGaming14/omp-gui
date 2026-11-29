@@ -412,10 +412,10 @@ void TerminalView::render(const State& state) {
 void TerminalView::apply(const Task& task) {
     auto* clipboard = QGuiApplication::clipboard();
     for (const auto& o : task.ops) {
-        if (const auto* write = std::get_if<op::WriteClipboard>(&o)) {
+        if (const auto* write = get_if<op::WriteClipboard>(&o)) {
             if (write->primary && !clipboard->supportsSelection()) continue;
             clipboard->setText(qs(write->text), write->primary ? QClipboard::Selection : QClipboard::Clipboard);
-        } else if (const auto* read = std::get_if<op::ReadClipboard>(&o)) {
+        } else if (const auto* read = get_if<op::ReadClipboard>(&o)) {
             const QString text = clipboard->text(QClipboard::Clipboard);
             emit message(msg::Paste{read->tab, text.isNull() ? std::nullopt : std::optional(text.toStdString())});
         }

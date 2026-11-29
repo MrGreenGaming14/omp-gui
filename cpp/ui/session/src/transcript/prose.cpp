@@ -287,7 +287,7 @@ namespace {
 void dump(std::string& out, const std::vector<Block>& blocks, int depth) {
     const std::string pad(static_cast<std::size_t>(depth) * 2, ' ');
     for (const auto& b : blocks) {
-        std::visit(
+        visit(
             [&](const auto& x) {
                 using T = std::decay_t<decltype(x)>;
                 if constexpr (std::is_same_v<T, Paragraph>) out += pad + "P " + plain(x.text) + "\n";
@@ -358,13 +358,13 @@ namespace {
 
 const std::string* find_code(const std::vector<md::Block>& blocks, std::size_t& index) {
     for (const auto& b : blocks) {
-        if (const auto* c = std::get_if<md::CodeBlock>(&b.v)) {
+        if (const auto* c = get_if<md::CodeBlock>(&b.v)) {
             if (index == 0) return &c->code;
             --index;
-        } else if (const auto* l = std::get_if<md::List>(&b.v)) {
+        } else if (const auto* l = get_if<md::List>(&b.v)) {
             for (const auto& bullet : l->bullets)
                 if (const auto* code = find_code(bullet.items, index)) return code;
-        } else if (const auto* q = std::get_if<md::Quote>(&b.v)) {
+        } else if (const auto* q = get_if<md::Quote>(&b.v)) {
             if (const auto* code = find_code(q->items, index)) return code;
         }
     }

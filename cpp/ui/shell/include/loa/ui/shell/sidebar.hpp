@@ -78,7 +78,7 @@ struct MoveTo {
 };
 } // namespace msg
 
-using Message = std::variant<msg::Emit, msg::Search, msg::OpenPeers, msg::ToggleMachines, msg::PickMachine, msg::OpenSession,
+using Message = loa::runtime::Thin<msg::Emit, msg::Search, msg::OpenPeers, msg::ToggleMachines, msg::PickMachine, msg::OpenSession,
                              msg::TogglePin, msg::ToggleProjectPin, msg::ShowMoreRecents, msg::ToggleMoveMenu, msg::MoveTo>;
 using Event = SidebarIntent;
 

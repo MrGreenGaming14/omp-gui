@@ -111,7 +111,7 @@ struct SystemTheme {
 };
 } // namespace msg
 
-using Message = std::variant<msg::Emit, msg::Sidebar, msg::SelectTab, msg::TabsWheel, msg::DragStart, msg::DragMove, msg::DragEnd,
+using Message = loa::runtime::Thin<msg::Emit, msg::Sidebar, msg::SelectTab, msg::TabsWheel, msg::DragStart, msg::DragMove, msg::DragEnd,
                              msg::TogglePanel, msg::ToggleFull, msg::FrameSized, msg::SetTheme, msg::SystemTheme>;
 using Event = Intent;
 

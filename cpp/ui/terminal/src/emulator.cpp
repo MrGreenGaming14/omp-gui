@@ -144,7 +144,7 @@ struct Emulator::Impl {
     static void on_output(const char* s, std::size_t len, void* user) {
         auto& self = *static_cast<Impl*>(user);
         if (!self.events.empty())
-            if (auto* last = std::get_if<event::PtyWrite>(&self.events.back())) {
+            if (auto* last = get_if<event::PtyWrite>(&self.events.back())) {
                 last->bytes.insert(last->bytes.end(), s, s + len);
                 return;
             }

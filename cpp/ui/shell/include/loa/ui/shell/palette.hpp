@@ -14,6 +14,7 @@
 #include "loa/ui/shell/command_id.hpp"
 #include "loa/ui/shell/keymap.hpp"
 #include "loa/ui/shell/task.hpp"
+#include "loa/runtime/thin.hpp"
 
 
 namespace loa::ui::shell::palette {
@@ -86,7 +87,7 @@ struct Scrolled {
 };
 } // namespace msg
 
-using Message = std::variant<msg::Open, msg::OpenShortcuts, msg::Close, msg::Toggle, msg::QueryChanged, msg::SelectNext,
+using Message = loa::runtime::Thin<msg::Open, msg::OpenShortcuts, msg::Close, msg::Toggle, msg::QueryChanged, msg::SelectNext,
                              msg::SelectPrevious, msg::Submit, msg::Activate, msg::Scrolled>;
 
 namespace event {

@@ -38,11 +38,11 @@ domain::AuthMode auth_mode_from_view(shown::AuthMode mode) {
 
 // Both sides hold Text, Int, Float and Bool in the same order.
 shown::FieldValue field_value_to_view(const domain::FieldValue& value) {
-    return std::visit([](const auto& v) { return shown::FieldValue(v); }, value.v);
+    return visit([](const auto& v) { return shown::FieldValue(v); }, value.v);
 }
 
 domain::FieldValue field_value_from_view(shown::FieldValue value) {
-    return std::visit([](auto&& v) { return domain::FieldValue{domain::FieldValue::Storage(std::move(v))}; }, std::move(value));
+    return visit([](auto&& v) { return domain::FieldValue{domain::FieldValue::Storage(std::move(v))}; }, std::move(value));
 }
 
 } // namespace
@@ -67,7 +67,7 @@ shown::ProviderKey provider_key_to_view(const login::ProviderKey& key) { return 
 login::ProviderKey provider_key_from_view(shown::ProviderKey key) { return login::ProviderKey{std::move(key.harness), std::move(key.provider)}; }
 
 shown::ProviderEntry provider_to_view(const login::ProviderEntry& entry) {
-    shown::Auth auth = std::visit(Overloaded{
+    shown::Auth auth = visit(Overloaded{
                                       [](const login::auth::Login& a) -> shown::Auth { return shown::auth::Login{a.signed_in, a.account}; },
                                       [](const login::auth::ApiKey& a) -> shown::Auth { return shown::auth::ApiKey{a.configured_via, a.instructions}; },
                                       [](const login::auth::Unavailable& a) -> shown::Auth { return shown::auth::Unavailable{a.reason}; },
@@ -83,7 +83,7 @@ shown::Credential credential_to_view(const login::Credential& credential) {
 shown::LoginUpdate login_update_to_view(::loa::contracts::LoginUpdate update) {
     namespace c = ::loa::contracts::login;
     namespace v = shown::login_update;
-    return std::visit(Overloaded{
+    return visit(Overloaded{
                           [](c::Url& u) -> shown::LoginUpdate { return v::Url{std::move(u.url), std::move(u.launch_url), std::move(u.instructions)}; },
                           [](c::Progress& p) -> shown::LoginUpdate { return v::Progress{std::move(p.text)}; },
                           [](c::Prompt& p) -> shown::LoginUpdate { return v::Prompt{std::move(p.message), std::move(p.placeholder)}; },

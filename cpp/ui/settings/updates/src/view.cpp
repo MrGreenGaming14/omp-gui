@@ -123,7 +123,7 @@ void UpdatesView::render(const State& state) {
             if (!staged_offer) add(row, action(std::format("Download {}", *p.offer), ButtonKind::primary(), start(in::Stage{id})));
             else if (!p.report || p.report->to != *p.offer) add(row, action("Run gate checks", ButtonKind::primary(), start(in::Gate{id})));
         }
-        const bool app = std::holds_alternative<vu::product_kind::App>(p.kind);
+        const bool app = holds_alternative<vu::product_kind::App>(p.kind);
         if (app && staged_offer) add(row, action("Verify signature", ButtonKind::ghost(), start(in::Verify{id})));
         if (p.active && p.active->previous)
             add(row, action(std::format("Roll back to {}", *p.active->previous), ButtonKind::ghost(), start(in::Rollback{id})));
@@ -137,7 +137,7 @@ void UpdatesView::render(const State& state) {
         const auto checked = p.last_check_unix ? std::format("checked {}", loa::runtime::time::ago(static_cast<std::int64_t>(d.now_unix) * 1000,
                                                                                                      static_cast<std::int64_t>(*p.last_check_unix) * 1000))
                                                : std::string("not checked yet");
-        const auto in_use = std::visit(
+        const auto in_use = visit(
             []<class I>(const I& i) -> std::string {
                 namespace ins = vu::installed;
                 if constexpr (std::is_same_v<I, ins::Unknown>) return "not looked for yet";
@@ -149,7 +149,7 @@ void UpdatesView::render(const State& state) {
             p.installed);
         std::string signature = "not checked (download the update first)";
         if (p.signature)
-            signature = std::visit(
+            signature = visit(
                 []<class S>(const S& s) -> std::string {
                     namespace ss = vu::signature_status;
                     if constexpr (std::is_same_v<S, ss::Verified>) return "verified with a trusted key";
@@ -169,7 +169,7 @@ void UpdatesView::render(const State& state) {
         add(facts, labeled("Staged", staged));
         if (p.pin) add(facts, labeled("Pinned", *p.pin));
         if (p.waiting_past) add(facts, labeled("Waiting", std::format("skipping {} and older", *p.waiting_past)));
-        if (std::holds_alternative<vu::product_kind::App>(p.kind)) add(facts, labeled("Signature", signature));
+        if (holds_alternative<vu::product_kind::App>(p.kind)) add(facts, labeled("Signature", signature));
         QWidget* gate = p.report ? report(*p.report) : caption("No gate report yet.");
         auto* col = vcol({facts, gate}, spi(SpaceRole::M));
         if (!str::trim(p.changelog).empty()) add(col, folded("Release notes", lines_of(p.changelog), NOTE_LINES, " lines"));
@@ -179,8 +179,8 @@ void UpdatesView::render(const State& state) {
     auto product = [&](const Product& p) -> QWidget* {
         const bool open = state.selected == p.id;
         const auto [tone, line] = status(p, d.turn_running);
-        const char* kind = std::holds_alternative<vu::product_kind::App>(p.kind) ? "app"
-                           : std::holds_alternative<vu::product_kind::Omp>(p.kind) ? "omp"
+        const char* kind = holds_alternative<vu::product_kind::App>(p.kind) ? "app"
+                           : holds_alternative<vu::product_kind::Omp>(p.kind) ? "omp"
                                                                                    : "harness";
         // Rust: a flat button around chevron, name and kind badge, then the versions.
         auto* name = new kit::LayoutButton;
@@ -215,7 +215,7 @@ void UpdatesView::render(const State& state) {
     if (d.peers.empty()) {
         peers = kw::label("No peers yet.", TextRole::Label, Tone::Muted);
     } else {
-        const auto behind = std::ranges::count_if(d.peers, [](const PeerStanding& p) { return std::holds_alternative<vu::standing::Behind>(p.standing); });
+        const auto behind = std::ranges::count_if(d.peers, [](const PeerStanding& p) { return holds_alternative<vu::standing::Behind>(p.standing); });
         const auto summary = behind == 0 ? std::string("No peer is behind.") : behind == 1 ? std::string("1 peer is behind.") : std::format("{} peers are behind.", behind);
         peers = vcol({kw::label(summary, TextRole::Label, Tone::Muted)}, spi(SpaceRole::S));
         for (const auto& p : d.peers) {

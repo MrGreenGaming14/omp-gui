@@ -69,7 +69,7 @@ TEST_CASE("the pixel viewer takes clicks and typing once focused") {
     const auto apply = [&](const panel::Message& m) {
         auto [task, _] = panel.update(m);
         for (const auto& w : task.work)
-            if (const auto* s = std::get_if<work::Send>(&w.work)) sent.push_back(s->event.input);
+            if (const auto* s = get_if<work::Send>(&w.work)) sent.push_back(s->event.input);
         view.render(panel);
     };
     QObject::connect(&view, &PanelView::message, &view, apply);
@@ -92,8 +92,8 @@ TEST_CASE("the pixel viewer takes clicks and typing once focused") {
     std::size_t presses = 0;
     std::vector<vs::Input> typed;
     for (const auto& i : sent) {
-        if (std::holds_alternative<input::MouseButton>(i)) ++presses;
-        if (std::holds_alternative<input::Text>(i)) typed.push_back(i);
+        if (holds_alternative<input::MouseButton>(i)) ++presses;
+        if (holds_alternative<input::Text>(i)) typed.push_back(i);
     }
     CHECK(presses == 2);
     CHECK(typed == std::vector<vs::Input>{input::Text{"h"}, input::Text{"i"}});

@@ -121,9 +121,9 @@ void ProjectView::render(const State& state) {
 
     if (const auto* history = state.omp_history()) {
         QWidget* content = nullptr;
-        if (std::holds_alternative<vs::omp_history::Loading>(*history))
+        if (holds_alternative<vs::omp_history::Loading>(*history))
             content = kw::label("Loading terminal history\u2026", TextRole::Label, Tone::Muted);
-        else if (const auto* f = std::get_if<vs::omp_history::Failed>(history))
+        else if (const auto* f = get_if<vs::omp_history::Failed>(history))
             content = kw::label(f->message, TextRole::Label, Tone::Danger);
         else if (const auto& rows = std::get<vs::omp_history::Ready>(*history).rows; rows.empty())
             content = kw::label("No saved terminal conversations.", TextRole::Label, Tone::Muted);

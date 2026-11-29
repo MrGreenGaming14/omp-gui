@@ -197,13 +197,13 @@ std::vector<DeskIntent> Desk::card(const std::string& session, Message message) 
     if (it == sessions_.end()) return {};
     auto intent = it->second.update(std::move(message)).second;
     if (!intent) return {};
-    if (auto* a = std::get_if<loa::view::session::decisions::intent::Answer>(&*intent))
+    if (auto* a = get_if<loa::view::session::decisions::intent::Answer>(&*intent))
         return {di::Answer{session, a->decision, std::move(a->answer)}};
     return {di::OpenLink{std::get<loa::view::session::decisions::intent::OpenLink>(*intent).url}};
 }
 
 std::vector<DeskIntent> Desk::update(DeskMessage message) {
-    return std::visit(
+    return visit(
         [&](auto& m) -> std::vector<DeskIntent> {
             using T = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<T, desk_msg::Card>) {

@@ -23,7 +23,7 @@ awaitable<void> read_loop(TabId id, std::shared_ptr<PtyChannel> channel, std::sh
     channel.reset();
     for (;;) {
         auto read = co_await reader->read();
-        const bool more = read && std::holds_alternative<port::channel_read::Data>(*read);
+        const bool more = read && holds_alternative<port::channel_read::Data>(*read);
         if (queue->closed()) co_return;
         post(msg::Output{id, describe(std::move(read))});
         if (!more) co_return;
@@ -46,7 +46,7 @@ awaitable<void> write_loop(TabId id, std::shared_ptr<PtyChannel> channel, std::s
     for (bool done = false; !done && result;) {
         done = queue->closed();
         while (auto item = queue->try_pop()) {
-            if (auto* b = std::get_if<inputs::Bytes>(&*item)) result = co_await writer->write(std::move(b->bytes));
+            if (auto* b = get_if<inputs::Bytes>(&*item)) result = co_await writer->write(std::move(b->bytes));
             else result = co_await writer->resize(std::get<inputs::Resize>(*item).size);
             if (!result) break;
         }
@@ -74,7 +74,7 @@ Runner::~Runner() = default;
 
 void Runner::run(const Task& task, std::shared_ptr<const PtyBackend> backend) const {
     for (const auto& o : task.ops) {
-        if (const auto* open = std::get_if<op::Open>(&o)) {
+        if (const auto* open = get_if<op::Open>(&o)) {
             asio::co_spawn(
                 impl_->executor,
                 [backend, open = *open, post = impl_->post]() -> awaitable<void> {
@@ -83,7 +83,7 @@ void Runner::run(const Task& task, std::shared_ptr<const PtyBackend> backend) co
                     else post(msg::Output{open.tab, std::unexpected(channel.error().message())});
                 },
                 asio::detached);
-        } else if (const auto* drive = std::get_if<op::Drive>(&o)) {
+        } else if (const auto* drive = get_if<op::Drive>(&o)) {
             asio::co_spawn(impl_->executor, read_loop(drive->tab, drive->channel, drive->input, impl_->post), asio::detached);
             asio::co_spawn(asio::make_strand(impl_->executor), write_loop(drive->tab, drive->channel, drive->input, impl_->post), asio::detached);
         }
@@ -93,14 +93,14 @@ void Runner::run(const Task& task, std::shared_ptr<const PtyBackend> backend) co
 // ---- Backends -----------------------------------------------------------------------------------
 
 awaitable<port::Result<PtyChannel>> LocalPtyBackend::open(Target target, GridSize size) const {
-    const auto* shell = std::get_if<LocalShell>(&target);
+    const auto* shell = get_if<LocalShell>(&target);
     if (!shell) co_return std::unexpected(port::Error::no_remote());
     const auto executor = co_await asio::this_coro::executor;
     co_return spawn(*shell, size, executor);
 }
 
 awaitable<port::Result<PtyChannel>> RemotePtyBackend::open(Target target, GridSize size) const {
-    const auto* remote = std::get_if<Remote>(&target);
+    const auto* remote = get_if<Remote>(&target);
     if (!remote) co_return co_await fallback_->open(std::move(target), size);
     co_return co_await remote_->open_pty(remote->host, size);
 }

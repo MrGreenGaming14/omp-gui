@@ -140,7 +140,7 @@ Color image_color(std::uint32_t n) { return IMAGE_COLORS[(n == 0 ? 0 : n - 1) % 
 std::string image_token(std::uint32_t n) { return "[Image #" + std::to_string(n) + "]"; }
 
 Format format(const Highlight& h, const kit::theme::TokenSet& t) {
-    return std::visit(
+    return visit(
         [&]<class H>(const H& v) -> Format {
             if constexpr (std::is_same_v<H, highlight::Command>) return {t.color(kit::theme::ColorRole::Accent), true};
             else if constexpr (std::is_same_v<H, highlight::Mention>) return {MENTION, false};

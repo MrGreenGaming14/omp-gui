@@ -89,7 +89,7 @@ struct JumpToLatest {
     friend bool operator==(const JumpToLatest&, const JumpToLatest&) = default;
 };
 } // namespace msg
-using Message = std::variant<msg::Scrolled, msg::Measured, msg::Toggle, msg::Rewind, msg::Link, msg::Copy, msg::JumpToLatest>;
+using Message = loa::runtime::Thin<msg::Scrolled, msg::Measured, msg::Toggle, msg::Rewind, msg::Link, msg::Copy, msg::JumpToLatest>;
 
 using Event = loa::view::session::transcript::Intent;
 

@@ -18,7 +18,7 @@ struct overloaded : F... {
 } // namespace
 
 Task App::window_update(WindowMessage message) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](window_msg::OpenConfigs& m) {
                 windows.overlay = overlay::Configs{m.tab};
@@ -75,7 +75,7 @@ Task App::window_update(WindowMessage message) {
             [&](window_msg::Reattach& m) {
                 auto what = forget_window(m.id);
                 if (!what) return Task::none();
-                const auto* tab = std::get_if<detached::Tab>(&*what);
+                const auto* tab = get_if<detached::Tab>(&*what);
                 ctx.shell.show_tab(tab ? tab->id : std::string("agents"));
                 std::vector<Task> tasks;
                 tasks.push_back(Task::op(ui_op::CloseWindow{m.id}));
@@ -112,7 +112,7 @@ std::optional<Detached> App::forget_window(WindowId id) {
     if (it == windows.detached.end()) return std::nullopt;
     auto what = std::move(it->second);
     windows.detached.erase(it);
-    if (const auto* transcript = std::get_if<detached::Transcript>(&what)) {
+    if (const auto* transcript = get_if<detached::Transcript>(&what)) {
         if (auto found = sessions.detached_transcripts.find(transcript->key); found != sessions.detached_transcripts.end())
             sessions.detached_transcripts.erase(found);
     }
@@ -123,7 +123,7 @@ std::optional<Detached> App::forget_window(WindowId id) {
 void App::sync_detached() {
     std::vector<std::string> tabs;
     for (const auto& [id, what] : windows.detached)
-        if (const auto* tab = std::get_if<detached::Tab>(&what)) tabs.push_back(tab->id);
+        if (const auto* tab = get_if<detached::Tab>(&what)) tabs.push_back(tab->id);
     ctx.shell.set_detached(std::move(tabs));
 }
 
@@ -135,7 +135,7 @@ Task App::detach_transcript(std::string key, std::string title, core::Dom dom) {
 }
 
 std::string App::detached_title(const Detached& what) const {
-    if (const auto* tab = std::get_if<detached::Tab>(&what)) {
+    if (const auto* tab = get_if<detached::Tab>(&what)) {
         for (const auto& shown : ctx.shell.tabs())
             if (shown.id == tab->id) return shown.title;
         return tab->id;

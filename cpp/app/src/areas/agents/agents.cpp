@@ -71,7 +71,7 @@ contracts::Awaitable<std::expected<Data, std::string>> read_agents(models::Backe
     for (const auto& [path, error] : listed.broken) data.broken.push_back(path.string() + ": " + error.to_string());
     if (!full) co_return data;
     vs::Choices choices;
-    if (auto* fixed = std::get_if<std::vector<std::string>>(&tools)) {
+    if (auto* fixed = get_if<std::vector<std::string>>(&tools)) {
         choices.tools = std::move(*fixed);
     } else {
         auto specs = co_await mcp::bridge::list_omp_tools(std::get<mcp::bridge::OmpBridgeConfig>(std::move(tools)));
@@ -206,7 +206,7 @@ void State::loaded(const Load& load, std::expected<Data, std::string> result, Ct
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(
+    return visit(
         [&](auto&& m) -> Task {
             using M = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<M, to::agents::Open>) {
@@ -225,7 +225,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
 }
 
 void State::screen_intent(vs::Intent intent, Ctx& ctx) {
-    std::visit(
+    visit(
         [&](auto&& i) {
             using I = std::decay_t<decltype(i)>;
             if constexpr (std::is_same_v<I, vs::intent::Close>) {
