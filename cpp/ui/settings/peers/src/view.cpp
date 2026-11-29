@@ -214,7 +214,7 @@ void PeersView::render(const State& state) {
         ttl->setFixedWidth(px(theme::width(LayoutRole::LabelColumn) / 2.0f));
         add(col, hrow({caption("Lasts (hours)"), ttl}));
         add(col, check(form.reshare, "Allow re-share", [post](bool on) { post(Message::local(l::Reshare{on})); }));
-        add(col, action("Create grant", ButtonKind::primary(), form.build(key) ? send(l::SubmitGrant{}) : Callback{}));
+        add(col, hrow({action("Create grant", ButtonKind::primary(), form.build(key) ? send(l::SubmitGrant{}) : Callback{})}));
         grants_view = vcol({section(std::format("Grants with {}", name), grants), section("Create grant", col)}, spi(SpaceRole::M));
     }
 

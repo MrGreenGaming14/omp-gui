@@ -10,6 +10,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QTextCursor>
 
 #include "loa/ui/kit/qt.hpp"
@@ -22,7 +23,9 @@ namespace {
 // shrinking items pack to the left, while a Qt box spreads extra width over its children.
 constexpr const char* AUTO_GAP = "loaAutoGap";
 
-bool fills_width(const QWidget& w) { return (w.sizePolicy().horizontalPolicy() & QSizePolicy::ExpandFlag) != 0; }
+bool fills_width(const QWidget& w) {
+    return (w.sizePolicy().horizontalPolicy() & QSizePolicy::ExpandFlag) != 0 && w.maximumWidth() == QWIDGETSIZE_MAX;
+}
 
 } // namespace
 
@@ -185,6 +188,21 @@ void FocusKeeper::restore(QWidget& root) const {
 QWidget* swap_content(QWidget& host, QWidget* old, QWidget* fresh) {
     FocusKeeper keep;
     if (old) keep.capture(*old);
+    // A re-render keeps the scroll offset, as an iced scrollable keeps its state across views.
+    auto* old_scroll = qobject_cast<QScrollArea*>(old);
+    auto* fresh_scroll = qobject_cast<QScrollArea*>(fresh);
+    if (old_scroll && fresh_scroll) {
+        const int y = old_scroll->verticalScrollBar()->value();
+        auto* bar = fresh_scroll->verticalScrollBar();
+        if (y > 0) {
+            // The new range is known only once the content is laid out.
+            auto* once = new QObject(bar);
+            QObject::connect(bar, &QScrollBar::rangeChanged, once, [bar, once, y](int, int max) {
+                bar->setValue(std::min(y, max));
+                if (max > 0) once->deleteLater();
+            });
+        }
+    }
     host.layout()->addWidget(fresh);
     if (old) {
         host.layout()->removeWidget(old);
