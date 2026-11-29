@@ -22,6 +22,7 @@
 #include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
+#include "pane_widgets.hpp"
 
 namespace loa::ui::panel {
 
@@ -484,7 +485,7 @@ void SessionTreeView::render(const session_tree::State& state) {
                 l->addWidget(w::icon_button(s->collapsed ? Icon::ChevronRight : Icon::ChevronDown, s->collapsed ? "Expand" : "Collapse",
                                             [this, i] { emit message(session_tree::msg::Toggle{i}); }));
             l->addWidget(pick(s->title.empty() ? s->id : s->title, s->current, s->on_path), 1);
-            if (!s->current) l->addWidget(w::text_button("Open", ButtonKind::ghost(), [this, i] { emit message(session_tree::msg::Open{i}); }));
+            if (!s->current) l->addWidget(pw::action("Open", [this, i] { emit message(session_tree::msg::Open{i}); }));
         } else if (const auto* f = std::get_if<k::ForkPoint>(&r.kind)) {
             l->setSpacing(px(theme::sp(SpaceRole::S))); // Rust: the fork point row is spaced S, the others Xs
             auto* icon = new QLabel;
@@ -493,8 +494,8 @@ void SessionTreeView::render(const session_tree::State& state) {
             l->addWidget(w::label(f->first_line ? std::string(*f->first_line) : std::format("at #{}", f->seq), TextRole::Label, Tone::Muted), 1);
         } else if (const auto* t = std::get_if<k::Turn>(&r.kind)) {
             l->addWidget(pick(t->first_line, false, false), 1);
-            l->addWidget(w::text_button("Rewind", ButtonKind::ghost(), [this, i] { emit message(session_tree::msg::Rewind{i}); }));
-            l->addWidget(w::text_button("Fork", ButtonKind::ghost(), [this, i] { emit message(session_tree::msg::Fork{i}); }));
+            l->addWidget(pw::action("Rewind", [this, i] { emit message(session_tree::msg::Rewind{i}); }));
+            l->addWidget(pw::action("Fork", [this, i] { emit message(session_tree::msg::Fork{i}); }));
         }
         rows.push_back(line);
     }
