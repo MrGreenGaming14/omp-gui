@@ -8,12 +8,10 @@
 
 #include "loa/bus/bus.hpp"
 #include "loa/bus/journal.hpp"
-#include "loa/runtime/json.hpp"
 #include "loa/runtime/time.hpp"
 #include "wire.hpp"
 
 namespace loa::p2p {
-namespace json = runtime::json;
 namespace attr = core::attr;
 using core::Draft;
 using core::ElementKind;
@@ -81,123 +79,12 @@ std::shared_ptr<bus::SessionWriter> BusSessions::writer(std::string_view id) con
 
 namespace {
 
-// ---------------------------------------------------------------- drafts as JSON (the `Drive` payload)
+// A drive request's draft travels as a bus patch with sequence 0.
+std::string draft_wire(const Draft& draft) { return wire::to_wire(core::Patch{0, draft.node, now_ms(), draft.op}); }
 
-constexpr std::array<std::string_view, 14> KIND_NAMES = {"Session", "Turn",    "Message", "Call",    "Input",
-                                                          "Result",  "Usage",   "Decision", "Job",    "Todo",
-                                                          "Surface", "Compaction", "Digest", "Ext"};
-
-json::Value tagged(std::string_view tag, json::Value inner) { return json::Object{{std::string(tag), std::move(inner)}}; }
-
-json::Value value_json(const core::Value& value) {
-    return tagged(core::debug_name(value.type()), std::visit(
-        [](const auto& v) -> json::Value {
-            using V = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<V, core::Value::Bytes> || std::is_same_v<V, core::Value::List>) {
-                json::Array items;
-                for (const auto& item : v) {
-                    if constexpr (std::is_same_v<V, core::Value::Bytes>) items.emplace_back(std::int64_t{item});
-                    else items.push_back(value_json(item));
-                }
-                return items;
-            } else {
-                return v;
-            }
-        },
-        value.variant()));
-}
-
-json::Value draft_json(const Draft& draft) {
-    return std::visit(
-        [&](const auto& d) -> json::Value {
-            using D = std::decay_t<decltype(d)>;
-            if constexpr (std::is_same_v<D, core::op::Insert>) {
-                json::Object attrs;
-                for (const auto& [name, value] : d.attrs) attrs.emplace_back(name, value_json(value));
-                return tagged("Insert", json::Object{{"parent", d.parent.value},
-                                                     {"index", d.index ? json::Value(std::uint64_t{*d.index}) : json::Value()},
-                                                     {"kind", std::string(KIND_NAMES[static_cast<std::size_t>(d.kind)])},
-                                                     {"attrs", std::move(attrs)},
-                                                     {"text", d.text}});
-            } else if constexpr (std::is_same_v<D, core::op::Set>) {
-                return tagged("Set", json::Object{{"node", draft.node.value}, {"name", d.name},
-                                                  {"value", d.value ? value_json(*d.value) : json::Value()}});
-            } else if constexpr (std::is_same_v<D, core::op::Append>) {
-                return tagged("Append", json::Object{{"node", draft.node.value}, {"text", d.text}});
-            } else {
-                return tagged("Remove", json::Object{{"node", draft.node.value}});
-            }
-        },
-        draft.op);
-}
-
-[[noreturn]] void bad(std::string what) { raise(Errc::parse, std::move(what)); }
-
-const std::pair<std::string, json::Value>& tag_of(const json::Value& value) {
-    const auto* object = value.as_object();
-    if (!object || object->size() != 1) bad("expected a tagged value");
-    return object->front();
-}
-
-core::Value value_of(const json::Value& value) {
-    const auto& [name, inner] = tag_of(value);
-    if (name == "Bool" && inner.as_bool()) return core::Value(*inner.as_bool());
-    if (name == "Int" && inner.as_i64()) return core::Value(*inner.as_i64());
-    if (name == "Float" && inner.as_f64()) return core::Value(*inner.as_f64());
-    if (name == "Str" && inner.as_string()) return core::Value(*inner.as_string());
-    if ((name == "Bytes" || name == "List") && inner.as_array()) {
-        core::Value::Bytes raw;
-        core::Value::List items;
-        for (const auto& item : *inner.as_array()) {
-            if (name == "List") items.push_back(value_of(item));
-            else if (const auto n = item.as_u64(); n && *n < 256) raw.push_back(static_cast<std::uint8_t>(*n));
-            else bad("invalid byte");
-        }
-        return name == "List" ? core::Value(std::move(items)) : core::Value(std::move(raw));
-    }
-    bad("unknown variant `" + name + "`");
-}
-
-core::NodeId node_field(const json::Value& object, std::string_view field) {
-    const auto* v = object.find(field);
-    const auto n = v ? v->as_u64() : std::nullopt;
-    if (!n) bad(std::format("missing or invalid field `{}`", field));
-    return core::NodeId{*n};
-}
-
-std::string string_field(const json::Value& object, std::string_view field) {
-    const auto* v = object.find(field);
-    if (!v || !v->as_string()) bad(std::format("missing or invalid field `{}`", field));
-    return *v->as_string();
-}
-
-Draft draft_of(const json::Value& value) {
-    const auto& [name, body] = tag_of(value);
-    if (name == "Insert") {
-        core::op::Insert insert{node_field(body, "parent"), std::nullopt, ElementKind::Session, {}, string_field(body, "text")};
-        if (const auto* index = body.find("index"); index && !index->is_null()) {
-            const auto n = index->as_u64();
-            if (!n || *n > UINT32_MAX) bad("invalid field `index`");
-            insert.index = static_cast<std::uint32_t>(*n);
-        }
-        const auto kind = std::ranges::find(KIND_NAMES, string_field(body, "kind"));
-        if (kind == KIND_NAMES.end()) bad("unknown element kind");
-        insert.kind = static_cast<ElementKind>(kind - KIND_NAMES.begin());
-        const auto* attrs = body.find("attrs");
-        if (!attrs || !attrs->as_object()) bad("missing or invalid field `attrs`");
-        for (const auto& [attr_name, v] : *attrs->as_object()) insert.attrs.insert_or_assign(attr_name, value_of(v));
-        const auto parent = insert.parent;
-        return Draft{parent, std::move(insert)};
-    }
-    const auto node = node_field(body, "node");
-    if (name == "Set") {
-        std::optional<core::Value> v;
-        if (const auto* raw = body.find("value"); raw && !raw->is_null()) v = value_of(*raw);
-        return Draft{node, core::op::Set{string_field(body, "name"), std::move(v)}};
-    }
-    if (name == "Append") return Draft{node, core::op::Append{string_field(body, "text")}};
-    if (name == "Remove") return Draft{node, core::op::Remove{}};
-    bad("unknown variant `" + name + "`");
+Draft draft_of(std::string_view bytes) {
+    auto patch = must(wire::patch(bytes));
+    return Draft{patch.node, std::move(patch.op)};
 }
 
 // ---------------------------------------------------------------- projection: the owner's DOM as one peer may see it
@@ -371,7 +258,7 @@ pb::Frame driven(Parts& parts, bus::SessionWriter& writer, const Projection& pro
                  const pb::Drive& drive) {
     pb::Frame out;
     auto* result = out.mutable_drive_result();
-    auto source = guard([&] { return projection.source_draft(draft_of(must(json::parse(drive.draft())))); });
+    auto source = guard([&] { return projection.source_draft(draft_of(drive.draft())); });
     if (!source || !*source) {
         result->set_error(source ? "the change names a node outside the grant" : source.error().msg);
         return out;
@@ -692,7 +579,7 @@ Result<DriveOutcome> RemoteView::drive(core::Draft draft, std::optional<std::uin
         auto* drive = frame.mutable_drive();
         drive->set_session(session_);
         drive->set_base_seq(base_seq.value_or(source_seq()));
-        drive->set_draft(json::dump(draft_json(draft)));
+        drive->set_draft(draft_wire(draft));
         drive->set_ts(now_ms());
         const auto answer = call(*shared_, frame);
         if (!answer.has_drive_result()) raise(Errc::protocol, "expected a drive result");
