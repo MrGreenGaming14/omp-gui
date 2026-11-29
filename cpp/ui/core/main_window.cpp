@@ -323,7 +323,10 @@ MainWindow::MainWindow(Workbench& wb, QWidget* session_page) : wb_(wb), session_
     pages_->addWidget(session_page_);
     center->addWidget(pages_, 1);
     notice_ = label({}, "label", "warn");
-    notice_->setWordWrap(true);
+    // The line keeps its height while empty, so the content above never jumps.
+    auto keep = notice_->sizePolicy();
+    keep.setRetainSizeWhenHidden(true);
+    notice_->setSizePolicy(keep);
     notice_->hide();
     notice_timer_ = new QTimer(this);
     notice_timer_->setSingleShot(true);
@@ -343,6 +346,7 @@ MainWindow::MainWindow(Workbench& wb, QWidget* session_page) : wb_(wb), session_
     auto* scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
+    scroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setWidget(tabs);
@@ -398,8 +402,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 }
 
 std::optional<std::string> MainWindow::current_project() const {
-    if (const auto* s = wb_.runtime.active(); screen_id_ != QStringLiteral("project") && s && s->summary && s->summary->project)
-        return s->summary->project;
+    // A shown session decides (even one without a project); otherwise the project in use.
+    if (const auto* s = wb_.runtime.active(); screen_id_ != QStringLiteral("project") && s && s->summary) return s->summary->project;
     return wb_.runtime.project();
 }
 
@@ -419,6 +423,7 @@ void MainWindow::notify(const QString& text, const char* tone) {
     notice_->style()->unpolish(notice_);
     notice_->style()->polish(notice_);
     notice_->setVisible(!text.isEmpty());
+    notice_->setToolTip(text);
     // A notice goes stale: it clears after a while unless a newer one replaced it.
     if (text.isEmpty()) notice_timer_->stop();
     else notice_timer_->start(8000);
@@ -432,6 +437,7 @@ void MainWindow::show_screen(const QString& id, QWidget* screen) {
     pages_->setCurrentWidget(screen);
     screen->show();
     if (id == QStringLiteral("project")) rebuild_project_tabs();
+    rebuild_topbar();
 }
 
 void MainWindow::close_screen() {
@@ -441,6 +447,8 @@ void MainWindow::close_screen() {
     sidebar_->shown_project.reset();
     sidebar_->refresh();
     pages_->setCurrentWidget(session_page_);
+    rebuild_topbar();
+    rebuild_project_tabs();
 }
 
 void MainWindow::add_tab(const QString& id, const QString& title, Icon icon, QWidget* body, bool listed) {
@@ -468,7 +476,12 @@ void MainWindow::reveal_tab(const QString& id) {
     if (!order_.contains(id) && tabs_.contains(id)) order_.append(id), rebuild_tabs();
 }
 
-void MainWindow::toggle_panel() { panel_->setVisible(!panel_->isVisible()); }
+void MainWindow::toggle_panel() {
+    panel_->setVisible(!panel_->isVisible());
+    // Closing the panel gives its width to the chat, and the sidebar its default width back.
+    if (!panel_->isVisible() && split_->count() == 3)
+        split_->setSizes({theme().size(Size::nav_width), std::max(0, split_->width() - theme().size(Size::nav_width)), 0});
+}
 
 void MainWindow::rebuild_tabs() {
     clear(tab_strip_);
@@ -484,7 +497,10 @@ void MainWindow::rebuild_tabs() {
         tab_strip_->addWidget(b);
     }
     tab_strip_->addStretch(1);
-    tab_scroll_->setFixedHeight(tab_strip_->sizeHint().height() + style()->pixelMetric(QStyle::PM_ScrollBarExtent));
+    // A fixed row: the pills never scroll vertically, and the sideways scrollbar sits below them.
+    const int row = tab_strip_->sizeHint().height();
+    tab_strip_->parentWidget()->setFixedHeight(row);
+    tab_scroll_->setFixedHeight(row + style()->pixelMetric(QStyle::PM_ScrollBarExtent));
     clear(tab_tools_);
     const bool full = full_ == QStringLiteral("panel");
     tab_tools_->addWidget(icon_button(full ? Icon::Minimize : Icon::Maximize, full ? QStringLiteral("Exit full screen") : QStringLiteral("Full-screen panel"),
@@ -526,10 +542,14 @@ void MainWindow::rebuild_topbar() {
     const auto* s = wb_.runtime.active();
     QString title = QStringLiteral("New session");
     if (s && s->summary) title = qs(s->summary->title.empty() ? s->id.as_str() : s->summary->title);
+    if (screen_id_ == QStringLiteral("project") && wb_.runtime.project()) title = qs(*wb_.runtime.project());
+    else if (screen_id_ == QStringLiteral("new-project")) title = QStringLiteral("New project");
+    else if (screen_id_ == QStringLiteral("settings")) title = QStringLiteral("Settings");
+    else if (screen_id_ == QStringLiteral("usage")) title = QStringLiteral("Usage");
     topbar_->addWidget(label(title, "heading"));
-    if (s)
+    if (s && screen_id_.isEmpty())
         if (auto status = turn_status(s->dom)) topbar_->addWidget(label(qs(*status), "label", *status == "Error" ? "danger" : "muted"));
-    if (wb_.runtime.project()) topbar_->addWidget(label(qs(*wb_.runtime.project()), "label", "faint"));
+    if (const auto p = current_project(); p && screen_id_ != QStringLiteral("project")) topbar_->addWidget(label(qs(*p), "label", "faint"));
     topbar_->addStretch(1);
     topbar_->addWidget(icon_button(Icon::Search, QStringLiteral("Command palette"), [this] { palette_->toggle(); }));
     const bool full = full_ == QStringLiteral("chat");

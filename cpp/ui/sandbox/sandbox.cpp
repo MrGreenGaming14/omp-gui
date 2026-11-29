@@ -264,7 +264,7 @@ void SandboxTab::apply(std::uint64_t run) {
                   report(u"Can't apply the sandbox patch", applied.error());
               } else {
                   service_->runs().mark_applied(run);
-                  notify(QStringLiteral("Applied the sandbox patch to %1").arg(qs(workspace.string())));
+                  notify_ok(QStringLiteral("Applied the sandbox patch to %1").arg(qs(workspace.string())));
               }
               rebuild_runs();
           });
@@ -445,7 +445,7 @@ void SandboxTab::save() {
         return report(QStringLiteral("Can't save the sandbox settings %1").arg(qs(file_.string())), saved.error());
     service_->set_config(std::move(config));
     fill_settings();
-    notify(QStringLiteral("Sandbox settings saved; new sessions use them"));
+    notify_ok(QStringLiteral("Sandbox settings saved; new sessions use them"));
     probe();
 }
 

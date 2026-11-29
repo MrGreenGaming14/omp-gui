@@ -395,8 +395,8 @@ QWidget* Tools::servers_page() {
                             notify(QStringLiteral("Connecting to ") + q(spec->name) + QStringLiteral("…"));
                             async(this, [manager = wb_.services.mcp, spec = *spec] { return manager->install(spec); },
                                   [this, n = spec->name](mcp::Result<std::vector<mcp::model::Tool>> added) {
-                                      notify(added ? QStringLiteral("Added %1 with %2 tools").arg(q(n)).arg(added->size())
-                                                   : QStringLiteral("Can't add ") + q(n) + QStringLiteral(": ") + q(added.error().to_string()));
+                                      added ? notify_ok(QStringLiteral("Added %1 with %2 tools").arg(q(n)).arg(added->size()))
+                                            : notify(QStringLiteral("Can't add ") + q(n) + QStringLiteral(": ") + q(added.error().to_string()));
                                       rebuild();
                                   });
                         })}));
@@ -409,7 +409,7 @@ QWidget* Tools::servers_page() {
                                     async(this, [manager = wb_.services.mcp, f] { return manager->import_found({f}); },
                                           [this](mcp::Result<mcp::import::Report> report) {
                                               if (!report) notify(QStringLiteral("Can't import the servers: ") + q(report.error().to_string()));
-                                              else notify(QStringLiteral("Imported %1 entries").arg(report->entries.size()));
+                                              else notify_ok(QStringLiteral("Imported %1 entries").arg(report->entries.size()));
                                               rebuild();
                                           });
                                 })}));

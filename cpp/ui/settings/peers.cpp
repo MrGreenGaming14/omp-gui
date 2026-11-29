@@ -347,7 +347,7 @@ class FolderDialog final : public QDialog {
                      data = std::vector<std::uint8_t>(bytes.begin(), bytes.end())] {
             return node->write_folder_file(peer, folder, file, data);
         }, [this](p2p::Result<> r) {
-            notify(r ? QStringLiteral("Saved ") + qs(file_) : QStringLiteral("Can't save: ") + qs(r.error().to_string()));
+            r ? notify_ok(QStringLiteral("Saved ") + qs(file_)) : notify(QStringLiteral("Can't save: ") + qs(r.error().to_string()));
         });
     }
 
@@ -467,7 +467,7 @@ void Peers::register_commands() {
     wb_.commands.add({.id = QStringLiteral("peers.copy_key"), .title = QStringLiteral("Copy this node's key"), .section = section,
                       .run = [this](const QString&) {
                           QApplication::clipboard()->setText(qs(wb_.services.node_key));
-                          notify(QStringLiteral("Key copied"));
+                          notify_ok(QStringLiteral("Key copied"));
                       }});
     wb_.commands.add({.id = QStringLiteral("peers.refresh"), .title = QStringLiteral("Check peers now"), .section = section,
                       .run = [this](const QString&) { refresh(); }});
@@ -620,7 +620,7 @@ QWidget* Peers::node_card() {
     box->addWidget(row({titled(qs(status.name), qs(status.key.to_string())),
                         icon_button(Icon::Files, QStringLiteral("Copy key"), [this, key = status.key.to_string()] {
                             QApplication::clipboard()->setText(qs(key));
-                            notify(QStringLiteral("Key copied"));
+                            notify_ok(QStringLiteral("Key copied"));
                         })}));
     auto* form = new QFormLayout;
     const bool listening = std::holds_alternative<p2p::endpoint::Listening>(status.endpoint);
