@@ -18,10 +18,6 @@ namespace loa::surfaces {
 
 namespace {
 
-std::string rect_debug(Rect r) {
-    return std::format("Rect {{ x: {}, y: {}, width: {}, height: {} }}", r.x, r.y, r.width, r.height);
-}
-
 std::uint32_t be32(std::span<const std::uint8_t> d, std::size_t at) {
     return std::uint32_t(d[at]) << 24 | std::uint32_t(d[at + 1]) << 16 | std::uint32_t(d[at + 2]) << 8 | d[at + 3];
 }
@@ -30,71 +26,31 @@ std::uint32_t le16(std::span<const std::uint8_t> d, std::size_t at) { return std
 std::uint32_t le24(std::span<const std::uint8_t> d, std::size_t at) { return le16(d, at) | std::uint32_t(d[at + 2]) << 16; }
 std::uint32_t le32(std::span<const std::uint8_t> d, std::size_t at) { return le16(d, at) | le16(d, at + 2) << 16; }
 
+std::unexpected<PixelError> png_failure(png_image& image) {
+    std::string message = image.message;
+    png_image_free(&image);
+    return std::unexpected(PixelError::codec("PNG", std::move(message)));
+}
+
 } // namespace
 
-PixelError PixelError::out_of_bounds(Rect region, std::uint32_t width, std::uint32_t height) {
-    PixelError e;
-    e.kind_ = Kind::OutOfBounds;
-    e.region_ = region;
-    e.a_ = width;
-    e.b_ = height;
-    return e;
+PixelError PixelError::out_of_bounds(Rect r, std::uint32_t width, std::uint32_t height) {
+    return {Kind::OutOfBounds, std::format("region Rect {{ x: {}, y: {}, width: {}, height: {} }} is outside the {}x{} picture",
+                                           r.x, r.y, r.width, r.height, width, height)};
 }
-
 PixelError PixelError::length(std::size_t expected, std::size_t actual) {
-    PixelError e;
-    e.kind_ = Kind::Length;
-    e.a_ = expected;
-    e.b_ = actual;
-    return e;
+    return {Kind::Length, std::format("region needs {} bytes of RGBA, got {}", expected, actual)};
 }
-
 PixelError PixelError::target(std::uint32_t width, std::uint32_t height, std::size_t expected, std::size_t actual) {
-    PixelError e;
-    e.kind_ = Kind::Target;
-    e.a_ = width;
-    e.b_ = height;
-    e.c_ = expected;
-    e.d_ = actual;
-    return e;
+    return {Kind::Target, std::format("a {}x{} picture needs {} bytes, it has {}", width, height, expected, actual)};
 }
-
 PixelError PixelError::size(std::uint32_t got_width, std::uint32_t got_height, std::uint32_t width, std::uint32_t height) {
-    PixelError e;
-    e.kind_ = Kind::Size;
-    e.a_ = got_width;
-    e.b_ = got_height;
-    e.c_ = width;
-    e.d_ = height;
-    return e;
+    return {Kind::Size, std::format("decoded picture is {}x{}, its region is {}x{}", got_width, got_height, width, height)};
 }
-
 PixelError PixelError::not_still(Encoding encoding) {
-    PixelError e;
-    e.kind_ = Kind::NotStill;
-    e.encoding_ = encoding;
-    return e;
+    return {Kind::NotStill, std::format("{} is not a still encoding", proto::encoding_name(encoding))};
 }
-
-PixelError PixelError::codec(std::string format, std::string message) {
-    PixelError e;
-    e.kind_ = Kind::Codec;
-    e.format_ = std::move(format);
-    e.text_ = std::move(message);
-    return e;
-}
-
-std::string PixelError::message() const {
-    switch (kind_) {
-    case Kind::OutOfBounds: return std::format("region {} is outside the {}x{} picture", rect_debug(region_), a_, b_);
-    case Kind::Length: return std::format("region needs {} bytes of RGBA, got {}", a_, b_);
-    case Kind::Target: return std::format("a {}x{} picture needs {} bytes, it has {}", a_, b_, c_, d_);
-    case Kind::Size: return std::format("decoded picture is {}x{}, its region is {}x{}", a_, b_, c_, d_);
-    case Kind::NotStill: return std::format("{} is not a still encoding", proto::encoding_name(encoding_));
-    case Kind::Codec: return std::format("{}: {}", format_, text_);
-    }
-    return text_;
-}
+PixelError PixelError::codec(std::string format, std::string message) { return {Kind::Codec, format + ": " + message}; }
 
 std::optional<std::size_t> rgba_len(std::uint32_t width, std::uint32_t height) {
     std::size_t n = 0;
@@ -213,29 +169,19 @@ PixelResult<std::vector<std::uint8_t>> encode_png(std::uint32_t width, std::uint
     image.height = height;
     image.format = PNG_FORMAT_RGBA;
     png_alloc_size_t size = 0;
-    if (!png_image_write_to_memory(&image, nullptr, &size, 0, rgba.data(), 0, nullptr)) {
-        std::string message = image.message;
-        png_image_free(&image);
-        return std::unexpected(PixelError::codec("PNG", std::move(message)));
+    std::vector<std::uint8_t> out;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!png_image_write_to_memory(&image, pass ? out.data() : nullptr, &size, 0, rgba.data(), 0, nullptr))
+            return png_failure(image);
+        out.resize(size);
     }
-    std::vector<std::uint8_t> out(size);
-    if (!png_image_write_to_memory(&image, out.data(), &size, 0, rgba.data(), 0, nullptr)) {
-        std::string message = image.message;
-        png_image_free(&image);
-        return std::unexpected(PixelError::codec("PNG", std::move(message)));
-    }
-    out.resize(size);
     return out;
 }
 
 PixelResult<RgbaImage> decode_png(std::span<const std::uint8_t> data) {
     png_image image{};
     image.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_memory(&image, data.data(), data.size())) {
-        std::string message = image.message;
-        png_image_free(&image);
-        return std::unexpected(PixelError::codec("PNG", std::move(message)));
-    }
+    if (!png_image_begin_read_from_memory(&image, data.data(), data.size())) return png_failure(image);
     image.format = PNG_FORMAT_RGBA;
     const auto len = rgba_len(image.width, image.height);
     if (!len) {
@@ -243,11 +189,7 @@ PixelResult<RgbaImage> decode_png(std::span<const std::uint8_t> data) {
         return std::unexpected(PixelError::codec("PNG", "picture too large"));
     }
     RgbaImage out{image.width, image.height, std::vector<std::uint8_t>(*len)};
-    if (!png_image_finish_read(&image, nullptr, out.data.data(), 0, nullptr)) {
-        std::string message = image.message;
-        png_image_free(&image);
-        return std::unexpected(PixelError::codec("PNG", std::move(message)));
-    }
+    if (!png_image_finish_read(&image, nullptr, out.data.data(), 0, nullptr)) return png_failure(image);
     return out;
 }
 

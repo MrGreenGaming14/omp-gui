@@ -76,7 +76,4 @@ struct Page {
 // RFC 4648 base64 (standard alphabet, padding optional). Empty on bad input.
 [[nodiscard]] std::optional<std::vector<std::uint8_t>> base64_decode(std::string_view text);
 
-// Width and height from a JPEG's frame header.
-[[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> jpeg_size(std::span<const std::uint8_t> jpeg);
-
 } // namespace loa::surfaces::browser::cdp

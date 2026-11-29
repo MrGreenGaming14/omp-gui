@@ -35,7 +35,6 @@ add_library(loa_surfaces STATIC
   src/hub/error.cpp
   src/hub/mcp.cpp
   src/hub/mcp_surface.cpp
-  src/hub/providers.cpp
   src/hub/service.cpp
   src/hub/tools.cpp
   src/docs/docx.cpp
@@ -80,9 +79,10 @@ set_target_properties(loa_surfaces PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OF
 
 # Test doubles shared by the surface modules' tests (Rust feature `testkit`).
 add_library(loa_surfaces_testkit STATIC
-  src/testkit.cpp
-  src/vnc/testkit.cpp)
+  tests/support/testkit.cpp
+  tests/support/vnc_testkit.cpp)
 add_library(loa::surfaces_testkit ALIAS loa_surfaces_testkit)
+target_include_directories(loa_surfaces_testkit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/include")
 target_link_libraries(loa_surfaces_testkit PUBLIC loa::surfaces loa::runtime PRIVATE ZLIB::ZLIB)
 
 loa_add_test(surfaces

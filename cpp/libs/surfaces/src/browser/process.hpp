@@ -27,9 +27,6 @@ class Process {
                                                bool pipe_stdout);
 
     Process(Process&& other) noexcept;
-    Process& operator=(Process&& other) noexcept;
-    Process(const Process&) = delete;
-    Process& operator=(const Process&) = delete;
     ~Process();
 
     [[nodiscard]] int pid() const noexcept { return pid_; }

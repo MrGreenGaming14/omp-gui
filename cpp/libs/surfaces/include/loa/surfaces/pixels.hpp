@@ -39,18 +39,13 @@ class PixelError {
     [[nodiscard]] static PixelError codec(std::string format, std::string message);
 
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
-    // The Rust `Display` text.
-    [[nodiscard]] std::string message() const;
+    [[nodiscard]] const std::string& message() const noexcept { return text_; }
 
     friend bool operator==(const PixelError&, const PixelError&) = default;
 
   private:
-    PixelError() = default;
-    Kind kind_ = Kind::Codec;
-    Rect region_{};
-    std::uint64_t a_ = 0, b_ = 0, c_ = 0, d_ = 0; // widths, heights, byte counts per kind
-    Encoding encoding_ = Encoding::Rgba;
-    std::string format_;
+    PixelError(Kind kind, std::string text) : kind_(kind), text_(std::move(text)) {}
+    Kind kind_;
     std::string text_;
 };
 

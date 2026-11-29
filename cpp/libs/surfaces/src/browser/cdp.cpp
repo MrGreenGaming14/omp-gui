@@ -377,32 +377,4 @@ std::optional<std::vector<std::uint8_t>> base64_decode(std::string_view text) {
     return out;
 }
 
-std::optional<std::pair<std::uint32_t, std::uint32_t>> jpeg_size(std::span<const std::uint8_t> jpeg) {
-    if (jpeg.size() < 4 || jpeg[0] != 0xff || jpeg[1] != 0xd8) return std::nullopt;
-    std::size_t i = 2;
-    while (i + 4 <= jpeg.size()) {
-        if (jpeg[i] != 0xff) return std::nullopt;
-        const auto marker = jpeg[i + 1];
-        if (marker == 0xff) {
-            ++i;
-            continue;
-        }
-        if (marker == 0xd8 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-            i += 2;
-            continue;
-        }
-        const std::size_t len = std::size_t(jpeg[i + 2]) << 8 | jpeg[i + 3];
-        const bool sof = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc;
-        if (sof) {
-            if (i + 9 > jpeg.size()) return std::nullopt;
-            const std::uint32_t height = std::uint32_t(jpeg[i + 5]) << 8 | jpeg[i + 6];
-            const std::uint32_t width = std::uint32_t(jpeg[i + 7]) << 8 | jpeg[i + 8];
-            return std::pair{width, height};
-        }
-        if (marker == 0xd9 || marker == 0xda) return std::nullopt;
-        i += 2 + len;
-    }
-    return std::nullopt;
-}
-
 } // namespace loa::surfaces::browser::cdp

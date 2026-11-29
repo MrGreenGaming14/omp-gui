@@ -1,7 +1,7 @@
 #pragma once
 
-// `SurfaceHub`: a registry of `SurfaceProvider`s, the open surfaces and their
-// events. Port of `loa-surfaces/src/hub/service.rs`.
+// `SurfaceHub`: the browser, documents, VNC endpoints and MCP declared
+// surfaces, the open surfaces and their events.
 
 #include <atomic>
 #include <cstdint>
@@ -19,7 +19,6 @@
 
 #include "loa/contracts/async.hpp"
 #include "loa/contracts/surface.hpp"
-#include "loa/runtime/registry.hpp"
 #include "loa/surfaces/browser/chrome.hpp"
 #include "loa/surfaces/docs/raster.hpp"
 #include "loa/surfaces/feed.hpp"
@@ -37,6 +36,7 @@ class Tab;
 }
 namespace loa::surfaces::docs {
 class DocSurface;
+class DocsServer;
 }
 
 namespace loa::surfaces::hub {
@@ -53,13 +53,11 @@ struct VirtualDisplaySetup {
     // Xvfb on `path_var` and a headed Chrome, or what is missing.
     [[nodiscard]] static std::expected<VirtualDisplaySetup, std::string> find(std::optional<std::string_view> path_var,
                                                                               const std::optional<Path>& home);
-
     friend bool operator==(const VirtualDisplaySetup&, const VirtualDisplaySetup&) = default;
 };
 
-// What the hub starts with.
 struct HubConfig {
-    // The browser for browser surfaces; none when no Chrome or Chromium is installed.
+    // None when no Chrome or Chromium is installed.
     std::optional<browser::BrowserConfig> browser;
     // Fonts for document pages and agent screenshots.
     docs::Fonts fonts;
@@ -67,10 +65,8 @@ struct HubConfig {
     Path screenshot_dir;
     vnc::RfbOptions rfb;
 #ifdef LOA_SURFACES_REMOTE_VIDEO
-    // Live video for viewers across the network.
     VideoConfig video;
 #endif
-    // How browser tabs are captured.
     CaptureMode capture = CaptureMode::Screencast;
     // What the virtual display capture runs with, or why it can't run.
     std::expected<VirtualDisplaySetup, std::string> virtual_display = std::unexpected(std::string());
@@ -96,8 +92,6 @@ class Origin {
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
     // The server name shown and recorded with the surface.
     [[nodiscard]] std::string_view server() const noexcept;
-    // The registry key of the provider.
-    [[nodiscard]] std::string_view provider() const noexcept;
 
     friend bool operator==(const Origin&, const Origin&) = default;
 
@@ -107,9 +101,8 @@ class Origin {
     std::string server_;
 };
 
-// An open surface; `surface` serves viewers and tools in this process.
+// An open surface; `info` is as it was when opened.
 struct Opened {
-    // The surface as it was when opened.
     cs::SurfaceInfo info;
     Origin origin;
     std::shared_ptr<cs::Surface> surface;
@@ -122,11 +115,9 @@ struct Listed {
     cs::SurfaceInfo info;
     Origin origin;
     bool open = false;
-
     friend bool operator==(const Listed&, const Listed&) = default;
 };
 
-// What changed in the hub, for the UI and the session record.
 namespace hub_event {
 struct Opened {
     cs::SurfaceInfo info;
@@ -144,14 +135,12 @@ struct Declared {
 } // namespace hub_event
 using HubEvent = std::variant<hub_event::Opened, hub_event::Closed, hub_event::Declared>;
 
-// A subscriber to the hub's events (tokio `broadcast::Receiver`, 64 deep: the
-// oldest events are dropped when it lags).
+// A subscriber to the hub's events; holds 64, dropping the oldest when it lags.
 class HubEventReceiver {
   public:
     struct State;
     explicit HubEventReceiver(std::shared_ptr<State> state) : state_(std::move(state)) {}
 
-    // The next event; waits on the calling coroutine's executor.
     [[nodiscard]] Awaitable<HubEvent> recv();
     [[nodiscard]] std::optional<HubEvent> try_recv();
 
@@ -159,7 +148,6 @@ class HubEventReceiver {
     std::shared_ptr<State> state_;
 };
 
-// What to open; each variant goes to one provider.
 namespace open_request {
 // A browser tab at a URL.
 struct Url {
@@ -188,24 +176,10 @@ using OpenRequest = std::variant<open_request::Url, open_request::File, open_req
 // The Rust `Debug` text of `req`, e.g. `Url("example.com")`.
 [[nodiscard]] std::string debug(const OpenRequest& req);
 
-// A source of surfaces the hub opens and closes.
-class SurfaceProvider {
-  public:
-    virtual ~SurfaceProvider() = default;
-    [[nodiscard]] virtual std::string_view name() const = 0;
-    // Surfaces that can be opened by uri while closed. Default: none.
-    [[nodiscard]] virtual Awaitable<std::vector<Listed>> list();
-    [[nodiscard]] virtual Awaitable<Result<Opened>> open(OpenRequest req) = 0;
-    // Default: nothing to do.
-    [[nodiscard]] virtual Awaitable<Result<void>> close(cs::SurfaceUri uri);
-    [[nodiscard]] virtual Awaitable<void> shutdown();
-};
-
 class BrowserProvider;
-class DocsProvider;
+class VncProvider;
 class McpDeclared;
 
-// The surface service: the providers, the open surfaces and their events.
 class SurfaceHub {
   public:
     [[nodiscard]] static std::shared_ptr<SurfaceHub> make(HubConfig config);
@@ -219,15 +193,14 @@ class SurfaceHub {
 
     [[nodiscard]] HubEventReceiver events();
 
-    // Opens `req` with its provider; an already open surface is returned as is.
+    // Opens `req`; an already open surface is returned as is.
     [[nodiscard]] Awaitable<Result<Opened>> open_request(OpenRequest req);
-    // Opens a browser tab at `url` (see `normalize_url`), launching the browser on first use.
+    // A browser tab at `url` (see `normalize_url`), launching the browser on first use.
     [[nodiscard]] Awaitable<Result<Opened>> open_browser(std::string url);
-    // Opens a PDF, XLSX, DOCX, PPTX or image file as a document surface.
+    // A PDF, XLSX, DOCX, PPTX or image file.
     [[nodiscard]] Awaitable<Result<Opened>> open_document(Path path);
-    // Connects to the RFB server at `host:port` as `surface://vm/<host:port>`.
+    // The RFB server at `host:port` as `surface://vm/<host:port>`.
     [[nodiscard]] Awaitable<Result<Opened>> open_vm(std::string address, std::optional<std::string> password);
-    // Opens any listed surface.
     [[nodiscard]] Awaitable<Result<Opened>> open(cs::SurfaceUri uri);
 
 #ifdef LOA_SURFACES_REMOTE_VIDEO
@@ -237,7 +210,9 @@ class SurfaceHub {
 #endif
 
     [[nodiscard]] CaptureMode capture() const;
+    // Picks how new tabs are captured; the virtual display needs Xvfb and a headed Chrome.
     [[nodiscard]] Result<void> set_capture(CaptureMode mode);
+    // Whether the running browser still captures the other way (until its tabs are closed).
     [[nodiscard]] bool capture_pending() const;
 
     [[nodiscard]] Awaitable<Result<std::shared_ptr<browser::Tab>>> tab(cs::SurfaceUri uri);
@@ -248,7 +223,7 @@ class SurfaceHub {
     [[nodiscard]] std::vector<Opened> open_surfaces() const;
     // Closes `uri`; VM endpoints and declared surfaces stay listed.
     [[nodiscard]] Awaitable<Result<void>> close(cs::SurfaceUri uri);
-    // Open surfaces first, then the closed ones providers list.
+    // Open surfaces first, then the closed ones that can be opened by uri.
     [[nodiscard]] Awaitable<std::vector<Listed>> list();
 
     // Surfaces MCP servers declare, by server.
@@ -256,12 +231,11 @@ class SurfaceHub {
     // Reads the `surface://` resources of every running server of `manager`; returns the failed listings.
     [[nodiscard]] Awaitable<std::vector<std::pair<std::string, std::string>>> refresh_declared(mcp::Manager manager);
 
-    // Closes every surface and stops the providers.
+    // Closes every surface and stops the browser.
     [[nodiscard]] Awaitable<void> shutdown();
 
     // The next input number shared by every tool registration on this hub (from 1).
     [[nodiscard]] std::uint64_t next_tool_input_seq() noexcept { return tool_input_seq_.fetch_add(1) + 1; }
-    // The last input number handed out.
     [[nodiscard]] std::uint64_t tool_input_seq() const noexcept { return tool_input_seq_.load(); }
 
   private:
@@ -272,9 +246,9 @@ class SurfaceHub {
 
     HubConfig config_;
     std::atomic<std::uint64_t> tool_input_seq_{0};
-    loa::runtime::Registry<SurfaceProvider> providers_;
     std::shared_ptr<BrowserProvider> browser_;
-    std::shared_ptr<DocsProvider> docs_;
+    std::shared_ptr<docs::DocsServer> docs_;
+    std::shared_ptr<VncProvider> vnc_;
     std::shared_ptr<McpDeclared> mcp_;
     mutable std::mutex mutex_;
     std::vector<Opened> open_;
