@@ -49,33 +49,23 @@ contracts::Awaitable<Completion> spawn_effect(OperationId operation, SessionId i
     co_return completion::Spawned{operation, std::move(id), std::move(result), std::move(prompt)};
 }
 
-contracts::Awaitable<Completion> send_effect(HarnessPtr harness, contracts::Prompt prompt) {
-    auto result = co_await harness->send(std::move(prompt));
-    if (result) co_return completion::Done{std::expected<void, std::string>{}};
-    co_return completion::Done{std::unexpected(result.error().message())};
-}
-
-contracts::Awaitable<Completion> interrupt_effect(HarnessPtr harness) {
-    auto result = co_await harness->interrupt();
-    if (result) co_return completion::Done{std::expected<void, std::string>{}};
-    co_return completion::Done{std::unexpected(result.error().message())};
-}
-
-contracts::Awaitable<Completion> stop_effect(HarnessPtr harness, bool release) {
-    auto result = co_await harness->shutdown();
-    std::expected<void, std::string> done = result ? std::expected<void, std::string>{}
-                                                    : std::unexpected(result.error().message());
+// Runs a harness call; `release` reports it as the stop of a closed session's harness.
+template <typename Call>
+contracts::Awaitable<Completion> call_effect(HarnessPtr harness, Call call, bool release = false) {
+    auto result = co_await call(*harness);
+    std::expected<void, std::string> done;
+    if (!result) done = std::unexpected(result.error().message());
     if (release) co_return completion::ShutDown{std::move(done)};
     co_return completion::Done{std::move(done)};
 }
 
-Effect shutdown(HarnessPtr harness) {
-    return [harness = std::move(harness)]() mutable { return stop_effect(std::move(harness), false); };
+Effect stop(HarnessPtr harness, bool release) {
+    return [harness = std::move(harness), release]() mutable {
+        return call_effect(std::move(harness), [](contracts::HarnessSession& h) { return h.shutdown(); }, release);
+    };
 }
-
-Effect release(HarnessPtr harness) {
-    return [harness = std::move(harness)]() mutable { return stop_effect(std::move(harness), true); };
-}
+Effect shutdown(HarnessPtr harness) { return stop(std::move(harness), false); }
+Effect release(HarnessPtr harness) { return stop(std::move(harness), true); }
 
 } // namespace
 
@@ -210,7 +200,7 @@ void Runtime::send(contracts::Prompt prompt, Transition& out) {
     session->set_busy(true);
     out.events.emplace_back(runtime_event::TurnStarted{session->id()});
     out.effects.push_back([harness = std::move(harness), prompt = std::move(prompt)]() mutable {
-        return send_effect(std::move(harness), std::move(prompt));
+        return call_effect(std::move(harness), [prompt = std::move(prompt)](contracts::HarnessSession& h) mutable { return h.send(std::move(prompt)); });
     });
 }
 
@@ -233,7 +223,9 @@ void Runtime::spawn(Spawn spawn, Transition& out) {
 void Runtime::interrupt(Transition& out) {
     const Session* session = sessions_.active();
     if (!session || !session->is_busy() || !session->harness()) return;
-    out.effects.push_back([harness = session->harness()]() mutable { return interrupt_effect(std::move(harness)); });
+    out.effects.push_back([harness = session->harness()]() mutable {
+        return call_effect(std::move(harness), [](contracts::HarnessSession& h) { return h.interrupt(); });
+    });
 }
 
 void Runtime::open(SessionId id, Transition& out) {
@@ -323,22 +315,14 @@ void Runtime::complete(Completion completion, Transition& out) {
         if (!shut->result) out.events.emplace_back(runtime_event::Notice{shut->result.error()});
         return;
     }
-    OperationId operation = std::visit(Overloaded{
-                                           [](const completion::Started& c) { return c.operation; },
-                                           [](const completion::Resumed& c) { return c.operation; },
-                                           [](const completion::Spawned& c) { return c.operation; },
-                                           [](const auto&) -> OperationId { return 0; },
-                                       },
-                                       completion);
+    const auto [operation, harness] = std::visit(
+        [](const auto& c) -> std::pair<OperationId, HarnessPtr> {
+            if constexpr (requires { c.operation; }) return {c.operation, c.result ? *c.result : HarnessPtr{}};
+            else return {0, nullptr};
+        },
+        completion);
     if (operations_.pending.erase(operation) == 0) {
         // Its session closed meanwhile: stop what started for it.
-        auto harness = std::visit(Overloaded{
-                                      [](const completion::Started& c) { return c.result ? *c.result : HarnessPtr{}; },
-                                      [](const completion::Resumed& c) { return c.result ? *c.result : HarnessPtr{}; },
-                                      [](const completion::Spawned& c) { return c.result ? *c.result : HarnessPtr{}; },
-                                      [](const auto&) { return HarnessPtr{}; },
-                                  },
-                                  completion);
         if (harness) out.effects.push_back(release(std::move(harness)));
         return;
     }
