@@ -15,6 +15,7 @@
 #include "loa/app/host.hpp"
 #include "loa/runtime/executor.hpp"
 #include "loa/runtime/tempfile.hpp"
+#include "loa/settings/app/store.hpp"
 #include "loa/ui/app/asio_bridge.hpp"
 
 namespace {
@@ -55,6 +56,16 @@ struct Hosted {
             if (!identity) return std::unexpected(identity.error());
             return std::pair{std::move(*identity), loa::trust::KeySource{loa::trust::key_source::Memory{"test"}}};
         };
+        // Isolated from the machine's network, as Rust's TestApp is: no mDNS or Tailscale discovery
+        // (other loa instances on the LAN would feed it peer events).
+        {
+            const auto store = loa::settings::app::ConfigStore::in_dir(dir.path() / "loa");
+            auto config = store.load();
+            REQUIRE(config);
+            config->network.discovery.mdns = false;
+            config->network.discovery.tailscale = false;
+            REQUIRE(store.save(*config));
+        }
         auto loaded = loa::app::Services::load_in(dir.path() / "loa", memory_key, dir.path().string(), loa::app::Host::system());
         REQUIRE(loaded);
         auto services = std::move(loaded->first);
@@ -67,7 +78,7 @@ struct Hosted {
         host = std::make_unique<loa::app::AppHost>(std::move(app), *bridge);
         host->start(std::move(task));
         REQUIRE(host->main_window() != nullptr);
-        // Startup jobs (journal scan, usage, probes) settle.
+        // Startup jobs (journal scan, usage, harness probes) settle.
         spin(1500);
     }
 };
@@ -88,10 +99,11 @@ Hosted* hosted() {
 
 TEST_CASE("host: an idle app dispatches nothing and renders nothing") {
     auto h = hosted();
-    // Startup jobs finish at their own pace on a loaded machine: wait for a quiet half second.
+    // Startup jobs (one probe per harness runs its CLI) finish at their own pace on a loaded
+    // machine: wait for a quiet 1.5 s first.
     for (int i = 0; i < 40; ++i) {
         const auto d = h->host->stats().dispatches;
-        spin(500);
+        spin(1500);
         if (h->host->stats().dispatches == d) break;
     }
     const auto before = h->host->stats();

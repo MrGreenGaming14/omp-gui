@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <limits>
 #include <cstdio>
+#include <cstdlib>
+#include <cxxabi.h>
+#include <typeinfo>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -700,6 +703,25 @@ void AppHost::start(Task task) {
 
 void AppHost::dispatch(Message message) {
     ++stats_.dispatches;
+    // `LOA_HOST_TRACE=1`: one stderr line per dispatched message, for finding what keeps a host busy.
+    static const bool trace = qEnvironmentVariableIsSet("LOA_HOST_TRACE");
+    if (trace) {
+        const auto demangle = [](const char* raw) {
+            int status = 0;
+            char* name = abi::__cxa_demangle(raw, nullptr, nullptr, &status);
+            std::string out = status == 0 && name ? name : raw;
+            std::free(name);
+            return out;
+        };
+        std::visit(
+            [&](const auto& m) {
+                std::string what = demangle(typeid(m).name());
+                if constexpr (std::is_same_v<std::decay_t<decltype(m)>, msg::Area>)
+                    what += std::string(" ") + std::string(m.id) + " " + demangle(m.message.type_name().c_str());
+                std::fprintf(stderr, "loa-host: dispatch %s\n", what.c_str());
+            },
+            message);
+    }
     // Terminal messages (every key and PTY read) touch only the terminal pane; a full render per key rebuilt the
     // start page and fell behind typing.
     const bool terminal = std::holds_alternative<msg::Terminal>(message);
