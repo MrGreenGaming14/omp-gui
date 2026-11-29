@@ -42,6 +42,8 @@ namespace {
 
 // Line height of body text, relative to its size.
 constexpr float LINE_HEIGHT = 1.6F;
+// A list bullet's size against the text (Rust `settings.text_size * 0.75`).
+constexpr float BULLET_SCALE = 0.75F;
 
 int spi(SpaceRole r) { return static_cast<int>(std::lround(kit::theme::sp(r))); }
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
@@ -68,6 +70,7 @@ class SelectableText final : public QWidget {
   public:
     SelectableText(SelectionArea& area, std::size_t index, const md::Text& spans, float size, float line_height, bool mono, QWidget* parent)
         : QWidget(parent), area_(area), index_(index), line_height_(line_height) {
+        setObjectName(QStringLiteral("transcript-text"));
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         QFont font = kit::qt::font(mono ? TextRole::Mono : TextRole::Body);
@@ -107,7 +110,8 @@ class SelectableText final : public QWidget {
             }
         }
         bytes_.push_back(at);
-        layout_.setText(text);
+        // QTextLayout breaks lines only at U+2028; same UTF-16 length, so the byte map holds.
+        layout_.setText(QString(text).replace(QLatin1Char('\n'), QChar::LineSeparator));
         layout_.setFont(font);
         layout_.setFormats(formats);
         QTextOption opt;
@@ -123,6 +127,8 @@ class SelectableText final : public QWidget {
 
     // The caret under `p` (local coordinates), as a byte offset; past the end below the text.
     [[nodiscard]] std::size_t caret(QPointF p) const {
+        // A layout pass may have probed another width (heightForWidth) since the last resize.
+        const_cast<SelectableText*>(this)->relayout(width());
         if (p.y() >= height_) return utf8_.size();
         for (int i = 0; i < layout_.lineCount(); ++i) {
             const auto line = layout_.lineAt(i);
@@ -154,6 +160,7 @@ class SelectableText final : public QWidget {
   protected:
     void resizeEvent(QResizeEvent*) override { relayout(width()); }
     void paintEvent(QPaintEvent*) override {
+        relayout(width());
         QPainter p(this);
         if (const auto r = area_.selection().range(index_)) {
             QTextLayout::FormatRange sel;
@@ -169,7 +176,11 @@ class SelectableText final : public QWidget {
     }
 
   private:
-    [[nodiscard]] float line_px() const { return QFontMetricsF(layout_.font()).height() * (line_height_ > 0 ? line_height_ : 1.0F); }
+    // iced's relative line height is a multiple of the font size, not of the font's natural
+    // height; 0 is iced's default `LineHeight::Relative(1.3)`.
+    [[nodiscard]] float line_px() const {
+        return static_cast<float>(layout_.font().pixelSize()) * (line_height_ > 0 ? line_height_ : DEFAULT_LINE_HEIGHT);
+    }
     [[nodiscard]] std::size_t byte(int u16) const { return bytes_[static_cast<std::size_t>(std::clamp<int>(u16, 0, static_cast<int>(bytes_.size()) - 1))]; }
     [[nodiscard]] int utf16(std::size_t b) const {
         const auto it = std::lower_bound(bytes_.begin(), bytes_.end(), b);
@@ -187,8 +198,9 @@ class SelectableText final : public QWidget {
             auto line = layout_.createLine();
             if (!line.isValid()) break;
             line.setLineWidth(width_);
-            if (line_height_ > 0) line.setLeadingIncluded(false);
-            const float extra = line_height_ > 0 ? std::max(0.0F, lh - static_cast<float>(line.height())) : 0.0F;
+            line.setLeadingIncluded(false);
+            // The glyphs sit centred in the line box, as in iced (cosmic-text).
+            const float extra = lh - static_cast<float>(line.height());
             line.setPosition({0, y + extra / 2.0F});
             y += static_cast<float>(line.height()) + extra;
             natural_ = std::max(natural_, static_cast<float>(line.naturalTextWidth()));
@@ -200,6 +212,7 @@ class SelectableText final : public QWidget {
     SelectionArea& area_;
     std::size_t index_;
     float line_height_;
+    static constexpr float DEFAULT_LINE_HEIGHT = 1.3F;
     QTextLayout layout_;
     std::string utf8_;
     std::vector<std::size_t> bytes_;
@@ -332,8 +345,8 @@ struct Prose {
                                        : x.level == 3 ? body() * 1.5F
                                        : x.level == 4 ? body() * 1.25F
                                                       : body();
-                    auto spans = x.text;
-                    for (auto& s : spans) s.strong = true;
+                    // Rust draws headings in the body font at the heading size, not bold.
+                    const auto& spans = x.text;
                     auto* wrap = new QWidget(parent);
                     auto* col = new QVBoxLayout(wrap);
                     col->setContentsMargins(0, index == 0 ? 0 : static_cast<int>(body() / 2.0F), 0, 0);
@@ -371,6 +384,14 @@ struct Prose {
                                        : x.start   ? QString::number(number++) + QLatin1Char('.')
                                                    : QStringLiteral("\u2022");
                         auto* m = kit::widgets::label(mark.toStdString(), TextRole::Body, kit::Tone::Muted, row);
+                        if (!bullet.task && !x.start) {
+                            // Rust: a "•" at 0.75 the text size, centred on the first line.
+                            QFont dot = m->font();
+                            dot.setPixelSize(static_cast<int>(std::lround(body() * BULLET_SCALE)));
+                            m->setFont(dot);
+                            m->setFixedHeight(static_cast<int>(std::lround(body() * LINE_HEIGHT)));
+                            m->setAlignment(Qt::AlignVCenter);
+                        }
                         line->addWidget(m, 0, Qt::AlignTop);
                         line->addWidget(blocks(bullet.items, kit::theme::sp(SpaceRole::M) * 0.5F, row), 1);
                         col->addWidget(row);
@@ -393,18 +414,38 @@ struct Prose {
                     rule->setAccessibleName(QStringLiteral("rule"));
                     return rule;
                 } else {
+                    // iced's markdown table: columns as wide as their content, cells padded
+                    // [spacing / 2, spacing], a rule between rows, no column rules.
                     auto* w = new QWidget(parent);
                     w->setAccessibleName(QStringLiteral("table"));
                     auto* grid = new QGridLayout(w);
                     grid->setContentsMargins(0, 0, 0, 0);
-                    grid->setHorizontalSpacing(spi(SpaceRole::M));
-                    for (std::size_t r = 0; r < x.rows.size(); ++r)
+                    grid->setSpacing(0);
+                    const int pad_x = spi(SpaceRole::M);
+                    const int pad_y = spi(SpaceRole::M) / 2;
+                    int columns = 0;
+                    for (const auto& row : x.rows) columns = std::max(columns, static_cast<int>(row.size()));
+                    for (std::size_t r = 0; r < x.rows.size(); ++r) {
+                        const int at = static_cast<int>(r) * 2;
+                        if (r > 0) {
+                            auto* rule = new QFrame(w);
+                            rule->setFrameShape(QFrame::HLine);
+                            rule->setFrameShadow(QFrame::Plain);
+                            rule->setStyleSheet(QStringLiteral("color: %1;").arg(color(ColorRole::LineStrong).name(QColor::HexRgb)));
+                            grid->addWidget(rule, at - 1, 0, 1, columns);
+                        }
                         for (std::size_t c = 0; c < x.rows[r].size(); ++c) {
                             auto spans = x.rows[r][c];
                             if (r < x.header_rows)
                                 for (auto& s : spans) s.strong = true;
-                            grid->addWidget(area->text(spans, body(), LINE_HEIGHT, false, w), static_cast<int>(r), static_cast<int>(c));
+                            auto* cell = new QWidget(w);
+                            auto* pad = new QVBoxLayout(cell);
+                            pad->setContentsMargins(pad_x, pad_y, pad_x, pad_y);
+                            pad->addWidget(area->text(spans, body(), LINE_HEIGHT, false, cell));
+                            grid->addWidget(cell, at, static_cast<int>(c));
                         }
+                    }
+                    grid->setColumnStretch(columns, 1);
                     return w;
                 }
             },

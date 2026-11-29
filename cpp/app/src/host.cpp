@@ -32,6 +32,7 @@
 #include "loa/runtime/time.hpp"
 #include "loa/ui/app/asio_bridge.hpp"
 #include "loa/ui/kit/style.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/theme.hpp"
 #include "loa/ui/kit/widgets.hpp"
@@ -354,16 +355,42 @@ void AppView::render_start(const App& app) {
     body->addWidget(composer_);
     composer_->render(ctx.composer);
     const auto now = loa::runtime::time::now_ms();
+    // Rust `divided(list_row…)`: rows in one card, split by rules, each the title and its age.
     auto* recents = new QWidget;
+    recents->setObjectName(QStringLiteral("recent sessions"));
     recents->setAccessibleName(QStringLiteral("Recent sessions"));
-    auto* rows = column(recents, theme::SpaceRole::S);
+    kit::qt::style_container(*recents, kit::Surface::Card);
+    auto* rows = new QVBoxLayout(recents);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(0);
     std::size_t shown = 0;
     for (const auto* summary : ctx.shell.sidebar().recents()) {
         if (shown == RECENTS) break;
         if (project && summary->project != *project) continue;
+        if (shown > 0) {
+            auto* rule = new QFrame;
+            rule->setFrameShape(QFrame::HLine);
+            rule->setFrameShadow(QFrame::Plain);
+            rule->setStyleSheet(QString::fromStdString("color: " + kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)) + ";"));
+            rows->addWidget(rule);
+        }
         auto id = summary->id;
-        rows->addWidget(widgets::two_line_row(summary->title, loa::runtime::time::ago(now, summary->updated), false,
-                                              [send = emit_, id] { send(msg::OpenRecent{id}); }));
+        auto* row = new kit::LayoutButton;
+        row->setObjectName(QStringLiteral("recent row"));
+        row->setAccessibleName(QString::fromStdString(summary->title));
+        kit::qt::style_button(*row, kit::ButtonKind::row(false));
+        auto* row_layout = new QHBoxLayout(row);
+        const auto s = px(theme::sp(theme::SpaceRole::S));
+        const auto m = px(theme::sp(theme::SpaceRole::M));
+        row_layout->setContentsMargins(m, s, m, s);
+        row_layout->setSpacing(m);
+        auto* title = widgets::label(summary->title, theme::TextRole::Body, kit::Tone::Normal);
+        title->setMinimumWidth(0);
+        title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        row_layout->addWidget(title, 1);
+        row_layout->addWidget(widgets::label(loa::runtime::time::ago(now, summary->updated), theme::TextRole::Caption, kit::Tone::Muted));
+        QObject::connect(row, &QPushButton::clicked, row, [send = emit_, id] { send(msg::OpenRecent{id}); });
+        rows->addWidget(row);
         ++shown;
     }
     if (shown > 0) {
@@ -645,12 +672,21 @@ void AppHost::dispatch(Message message) {
     // Terminal messages (every key and PTY read) touch only the terminal pane; a full render per key rebuilt the
     // start page and fell behind typing.
     const bool terminal = std::holds_alternative<msg::Terminal>(message);
-    run(app_->update(std::move(message)));
+    const auto* composer = std::get_if<msg::Composer>(&message);
+    const bool edit = composer && std::holds_alternative<ui::session::composer::msg::Edit>(composer->message);
+    auto task = app_->update(std::move(message));
     if (terminal) {
+        run(std::move(task));
         if (view_) view_->render_terminal(*app_);
         return;
     }
-    render();
+    // A keystroke that only changed the editor redraws the composer alone, like iced redrawing
+    // one widget: rebuilding the whole frame per key makes typing lag behind the keyboard.
+    const bool composer_only = edit && task.messages.empty() && task.jobs.empty() &&
+                               std::ranges::all_of(task.ops, [](const UiOp& op) { return std::holds_alternative<ui_op::Composer>(op); });
+    run(std::move(task));
+    if (composer_only && view_) view_->composer()->render(app_->ctx.composer);
+    else render();
     resubscribe();
 }
 
