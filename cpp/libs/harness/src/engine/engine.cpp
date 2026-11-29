@@ -50,8 +50,7 @@ Result<std::unique_ptr<Engine>> Engine::start(const Harness& harness, contracts:
     e.decoder_ = std::jthread([&e] { e.run_decoder(); });
     std::scoped_lock lock(e.dialect_mutex_);
     if (auto ok = e.dialect_.open(e, mode, dom); !ok) { e.shutdown(); return std::unexpected(ok.error()); }
-    e.sync_state();
-    return engine;
+    e.sync_state(); return engine;
 }
 
 Engine::~Engine() { shutdown(); }
@@ -104,20 +103,17 @@ Result<> Engine::send(contracts::Command command) {
         return kit::busy();
     std::scoped_lock lock(dialect_mutex_);
     auto ok = dialect_.send(*this, command);
-    sync_state();
-    return ok;
+    sync_state(); return ok;
 }
 
 Result<std::vector<contracts::HarnessModel>> Engine::models() {
     if (!dialect_.caps.list_models || !dialect_.models) return kit::unsupported(harness_, "listing models");
-    std::scoped_lock lock(dialect_mutex_);
-    return dialect_.models(*this);
+    std::scoped_lock lock(dialect_mutex_); return dialect_.models(*this);
 }
 
 Result<contracts::SubagentTranscript> Engine::subagent(const std::string& id) {
     if (!dialect_.caps.subagents || !dialect_.subagent) return kit::unsupported(harness_, "reading subagent conversations");
-    std::scoped_lock lock(dialect_mutex_);
-    return dialect_.subagent(*this, id);
+    std::scoped_lock lock(dialect_mutex_); return dialect_.subagent(*this, id);
 }
 
 Result<> Engine::wait_idle(std::optional<ms> timeout) {

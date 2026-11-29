@@ -59,8 +59,7 @@ Json control_response(std::string_view request_id, std::expected<Json,std::strin
                             : obj({{"subtype","error"},{"error",std::move(outcome.error())}});
     response.set("request_id",Json(request_id));
     Json line=obj({{"response",std::move(response)},{"type","control_response"}});
-    sort_json(line);
-    return line;
+    sort_json(line); return line;
 }
 
 Result<Mapper> Mapper::create(PatchSink* sink, const loa::contracts::SessionConfig& config) {
@@ -94,8 +93,7 @@ Result<NodeId> Mapper::begin_turn(std::string_view id) {
     NodeId node=*result;
     LOA_CHECK_COMMIT(w().set(node,attr::STARTED,now_ms()));
     if(!id.empty()) LOA_CHECK_COMMIT(w().set(node,attr::ID,std::string(id)));
-    uncompacted_.push_back(node);
-    return node;
+    uncompacted_.push_back(node); return node;
 }
 Result<NodeId> Mapper::open_turn(std::string_view text, std::string_view by, std::string_view uuid) {
     if(turn_open()) return std::unexpected(::loa::Error(::loa::Errc::busy, "a turn is already running"));
@@ -153,8 +151,7 @@ Result<std::optional<Output>> Mapper::handle(Json raw) {
     return std::nullopt;
 }
 Result<> Mapper::ext(std::string_view kind, const Json& raw) {
-    LOA_CHECK_COMMIT(w().ext(turn().value_or(ledger_.session),HARNESS,kind,loa::runtime::json::dump(raw)));
-    return {};
+    LOA_CHECK_COMMIT(w().ext(turn().value_or(ledger_.session),HARNESS,kind,loa::runtime::json::dump(raw))); return {};
 }
 Result<> Mapper::on_system(const Json& raw) {
     auto subtype=text(raw,"subtype"); auto task=s(raw,"task_id");
@@ -263,8 +260,7 @@ Result<> Mapper::on_stream(const Json& event) {
         }
         // Claude streams index-aligned blocks. A gap is filled with empty entries.
         if(stream_->blocks.size()<i) stream_->blocks.resize(i);
-        stream_->blocks.push_back(std::move(entry));
-        return {};
+        stream_->blocks.push_back(std::move(entry)); return {};
     }
     if(!stream_ || i>=stream_->blocks.size() || !stream_->blocks[i]) return {};
     auto& block=*stream_->blocks[i];
@@ -301,8 +297,7 @@ std::optional<Mapper::StreamBlock> Mapper::next_streamed(std::string_view id, st
     if(stream_->finalized>=stream_->blocks.size()) return {};
     auto block=stream_->blocks[stream_->finalized];
     if(!block || block->kind!=kind) return {};
-    ++stream_->finalized;
-    return block;
+    ++stream_->finalized; return block;
 }
 Result<> Mapper::on_assistant(const Json& raw) {
     auto& body=field(raw,"message");
@@ -347,8 +342,7 @@ Result<> Mapper::on_user(const Json& raw) {
     if(content.is_null()) return {};
     if(open_compaction_ && yes(field(raw,"isCompactSummary"))) {
         auto compact=*open_compaction_; open_compaction_.reset();
-        LOA_CHECK_COMMIT(w().set_text(compact,content_text(content).value_or(loa::runtime::json::dump(content))));
-        return {};
+        LOA_CHECK_COMMIT(w().set_text(compact,content_text(content).value_or(loa::runtime::json::dump(content)))); return {};
     }
     auto blocks=content.as_array();
     if(!blocks) return ext("user",raw);
@@ -361,8 +355,7 @@ Result<> Mapper::on_user(const Json& raw) {
     Json remainder=raw;
     Json message=field(remainder,"message");
     message.set("content",Json(std::move(rest)));
-    remainder.set("message",std::move(message));
-    return ext("user",remainder);
+    remainder.set("message",std::move(message)); return ext("user",remainder);
 }
 Result<> Mapper::on_tool_result(const Json& block, const std::string* uuid) {
     auto id=text(block,"tool_use_id");
@@ -460,8 +453,7 @@ Result<std::optional<Output>> Mapper::on_can_use_tool(std::string_view request_i
     }
     if(pending.decisions.empty()) return std::optional<Output>(Write{control_response(request_id,permission_response(pending))});
     pending_.push_back(std::move(pending));
-    LOA_CHECK_COMMIT(w().set(**current,attr::STATUS,TurnStatus::Waiting));
-    return std::nullopt;
+    LOA_CHECK_COMMIT(w().set(**current,attr::STATUS,TurnStatus::Waiting)); return std::nullopt;
 }
 Result<> Mapper::on_cancel(std::string_view request_id) {
     auto it=std::find_if(pending_.begin(),pending_.end(),[&](const Pending& p){return p.request_id==request_id;});

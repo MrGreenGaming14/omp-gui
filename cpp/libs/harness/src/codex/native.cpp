@@ -35,8 +35,7 @@ std::optional<J> take(Obj& obj, std::string_view key) {
     auto it = std::ranges::find_if(obj, [&](const auto& p) { return p.first == key; });
     if (it == obj.end()) return std::nullopt;
     J value = std::move(it->second);
-    obj.erase(it);
-    return value;
+    obj.erase(it); return value;
 }
 std::optional<std::string> take_str(Obj& obj, std::string_view key) {
     if (auto* v = member(obj, key); v && v->as_string()) return *take(obj, key)->as_string();
@@ -180,8 +179,7 @@ class Importer {
             turns_.push_back(id);
             turn_ = Turn{id, {}, true, false, {}};
         }
-        turn_->replied |= replied;
-        return turn_->node;
+        turn_->replied |= replied; return turn_->node;
     }
     bool message(Line l, bool thinking) {
         bool injected = false;
@@ -206,8 +204,7 @@ class Importer {
                     {std::string(x_parts), core::Value(std::move(lengths))}};
         if (thinking) attrs.emplace(attr::KIND, core::MessageKind::Thinking);
         if (id) attrs.emplace(attr::ID, std::move(*id));
-        put(parent, ElementKind::Message, std::move(attrs), std::move(text), std::move(l));
-        return true;
+        put(parent, ElementKind::Message, std::move(attrs), std::move(text), std::move(l)); return true;
     }
     bool call(Line l, CallLine kind) {
         std::string tool = "local_shell";
@@ -244,8 +241,7 @@ class Importer {
             ok(w().insert(node, ElementKind::Input, std::move(args), std::move(*input)));
         }
         if (key) calls_.insert_or_assign(std::move(*key), node);
-        turn_->open_calls.push_back(node);
-        return true;
+        turn_->open_calls.push_back(node); return true;
     }
     bool output(Line l) {
         auto call_id = str_of(member(l.payload, "call_id"));
@@ -302,8 +298,7 @@ class Importer {
         if (id) attrs.emplace(attr::ID, *id);
         const auto node = put(*session_, ElementKind::Turn, std::move(attrs), {}, std::move(l));
         turns_.push_back(node);
-        turn_ = Turn{node, std::move(id), false, false, {}};
-        return true;
+        turn_ = Turn{node, std::move(id), false, false, {}}; return true;
     }
     bool task_end(Line l, core::TurnStatus status) {
         if (!turn_) return false;
@@ -316,8 +311,7 @@ class Importer {
         ok(w().set(turn_->node, x_codex_end, std::move(l).residual()));
         ok(w().set(turn_->node, x_line_end, at));
         ok(w().set(turn_->node, attr::ENDED, ts_));
-        close_turn(status);
-        return true;
+        close_turn(status); return true;
     }
     bool token_count(Line l) {
         const auto* info = member(l.payload, "info");
@@ -328,8 +322,7 @@ class Importer {
                                    {"cached_input_tokens", attr::CACHE_READ_TOKENS}, {"cache_write_input_tokens", attr::CACHE_WRITE_TOKENS}}) {
             if (auto* count = usage->find(field)) if (auto n = count->as_i64()) attrs.emplace(name, *n);
         }
-        put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l));
-        return true;
+        put(turn_->node, ElementKind::Usage, std::move(attrs), {}, std::move(l)); return true;
     }
 
     core::PatchSink& sink_;
@@ -403,8 +396,7 @@ class Exporter {
         case ElementKind::Compaction: {
             stamp(n, attr::CREATED);
             auto line = residual(n, x_codex).value_or(new_line("compacted", Obj{}));
-            set_key(payload(line), "message", n.text);
-            return push_node(n, at, std::move(line));
+            set_key(payload(line), "message", n.text); return push_node(n, at, std::move(line));
         }
         case ElementKind::Usage: return usage(n);
         case ElementKind::Ext:
@@ -533,8 +525,7 @@ class Exporter {
 
 template <typename F> Result<> guarded(F&& f) {
     try {
-        f();
-        return {};
+        f(); return {};
     } catch (const loa::Error& e) { return std::unexpected(e); }
 }
 

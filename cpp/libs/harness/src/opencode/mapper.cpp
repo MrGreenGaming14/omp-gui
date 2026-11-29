@@ -99,27 +99,23 @@ loa::Result<> sync_text(const DomWriter& w, NodeId node, std::string& current, s
         auto tail = full.substr(current.size());
         if (tail.empty()) return {};
         LOA_CHECK(w.append(node, std::string(tail)));
-        current.append(tail);
-        return {};
+        current.append(tail); return {};
     }
     LOA_CHECK(w.set_text(node, std::string(full)));
-    current = full;
-    return {};
+    current = full; return {};
 }
 
 // Sets `key` to `value` when it differs from `current` (an absent optional `value` is left alone).
 template <typename T> loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
     if (current == value) return {};
     LOA_CHECK(w.set(node, key, CValue(value)));
-    current = value;
-    return {};
+    current = value; return {};
 }
 template <typename T> loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
                         const std::optional<T>& value) {
     if (!value || current == value) return {};
     LOA_CHECK(w.set(node, key, CValue(*value)));
-    current = value;
-    return {};
+    current = value; return {};
 }
 
 std::optional<TodoState> todo_state(std::string_view status) {
@@ -164,8 +160,7 @@ struct ToolState {
         t.title = kit::jx::opt(part, "/state/title");
         t.started = int_at(part, "/state/time/start");
         t.ended = int_at(part, "/state/time/end");
-        t.oc = kit::jx::rest(rest, {});
-        return t;
+        t.oc = kit::jx::rest(rest, {}); return t;
     }
 };
 
@@ -232,8 +227,7 @@ struct Mapper::Impl {
         if (!by.empty()) attrs.insert_or_assign(std::string(attr::BY), CValue(by));
         LOA_BIND(message, w.insert(*turn, K::Message, std::move(attrs), std::string(text)));
         open_turn(message_id, *turn, ts);
-        bind_ = Binding{std::string(message_id), *message, std::string(text)};
-        return *turn;
+        bind_ = Binding{std::string(message_id), *message, std::string(text)}; return *turn;
     }
 
     void open_turn(std::string_view message_id, NodeId turn, std::int64_t ts) {
@@ -258,8 +252,7 @@ struct Mapper::Impl {
         if (!sid || sid->empty()) return {};
         if (*sid != native_id_) {
             if (ok && *type == "session.created" && sv(p, "/info/parentID") == std::optional<std::string_view>(native_id_)) {
-                children_.try_emplace(std::string(*sid));
-                return {};
+                children_.try_emplace(std::string(*sid)); return {};
             }
             if (auto it = children_.find(std::string(*sid)); ok && it != children_.end()) {
                 const std::string child = it->first;
@@ -294,8 +287,7 @@ struct Mapper::Impl {
             auto it = parts_.find(str_or(p, "/partID"));
             if (it == parts_.end()) return {};
             const NodeId node = it->second.node();
-            parts_.erase(it);
-            return w.remove(node);
+            parts_.erase(it); return w.remove(node);
         }
         if (t == "todo.updated") return sync_todos(w, *parse_todos(p.find("todos")));
         if (t == "permission.asked") return permission_asked(w, p, std::nullopt);
@@ -378,8 +370,7 @@ struct Mapper::Impl {
         if (!oc.empty()) LOA_CHECK(w.set(turn, xattr::OC, CValue(oc)));
         if (auto model = model_at(info, "/model/providerID", "/model/modelID"); model && active() == turn)
             current_.model = std::move(model);
-        messages_.insert_or_assign(id, Msg{turn, true, std::nullopt, std::move(oc), std::nullopt, false, false});
-        return {};
+        messages_.insert_or_assign(id, Msg{turn, true, std::nullopt, std::move(oc), std::nullopt, false, false}); return {};
     }
 
     Result assistant_message(const DomWriter& w, const std::string& id, const Value& info) {
@@ -464,8 +455,7 @@ struct Mapper::Impl {
         if (msg.ext) doomed.push_back(*msg.ext);
         std::erase_if(parts_, [&](const auto& e) {
             if (e.second.message != message_id) return false;
-            doomed.push_back(e.second.node());
-            return true;
+            doomed.push_back(e.second.node()); return true;
         });
         std::ranges::sort(doomed);
         for (NodeId node : doomed) LOA_CHECK(w.remove(node));
@@ -477,8 +467,7 @@ struct Mapper::Impl {
         auto* text = field == "text" && it != parts_.end() ? std::get_if<TextPart>(&it->second.kind) : nullptr;
         if (!text) return {};
         LOA_CHECK(w.append(text->node, std::string(delta)));
-        text->text.append(delta);
-        return {};
+        text->text.append(delta); return {};
     }
 
     Result part_updated(const DomWriter& w, const Value& part) {
@@ -529,8 +518,7 @@ struct Mapper::Impl {
             LOA_BIND(inserted, w.at(int_at(part, "/time/start").value_or(w.now())).insert(owner.turn, K::Message, std::move(attrs), full));
             node = *inserted;
         }
-        parts_.insert_or_assign(id, Part{owner.turn, message, std::move(oc), TextPart{node, full, status}});
-        return {};
+        parts_.insert_or_assign(id, Part{owner.turn, message, std::move(oc), TextPart{node, full, status}}); return {};
     }
 
     Result tool_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, NodeId turn) {
@@ -636,8 +624,7 @@ struct Mapper::Impl {
         }
         LOA_BIND(node, w.insert(turn, K::Ext, attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::PART)},
                                           {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}), text));
-        parts_.insert_or_assign(id, Part{turn, message, std::string(), ExtPart{*node, std::move(text)}});
-        return {};
+        parts_.insert_or_assign(id, Part{turn, message, std::string(), ExtPart{*node, std::move(text)}}); return {};
     }
 
     Result close_active(const DomWriter& w, std::optional<TurnStatus> forced) {
@@ -839,12 +826,10 @@ struct Mapper::Impl {
         if (!answer.by.empty()) LOA_CHECK(w.set(decision, attr::BY, CValue(answer.by)));
         if (rejected) {
             // Dismissing one question rejects the whole request.
-            LOA_CHECK(w.close(decision, CValue(DecisionStatus::Cancelled)));
-            return request_closed(w, request_id);
+            LOA_CHECK(w.close(decision, CValue(DecisionStatus::Cancelled))); return request_closed(w, request_id);
         }
         if (answer.reason) LOA_CHECK(w.set(decision, attr::REASON, CValue(*answer.reason)));
-        LOA_CHECK(w.close(decision, CValue(DecisionStatus::Answered)));
-        return resume_turn(w, turn);
+        LOA_CHECK(w.close(decision, CValue(DecisionStatus::Answered))); return resume_turn(w, turn);
     }
 
     Result resume_turn(const DomWriter& w, std::optional<NodeId> turn) const {
@@ -1010,8 +995,7 @@ loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     m.native_id_ = std::move(native_id);
     m.session_oc_ = std::move(session_oc);
     m.title_ = std::move(title);
-    m.revert_ = std::move(revert);
-    return out;
+    m.revert_ = std::move(revert); return out;
 }
 
 loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {

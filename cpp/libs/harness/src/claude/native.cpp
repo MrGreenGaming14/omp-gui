@@ -91,8 +91,7 @@ Encoding encode(const J* content, bool format) {
             }
             auto joined = kit::residual::join_parts(parts, "\n");
             out.text = std::move(joined.first);
-            out.attrs.emplace(X_CONTENT, "texts"); out.attrs.emplace(X_SPLIT, Value(std::move(joined.second)));
-            return out;
+            out.attrs.emplace(X_CONTENT, "texts"); out.attrs.emplace(X_SPLIT, Value(std::move(joined.second))); return out;
         } else { out.text = j::dump(*content); kind = "json"; }
     }
     out.attrs.emplace(X_CONTENT, kind);
@@ -133,8 +132,7 @@ std::optional<std::string> call_title(const J* input) {
             auto end = line.find('\n'); auto first = line.substr(0, end);
             auto begin = first.find_first_not_of(" \t\r\n");
             if (begin != first.npos) {
-                first.remove_prefix(begin); first = first.substr(0, first.find_last_not_of(" \t\r\n") + 1);
-                return std::string(first.substr(0, 120));
+                first.remove_prefix(begin); first = first.substr(0, first.find_last_not_of(" \t\r\n") + 1); return std::string(first.substr(0, 120));
             }
             if (end == line.npos) break;
             line.remove_prefix(end+1);
@@ -452,8 +450,7 @@ class Writer {
         if (node.kind == ElementKind::Message) {
             auto kind = node.str_attr(attr::KIND) == "thinking" ? "thinking" : "text";
             auto result = block_residual(node, kind);
-            object_set(result, kind, J(node.text));
-            return J(std::move(result));
+            object_set(result, kind, J(node.text)); return J(std::move(result));
         }
         if (node.kind == ElementKind::Call) return J(tool_use(node));
         if (node.kind == ElementKind::Result) return J(tool_result(node));
@@ -484,8 +481,7 @@ class Writer {
         O message{{"id", J(id)}, {"type", J("message")}, {"role", J("assistant")}};
         if (auto model = node.str_attr(attr::MODEL).or_else([&] { return root.str_attr(attr::MODEL); }))
             object_set(message, "model", J(*model));
-        object_set(message, "content", J(A{J(std::move(item))}));
-        return J(std::move(message));
+        object_set(message, "content", J(A{J(std::move(item))})); return J(std::move(message));
     }
     void fresh(const Node& node) {
         std::string id = uuid_v4();
@@ -594,8 +590,7 @@ Result<> import(const fs::path& path, PatchSink& sink) {
         }
         Importer importer(sink, lines, path, files);
         for (std::size_t i = 0; i < lines.size(); ++i) importer.line(static_cast<std::int64_t>(i), lines[i]);
-        importer.finish(files);
-        return {};
+        importer.finish(files); return {};
     } catch (const loa::Error& e) { return std::unexpected(e); }
       catch (const fs::filesystem_error& e) { return std::unexpected(::loa::Error(::loa::Errc::io, e.what())); }
 }

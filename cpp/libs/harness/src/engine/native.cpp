@@ -63,8 +63,7 @@ Obj take(Obj& obj, std::span<const std::string_view> keep) {
     Obj gone;
     std::erase_if(obj, [&](auto& entry) {
         if (std::ranges::find(keep, std::string_view(entry.first)) != keep.end()) return false;
-        gone.push_back(std::move(entry));
-        return true;
+        gone.push_back(std::move(entry)); return true;
     });
     return gone;
 }

@@ -231,15 +231,13 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
         if (!terminal) return std::unexpected(std::move(terminal).error());
         auto t = std::move(*terminal);
         std::unique_lock lock(t->mutex);
-        t->waiters.wait(lock, [&] { return t->exit.has_value(); });
-        return *t->exit;
+        t->waiters.wait(lock, [&] { return t->exit.has_value(); }); return *t->exit;
     }
     // `kill` keeps the terminal so its output stays readable; `release` forgets it.
     if (method == "terminal/kill" || method == "terminal/release") {
         auto terminal = this->terminal(request, method == "terminal/release");
         if (!terminal) return std::unexpected(std::move(terminal).error());
-        (*terminal)->kill();
-        return Json(Object{});
+        (*terminal)->kill(); return Json(Object{});
     }
     return std::unexpected(fail(METHOD_NOT_FOUND, std::format("method not found: {}", method)));
 }

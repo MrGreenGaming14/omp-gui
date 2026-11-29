@@ -197,8 +197,7 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     auto id = kit::jx::opt(*created, "/sessionId");
     if (!id) return kit::protocol("malformed response: no sessionId");
     LOA_CHECK(s.mapper->set_native(e.writer(), *id));
-    s.session_id = *id;
-    return adopt(e, s, *created);
+    s.session_id = *id; return adopt(e, s, *created);
 }
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
@@ -275,8 +274,7 @@ Dialect dialect() {
         return *s->models;
     };
     d.framing.forward_responses = true;
-    d.caps = {.set_model = true, .set_mode = true, .list_models = true, .plan_mode = true, .mcp_servers = true};
-    return d;
+    d.caps = {.set_model = true, .set_mode = true, .list_models = true, .plan_mode = true, .mcp_servers = true}; return d;
 }
 
 } // namespace

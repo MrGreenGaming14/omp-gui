@@ -160,13 +160,11 @@ std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path
         return std::tie(b.modified, a.path, a.id) < std::tie(a.modified, b.path, b.id);
     });
     std::unordered_set<std::string> seen;
-    std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; });
-    return sessions;
+    std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; }); return sessions;
 }
 
 std::expected<std::optional<ProjectSession>, Error> project_session(const fs::path& path, const fs::path& folder) {
-    LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder));
-    return inspect_session(path, *canonical_folder);
+    LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder)); return inspect_session(path, *canonical_folder);
 }
 
 std::expected<void, Error> delete_project_session(const fs::path& agent_dir, const fs::path& folder, std::string_view id) {

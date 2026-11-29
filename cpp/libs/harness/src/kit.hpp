@@ -78,8 +78,7 @@ using Obj = runtime::json::Object;
 void sort_json(J& value);
 inline std::string canonical(J value) { sort_json(value); return runtime::json::dump(value); }
 template <typename O> auto* member(O& obj, std::string_view key) {
-    auto it = std::ranges::find_if(obj, [&](const auto& p) { return p.first == key; });
-    return it == obj.end() ? nullptr : &it->second;
+    auto it = std::ranges::find_if(obj, [&](const auto& p) { return p.first == key; }); return it == obj.end() ? nullptr : &it->second;
 }
 inline void set_key(Obj& obj, std::string_view key, J value) {
     if (auto* old = member(obj, key)) *old = std::move(value);
@@ -183,8 +182,7 @@ template <typename K> class TurnLedger {
             if (auto m = w.insert(*node, ElementKind::Message, std::move(by), prompt->text); !m)
                 return std::unexpected(std::move(m).error());
         }
-        turn_ = OpenTurn<K>{*node, {}, {}};
-        return node;
+        turn_ = OpenTurn<K>{*node, {}, {}}; return node;
     }
     void adopt(NodeId node) { turn_ = OpenTurn<K>{node, {}, {}}; }
     void open(K key, NodeId node) {
@@ -223,8 +221,7 @@ template <typename K> class TurnLedger {
             hook(EndEvent<K>{end_event::Decision{decision}});
         }
         if (auto r = w.close(turn.node, status); !r) return r;
-        hook(EndEvent<K>{end_event::Turn{turn.node, status}});
-        return {};
+        hook(EndEvent<K>{end_event::Turn{turn.node, status}}); return {};
     }
     Result<> end_turn(const core::DomWriter& w, core::TurnStatus status) { return end_turn(w, status, [](const EndEvent<K>&) {}); }
     void close() { closed_ = true; }

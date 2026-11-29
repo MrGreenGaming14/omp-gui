@@ -37,8 +37,7 @@ Result<> open_url(std::string_view url) {
     auto proc = runtime::Process::spawn(spec);
     if (!proc) return fail(proc.error().code, "cannot start the browser opener: " + proc.error().msg);
     // Reaped in the background so the browser never blocks the caller.
-    std::thread([p = std::move(*proc)]() mutable { (void)p.wait(); }).detach();
-    return {};
+    std::thread([p = std::move(*proc)]() mutable { (void)p.wait(); }).detach(); return {};
 }
 
 Result<> validate_model_name(std::string_view field, std::string_view name) {
@@ -52,8 +51,7 @@ Result<std::string> read_text(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::string();
     std::ostringstream text;
-    text << in.rdbuf();
-    return std::move(text).str();
+    text << in.rdbuf(); return std::move(text).str();
 }
 
 Result<> write_text(const std::filesystem::path& path, std::string_view text) { return runtime::fs::write_atomic(path, text); }
@@ -180,8 +178,7 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
             (void)proc->write(std::string(typed) + "\n");
         } else {
             proc->kill_tree();
-            channel.update(login::Cancelled{});
-            return fail(Errc::cancelled, "login cancelled");
+            channel.update(login::Cancelled{}); return fail(Errc::cancelled, "login cancelled");
         }
     }
     for (auto& line : lines.finish()) publish(std::move(line));
@@ -190,8 +187,7 @@ Result<> cli_login(const std::filesystem::path& program, std::span<const CliLogi
     if (exit && exit->ok()) { channel.update(login::Succeeded{std::nullopt}); return {}; }
     std::string why = !exit ? exit.error().msg : last ? std::format("login exited with {}: {}", exit->to_string(), *last)
                             : std::format("login exited with {}", exit->to_string());
-    channel.update(login::Failed{why});
-    return fail(Errc::auth, why);
+    channel.update(login::Failed{why}); return fail(Errc::auth, why);
 }
 
 namespace {
@@ -488,8 +484,7 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     TomlDoc next = std::move(*reparsed);
     if (next.get(path) != (value ? std::optional<std::string>(std::string(*value)) : std::nullopt))
         return fail(Errc::internal, "the edit of " + what_ + " didn\'t check out");
-    *this = std::move(next);
-    return {};
+    *this = std::move(next); return {};
 }
 
 } // namespace loa::harness::account

@@ -56,8 +56,7 @@ std::vector<std::string> command_args(const contracts::SessionConfig& config, co
         std::ranges::sort(servers, {}, &std::pair<std::string, Json>::first);
         flag("--mcp-config", json::dump(Object{{"mcpServers", std::move(servers)}}));
     }
-    args.insert(args.end(), resume.begin(), resume.end());
-    return args;
+    args.insert(args.end(), resume.begin(), resume.end()); return args;
 }
 
 // The newest message/call uuid, where a fork resumes.
@@ -196,15 +195,12 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
                 if (!s.mapper->turn_open()) return {};
-                LOA_CHECK(control(e, "interrupt", Object{}));
-                return s.mapper->interrupt();
+                LOA_CHECK(control(e, "interrupt", Object{})); return s.mapper->interrupt();
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
-                LOA_BIND(reply, s.mapper->answer(c.decision, c));
-                return *reply ? e.write(**reply) : Result<>{};
+                LOA_BIND(reply, s.mapper->answer(c.decision, c)); return *reply ? e.write(**reply) : Result<>{};
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "model roles");
-                LOA_CHECK(control(e, "set_model", Object{{"model", c.model}}));
-                return s.mapper->record_model(c.model);
+                LOA_CHECK(control(e, "set_model", Object{{"model", c.model}})); return s.mapper->record_model(c.model);
             } else if constexpr (std::is_same_v<T, contracts::SetMode>) {
                 LOA_CHECK(control(e, "set_permission_mode", Object{{"mode", c.mode == core::SessionMode::Plan ? "plan" : "default"}}));
                 return s.mapper->record_mode(c.mode);
@@ -326,8 +322,7 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
             return doc.set({"effortLevel"}, m.effort ? std::optional<std::string_view>(*m.effort) : std::nullopt);
         });
     };
-    ops.availability = [program] { return contracts::Availability::probe(program); };
-    return ops;
+    ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
 
 std::vector<contracts::NativeSession> discover(const std::filesystem::path& home) {

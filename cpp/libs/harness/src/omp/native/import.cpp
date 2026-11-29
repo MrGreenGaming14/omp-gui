@@ -127,8 +127,7 @@ std::vector<std::size_t> active_path(const std::vector<Line>& entries) {
         if (auto parent = str_field(entry.json, "parentId"))
             if (auto it = by_id.find(*parent); it != by_id.end()) current = it->second;
     }
-    std::ranges::reverse(path);
-    return path;
+    std::ranges::reverse(path); return path;
 }
 
 // Attributes of an `<ext>` that keeps `line` as its text.
@@ -139,8 +138,7 @@ Attrs ext_attrs(std::string_view kind, const Line& line) {
 // Adds the entry's raw line and position to an element's attributes.
 Attrs marked(Attrs attrs, const Line& entry) {
     attrs.insert_or_assign(std::string(detail::X_ENTRY), entry.raw);
-    attrs.insert_or_assign(std::string(detail::X_LINE), entry.line);
-    return attrs;
+    attrs.insert_or_assign(std::string(detail::X_LINE), entry.line); return attrs;
 }
 
 bool flag(const json::Object& map, std::string_view key) { const json::Value* v = get(map, key); return v && v->as_bool() && *v->as_bool(); }
@@ -157,13 +155,11 @@ class Importer {
     Importer(PatchSink& sink, NodeId session) : sink_(sink), session_(session) {}
 
     Result<NodeId> insert(NodeId parent, ElementKind kind, Attrs attrs, std::string text, std::int64_t ts) {
-        LOA_COMMIT(patch, sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts));
-        return patch->node;
+        LOA_COMMIT(patch, sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts)); return patch->node;
     }
 
     Result<> set(NodeId node, std::string_view name, Value value, std::int64_t ts) {
-        LOA_COMMIT(patch, sink_.commit_at(Draft::set(node, std::string(name), std::move(value)), ts));
-        return {};
+        LOA_COMMIT(patch, sink_.commit_at(Draft::set(node, std::string(name), std::move(value)), ts)); return {};
     }
 
     // Maps one entry of the active path.
@@ -190,8 +186,7 @@ class Importer {
     // Keeps an entry as `<ext type>` under the open turn, or the session.
     Result<> ext(const Line& entry, std::string_view kind) {
         if (turn_) turn_->last_ts = entry.ts;
-        LOA_CHECK(insert(turn_ ? turn_->node : session_, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts));
-        return {};
+        LOA_CHECK(insert(turn_ ? turn_->node : session_, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts)); return {};
     }
 
     Result<> close_turn() {
@@ -221,8 +216,7 @@ class Importer {
         Attrs attrs{{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done}};
         if (id) { turn_attrs.emplace(attr::ID, *id); attrs.emplace(attr::ID, *id); }
         LOA_BIND(turn, start_turn(std::move(turn_attrs), entry.ts));
-        LOA_CHECK(insert(*turn, ElementKind::Message, marked(std::move(attrs), entry), content_text(get(message, "content")), entry.ts));
-        return {};
+        LOA_CHECK(insert(*turn, ElementKind::Message, marked(std::move(attrs), entry), content_text(get(message, "content")), entry.ts)); return {};
     }
 
     Result<> assistant(const Line& entry, const json::Object& message) {
@@ -317,8 +311,7 @@ class Importer {
     Result<NodeId> start_turn(Attrs attrs, std::int64_t ts) {
         LOA_BIND(turn, insert(session_, ElementKind::Turn, std::move(attrs), "", ts));
         turns_.push_back(*turn);
-        turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}};
-        return *turn;
+        turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}}; return *turn;
     }
 
     PatchSink& sink_;

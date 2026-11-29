@@ -154,8 +154,7 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     }
     if (auto model = s.mapper->model()) s.model = std::string(*model);
     s.effort = config.effort;
-    s.mode = config.mode;
-    return {};
+    s.mode = config.mode; return {};
 }
 
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
@@ -189,14 +188,11 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
                 return {};
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "model roles");
-                s.model = c.model;
-                return s.mapper->set_model(c.model, w);
+                s.model = c.model; return s.mapper->set_model(c.model, w);
             } else if constexpr (std::is_same_v<T, contracts::SetMode>) {
-                s.mode = c.mode;
-                return s.mapper->set_mode(c.mode, w);
+                s.mode = c.mode; return s.mapper->set_mode(c.mode, w);
             } else if constexpr (std::is_same_v<T, contracts::SetEffort>) {
-                s.effort = c.effort;
-                return s.mapper->set_effort(c.effort, w);
+                s.effort = c.effort; return s.mapper->set_effort(c.effort, w);
             } else if constexpr (std::is_same_v<T, contracts::Compact>) {
                 if (c.instructions) return kit::unsupported(HARNESS, "compaction instructions");
                 return e.request("thread/compact/start", Object{{"threadId", s.thread}}).transform([](auto&&) {});
@@ -311,8 +307,7 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
             return doc.set({"model_reasoning_effort"}, m.effort ? std::optional<std::string_view>(*m.effort) : std::nullopt);
         });
     };
-    ops.availability = [program] { return contracts::Availability::probe(program); };
-    return ops;
+    ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
 
 std::vector<contracts::NativeSession> discover(const std::filesystem::path& home) {

@@ -162,8 +162,7 @@ Result<NodeId> Mapper::open_turn(const Writer& w) {
     if (!t) return std::unexpected(::loa::Error(t.error()));
     LOA_CHECK_COMMIT(w.set(*t, attr::STARTED, w.now()));
     turns_.push_back(*t); open_.echo = p.has_value();
-    open_.prompt = p ? std::optional<std::string>(std::move(p->first)) : std::nullopt;
-    return *t;
+    open_.prompt = p ? std::optional<std::string>(std::move(p->first)) : std::nullopt; return *t;
 }
 Result<NodeId> Mapper::ensure_turn(const Writer& w) { return turn() ? loa::Result<NodeId>(*turn()) : open_turn(w); }
 Mapper::Result Mapper::close(const Writer& w, NodeId node, Value status) { open_.closed.insert(node); LOA_CHECK_COMMIT(w.set(node, attr::STATUS, std::move(status))); return {}; }
@@ -180,8 +179,7 @@ Mapper::Result Mapper::finish(const Writer& w, TurnStatus status) {
     }
     for (const auto& [id, _] : open.requests) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, DecisionStatus::Cancelled));
     LOA_CHECK_COMMIT(w.close(node, status));
-    ledger_ = kit::TurnLedger<std::string>(session());
-    return {};
+    ledger_ = kit::TurnLedger<std::string>(session()); return {};
 }
 Mapper::Result Mapper::ext(const Writer& w, std::string_view kind, const J& raw) {
     J sorted = raw; sort_json(sorted);
@@ -546,8 +544,7 @@ std::optional<J> Mapper::auto_reply(const J& request) {
 }
 Result<std::optional<Reply>> Mapper::answer(NodeId decision, const Answer& answer, const Writer& w) {
     auto r = reply(decision, answer); if (!r) return std::unexpected(r.error());
-    LOA_CHECK(answered(w, decision, answer));
-    return std::optional<Reply>(std::move(*r));
+    LOA_CHECK(answered(w, decision, answer)); return std::optional<Reply>(std::move(*r));
 }
 Mapper::Result Mapper::prompt_result(const Writer& w, const J& result) {
     const TurnStatus status = named<TurnStatus>(result, "status", {"completed", "aborted", "error"},

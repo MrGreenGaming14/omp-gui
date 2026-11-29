@@ -40,8 +40,7 @@ bool opt_handle(const Json* v, std::optional<Handle>& out) { out = handle_of(v);
 // An optional string field: absent or `null` is `nullopt`; `false` when it is something else.
 bool opt_str(const Json& obj, std::string_view key, std::optional<std::string>& out) {
     const Json* v = obj.find(key);
-    out = v && v->as_string() ? std::optional(*v->as_string()) : std::nullopt;
-    return out || !v || v->is_null();
+    out = v && v->as_string() ? std::optional(*v->as_string()) : std::nullopt; return out || !v || v->is_null();
 }
 
 enum class Element { Turn, User, Block, Call, Input, Result, Usage, Todo, Job, Subagent, Compaction };
@@ -243,8 +242,7 @@ struct Omp2Mapper::Impl {
         LOA_BIND(message, w.insert(*turn, ElementKind::Message, std::move(user), prompt.text));
         pending_ = std::pair{*turn, std::optional<Id>{*message}};
         turn_ = *turn;
-        ledger_.adopt(*turn);
-        return *turn;
+        ledger_.adopt(*turn); return *turn;
     }
     Result finish(const DomWriter& w, TurnStatus status) {
         pending_.reset();
@@ -257,8 +255,7 @@ struct Omp2Mapper::Impl {
             if (is_call) LOA_CHECK(w.close(id, call));
             else LOA_CHECK(w.set(id, attr::STATUS, message));
         }
-        LOA_CHECK(ledger_.end_turn(w, status));
-        return {};
+        LOA_CHECK(ledger_.end_turn(w, status)); return {};
     }
     std::optional<Id> running_turn() {
         if (!ledger_.turn() && turn_) ledger_.adopt(*turn_);
@@ -475,8 +472,7 @@ struct Omp2Mapper::Impl {
         if (it == tree_.end()) return std::unexpected(unknown(parent));
         auto& children = it->second.kids;
         auto anchor = after ? std::ranges::find(children, *after) : children.end();
-        children.insert(anchor == children.end() ? children.begin() : anchor + 1, h);
-        return {};
+        children.insert(anchor == children.end() ? children.begin() : anchor + 1, h); return {};
     }
     // `["ins", parent, after, node]`, `["rm", h]`, `["set", h, prop, value]` or `["mv", h, parent, after]`.
     Result op(const DomWriter& w, const Json& v) {
@@ -492,8 +488,7 @@ struct Omp2Mapper::Impl {
             if (!spec) return std::unexpected(bad("an inserted node"));
             Handle h{++high_water_};
             tree_.emplace(h, std::move(*spec));
-            LOA_CHECK(link(h, parent, after));
-            return materialize(w, h, true);
+            LOA_CHECK(link(h, parent, after)); return materialize(w, h, true);
         }
         if (code == "rm" && a.size() == 2 && at(1)) {
             LOA_CHECK(node(*at(1)));
@@ -515,8 +510,7 @@ struct Omp2Mapper::Impl {
         LOA_CHECK(node(parent));
         LOA_CHECK(detach(w, h));
         tree_.at(h).parent = parent;
-        LOA_CHECK(link(h, parent, after));
-        return materialize(w, h, false);
+        LOA_CHECK(link(h, parent, after)); return materialize(w, h, false);
     }
     Result set_prop(const DomWriter& w, Handle h, std::string prop, Json value) {
         auto it = tree_.find(h);
@@ -630,8 +624,7 @@ struct Omp2Mapper::Impl {
         for (const auto& [prop, value] : n.props) if (auto converted = to_value(value)) attrs.insert_or_assign(x(prop), *converted);
         LOA_BIND(id, w.commit(Draft{app->first, core::op::Insert{app->first, app_index(h), ElementKind::Ext, std::move(attrs), n.content.value_or("")}}));
         bind(h, *id, app->first);
-        set_target(h, {TargetKind::Node, *id, {}});
-        return {};
+        set_target(h, {TargetKind::Node, *id, {}}); return {};
     }
     Result write(const DomWriter& w, Id id, Element e, std::string_view prop, const Json& v) {
         auto [name, value] = element_write(e, prop, v);
@@ -677,8 +670,7 @@ struct Omp2Mapper::Impl {
             name = x(prop);
             break;
         }
-        LOA_CHECK(w.commit(Draft{id, core::op::Set{std::move(name), to_value(value)}}));
-        return {};
+        LOA_CHECK(w.commit(Draft{id, core::op::Set{std::move(name), to_value(value)}})); return {};
     }
     Result assistant_set(const DomWriter& w, Handle h, std::string_view prop, const Json& value) {
         if (prop == "text" || prop == "thinking") return {};
@@ -698,8 +690,7 @@ struct Omp2Mapper::Impl {
         if (operation == "open") {
             if (!bound) return std::unexpected(bad("stream open without node and prop"));
             LOA_BIND(result, stream_target(bound->first, bound->second, {}));
-            streams_.insert_or_assign(sid, std::move(*result));
-            return {};
+            streams_.insert_or_assign(sid, std::move(*result)); return {};
         }
         auto it = streams_.find(sid);
         if (it == streams_.end()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "omp2 used stream " + std::to_string(sid) + ", which isn't open"));
@@ -774,8 +765,7 @@ struct Omp2Mapper::Impl {
             if (auto* text = std::get_if<TextStream>(&*t); text && element_id(s.node, Element::Block)) open_.insert_or_assign(text->id, false);
             streams_.insert_or_assign(s.sid, std::move(*t));
         }
-        seed_.clear();
-        return {};
+        seed_.clear(); return {};
     }
     Result reconcile(const DomWriter& w, Handle h) {
         Target target;

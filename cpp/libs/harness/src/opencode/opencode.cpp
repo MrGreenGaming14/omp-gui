@@ -73,8 +73,7 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
         LOA_CHECK(e.http("GET", path));
     }
     LOA_CHECK(m->cancel_turn(w));
-    s.mapper.emplace(std::move(*m));
-    return {};
+    s.mapper.emplace(std::move(*m)); return {};
 }
 
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
@@ -106,8 +105,7 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
                 if (s.mapper->state() == contracts::SessionState::Idle) return {};
-                LOA_CHECK(post(e, "/session/" + s.mapper->native_id() + "/abort", Object{}));
-                return s.mapper->cancel_turn(w);
+                LOA_CHECK(post(e, "/session/" + s.mapper->native_id() + "/abort", Object{})); return s.mapper->cancel_turn(w);
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
                 LOA_BIND(reply, s.mapper->plan_reply(c.decision, c));
                 if (*reply && !(*reply)->path.empty())
@@ -190,8 +188,7 @@ Harness opencode_row() {
             core::MemorySink sink;
             Harness probe{meta, [] {
                               Dialect d = dialect();
-                              d.open = [](Engine&, contracts::Mode, const core::Dom&) -> Result<> { return {}; };
-                              return d;
+                              d.open = [](Engine&, contracts::Mode, const core::Dom&) -> Result<> { return {}; }; return d;
                           }, {}, std::nullopt};
             auto e = Engine::start(probe, config, contracts::Mode::start, sink);
             auto health = e ? (*e)->http("GET", "/global/health") : Result<Json>(std::unexpected(e.error()));

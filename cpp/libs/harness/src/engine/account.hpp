@@ -111,8 +111,7 @@ template <typename D, typename F> [[nodiscard]] Result<> edit_path(const std::fi
     if (before == after) return {};
     if (auto check = D::parse(after, path.string()); !check) return std::unexpected(check.error());
     std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    return write_text(path, after);
+    std::filesystem::create_directories(path.parent_path(), ec); return write_text(path, after);
 }
 
 } // namespace loa::harness::account

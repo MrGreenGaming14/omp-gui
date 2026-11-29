@@ -57,8 +57,7 @@ Out finish_call(const DomWriter& w, NodeId node, CallStatus status, std::vector<
         }
     }
     LOA_CHECK(w.insert(node, ElementKind::Result, std::move(attrs), std::move(text)));
-    LOA_CHECK(ext_contents(w, node, other));
-    return w.close(node, status);
+    LOA_CHECK(ext_contents(w, node, other)); return w.close(node, status);
 }
 
 constexpr std::string_view TOOL_STATUSES[] = {"pending", "in_progress", "completed", "failed"};
@@ -67,8 +66,7 @@ constexpr std::string_view OPTION_KINDS[] = {"allow_once", "allow_always", "reje
 // A tool call or update: `toolCallId` and well-typed optional fields.
 bool tool_call_ok(const Json& v) {
     auto opt_is = [&](std::string_view key, auto pred) {
-        const Json* f = v.find(key);
-        return !f || f->is_null() || pred(*f);
+        const Json* f = v.find(key); return !f || f->is_null() || pred(*f);
     };
     auto is_str = [](const Json& f) { return f.is_string(); };
     return v.is_object() && kit::jx::str(v, "/toolCallId") && opt_is("title", is_str) && opt_is("name", is_str) &&
@@ -135,8 +133,7 @@ struct AcpMapper::Impl {
     Out close_message(const DomWriter& w) {
         if (!turn.message) return {};
         LOA_CHECK(w.set(std::get<0>(*turn.message), attr::STATUS, Value(MessageStatus::Done)));
-        turn.message.reset();
-        return {};
+        turn.message.reset(); return {};
     }
 
     Out mode_changed(const DomWriter& w, std::string_view id) {
@@ -170,8 +167,7 @@ struct AcpMapper::Impl {
         } else if (gone && !gone->shutdown) {
             LOA_CHECK(w.ext(*node, HARNESS, "error", "the agent exited"));
         }
-        LOA_CHECK(ledger.end_turn(w, turn_status));
-        return replies;
+        LOA_CHECK(ledger.end_turn(w, turn_status)); return replies;
     }
 
     Replies cancel_decisions(const DomWriter& w) {
@@ -229,8 +225,7 @@ struct AcpMapper::Impl {
         if (model) attrs.insert_or_assign(std::string(attr::MODEL), Value(*model));
         if (message_id) attrs.insert_or_assign(std::string(attr::ID), Value(*message_id));
         LOA_BIND(node, w.insert(*t, ElementKind::Message, std::move(attrs), *text));
-        turn.message.emplace(*node, kind, std::move(message_id));
-        return {};
+        turn.message.emplace(*node, kind, std::move(message_id)); return {};
     }
 
     // A checked (`tool_call_ok`) tool call or update.
@@ -310,8 +305,7 @@ struct AcpMapper::Impl {
         }
         const std::size_t keep = std::min(entries.size(), todos.size());
         for (std::size_t i = keep; i < todos.size(); ++i) LOA_CHECK(w.remove(todos[i].node));
-        todos.erase(todos.begin() + static_cast<std::ptrdiff_t>(keep), todos.end());
-        return {};
+        todos.erase(todos.begin() + static_cast<std::ptrdiff_t>(keep), todos.end()); return {};
     }
 
     // `{toolCall, options: [{optionId, name, kind}…]}`, checked by `apply`.
@@ -342,8 +336,7 @@ struct AcpMapper::Impl {
         LOA_CHECK(ext_contents(w, *node, content));
         if (auto t = turn_node()) LOA_CHECK(w.set(*t, attr::STATUS, Value(TurnStatus::Waiting)));
         ledger.wait(*node);
-        decisions.insert_or_assign(*node, Pending{std::move(rpc_id), std::move(offered)});
-        return {};
+        decisions.insert_or_assign(*node, Pending{std::move(rpc_id), std::move(offered)}); return {};
     }
 
     loa::Result<std::vector<Reply>> apply(Input& in, const DomWriter& w);
@@ -375,8 +368,7 @@ loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWrite
         LOA_COMMIT(t, ledger.begin(w, prompt->prompt));
         LOA_CHECK_COMMIT(w.set(*t, attr::STARTED, Value(w.now())));
         turn = Turn{};
-        turn.prompt = std::move(prompt->id);
-        return std::vector<Reply>{};
+        turn.prompt = std::move(prompt->id); return std::vector<Reply>{};
     }
     if (auto* response = std::get_if<input::Response>(&in)) {
         if (replay == response->id) replay.reset();
@@ -393,13 +385,11 @@ loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWrite
         if (!ledger.turn()) return std::vector<Reply>{};
         turn.interrupted = true;
         LOA_COMMIT(replies, cancel_decisions(w));
-        replies->emplace_back(reply::Cancel{});
-        return std::move(*replies);
+        replies->emplace_back(reply::Cancel{}); return std::move(*replies);
     }
     if (auto* closed = std::get_if<input::Closed>(&in)) {
         LOA_COMMIT(replies, end_turn(w, Gone{closed->shutdown}));
-        ledger.close();
-        return std::move(*replies);
+        ledger.close(); return std::move(*replies);
     }
     if (auto* u = std::get_if<input::Update>(&in)) {
         const std::string* theirs = str_of(u->params, "sessionId");
@@ -469,8 +459,7 @@ loa::Result<> AcpMapper::set_native(const DomWriter& w, std::string_view id) {
 
 loa::Result<> AcpMapper::model_changed(const DomWriter& w, std::string_view model) {
     if (impl_->model == model) return {};
-    impl_->model = std::string(model);
-    return w.set(root(), attr::MODEL, Value(model));
+    impl_->model = std::string(model); return w.set(root(), attr::MODEL, Value(model));
 }
 
 loa::Result<> AcpMapper::mode_changed(const DomWriter& w, std::string_view id) { return impl_->mode_changed(w, id); }

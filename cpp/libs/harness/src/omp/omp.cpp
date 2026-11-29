@@ -49,8 +49,7 @@ Result<fs::path> state_file(std::string_view name, std::string_view content) {
     const auto path = dir / std::string(name);
     // Don't replace a file another omp may be reading when its bytes already match.
     if (auto existing = runtime::fs::read_optional(path); existing && *existing == content) return path;
-    LOA_CHECK(runtime::fs::write_atomic(path, content));
-    return path;
+    LOA_CHECK(runtime::fs::write_atomic(path, content)); return path;
 }
 
 std::string file_safe(std::string_view id) {
@@ -143,8 +142,7 @@ struct Chunks {
             (next + 1 == count && bytes.size() != length))
             return drop("chunk sequence `" + *id + "` doesn't decode to its declared " + std::to_string(length) + " bytes");
         if (++next < count) return std::optional<std::string>();
-        id.reset();
-        return std::optional(std::move(bytes));
+        id.reset(); return std::optional(std::move(bytes));
     }
 };
 
@@ -156,8 +154,7 @@ Framing framing(const std::shared_ptr<Wire>& wire) {
     f.request = [](const Json& id, std::string_view method, Json params) {
         if (!params.is_object()) params = Object{};
         if (!params.find("type")) params.set("type", method);
-        params.set("id", "c" + kit::id_key(id));
-        return params;
+        params.set("id", "c" + kit::id_key(id)); return params;
     };
     f.response = [](const Json& msg) -> std::optional<std::pair<std::string, Result<Json>>> {
         auto id = str_at(&msg, "id");
@@ -189,8 +186,7 @@ Framing framing(const std::shared_ptr<Wire>& wire) {
             if (const Json* bytes = msg.find("maxReassembledFrameBytes"); bytes && bytes->as_u64())
                 wire->chunks.max = *bytes->as_u64();
             wire->ready = msg;
-            wire->cv.notify_all();
-            return std::nullopt;
+            wire->cv.notify_all(); return std::nullopt;
         }
         return msg;
     };
@@ -294,8 +290,7 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     if (auto model = selector(state->find("model"))) LOA_CHECK(w.set(root, core::attr::MODEL, *model));
     const auto title = mode == contracts::Mode::start ? std::nullopt : dom.root()->str_attr(core::attr::TITLE);
     s.mapper.emplace(root);
-    s.mapper->titled((title && !title->empty()) || config.named);
-    return {};
+    s.mapper->titled((title && !title->empty()) || config.named); return {};
 }
 
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
@@ -480,8 +475,7 @@ Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::
             std::scoped_lock lock(a->mutex);
             if (str_at(&frame, "type") == "extension_ui_request" && a->on_ui) a->on_ui(frame);
         };
-        d.framing = framing(a->wire);
-        return d;
+        d.framing = framing(a->wire); return d;
     };
     return Engine::start(row, {}, contracts::Mode::start, sink);
 }
@@ -530,8 +524,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         } else if (!input) {
             if (pending) (void)(*e)->write(Object{{"type", "extension_ui_response"}, {"id", *pending}, {"cancelled", true}, {"timedOut", true}});
             (*e)->shutdown();
-            channel.update(login::Cancelled{});
-            return fail(Errc::cancelled, "login cancelled");
+            channel.update(login::Cancelled{}); return fail(Errc::cancelled, "login cancelled");
         }
     }
     runner = {};
@@ -540,8 +533,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         a->on_ui = nullptr;
     }
     if (!*done) { channel.update(login::Failed{done->error().msg}); return std::unexpected(done->error()); }
-    channel.update(login::Succeeded{});
-    return {};
+    channel.update(login::Succeeded{}); return {};
 }
 
 Result<fs::path> config_path(const fs::path& program) {
@@ -628,18 +620,15 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     };
     ops.models = [program]() -> Result<std::vector<contracts::HarnessModel>> {
         auto a = std::make_shared<AccountRpc>();
-        LOA_BIND(e, account_rpc(program, a));
-        return omp::models(**e);
+        LOA_BIND(e, account_rpc(program, a)); return omp::models(**e);
     };
     ops.efforts = settings::omp::THINKING_LEVELS;
     ops.config_path = [program] {
-        auto p = config_path(program);
-        return p ? std::optional(*p) : std::nullopt;
+        auto p = config_path(program); return p ? std::optional(*p) : std::nullopt;
     };
     ops.read_model = [program] { return read_model(program); };
     ops.write_model = [program](const contracts::ModelSettings& m) { return omp::write_model(program, m); };
-    ops.availability = [program] { return contracts::Availability::probe(program); };
-    return ops;
+    ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
 
 // Runs `omp args` in a fresh agent dir holding `file` = `text`; omp's stdout, or `rejected`.

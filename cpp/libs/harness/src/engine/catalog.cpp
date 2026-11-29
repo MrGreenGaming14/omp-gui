@@ -21,8 +21,7 @@ std::span<const Harness> catalog() {
 
 const Harness* find(std::string_view id) {
     auto rows = catalog();
-    auto it = std::ranges::find(rows, id, [](const Harness& h) { return h.meta.id; });
-    return it == rows.end() ? nullptr : &*it;
+    auto it = std::ranges::find(rows, id, [](const Harness& h) { return h.meta.id; }); return it == rows.end() ? nullptr : &*it;
 }
 
 std::vector<contracts::HarnessAccount> accounts() {

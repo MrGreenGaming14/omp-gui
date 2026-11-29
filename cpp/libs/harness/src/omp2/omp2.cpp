@@ -23,8 +23,7 @@ Framing framing() {
     f.request = [](const Json& id, std::string_view method, Json params) {
         Object frame = params.is_object() ? std::move(*params.as_object()) : Object{};
         if (std::ranges::none_of(frame, [](const auto& kv) { return kv.first == "type"; })) frame.emplace_back("type", method);
-        frame.emplace_back("id", id);
-        return Json(std::move(frame));
+        frame.emplace_back("id", id); return Json(std::move(frame));
     };
     f.response = [](const Json& msg) -> std::optional<std::pair<std::string, Result<Json>>> {
         if (str_at(&msg, "type") != "response") return std::nullopt;
@@ -73,8 +72,7 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     LOA_CHECK(s.mapper->begin(e.writer(), p));
     auto reply = e.request("prompt", std::move(params));
     if (reply) return {};
-    LOA_CHECK(s.mapper->finish(e.writer(), core::TurnStatus::Error));
-    return std::unexpected(reply.error());
+    LOA_CHECK(s.mapper->finish(e.writer(), core::TurnStatus::Error)); return std::unexpected(reply.error());
 }
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
@@ -172,15 +170,13 @@ Dialect dialect() {
     d.state = [s] { return s->mapper ? s->mapper->ledger().state() : contracts::SessionState::Idle; };
     d.models = [](Engine& e) { return models(e); };
     d.framing = framing();
-    d.caps = {.set_model = true, .set_effort = true, .compact = true, .list_models = true, .advisor_rules = true};
-    return d;
+    d.caps = {.set_model = true, .set_effort = true, .compact = true, .list_models = true, .advisor_rules = true}; return d;
 }
 
 } // namespace
 
 Harness omp2_row() {
-    static constexpr contracts::HarnessMeta meta{HARNESS, "omp2", "harness.omp", "omp (from PATH)", {}};
-    return {meta, dialect, {}, std::nullopt};
+    static constexpr contracts::HarnessMeta meta{HARNESS, "omp2", "harness.omp", "omp (from PATH)", {}}; return {meta, dialect, {}, std::nullopt};
 }
 
 } // namespace loa::harness::omp2

@@ -125,8 +125,7 @@ class Context {
             {"path", json::Object{{"cwd", cwd}, {"root", cwd}}}, {"cost", 0}, {"tokens", json::Object{{"input", 0}, {"output", 0}, {"reasoning", 0},
                                     {"cache", json::Object{{"read", 0}, {"write", 0}}}}}, };
         out.push_back(Out{generated, std::move(info), {}});
-        synthetic = out.size() - 1;
-        return *synthetic;
+        synthetic = out.size() - 1; return *synthetic;
     }
 
     static Result<Value> call(const Dom& dom, const Node& node) {
