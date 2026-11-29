@@ -399,20 +399,8 @@ pb::Frame visible_sessions(Parts& parts, const NodeId& peer) {
     return out;
 }
 
-// Dials `peer`, sends `request` and proves this node's grants.
-std::pair<Connection, Stream> request(Parts& parts, const NodeId& peer, const pb::Frame& request) {
-    auto conn = must(parts.dial(peer, wire::SESSION));
-    auto stream = must(conn->open_stream());
-    must(wire::send(*stream.send, request));
-    must(present(parts, peer, stream));
-    return {std::move(conn), std::move(stream)};
-}
-
 pb::Frame once(Parts& parts, const NodeId& peer, const pb::Frame& frame) {
-    auto [conn, stream] = request(parts, peer, frame);
-    auto answer = wire::expect<pb::Frame>(*stream.recv);
-    conn->close(0, "done");
-    return must(std::move(answer));
+    return must(wire::expect<pb::Frame>(*wire::open_gated(parts, peer, wire::SESSION, frame).stream.recv));
 }
 
 // Mirrors take no requests: the owner orders the session.
@@ -615,7 +603,8 @@ Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer_text
     return with_key(peer_text, [&](const NodeId& peer) { return guard([&] {
         pb::Frame frame;
         frame.mutable_subscribe()->set_session(std::string(session));
-        auto [conn, stream] = request(parts, peer, frame);
+        auto opened = wire::open_gated(parts, peer, wire::SESSION, frame);
+        auto& stream = opened.stream;
         const auto first = must(wire::expect<pb::Frame>(*stream.recv));
         if (!first.has_seed()) raise(Errc::protocol, "expected the session seed");
         auto shared = std::make_shared<RemoteView::Shared>();
@@ -624,7 +613,7 @@ Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer_text
         for (const auto& wire_patch : first.seed().patches())
             if (auto r = mirrored(*shared, *writer, must(wire::patch(wire_patch))); !r) raise(Errc::protocol, r.error().msg);
         shared->source_seq.store(first.seed().source_seq());
-        shared->conn = conn;
+        shared->conn = std::move(opened.conn);
         shared->send = std::move(stream.send);
         std::thread(pump, shared, std::move(stream.recv), writer).detach();
         return std::make_unique<RemoteView>(peer, std::string(session), wire_actions(first.seed().actions()), std::move(writer),

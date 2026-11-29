@@ -23,7 +23,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LWS REQUIRED IMPORTED_TARGET libwebsockets)
 
 add_library(loa_p2p STATIC src/discovery.cpp src/node.cpp src/peers.cpp src/protocols.cpp src/quic.cpp
-  src/relay.cpp src/session.cpp src/transport.cpp src/wire.cpp)
+  src/relay.cpp src/session.cpp src/transport.cpp)
 add_library(loa::p2p ALIAS loa_p2p)
 target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 loa_proto(loa_p2p proto/p2p.proto)

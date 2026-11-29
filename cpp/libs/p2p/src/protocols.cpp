@@ -451,17 +451,14 @@ Result<> serve_folder(Parts& parts, const Connection& conn, Stream stream) {
 Result<> folder_request(Parts& parts, const NodeId& peer, std::string_view op, std::string_view folder,
                         std::string_view path, std::span<const std::uint8_t> upload,
                         const std::function<bool(const pb::FolderReply&)>& on_reply) {
-    auto conn = parts.dial(peer, wire::FOLDER);
-    if (!conn) return std::unexpected(conn.error());
-    auto result = guard([&] {
-        auto stream = must((*conn)->open_stream());
+    return guard([&] {
         pb::FolderRequest request;
         request.set_op(std::string(op));
         request.set_folder(std::string(folder));
         request.set_path(std::string(path));
         request.set_size(upload.size());
-        must(wire::send(*stream.send, request));
-        must(present(parts, peer, stream));
+        auto opened = wire::open_gated(parts, peer, wire::FOLDER, request);
+        auto& stream = opened.stream;
         if (!must(wire::expect<pb::FolderReply>(*stream.recv)).ready()) raise(Errc::protocol, "expected the owner's go-ahead");
         for (std::size_t at = 0; at < upload.size(); at += CHUNK) {
             const auto part = upload.subspan(at, std::min(CHUNK, upload.size() - at));
@@ -472,8 +469,6 @@ Result<> folder_request(Parts& parts, const NodeId& peer, std::string_view op, s
         while (!on_reply(must(wire::expect<pb::FolderReply>(*stream.recv)))) {
         }
     });
-    (*conn)->close(0, "done");
-    return result;
 }
 
 } // namespace
@@ -536,11 +531,10 @@ Result<> serve_added(Parts& parts, const Connection& conn, Stream stream, const 
 // The stream's halves keep its transport open.
 Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
     return guard([&] {
-        auto stream = must(must(parts_->dial(peer, std::format("{}/{}", name, version)))->open_stream());
-        must(wire::send(*stream.send, wire::ack<pb::Frame>()));
-        must(present(*parts_, peer, stream));
-        must(wire::expect<pb::Frame>(*stream.recv));
-        return stream;
+        auto opened = wire::open_gated(*parts_, peer, std::format("{}/{}", name, version), wire::ack<pb::Frame>());
+        must(wire::expect<pb::Frame>(*opened.stream.recv));
+        opened.conn = nullptr;
+        return std::move(opened.stream);
     });
 }
 
