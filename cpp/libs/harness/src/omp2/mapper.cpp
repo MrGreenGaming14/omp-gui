@@ -41,7 +41,6 @@ bool opt_str(const Json& obj, std::string_view key, std::optional<std::string>& 
     const Json* v = obj.find(key);
     out = v && v->as_string() ? std::optional(*v->as_string()) : std::nullopt; return out || !v || v->is_null();
 }
-
 enum class Element { Turn, User, Block, Call, Input, Result, Usage, Todo, Job, Subagent, Compaction };
 enum class Rule { Root, Flatten, Assistant, Element, Ext };
 enum class TargetKind { Unset, Root, Flat, Assistant, Node };
@@ -64,14 +63,12 @@ std::string_view stop_status(std::string_view reason) {
     if (reason == "aborted" || reason == "cancelled") return "cancelled";
     return reason == "error" ? "error" : "done";
 }
-
 ElementKind kind(Element e) {
     constexpr ElementKind kinds[] = {ElementKind::Turn, ElementKind::Message, ElementKind::Message, ElementKind::Call,
                                      ElementKind::Input, ElementKind::Result, ElementKind::Usage, ElementKind::Todo,
                                      ElementKind::Job, ElementKind::Job, ElementKind::Compaction};
     return kinds[static_cast<int>(e)];
 }
-
 ResolvedRule rule(const Tag& tag, const Tag& parent_tag, std::optional<ElementKind> parent) {
     if (!parent) return {Rule::Ext, {}};
     if (tag.custom) {
@@ -90,7 +87,6 @@ ResolvedRule rule(const Tag& tag, const Tag& parent_tag, std::optional<ElementKi
     for (auto [name, e] : elements) if (tag.name == name) return {Rule::Element, e};
     return {Rule::Ext, {}};
 }
-
 constexpr unsigned bit(Element e) { return 1u << static_cast<int>(e); }
 constexpr unsigned ON_TURN = bit(Element::Turn), ON_USER = bit(Element::User), ON_BLOCK = bit(Element::Block),
                    ON_CALL = bit(Element::Call), ON_INPUT = bit(Element::Input), ON_RESULT = bit(Element::Result),
@@ -131,7 +127,6 @@ std::optional<std::string_view> enum_value(Element e, std::string_view name, std
     for (const auto& v : ENUM_VALUES) if ((v.elements & bit(e)) && v.attr == name && v.raw == raw) return v.value;
     return std::nullopt;
 }
-
 Attrs fixed_attrs(Element e, const Tag& tag) {
     using namespace attr;
     switch (e) {
@@ -145,7 +140,6 @@ Attrs fixed_attrs(Element e, const Tag& tag) {
     default: return {};
     }
 }
-
 std::pair<std::string, std::optional<Value>> element_write(Element e, std::string_view prop, const Json& v) {
     auto mapped = dest(e, prop);
     if (!mapped) return {x(prop), to_value(v)};
@@ -167,7 +161,6 @@ std::pair<std::string, std::optional<Value>> element_write(Element e, std::strin
     }
     return {x(prop), to_value(v)};
 }
-
 template <typename Map, typename Pred> void erase_where(Map& map, Pred pred) {
     for (auto it = map.begin(); it != map.end();) it = pred(*it) ? map.erase(it) : std::next(it);
 }
@@ -815,7 +808,6 @@ struct Omp2Mapper::Impl {
         return std::optional<Json>{Json(std::move(reply))};
     }
 };
-
 Omp2Mapper::Omp2Mapper(Id root) : impl_(std::make_unique<Impl>(kit::TurnLedger<std::string>(root))) {}
 Omp2Mapper::Omp2Mapper(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Omp2Mapper::Omp2Mapper(Omp2Mapper&&) noexcept = default;
@@ -834,7 +826,6 @@ Omp2Mapper Omp2Mapper::from_dom(const Dom& dom) {
     }
     return Omp2Mapper(std::move(impl));
 }
-
 loa::Result<NodeId> Omp2Mapper::begin(const DomWriter& w, const contracts::Prompt& prompt) { return impl_->begin(w, prompt); }
 loa::Result<> Omp2Mapper::finish(const DomWriter& w, TurnStatus status) { return impl_->finish(w, status); }
 loa::Result<> Omp2Mapper::apply(const Json& msg, const DomWriter& w) {

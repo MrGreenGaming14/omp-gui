@@ -68,7 +68,6 @@ std::optional<std::string> fork_point(const core::Dom& dom) {
     }
     return latest;
 }
-
 Result<std::vector<std::string>> resume_args(const core::Dom& dom, bool fork) {
     auto id = dom.root() ? dom.root()->str_attr(core::attr::NATIVE_ID) : std::nullopt;
     if (!id) return kit::format("the session has no Claude Code session id");
@@ -109,7 +108,6 @@ Json mcp_handle(const Engine& e, const Json& message) {
     }
     return Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", Object{{"code", -32601}, {"message", "method `" + method + "` not found"}}}};
 }
-
 struct State { std::optional<Mapper> mapper; std::optional<std::vector<contracts::HarnessModel>> models; std::uint64_t next = 1; };
 Result<Json> control(Engine& e, std::string_view subtype, Json request) { return e.request(subtype, std::move(request)); }
 Framing framing() {
@@ -133,7 +131,6 @@ Framing framing() {
     };
     return f;
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     if (mode == contracts::Mode::start) { LOA_BIND(m, Mapper::create(&e.sink(), e.config())); s.mapper.emplace(std::move(*m)); }
     else { LOA_BIND(m, Mapper::attach(&e.sink(), dom)); s.mapper.emplace(std::move(*m)); }
@@ -153,7 +150,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     }
     return {};
 }
-
 Result<Json> prompt_content(const contracts::Prompt& prompt) {
     if (prompt.attachments.empty()) return Json(prompt.text);
     Array blocks{Object{{"type", "text"}, {"text", prompt.text}}};
@@ -169,7 +165,6 @@ Result<Json> prompt_content(const contracts::Prompt& prompt) {
     }
     return Json(std::move(blocks));
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     LOA_BIND(content, prompt_content(p));
     const auto id = runtime::text::uuid_v4();
@@ -177,7 +172,6 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     return e.write(Object{{"type", "user"}, {"message", Object{{"role", "user"}, {"content", std::move(*content)}}},
                           {"parent_tool_use_id", nullptr}, {"session_id", s.mapper->native_id().value_or("default")}, {"uuid", id}});
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& command) {
     return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
@@ -200,7 +194,6 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
             }
         }, command);
 }
-
 void decode(Engine& e, State& s, Json frame) {
     auto out = s.mapper->handle(std::move(frame));
     if (!out || !*out) return;
@@ -214,7 +207,6 @@ void decode(Engine& e, State& s, Json frame) {
         });
     }
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -246,7 +238,6 @@ Dialect dialect() {
               .plan_mode = true, .host_tools = true, .mcp_servers = true};
     return d;
 }
-
 contracts::SignInState parse_auth_status(const runtime::ProcOutput& out) {
     using K = contracts::SignInMethod::Kind;
     static constexpr std::pair<std::string_view, K> methods[]{{"claude.ai", K::Subscription}, {"api_key", K::ApiKey},
@@ -268,7 +259,6 @@ contracts::SignInState parse_auth_status(const runtime::ProcOutput& out) {
     else parsed.other = safe && !method->empty() ? std::string(*method) : "unknown";
     return contracts::SignedIn{std::move(parsed)};
 }
-
 contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     const std::filesystem::path program = exe.value_or("claude");
     const auto settings = kit::config_dir("CLAUDE_CONFIG_DIR", ".claude") / "settings.json";
@@ -312,7 +302,6 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     };
     ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
-
 std::vector<contracts::NativeSession> discover(const std::filesystem::path& home) {
     std::vector<contracts::NativeSession> out;
     for (auto& path : kit::walk(home / ".claude/projects", 1, [](std::string_view n) { return n.ends_with(".jsonl"); })) {

@@ -18,19 +18,16 @@ std::span<const Harness> catalog() {
                                            opencode::opencode_row(), acp::acp_row(), omp2::omp2_row()};
     return rows;
 }
-
 const Harness* find(std::string_view id) {
     auto rows = catalog();
     auto it = std::ranges::find(rows, id, [](const Harness& h) { return h.meta.id; }); return it == rows.end() ? nullptr : &*it;
 }
-
 std::vector<contracts::HarnessAccount> accounts() {
     std::vector<contracts::HarnessAccount> out;
     for (const auto& h : catalog())
         if (h.account) out.push_back({h.meta, h.account(std::nullopt)});
     return out;
 }
-
 Result<> open_url(std::string_view url) { return account::open_url(url); }
 std::vector<contracts::NativeSession> discover_native(const std::filesystem::path& home) {
     std::vector<contracts::NativeSession> out;
@@ -39,7 +36,6 @@ std::vector<contracts::NativeSession> discover_native(const std::filesystem::pat
     std::ranges::stable_sort(out, [](const auto& a, const auto& b) { return a.modified != b.modified ? a.modified > b.modified : a.path < b.path; });
     return out;
 }
-
 std::optional<std::string_view> native_harness_of(const std::filesystem::path& path) {
     const std::string text = path.generic_string();
     if (text.find("/.omp/") != std::string::npos) return "omp";

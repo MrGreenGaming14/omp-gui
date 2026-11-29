@@ -19,7 +19,6 @@ struct Reply {
     std::string tool;
     std::string arguments;
 };
-
 class Mapper {
     template <typename T = void> using R = loa::Result<T>;
     using W = loa::core::DomWriter;

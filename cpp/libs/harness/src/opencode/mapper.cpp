@@ -115,18 +115,15 @@ template <typename T> loa::Result<> sync_attr(const DomWriter& w, NodeId node, s
     LOA_CHECK(w.set(node, key, CValue(*value)));
     current = value; return {};
 }
-
 std::optional<TodoState> todo_state(std::string_view status) {
     if (status == "completed") return TodoState::Done;
     return loa::core::parse<TodoState>(status);
 }
-
 loa::Result<NodeId> insert_result(const DomWriter& w, NodeId call, std::string_view text, bool is_error) {
     Attrs attrs;
     if (is_error) attrs.emplace(std::string(attr::IS_ERROR), CValue(true));
     return w.insert(call, K::Result, std::move(attrs), std::string(text));
 }
-
 struct ToolState {
     CallStatus status;
     std::string tool, call_id;
@@ -883,7 +880,6 @@ struct Mapper::Impl {
             if (d.request_id == *request_id && d.question) d.count = count;
     }
 };
-
 Mapper::Mapper(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Mapper::Mapper(Mapper&&) noexcept = default;
 Mapper& Mapper::operator=(Mapper&&) noexcept = default;
@@ -941,7 +937,6 @@ loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     m.title_ = std::move(title);
     m.revert_ = std::move(revert); return out;
 }
-
 loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {
     const Node* root = dom.root();
     if (!root) return kit::format("the session DOM is empty");

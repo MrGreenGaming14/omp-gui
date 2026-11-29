@@ -376,7 +376,6 @@ class Importer {
         else if (summary) checked(w().set(root, attr::TITLE, *summary));
     }
 };
-
 class Writer {
     const Dom& dom;
     const Node& root;

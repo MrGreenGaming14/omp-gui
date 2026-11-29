@@ -21,13 +21,11 @@ std::optional<Json> provider_model(std::string_view model) {
     if (!split) return std::nullopt;
     return Json(Object{{"providerID", split->first}, {"modelID", split->second}});
 }
-
 std::string base_url(const contracts::SessionConfig& c) {
     std::string base = c.executable ? c.executable->string() : std::string(DEFAULT_URL);
     while (!base.empty() && base.back() == '/') base.pop_back();
     return base;
 }
-
 struct State { std::optional<Mapper> mapper; core::SessionMode mode = core::SessionMode::Normal; };
 Result<Json> post(Engine& e, const std::string& path, Json body) { return e.http("POST", path, &body); }
 Json mcp_transport(const contracts::McpServerSpec& server) {
@@ -38,7 +36,6 @@ Json mcp_transport(const contracts::McpServerSpec& server) {
     command.insert(command.end(), stdio.args.begin(), stdio.args.end());
     return Object{{"type", "local"}, {"command", std::move(command)}, {"environment", Object(stdio.env.begin(), stdio.env.end())}};
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     s.mode = config.mode.value_or(core::SessionMode::Normal);
@@ -72,7 +69,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     LOA_CHECK(m->cancel_turn(w));
     s.mapper.emplace(std::move(*m)); return {};
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     const auto message_id = ids::ascending("msg", core::now_ms());
     Array parts{Object{{"type", "text"}, {"text", p.text}}};
@@ -94,7 +90,6 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (!sent) { LOA_CHECK(s.mapper->fail_turn(e.writer(), *turn, sent.error().msg)); return std::unexpected(sent.error()); }
     return {};
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     const auto w = e.writer();
     return std::visit([&](const auto& c) -> Result<> {
@@ -127,7 +122,6 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             }
         }, cmd);
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(providers, e.http("GET", "/config/providers"));
     std::vector<contracts::HarnessModel> out;
@@ -143,7 +137,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     }
     return out;
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;

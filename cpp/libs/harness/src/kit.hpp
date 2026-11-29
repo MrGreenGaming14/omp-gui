@@ -237,9 +237,7 @@ template <typename K> class TurnLedger {
 // Lossless round trips: unmodelled fields stay as residual JSON on the node; multi-part text is
 // joined with its part lengths recorded so export can split it again.
 namespace residual {
-[[nodiscard]] std::string attr_name(std::string_view harness);
 [[nodiscard]] Obj take(Obj& obj, std::span<const std::string_view> keep);
-[[nodiscard]] Obj restore(const core::Node& node, std::string_view harness);
 [[nodiscard]] std::pair<std::string, std::vector<core::Value>> join_parts(std::span<const std::string_view> parts, std::string_view separator);
 [[nodiscard]] std::optional<std::vector<std::string_view>> split_parts(std::string_view text, std::string_view separator, std::span<const core::Value> lengths);
 } // namespace residual

@@ -199,7 +199,6 @@ Mapper::Result Mapper::unknown(const Writer& w, const J& raw) {
     }
     return {};
 }
-
 Mapper::Result Mapper::todos(const Writer& w, const J& list) {
     std::size_t n = 0;
     static const Array none;
@@ -218,7 +217,6 @@ Mapper::Result Mapper::todos(const Writer& w, const J& list) {
     for (const auto& [key, node] : todos_) if (std::stoull(key) >= n) LOA_CHECK_COMMIT(w.set(node, attr::STATE, TodoState::Cancelled));
     return {};
 }
-
 Mapper::Result Mapper::assistant(const Writer& w, const J& e, const std::optional<std::string>& id) {
     std::string prefix = id ? *id : current_message_.value_or("assistant");
     const auto type = opt(e, "type").value_or("");
@@ -271,7 +269,6 @@ Mapper::Result Mapper::assistant(const Writer& w, const J& e, const std::optiona
     }
     return {};
 }
-
 Mapper::Result Mapper::event(const Writer& w, const J& e) {
     const auto type = opt(e, "type").value_or("");
     if (rename_ == Rename::Sent && type == "command_output" && opt(e, "text").value_or("").starts_with("Session renamed to ")) {
@@ -421,7 +418,6 @@ Mapper::Result Mapper::event(const Writer& w, const J& e) {
     } else if (type != "agent_start" && type != "turn_start") { LOA_CHECK(unknown(w, e)); }
     return {};
 }
-
 Mapper::Result Mapper::ui(const Writer& w, const J& r) {
     const auto method = opt(r, "method").value_or("");
     const auto id = opt(r, "id").value_or("");
@@ -473,7 +469,6 @@ Mapper::Result Mapper::ui(const Writer& w, const J& r) {
     open_.requests.emplace(*node, r); ledger_.wait(*node);
     LOA_CHECK_COMMIT(w.set(*t, attr::STATUS, TurnStatus::Waiting)); return {};
 }
-
 Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
     auto it = open_.requests.find(decision);
     if (it == open_.requests.end()) return kit::unknown_decision(decision);

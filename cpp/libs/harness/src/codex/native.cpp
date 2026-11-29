@@ -79,7 +79,6 @@ std::span<const core::Value> lengths_of(const core::Node& n) {
     auto list = lengths ? lengths->as_list() : std::nullopt;
     return list.value_or(std::span<const core::Value>{});
 }
-
 struct Line {
     std::int64_t at;
     Obj payload;
@@ -330,7 +329,6 @@ class Importer {
     std::string raw_;
     std::optional<core::SessionMode> mode_;
 };
-
 class Exporter {
   public:
     explicit Exporter(const core::Dom& dom) : dom_(dom) {}
@@ -513,7 +511,6 @@ class Exporter {
     std::vector<std::pair<std::int64_t, std::string>> lines_;
     std::int64_t key_ = -1, ts_ = 0;
 };
-
 template <typename F> Result<> guarded(F&& f) {
     try {
         f(); return {};
@@ -532,7 +529,6 @@ Result<> import(std::istream& input, core::PatchSink& sink, std::string_view nod
         importer.finish();
     });
 }
-
 Result<> export_(const core::Dom& dom, std::ostream& output) { return guarded([&] { Exporter(dom).run(output); }); }
 
 } // namespace loa::harness::codex::rollout

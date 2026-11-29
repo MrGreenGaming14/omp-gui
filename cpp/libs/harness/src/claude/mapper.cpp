@@ -53,14 +53,12 @@ void put(Attrs& attrs, std::string_view key, Value v) { attrs.emplace(std::strin
 Json obj(std::initializer_list<std::pair<std::string,Json>> pairs) { return Json(Object(pairs)); }
 using kit::jx::sort_json;
 }
-
 Json control_response(std::string_view request_id, std::expected<Json,std::string> outcome) {
     Json response = outcome ? obj({{"subtype","success"},{"response",std::move(*outcome)}}) : obj({{"subtype","error"},{"error",std::move(outcome.error())}});
     response.set("request_id",Json(request_id));
     Json line=obj({{"response",std::move(response)},{"type","control_response"}});
     sort_json(line); return line;
 }
-
 Result<Mapper> Mapper::create(PatchSink* sink, const loa::contracts::SessionConfig& config) {
     LOA_BIND(root, kit::insert_root(DomWriter(*sink),HARNESS,config));
     return Mapper(std::move(sink),*root,{},config.model,config.mode);
@@ -207,7 +205,6 @@ Result<> Mapper::end_task(const std::string* task, JobStatus status, const std::
     if(summary && !summary->empty()) LOA_CHECK_COMMIT(w().append(it->second,*summary));
     LOA_CHECK_COMMIT(w().close(it->second,status)); return {};
 }
-
 Result<Mapper::StreamBlock> Mapper::open_message(NodeId turn, std::string_view kind, const std::optional<std::string>& model, std::string_view content) {
     Attrs attrs{{std::string(attr::ROLE),Role::Assistant},{std::string(attr::STATUS),MessageStatus::Streaming}};
     if(kind=="thinking") put(attrs,attr::KIND,MessageKind::Thinking);
@@ -333,7 +330,6 @@ Result<> Mapper::on_assistant(const Json& raw) {
     }
     return {};
 }
-
 Result<> Mapper::on_user(const Json& raw) {
     if(!field(raw,"parent_tool_use_id").is_null() || draining_ || yes(field(raw,"isReplay"))) return {};
     auto& content=field(field(raw,"message"),"content");

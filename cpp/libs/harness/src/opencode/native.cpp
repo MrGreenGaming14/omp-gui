@@ -27,7 +27,6 @@ Result<Value> object(std::string_view text, const Node& node, std::string_view n
     if (!value) return kit::format(std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message());
     return std::move(*value);
 }
-
 Result<Value> oc(const Node& node) { return object(node.str_attr("x-oc").value_or(""), node, "x-oc of node"); }
 using kit::jx::put;
 std::string_view str(const Node& node, std::string_view name) { return node.str_attr(name).value_or(""); }
@@ -35,7 +34,6 @@ std::pair<std::string_view, std::string_view> split_model(std::string_view model
     const auto slash = model.find('/');
     return slash == std::string_view::npos ? std::pair{""sv, model} : std::pair{model.substr(0, slash), model.substr(slash + 1)};
 }
-
 struct Out { std::string id; Value info; json::Array parts; };
 class Context {
   public:
@@ -189,7 +187,6 @@ Result<Value> export_value(const Dom& dom) {
     for (const Node* turn : dom.children_of_kind(root->id, ElementKind::Turn)) LOA_CHECK(context.turn(dom, *turn, messages));
     return Value(json::Object{{"info", std::move(*info)}, {"messages", std::move(messages)}});
 }
-
 Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     errno = 0;
     std::ifstream in(path, std::ios::binary);
@@ -227,7 +224,6 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     }
     return mapper->finish(writer.at(last));
 }
-
 Result<> export_(const Dom& dom, const std::filesystem::path& out) {
     LOA_BIND(doc, export_value(dom));
     auto text = json::dump_pretty(*doc);

@@ -33,7 +33,6 @@ std::pair<std::filesystem::path, std::vector<std::string>> agent_launch(const st
         if (auto found = runtime::exec::which(std::filesystem::path(a.name))) return {*found, a.args};
     return {std::filesystem::path(AGENTS[0].name), AGENTS[0].args};
 }
-
 std::string file_uri(const std::filesystem::path& path) {
     std::string uri = "file://";
     for (const char c : path.native()) {
@@ -43,7 +42,6 @@ std::string file_uri(const std::filesystem::path& path) {
     }
     return uri;
 }
-
 Array prompt_blocks(const contracts::Prompt& prompt) {
     Array blocks{Object{{"type", "text"}, {"text", prompt.text}}};
     for (const auto& a : prompt.attachments) {
@@ -76,7 +74,6 @@ Result<Array> mcp_servers(const contracts::SessionConfig& config, bool http) {
     }
     return out;
 }
-
 struct State { std::optional<AcpMapper> mapper; std::shared_ptr<Host> host; std::string session_id; std::vector<std::string> modes;
     std::optional<std::string> initial_mode; std::optional<std::vector<contracts::HarnessModel>> models; std::uint64_t next = 1; };
 
@@ -86,22 +83,18 @@ Result<> reply(Engine& e, State& s, Reply r) {
         return e.write(Object{{"jsonrpc", "2.0"}, {"id", reject->id}, {"error", Object{{"code", -32602}, {"message", reject->message}}}});
     return e.notify("session/cancel", Object{{"sessionId", s.session_id}});
 }
-
 Result<> feed(Engine& e, State& s, Input in) {
     LOA_BIND(replies, s.mapper->apply(std::move(in), e.writer()));
     for (auto& r : *replies) LOA_CHECK(reply(e, s, std::move(r)));
     return {};
 }
-
 void report(const Result<>& r) {
     if (!r) runtime::log::error(LOG, "ACP event handling failed: " + r.error().msg);
 }
-
 Result<> switch_to(Engine& e, State& s, std::string_view method, std::string_view key, const std::string& value) {
     LOA_CHECK(e.request(method, Object{{"sessionId", s.session_id}, {std::string(key), value}}));
     return key == "modeId" ? s.mapper->mode_changed(e.writer(), value) : s.mapper->model_changed(e.writer(), value);
 }
-
 std::optional<std::string> mode_id(const State& s, core::SessionMode mode) {
     auto has = [&](std::string_view id) { return std::ranges::find(s.modes, id) != s.modes.end(); };
     if (mode == core::SessionMode::Plan) return has("plan") ? std::optional<std::string>("plan") : std::nullopt;
@@ -148,7 +141,6 @@ Result<> adopt(Engine& e, State& s, const Json& opened) {
     if (*target != *current_mode) return switch_to(e, s, "session/set_mode", "modeId", *target);
     return {};
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     if (mode == contracts::Mode::fork) return kit::unsupported(HARNESS, "fork");
@@ -196,7 +188,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     LOA_CHECK(s.mapper->set_native(e.writer(), *id));
     s.session_id = *id; return adopt(e, s, *created);
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
@@ -227,7 +218,6 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             }
         }, cmd);
 }
-
 void decode(Engine& e, State& s, Json frame) {
     if (!s.mapper) return;
     const auto method = std::string(kit::jx::str_at(&frame, "method").value_or(""));
@@ -248,7 +238,6 @@ void decode(Engine& e, State& s, Json frame) {
         else (void)e.write(Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", Object{{"code", result.error().code}, {"message", result.error().message}}}});
     });
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;

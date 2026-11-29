@@ -29,7 +29,6 @@ class TailBuffer {
     std::optional<std::size_t> limit_;
     bool truncated_ = false;
 };
-
 class Host {
   public:
     struct Terminal;

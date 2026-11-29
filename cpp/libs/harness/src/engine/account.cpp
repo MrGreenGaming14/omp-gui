@@ -21,7 +21,6 @@ namespace login = contracts::login;
 Result<runtime::ProcOutput> run_cli(const std::filesystem::path& program, std::vector<std::string> args, std::vector<std::pair<std::string, std::string>> env) {
     return runtime::run({.program = program, .args = std::move(args), .env = std::move(env)}, {}, std::chrono::seconds(30));
 }
-
 Result<> open_url(std::string_view url) {
     if (!(url.starts_with("https://") || url.starts_with("http://")))
         return fail(Errc::invalid_argument, "refusing to open a non-web URL: " + std::string(url));
@@ -38,21 +37,18 @@ Result<> open_url(std::string_view url) {
     // Reaped in the background so the browser never blocks the caller.
     std::thread([p = std::move(*proc)]() mutable { (void)p.wait(); }).detach(); return {};
 }
-
 Result<> validate_model_name(std::string_view field, std::string_view name) {
     if (name.empty()) return fail(Errc::invalid_argument, std::string(field) + ": model name is empty");
     if (std::ranges::any_of(name, [](unsigned char c) { return c <= 0x20 || c == 0x7f; }))
         return fail(Errc::invalid_argument, std::string(field) + ": model name contains whitespace or control characters");
     return {};
 }
-
 Result<std::string> read_text(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::string();
     std::ostringstream text;
     text << in.rdbuf(); return std::move(text).str();
 }
-
 Result<> write_text(const std::filesystem::path& path, std::string_view text) { return runtime::fs::write_atomic(path, text); }
 
 namespace cli {
@@ -66,7 +62,6 @@ std::optional<std::string_view> first_url(std::string_view text) {
     while (!url.empty() && (url.back() == '.' || url.back() == ',' || url.back() == ';')) url.remove_suffix(1);
     return url;
 }
-
 std::string clean(std::string_view text) {
     std::string out;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -87,7 +82,6 @@ std::string clean(std::string_view text) {
     }
     return std::string(kit::trim(out));
 }
-
 std::vector<Line> LineSplitter::push(std::string_view chunk) {
     partial_.append(chunk);
     std::vector<Line> out;
@@ -103,7 +97,6 @@ std::vector<Line> LineSplitter::push(std::string_view chunk) {
     }
     return out;
 }
-
 std::vector<Line> LineSplitter::finish() {
     std::string rest = clean(std::exchange(partial_, {}));
     if (rest.empty()) return {};
@@ -205,7 +198,6 @@ Result<JsonDoc> JsonDoc::parse(std::string_view text, std::string_view what) {
     if (!root) return fail(Errc::unsupported, std::string(what) + ": " + "its root is not an object");
     return JsonDoc(std::move(*root), std::string(what));
 }
-
 std::optional<std::string> JsonDoc::get(KeyPath path) const {
     if (path.empty()) return std::nullopt;
     const json::Value* item = member(root_, path.front());
@@ -213,7 +205,6 @@ std::optional<std::string> JsonDoc::get(KeyPath path) const {
     if (!item || !item->as_string()) return std::nullopt;
     return *item->as_string();
 }
-
 Result<> JsonDoc::set(KeyPath path, std::optional<std::string_view> value) {
     if (path.empty()) return empty_path();
     json::Object* map = &root_;
@@ -232,7 +223,6 @@ Result<> JsonDoc::set(KeyPath path, std::optional<std::string_view> value) {
     else std::erase_if(*map, [&](const auto& kv) { return kv.first == path.back(); });
     return {};
 }
-
 std::string JsonDoc::render() const { return json::dump_pretty(json::Value(root_)) + "\n"; }
 Result<TomlDoc> TomlDoc::parse(std::string_view text, std::string_view what) {
 #if TOML_EXCEPTIONS
@@ -260,7 +250,6 @@ struct Item {
     std::size_t value_start = 0, value_end = 0;
     std::size_t end = 0;                // after the line's newline (or the end of the text)
 };
-
 class Scanner {
   public:
     explicit Scanner(std::string_view text) : s_(text) {}
@@ -368,18 +357,15 @@ class Scanner {
     std::string_view s_;
     std::size_t p_ = 0;
 };
-
 std::string encode_key(std::string_view key) {
     const bool bare = !key.empty() && std::ranges::all_of(key, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; });
     return bare ? std::string(key) : toml_string(key);
 }
-
 std::string dotted(std::span<const std::string_view> path) {
     std::string out;
     for (auto key : path) out += (out.empty() ? "" : ".") + encode_key(key);
     return out;
 }
-
 bool same(const Path& a, std::span<const std::string_view> b) { return std::ranges::equal(a, b); }
 
 // Where `line` goes for an existing parent table `parents`: after its section's last item.
@@ -422,7 +408,6 @@ std::optional<std::string> TomlDoc::get(KeyPath path) const {
     if (const auto* s = item->as_string()) return s->get();
     return std::nullopt;
 }
-
 Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     if (path.empty()) return empty_path();
     const KeyPath parents = path.first(path.size() - 1);

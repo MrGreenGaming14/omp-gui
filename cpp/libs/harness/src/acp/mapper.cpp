@@ -52,7 +52,6 @@ Out finish_call(const DomWriter& w, NodeId node, CallStatus status, std::vector<
     LOA_CHECK(w.insert(node, ElementKind::Result, std::move(attrs), std::move(text)));
     LOA_CHECK(ext_contents(w, node, other)); return w.close(node, status);
 }
-
 constexpr std::string_view TOOL_STATUSES[] = {"pending", "in_progress", "completed", "failed"};
 constexpr std::string_view OPTION_KINDS[] = {"allow_once", "allow_always", "reject_once", "reject_always"};
 
@@ -66,7 +65,6 @@ bool tool_call_ok(const Json& v) {
            opt_is("kind", is_str) && opt_is("content", [](const Json& f) { return f.is_array(); }) &&
            opt_is("status", [](const Json& f) { return f.as_string() && std::ranges::contains(TOOL_STATUSES, *f.as_string()); });
 }
-
 struct PermissionOption { std::string option_id, name, kind; };
 
 // The canonical answer an option kind stands for.
@@ -313,7 +311,6 @@ struct AcpMapper::Impl {
     }
     loa::Result<std::vector<Reply>> apply(Input& in, const DomWriter& w);
 };
-
 AcpMapper::AcpMapper(NodeId root, std::optional<std::string> model)
     : impl_(std::make_unique<Impl>(Impl{.ledger = kit::TurnLedger<std::string>(root), .model = std::move(model)})) {}
 AcpMapper::AcpMapper(AcpMapper&&) noexcept = default;
@@ -325,7 +322,6 @@ std::optional<std::string_view> AcpMapper::mode_id() const {
     if (impl_->mode_id) return std::string_view(*impl_->mode_id);
     return std::nullopt;
 }
-
 loa::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) { return impl_->apply(in, w); }
 loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWriter& w) {
     auto lift = [](auto r) -> loa::Result<std::vector<Reply>> {
@@ -380,7 +376,6 @@ loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWrite
         return std::vector<Reply>{reply::Reject{std::move(p.id), "malformed session/request_permission params"}};
     return lift(permission(w, std::move(p.id), *tool, std::move(offered)));
 }
-
 loa::Result<std::optional<Reply>> AcpMapper::answer(NodeId decision, const contracts::Answer& answer, const DomWriter& w) {
     Impl& m = *impl_;
     auto it = m.decisions.find(decision);
@@ -406,7 +401,6 @@ loa::Result<std::optional<Reply>> AcpMapper::answer(NodeId decision, const contr
     Json result(Object{{"outcome", Object{{"optionId", option.option_id}, {"outcome", "selected"}}}});
     return Reply(reply::Respond{std::move(rpc_id), std::move(result)});
 }
-
 void AcpMapper::adopt(const Dom& dom) {
     impl_->todos.clear();
     for (const Node* todo : dom.children_of_kind(root(), ElementKind::Todo)) {
@@ -419,17 +413,14 @@ void AcpMapper::adopt(const Dom& dom) {
     auto mode = node ? node->str_attr(X_MODE) : std::nullopt;
     impl_->mode_id = mode ? std::optional<std::string>(*mode) : std::nullopt;
 }
-
 loa::Result<> AcpMapper::set_native(const DomWriter& w, std::string_view id) {
     impl_->native = std::string(id);
     return w.set(root(), attr::NATIVE_ID, Value(id));
 }
-
 loa::Result<> AcpMapper::model_changed(const DomWriter& w, std::string_view model) {
     if (impl_->model == model) return {};
     impl_->model = std::string(model); return w.set(root(), attr::MODEL, Value(model));
 }
-
 loa::Result<> AcpMapper::mode_changed(const DomWriter& w, std::string_view id) { return impl_->mode_changed(w, id); }
 
 } // namespace loa::harness::acp

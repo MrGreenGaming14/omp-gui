@@ -26,7 +26,6 @@ std::optional<std::pair<std::string, Result<Json>>> jsonrpc_response(const Json&
     const Json* result = msg.find("result");
     return std::pair{kit::id_key(*id), Result<Json>(result && !result->is_null() ? *result : Json(json::Object{}))};
 }
-
 void curl_init() { static const bool done = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; (void)done; }
 struct Easy {
     CURL* h = nullptr;
@@ -46,7 +45,6 @@ struct Easy {
         if (headers) curl_slist_free_all(headers);
     }
 };
-
 size_t append_body(char* bytes, size_t size, size_t count, void* data) { static_cast<std::string*>(data)->append(bytes, size * count); return size * count; }
 
 } // namespace
@@ -65,7 +63,6 @@ Result<> Transport::start() {
     if (launch_.wire != contracts::Wire::http_sse) out_thread_ = std::jthread([this] { read_out(); });
     return {};
 }
-
 void Transport::read_err() {
     char buf[4096];
     for (;;) {
@@ -76,7 +73,6 @@ void Transport::read_err() {
         if (err_tail_.size() > ERR_TAIL) err_tail_.erase(0, err_tail_.size() - ERR_TAIL);
     }
 }
-
 void Transport::read_out() {
     std::string pending;
     char buf[65536];
@@ -103,7 +99,6 @@ void Transport::read_out() {
     if (!tail.empty()) why += ": " + tail;
     closed(Error(stopping_ ? Errc::closed : Errc::io, std::move(why)));
 }
-
 void Transport::line(std::string_view text) {
     if (kit::trim(text).empty()) return;
     auto parsed = json::parse(text);
@@ -123,7 +118,6 @@ void Transport::line(std::string_view text) {
     // Notifications, server requests and responses to frames the dialect wrote itself.
     inbound_(std::move(frame), nullptr);
 }
-
 void Transport::closed(Error error) {
     {
         std::scoped_lock lock(pending_mutex_);
@@ -133,7 +127,6 @@ void Transport::closed(Error error) {
     }
     inbound_(std::nullopt, &error);
 }
-
 Result<> Transport::write(const Json& frame) {
     if (!proc_) return fail(Errc::closed, "the harness has no stdin");
     std::scoped_lock lock(write_mutex_);
@@ -141,7 +134,6 @@ Result<> Transport::write(const Json& frame) {
     if (!n) return fail(Errc::closed, "writing to the harness: " + n.error().msg);
     return {};
 }
-
 std::string Transport::next_id() { std::scoped_lock lock(pending_mutex_); return kit::id_key(Json(static_cast<std::uint64_t>(next_id_))); }
 Result<Json> Transport::request(std::string_view method, Json params, ms timeout) {
     std::future<Result<Json>> reply;
@@ -165,7 +157,6 @@ Result<Json> Transport::request(std::string_view method, Json params, ms timeout
     }
     return reply.get();
 }
-
 Result<Json> Transport::http(std::string_view method, std::string_view path, const Json* body) {
     Easy easy(launch_, path);
     const std::string what = std::string(method) + " " + std::string(path);
@@ -190,7 +181,6 @@ Result<Json> Transport::http(std::string_view method, std::string_view path, con
     if (!parsed) return fail(Errc::protocol, what + ": " + parsed.error().msg);
     return std::move(*parsed);
 }
-
 void Transport::listen(std::string path) {
     sse_thread_ = std::jthread([this, path = std::move(path)] {
         struct Sse {
@@ -225,7 +215,6 @@ void Transport::listen(std::string path) {
         if (!stopping_) closed(Error(Errc::io, std::string("the event stream ended: ") + curl_easy_strerror(rc)));
     });
 }
-
 void Transport::stop(ms grace) {
     if (stopping_.exchange(true)) return;
     if (proc_) {

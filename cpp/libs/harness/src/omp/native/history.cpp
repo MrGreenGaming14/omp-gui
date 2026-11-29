@@ -30,21 +30,18 @@ Error io_error(const std::error_code& ec, std::string_view what = {}) {
     if (!what.empty()) message = std::string(what) + ": " + message;
     return Error(code, std::move(message));
 }
-
 std::optional<std::string_view> str_field(const json::Value& map, std::string_view key) {
     const json::Value* field = map.find(key);
     const std::string* text = field ? field->as_string() : nullptr;
     if (!text) return std::nullopt;
     return *text;
 }
-
 std::optional<std::string_view> non_empty_str(const json::Value& map, std::string_view key) {
     auto text = str_field(map, key);
     if (!text || std::ranges::all_of(*text, [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }))
         return std::nullopt;
     return text;
 }
-
 using loa::runtime::text::valid_utf8;
 
 // The first title slot (if any), then the session header. Malformed JSON lines are skipped.
@@ -66,7 +63,6 @@ std::optional<std::pair<std::optional<json::Value>, json::Value>> read_header(st
     }
     return std::nullopt;
 }
-
 IoResult<std::optional<ProjectSession>> inspect_session(const fs::path& path, const fs::path& canonical_folder) {
     errno = 0;
     std::ifstream file(path, std::ios::binary);
@@ -131,7 +127,6 @@ std::expected<std::vector<ProjectSession>, Error> matching_sessions(const fs::pa
     }
     return sessions;
 }
-
 std::expected<void, Error> remove_sessions(
     const std::vector<ProjectSession>& sessions, const std::function<std::expected<void, Error>(const fs::path&)>& remove_dir) {
     for (const ProjectSession& session : sessions) {
@@ -161,11 +156,9 @@ std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path
     std::unordered_set<std::string> seen;
     std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; }); return sessions;
 }
-
 std::expected<std::optional<ProjectSession>, Error> project_session(const fs::path& path, const fs::path& folder) {
     LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder)); return inspect_session(path, *canonical_folder);
 }
-
 std::expected<void, Error> delete_project_session(const fs::path& agent_dir, const fs::path& folder, std::string_view id) {
     LOA_BIND(sessions, matching_sessions(agent_dir, folder));
     std::erase_if(*sessions, [&](const ProjectSession& session) { return session.id != id; });

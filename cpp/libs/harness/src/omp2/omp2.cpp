@@ -36,14 +36,12 @@ Framing framing() {
     };
     return f;
 }
-
 struct State { std::optional<Omp2Mapper> mapper; };
 void keep(Engine& e, State& s, const Json& msg, std::string_view kind, std::string_view detail) {
     core::Attrs attrs{{std::string(core::attr::HARNESS), std::string(HARNESS)}, {std::string(core::attr::TYPE), std::string(kind)},
                       {"x-error", std::string(detail)}};
     (void)e.writer().insert(s.mapper->ledger().session, core::ElementKind::Ext, std::move(attrs), json::dump(msg));
 }
-
 void decode(Engine& e, State& s, Json msg) {
     if (!s.mapper) return;
     auto r = s.mapper->apply(msg, e.writer());
@@ -51,11 +49,9 @@ void decode(Engine& e, State& s, Json msg) {
     else if (!r && r.error().code == Errc::protocol) keep(e, s, msg, "untranslated", r.error().msg);
     else if (!r) runtime::log::error("loa::harness::omp2", r.error().msg);
 }
-
 Result<> set_root(Engine& e, State& s, std::string_view name, std::string_view value) {
     return e.writer().set(s.mapper->ledger().session, name, std::string(value));
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     Object params{{"message", p.text}};
     Array images;
@@ -72,7 +68,6 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (reply) return {};
     LOA_CHECK(s.mapper->finish(e.writer(), core::TurnStatus::Error)); return std::unexpected(reply.error());
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     auto done = [](const Result<Json>& r) -> Result<> { return r ? Result<>{} : std::unexpected(r.error()); };
     return std::visit([&](const auto& c) -> Result<> {
@@ -104,7 +99,6 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             }
         }, cmd);
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(data, e.request("get_available_models", Object{}));
     const Json* list = data->find("models");
@@ -120,7 +114,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     }
     return out;
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     auto subscribed = e.request("set_dom_subscription", Object{{"enabled", true}});
     if (!subscribed) {
@@ -138,7 +131,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     }
     return {};
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;

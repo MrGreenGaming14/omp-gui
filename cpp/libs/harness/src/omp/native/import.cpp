@@ -138,7 +138,6 @@ Attrs marked(Attrs attrs, const Line& entry) {
     attrs.insert_or_assign(std::string(detail::X_ENTRY), entry.raw);
     attrs.insert_or_assign(std::string(detail::X_LINE), entry.line); return attrs;
 }
-
 bool flag(const json::Object& map, std::string_view key) { const json::Value* v = get(map, key); return v && v->as_bool() && *v->as_bool(); }
 struct OpenTurn {
     NodeId node;
@@ -146,7 +145,6 @@ struct OpenTurn {
     TurnStatus status; // from the last assistant `stopReason`
     std::unordered_map<std::string, NodeId> calls; // by tool call id
 };
-
 class Importer {
   public:
     Importer(PatchSink& sink, NodeId session) : sink_(sink), session_(session) {}
@@ -318,7 +316,6 @@ std::string content_text(const json::Value* content) {
     }
     return out;
 }
-
 Result<> import_str(std::string_view text, PatchSink& sink, std::string_view node) {
     std::vector<Line> lines = parse_lines(text);
     std::size_t next = !lines.empty() && str_field(lines[0].json, "type") == "title" ? 1 : 0;

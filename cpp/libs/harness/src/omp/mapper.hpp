@@ -20,7 +20,6 @@ struct Reply {
     std::optional<std::string> steer;
     friend bool operator==(const Reply&, const Reply&) = default;
 };
-
 class Mapper {
   public:
     explicit Mapper(loa::core::NodeId session);

@@ -76,7 +76,6 @@ Result<Mapper> Mapper::start(const loa::contracts::SessionConfig& config, std::s
     auto root = w.insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs));
     LOA_CHECK_COMMIT(root); return Mapper(*root, std::move(chosen));
 }
-
 Result<Mapper> Mapper::attach(const Dom& dom, const DomWriter& w) {
     const Node* root = dom.root();
     if (!root || root->kind != ElementKind::Session)
@@ -107,7 +106,6 @@ Result<Mapper> Mapper::attach(const Dom& dom, const DomWriter& w) {
     }
     return mapper;
 }
-
 Result<> Mapper::opened(NodeId node, std::optional<std::string_view> id, bool prompted, const DomWriter& w) {
     LOA_CHECK_COMMIT(w.set(node, attr::STARTED, w.now()));
     turns_.push_back(node);
@@ -151,7 +149,6 @@ Result<NodeId> Mapper::ensure_turn(std::optional<std::string_view> id, const Dom
     if (const auto* turn = ledger_.turn()) return turn->node;
     return kit::protocol("no turn");
 }
-
 void Mapper::track(std::string_view id, NodeId node, Kind kind) {
     if (kind != Kind::User) ledger_.open(std::string(id), node);
     items_.insert_or_assign(std::string(id), Item{node, kind});
@@ -183,7 +180,6 @@ Result<> Mapper::output_delta(const Json& params, const DomWriter& w) {
     else { auto result = w.insert(item.node, ElementKind::Result, {}, std::string(*delta)); LOA_CHECK_COMMIT(result); item.result = *result; }
     item.result_streamed += delta->size(); return {};
 }
-
 Result<bool> Mapper::start_call(std::optional<std::string_view> turn, const Json& item, const DomWriter& w) {
     auto type = text(item, "type");
     std::string tool, title;
@@ -245,7 +241,6 @@ Result<bool> Mapper::start_call(std::optional<std::string_view> turn, const Json
     }
     return true;
 }
-
 Result<> Mapper::item(const Json& params, bool started, const DomWriter& w) {
     auto turn = str(params, "turnId");
     const Json* data = at(params, "item");
@@ -302,7 +297,6 @@ Result<> Mapper::item(const Json& params, bool started, const DomWriter& w) {
     items_.erase(std::string(*id));
     ledger_.take(std::string(*id)); return {};
 }
-
 Result<> Mapper::finish_call(std::string_view id, const Json& item, const DomWriter& w) {
     auto found = items_.find(std::string(id));
     if (found == items_.end()) return {};
@@ -352,7 +346,6 @@ Result<> Mapper::finish_call(std::string_view id, const Json& item, const DomWri
     LOA_CHECK_COMMIT(w.set(entry.node, attr::STATUS, status));
     LOA_CHECK_COMMIT(w.set(entry.node, attr::ENDED, integer(item, "completedAtMs").value_or(w.now()))); return {};
 }
-
 Result<> Mapper::agent_jobs(NodeId call, const Json& item, const DomWriter& w) {
     if (!ledger_.turn()) return {};
     bool spawn = text(item, "tool") == "spawnAgent";
@@ -381,7 +374,6 @@ Result<> Mapper::agent_jobs(NodeId call, const Json& item, const DomWriter& w) {
     }
     return {};
 }
-
 Result<> Mapper::plan_updated(const Json& params, const DomWriter& w) {
     const auto& steps = array(at(params, "plan"));
     for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -400,7 +392,6 @@ Result<> Mapper::plan_updated(const Json& params, const DomWriter& w) {
         LOA_CHECK_COMMIT(w.set(todos_[i], attr::STATE, TodoState::Cancelled));
     todos_.resize(std::min(todos_.size(), steps.size())); return {};
 }
-
 Result<> Mapper::turn_completed(const Json& turn, const DomWriter& w) {
     auto state = text(turn, "status");
     TurnStatus status;
@@ -415,7 +406,6 @@ Result<> Mapper::turn_completed(const Json& turn, const DomWriter& w) {
     }
     return end_turn(status, w);
 }
-
 Result<> Mapper::end_turn(TurnStatus status, const DomWriter& w) {
     if (!ledger_.turn()) return {};
     if (usage_) {
@@ -445,7 +435,6 @@ Result<> Mapper::end_turn(TurnStatus status, const DomWriter& w) {
     prompted_ = false;
     items_.clear(); return {};
 }
-
 void Mapper::forget(NodeId decision) {
     auto it = decisions_.find(decision);
     if (it == decisions_.end()) return;
@@ -468,7 +457,6 @@ Result<> Mapper::request_cleared(const Json& id, const DomWriter& w) {
     for (NodeId node : cleared) { forget(node); LOA_CHECK_COMMIT(w.close(node, DecisionStatus::Cancelled)); LOA_CHECK(unwait(node, w)); }
     return {};
 }
-
 Result<std::pair<NodeId, std::optional<NodeId>>> Mapper::decision_target(const Json& params, const DomWriter& w) {
     if (auto id = str(params, "itemId")) {
         auto it = items_.find(std::string(*id));
@@ -503,7 +491,6 @@ Result<std::optional<Reply>> Mapper::approval(Json id, const Json& params, std::
                     {std::string(attr::OPTIONS), options(session)}}, std::move(body), std::move(pending), w));
     return std::nullopt;
 }
-
 Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_view method, const Json& params, const DomWriter& w) {
     if (id) {
         if (method == "item/tool/call") {
@@ -613,7 +600,6 @@ Result<std::optional<Reply>> Mapper::handle(std::optional<Json> id, std::string_
     }
     return std::nullopt;
 }
-
 Result<std::optional<Reply>> Mapper::answer(NodeId decision, const loa::contracts::Answer& response, const DomWriter& w) {
     auto it = decisions_.find(decision);
     if (it == decisions_.end()) return kit::unknown_decision(decision);

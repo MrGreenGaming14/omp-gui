@@ -29,7 +29,6 @@ bool allowed(const contracts::Caps& caps, const contracts::Command& command) {
             else return true;
         }, command);
 }
-
 constexpr std::string_view COMMAND_NAMES[] = {"prompts",   "interrupts",          "answers",   "set_model",
                                               "set_mode",  "set_effort",          "compact",   "messaging subagents"};
 
@@ -51,7 +50,6 @@ Result<std::unique_ptr<Engine>> Engine::start(const Harness& harness, contracts:
     if (auto ok = e.dialect_.open(e, mode, dom); !ok) { e.shutdown(); return std::unexpected(ok.error()); }
     e.sync_state(); return engine;
 }
-
 Engine::~Engine() { shutdown(); }
 void Engine::inbound(std::optional<Json> frame, const Error* closed) {
     {
@@ -60,7 +58,6 @@ void Engine::inbound(std::optional<Json> frame, const Error* closed) {
     }
     queue_cv_.notify_all();
 }
-
 void Engine::run_decoder() {
     for (;;) {
         std::pair<std::optional<Json>, std::optional<Error>> item;
@@ -82,7 +79,6 @@ void Engine::run_decoder() {
         sync_state();
     }
 }
-
 void Engine::sync_state() {
     {
         std::scoped_lock lock(state_mutex_);
@@ -90,7 +86,6 @@ void Engine::sync_state() {
     }
     state_cv_.notify_all();
 }
-
 SessionState Engine::state() const { std::scoped_lock lock(state_mutex_); return state_; }
 Result<> Engine::send(contracts::Command command) {
     if (!allowed(dialect_.caps, command)) return kit::unsupported(harness_, COMMAND_NAMES[command.index()]);
@@ -102,17 +97,14 @@ Result<> Engine::send(contracts::Command command) {
     auto ok = dialect_.send(*this, command);
     sync_state(); return ok;
 }
-
 Result<std::vector<contracts::HarnessModel>> Engine::models() {
     if (!dialect_.caps.list_models || !dialect_.models) return kit::unsupported(harness_, "listing models");
     std::scoped_lock lock(dialect_mutex_); return dialect_.models(*this);
 }
-
 Result<contracts::SubagentTranscript> Engine::subagent(const std::string& id) {
     if (!dialect_.caps.subagents || !dialect_.subagent) return kit::unsupported(harness_, "reading subagent conversations");
     std::scoped_lock lock(dialect_mutex_); return dialect_.subagent(*this, id);
 }
-
 Result<> Engine::wait_idle(std::optional<ms> timeout) {
     std::unique_lock lock(state_mutex_);
     auto settled = [&] { return state_ == SessionState::Idle || state_ == SessionState::Closed; };
@@ -121,7 +113,6 @@ Result<> Engine::wait_idle(std::optional<ms> timeout) {
     if (state_ == SessionState::Closed) return kit::closed();
     return {};
 }
-
 void Engine::shutdown() {
     {
         std::scoped_lock lock(state_mutex_);
@@ -141,7 +132,6 @@ void Engine::shutdown() {
     jobs_.clear();
     sync_state();
 }
-
 Result<Json> Engine::request(std::string_view method, Json params, ms timeout) { return transport_->request(method, std::move(params), timeout); }
 Result<> Engine::notify(std::string_view method, Json params) {
     Json frame = json::Object{{"method", method}};
@@ -149,7 +139,6 @@ Result<> Engine::notify(std::string_view method, Json params) {
     if (dialect_.framing.jsonrpc_header) frame.set("jsonrpc", "2.0");
     return write(frame);
 }
-
 Result<> Engine::respond(const Json& id, Result<Json> result) {
     Json frame = json::Object{{"id", id}};
     if (result) frame.set("result", std::move(*result));
@@ -157,7 +146,6 @@ Result<> Engine::respond(const Json& id, Result<Json> result) {
     if (dialect_.framing.jsonrpc_header) frame.set("jsonrpc", "2.0");
     return write(frame);
 }
-
 std::string Engine::next_request_id() const { return transport_->next_id(); }
 Result<> Engine::write(const Json& frame) { return transport_->write(frame); }
 Result<Json> Engine::http(std::string_view method, std::string_view path, const Json* body) { return transport_->http(method, path, body); }
@@ -175,7 +163,6 @@ std::optional<std::string> read_base64(const std::filesystem::path& path) {
     const std::string bytes(std::istreambuf_iterator<char>{file}, {});
     return core::base64::encode(std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
 }
-
 std::string utf8_lossy(std::string_view s) {
     std::string out;
     out.reserve(s.size());
@@ -190,7 +177,6 @@ std::string utf8_lossy(std::string_view s) {
     }
     return out;
 }
-
 void jx::sort_json(J& value) {
     if (auto* object = value.as_object()) {
         for (auto& [_, child] : *object) sort_json(child);
@@ -232,7 +218,6 @@ const jx::J* jx::at(const J& value, std::string_view pointer) {
         pos = end + 1;
     }
 }
-
 std::optional<std::int64_t> jx::int_at(const J& value, std::string_view pointer) {
     auto* found = at(value, pointer);
     if (!found) return std::nullopt;
@@ -241,7 +226,6 @@ std::optional<std::int64_t> jx::int_at(const J& value, std::string_view pointer)
     if (f && std::isfinite(*f) && std::trunc(*f) == *f && *f >= -0x1p63 && *f < 0x1p63) return static_cast<std::int64_t>(*f);
     return std::nullopt;
 }
-
 jx::J jx::without(const J& value, std::span<const std::string_view> pointers) {
     J copy = value;
     for (auto pointer : pointers) {
@@ -260,13 +244,11 @@ jx::J jx::without(const J& value, std::span<const std::string_view> pointers) {
     }
     return copy;
 }
-
 std::string jx::rest(const J& value, std::span<const std::string_view> pointers) {
     J copy = without(value, pointers);
     if (auto* object = copy.as_object(); object && object->empty()) return {};
     return runtime::json::dump(copy);
 }
-
 void jx::put(J& value, std::string_view pointer, J leaf) {
     if (pointer.empty() || pointer.front() != '/') return;
     J* current = &value;
@@ -280,7 +262,6 @@ void jx::put(J& value, std::string_view pointer, J leaf) {
         pos = end + 1;
     }
 }
-
 Result<NodeId> insert_root(const core::DomWriter& w, std::string_view harness, const contracts::SessionConfig& config) {
     using namespace core;
     Attrs attrs{{std::string(attr::ID), Value(config.session_id)}, {std::string(attr::HARNESS), Value(harness)},

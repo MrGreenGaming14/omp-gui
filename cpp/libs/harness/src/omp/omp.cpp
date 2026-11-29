@@ -49,20 +49,17 @@ Result<fs::path> state_file(std::string_view name, std::string_view content) {
     if (auto existing = runtime::fs::read_optional(path); existing && *existing == content) return path;
     LOA_CHECK(runtime::fs::write_atomic(path, content)); return path;
 }
-
 std::string file_safe(std::string_view id) {
     std::string safe;
     for (unsigned char c : id) safe += std::isalnum(c) || c == '-' ? static_cast<char>(c) : '_';
     return safe.empty() ? "session" : safe;
 }
-
 std::string tools_arg(const std::vector<std::string_view>& tools) {
     if (tools.empty()) return "--no-tools";
     std::string arg = "--tools=";
     for (auto tool : tools) arg += (arg.size() > 8 ? "," : "") + std::string(tool);
     return arg;
 }
-
 Result<runtime::ProcSpec> spawn_spec(const contracts::SessionConfig& c, std::optional<std::string> resume) {
     runtime::ProcSpec spec{.program = c.executable.value_or("omp"), .args = {"--mode", "rpc-ui"}, .env = {c.env.begin(), c.env.end()}, .cwd = c.cwd};
     auto arg = [&](std::string a, std::string b) {
@@ -214,7 +211,6 @@ struct State {
     std::uint64_t next = 1;
     std::map<std::string, std::pair<std::uint64_t, std::string>> transcripts; // subagent id -> next byte, records
 };
-
 void apply(Engine& e, State& s, Input input) {
     auto replies = s.mapper->apply(std::move(input), e.writer());
     if (!replies) return runtime::log::warn("omp", "couldn't record omp's activity: " + replies.error().msg);
@@ -227,7 +223,6 @@ void apply(Engine& e, State& s, Input input) {
         });
     }
 }
-
 void host_tool(Engine& e, const Json& frame) {
     const auto id = std::string(str_at(&frame, "id").value_or(""));
     const auto tool = str_at(&frame, "toolName");
@@ -249,7 +244,6 @@ void host_tool(Engine& e, const Json& frame) {
         (void)e.write(out);
     });
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     LOA_CHECK(handshake(e, *s.wire));
@@ -280,7 +274,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     s.mapper.emplace(root);
     s.mapper->titled((title && !title->empty()) || config.named); return {};
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     json::Array images;
     for (const auto& a : p.attachments) {
@@ -302,7 +295,6 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
         apply(e, s, InputFrame{Object{{"type", "prompt_result"}, {"id", id}, {"agentInvoked", false}, {"status", "completed"}, {"sessionSettled", true}}});
     return {};
 }
-
 Result<> message_subagent(Engine& e, const contracts::SubagentSend& c) {
     if (kit::trim(c.text).empty()) return kit::protocol("empty message");
     auto result = command(e, "steer_subagent", {{"subagentId", c.id}, {"message", c.text}});
@@ -321,7 +313,6 @@ Result<> message_subagent(Engine& e, const contracts::SubagentSend& c) {
         return fail(Errc::rejected, c.id + " refused the message: " + error.substr(at + refused.size()));
     return kit::protocol(std::move(error));
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     const auto w = e.writer();
     return std::visit([&](const auto& c) -> Result<> {
@@ -359,7 +350,6 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             }
         }, cmd);
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(raw, command(e, "get_available_models"));
     std::vector<contracts::HarnessModel> out;
@@ -379,7 +369,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
         }
     return out;
 }
-
 Result<contracts::SubagentTranscript> subagent(Engine& e, State& s, const std::string& id) {
     LOA_BIND(agents, command(e, "get_subagents"));
     bool addressable = false;
@@ -400,7 +389,6 @@ Result<contracts::SubagentTranscript> subagent(Engine& e, State& s, const std::s
     if (!records.empty()) LOA_CHECK(native::import_str(records, sink, ""));
     return contracts::SubagentTranscript{sink.dom(), addressable};
 }
-
 void decode(Engine& e, State& s, Json frame) {
     const auto kind = str_at(&frame, "type").value_or("");
     if (kind == "host_tool_call") return host_tool(e, frame);
@@ -410,7 +398,6 @@ void decode(Engine& e, State& s, Json frame) {
     if (kind == "host_tool_cancel" || kind == "host_uri_cancel" || !s.mapper) return;
     apply(e, s, InputFrame{std::move(frame)});
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -448,7 +435,6 @@ struct AccountRpc {
     std::mutex mutex;
     std::function<void(const Json&)> on_ui;
 };
-
 Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::shared_ptr<AccountRpc>& a) {
     static core::MemorySink sink;
     Harness row;
@@ -467,7 +453,6 @@ Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::
     };
     return Engine::start(row, {}, contracts::Mode::start, sink);
 }
-
 Result<> provider_login(const fs::path& program, const std::string& provider, contracts::LoginChannel& channel) {
     namespace login = contracts::login;
     auto a = std::make_shared<AccountRpc>();
@@ -523,14 +508,12 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
     if (!*done) { channel.update(login::Failed{done->error().msg}); return std::unexpected(done->error()); }
     channel.update(login::Succeeded{}); return {};
 }
-
 Result<fs::path> config_path(const fs::path& program) {
     LOA_BIND(out, account::run_cli(program, {"config", "path"}));
     auto dir = kit::trim(out->out);
     if (!out->status.ok() || dir.empty()) return kit::protocol("omp config path failed");
     return fs::path(dir) / "config.yml";
 }
-
 Result<contracts::ModelSettings> read_model(const fs::path& program) {
     LOA_BIND(path, config_path(program));
     LOA_BIND(config, settings::omp::OmpConfig::load(*path));
@@ -539,7 +522,6 @@ Result<contracts::ModelSettings> read_model(const fs::path& program) {
     const auto& selector = (*role)->candidates.front();
     return contracts::ModelSettings{selector.role ? "@" + selector.name : selector.name, selector.thinking};
 }
-
 Result<> write_model(const fs::path& program, const contracts::ModelSettings& settings) {
     namespace m = settings::omp;
     LOA_BIND(path, config_path(program));
@@ -557,7 +539,6 @@ Result<> write_model(const fs::path& program, const contracts::ModelSettings& se
     }
     return config->save();
 }
-
 contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     const fs::path program = exe.value_or("omp");
     contracts::AccountOps ops;
@@ -648,7 +629,6 @@ Result<> validate_omp_config(const fs::path& program, std::string_view text, con
     }
     return {};
 }
-
 Result<> validate_omp_models(const fs::path& program, std::string_view text) {
     return validate(program, "models.yml", text, {"models", "ls", "--json", "--no-extensions"}).transform([](auto&&) {});
 }
@@ -669,7 +649,6 @@ Result<std::string> summarize(std::string_view instructions, std::string_view in
     if (!runtime::text::valid_utf8(out->out)) return kit::protocol("omp printed invalid UTF-8");
     return std::move(out->out);
 }
-
 Harness omp_row() {
     static constexpr contracts::HarnessMeta meta{HARNESS, "omp", "harness.omp", "omp (from PATH)", {APPROVAL_MODES, true, false}};
     contracts::NativeOps native{native::discover, [](const fs::path& file, core::PatchSink& sink) { return native::import(file, sink, ""); },

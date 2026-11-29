@@ -52,7 +52,6 @@ std::vector<std::string> mcp_overrides(const contracts::SessionConfig& config) {
     }
     return out;
 }
-
 Json turn_input(const contracts::Prompt& prompt) {
     auto text = [](std::string value) -> Json { return Object{{"type", "text"}, {"text", std::move(value)}, {"text_elements", Array{}}}; };
     Array input{text(prompt.text)};
@@ -63,13 +62,11 @@ Json turn_input(const contracts::Prompt& prompt) {
     }
     return input;
 }
-
 Json tool_result(Result<contracts::ToolOutput> r) {
     const bool ok = r.has_value();
     std::string text = ok ? r->joined_text() : r.error().msg;
     return Object{{"contentItems", Array{Object{{"type", "inputText"}, {"text", std::move(text)}}}}, {"success", ok}};
 }
-
 std::optional<contracts::HarnessModel> listed_model(const Json& entry) {
     if (const auto* hidden = entry.find("hidden"); hidden && hidden->as_bool() && *hidden->as_bool()) return std::nullopt;
     auto id = str_at(&entry, "model");
@@ -83,7 +80,6 @@ std::optional<contracts::HarnessModel> listed_model(const Json& entry) {
         }
     return model;
 }
-
 struct State { std::optional<Mapper> mapper; std::string thread; std::optional<std::string> model, effort; std::optional<core::SessionMode> mode; };
 
 // Sends a reply the mapper produced; host tool calls run on their own thread.
@@ -97,7 +93,6 @@ void dispatch(Engine& e, Reply reply) {
     else frame.set("error", Object{{"code", reply.code}, {"message", reply.message}});
     if (auto ok = e.write(frame); !ok) runtime::log::warn("codex", "couldn't answer a request: " + ok.error().msg);
 }
-
 Json open_params(const contracts::SessionConfig& config, contracts::Mode mode, const core::Dom& dom, std::string& method) {
     Json params = Object{{"cwd", config.cwd.string()}};
     if (config.model) params.set("model", *config.model);
@@ -126,7 +121,6 @@ Json open_params(const contracts::SessionConfig& config, contracts::Mode mode, c
     }
     return params;
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     if (mode != contracts::Mode::start && !(dom.root() && dom.root()->str_attr(core::attr::NATIVE_ID)))
@@ -152,7 +146,6 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     s.effort = config.effort;
     s.mode = config.mode; return {};
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     const auto w = e.writer();
     LOA_CHECK(s.mapper->begin_turn(p, w));
@@ -168,7 +161,6 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (auto id = str_at(out->find("turn"), "id")) return s.mapper->turn_accepted(*id, w);
     return {};
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& command) {
     const auto w = e.writer();
     return std::visit([&](const auto& c) -> Result<> {
@@ -197,7 +189,6 @@ Result<> send(Engine& e, State& s, const contracts::Command& command) {
             }
         }, command);
 }
-
 void decode(Engine& e, State& s, Json frame) {
     if (!s.mapper) return;
     std::optional<Json> id;
@@ -209,7 +200,6 @@ void decode(Engine& e, State& s, Json frame) {
     else if (!reply) runtime::log::warn("codex", "couldn't record an event: " + reply.error().msg);
     else if (*reply) dispatch(e, std::move(**reply));
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     std::vector<contracts::HarnessModel> out;
     std::optional<std::string> cursor;
@@ -224,7 +214,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
         cursor = std::string(*next);
     }
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -247,7 +236,6 @@ Dialect dialect() {
               .list_models = true, .fork = true, .plan_mode = true, .host_tools = true, .mcp_servers = true};
     return d;
 }
-
 contracts::SignInState sign_in(const std::filesystem::path& program) {
     auto out = account::run_cli(program, {"login", "status"});
     if (!out) return contracts::SignInUnknown{"codex login status could not run"};
@@ -261,7 +249,6 @@ contracts::SignInState sign_in(const std::filesystem::path& program) {
     else method.other = "unknown";
     return contracts::SignedIn{std::move(method)};
 }
-
 contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     const std::filesystem::path program = exe.value_or("codex");
     const auto config = kit::config_dir("CODEX_HOME", ".codex") / "config.toml";
@@ -297,7 +284,6 @@ contracts::AccountOps account_ops(std::optional<std::filesystem::path> exe) {
     };
     ops.availability = [program] { return contracts::Availability::probe(program); }; return ops;
 }
-
 std::vector<contracts::NativeSession> discover(const std::filesystem::path& home) {
     const char* env = std::getenv("CODEX_HOME");
     const std::filesystem::path root = env && *env ? std::filesystem::path(env) : home / ".codex";

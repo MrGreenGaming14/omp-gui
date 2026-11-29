@@ -41,7 +41,6 @@ RpcError io_error(std::string_view path, const loa::Error& err) {
     else if (err.code == Errc::not_found) code = RESOURCE_NOT_FOUND;
     return fail(code, std::format("{}: {}", path, err.msg));
 }
-
 loa::Error os_error(int err) {
     const auto code = err == ENOENT ? Errc::not_found : err == EACCES || err == EPERM ? Errc::permission_denied : Errc::io;
     return loa::Error(code, std::string(std::strerror(err)) + " (os error " + std::to_string(err) + ")");
@@ -59,7 +58,6 @@ RpcResult<std::optional<std::uint64_t>> count(const Json& v, std::string_view ke
     if (auto n = item->as_u64(); n && *n <= max) return n;
     return std::unexpected(fail(INVALID_PARAMS, std::format("malformed field `{}`", key)));
 }
-
 RpcError unknown(std::string_view id) { return fail(INVALID_PARAMS, std::format("unknown terminal {}", id)); }
 using loa::runtime::text::valid_utf8;
 std::expected<std::string, loa::Error> read_to_string(const fs::path& path) {
@@ -72,7 +70,6 @@ std::expected<std::string, loa::Error> read_to_string(const fs::path& path) {
     if (!valid_utf8(text)) return std::unexpected(loa::Error(Errc::invalid_argument, "stream did not contain valid UTF-8"));
     return text;
 }
-
 std::expected<void, loa::Error> write_file(const fs::path& path, std::string_view content) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return std::unexpected(os_error(errno ? errno : EACCES));
@@ -108,7 +105,6 @@ std::string signal_name(int signal) {
     default: return std::format("SIG{}", signal);
     }
 }
-
 Json exit_json(int status) {
     Json code;
     Json signal;
@@ -155,12 +151,10 @@ struct Host::Terminal {
         waiters.notify_all();
     }
 };
-
 std::expected<std::shared_ptr<Host>, loa::Error> Host::create(const fs::path& cwd) {
     LOA_BIND(root, loa::runtime::fs::canonicalize(cwd));
     return std::shared_ptr<Host>(new Host(std::move(*root)));
 }
-
 std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
     const fs::path p(path);
     fs::path rel;
@@ -171,7 +165,6 @@ std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
     }
     return loa::runtime::fs::confine(root_, rel);
 }
-
 HostResult<> Host::serve(const std::string& method, const Json& request) const {
     if (method == "fs/read_text_file") {
         LOA_BIND(at, need(request, "path"));
@@ -229,7 +222,6 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
     }
     return std::unexpected(fail(METHOD_NOT_FOUND, std::format("method not found: {}", method)));
 }
-
 RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request, bool release) const {
     LOA_BIND(ref, need(request, "terminalId"));
     std::scoped_lock lock(mutex_);
@@ -239,7 +231,6 @@ RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request, b
     if (release) terminals_.erase(it);
     return terminal;
 }
-
 void Host::release_all() const {
     std::map<std::string, std::shared_ptr<Terminal>> drained;
     {
@@ -248,7 +239,6 @@ void Host::release_all() const {
     }
     for (auto& [id, terminal] : drained) terminal->kill();
 }
-
 RpcResult<Json> Host::create_terminal(const Json& raw) const {
     LOA_BIND(command, need(raw, "command"));
     LOA_BIND(byte_limit, count(raw, "outputByteLimit", std::numeric_limits<std::uint64_t>::max()));
@@ -448,7 +438,6 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
     }
     return Json(Object{{"terminalId", std::move(id)}});
 }
-
 void TailBuffer::push(std::string_view chunk) {
     bytes_.append(chunk);
     if (!limit_ || bytes_.size() <= *limit_) return;
