@@ -691,9 +691,15 @@ QWidget* State::view_tab(std::string_view id, const Ctx&, const Emit& send) cons
     return nullptr;
 }
 
-// The remote shell keeps its view: a new one per render lost the grid's focus and scroll and
-// piled up widgets on every PTY read.
+// Both tabs keep their view: a new remote shell per render lost the grid's focus and piled up
+// widgets on every PTY read, and a new tools page dropped the form field being typed in.
 bool State::redraw_tab(std::string_view id, QWidget& drawn, const Ctx&) const {
+    if (id == TAB) {
+        auto* view = qobject_cast<ui::panel::ToolsView*>(&drawn);
+        if (!view) return false;
+        view->render(panel_);
+        return true;
+    }
     if (id != SHELL_TAB) return false;
     auto* view = qobject_cast<terminal::TerminalView*>(&drawn);
     if (!view) return false;
