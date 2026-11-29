@@ -258,22 +258,30 @@ Awaitable<Result<SubagentTranscript>> OmpSession::subagent_transcript(std::strin
     });
     std::shared_ptr<ChildTranscript> child;
     { std::scoped_lock lock(shared_->transcripts_mutex); auto& slot = shared_->transcripts[id]; if (!slot) slot = std::make_shared<ChildTranscript>(); child = slot; }
-    std::unique_lock lock(child->mutex);
-    auto response = co_await client_.request<rpc::SubagentMessages>(rpc::command::GetSubagentMessages{id, child->next_byte});
+    // The lock is never held across the request: the coroutine may resume on another thread.
+    std::uint64_t from = 0;
+    { std::scoped_lock lock(child->mutex); from = child->next_byte; }
+    auto response = co_await client_.request<rpc::SubagentMessages>(rpc::command::GetSubagentMessages{id, from});
     if (!response) co_return std::unexpected(rpc_error(response.error()));
-    if (response->reset || !response->entries.empty()) child->dom.reset();
-    if (response->reset) child->records.clear();
-    for (const auto& entry : response->entries) { child->records += loa::runtime::json::dump(entry); child->records += '\n'; }
-    child->next_byte = response->next_byte;
-    if (!child->dom) {
-        loa::core::MemorySink sink;
-        if (!child->records.empty()) {
-            auto imported = native::import_str(child->records, sink, "");
-            if (!imported) co_return std::unexpected(imported.error());
+    co_return [&]() -> Result<SubagentTranscript> {
+        std::scoped_lock lock(child->mutex);
+        // A concurrent fetch from the same offset already appended these entries.
+        if (child->next_byte == from) {
+            if (response->reset || !response->entries.empty()) child->dom.reset();
+            if (response->reset) child->records.clear();
+            for (const auto& entry : response->entries) { child->records += loa::runtime::json::dump(entry); child->records += '\n'; }
+            child->next_byte = response->next_byte;
         }
-        child->dom = sink.dom();
-    }
-    co_return SubagentTranscript{*child->dom, addressable};
+        if (!child->dom) {
+            loa::core::MemorySink sink;
+            if (!child->records.empty()) {
+                auto imported = native::import_str(child->records, sink, "");
+                if (!imported) return std::unexpected(imported.error());
+            }
+            child->dom = sink.dom();
+        }
+        return SubagentTranscript{*child->dom, addressable};
+    }();
 }
 Awaitable<Result<>> OmpSession::message_subagent(std::string id, std::string text) const {
     if (auto ok = open(); !ok) co_return ok;

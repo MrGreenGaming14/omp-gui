@@ -1,6 +1,6 @@
 #include "loa/surfaces/docs/server.hpp"
 
-#include <asio.hpp>
+#include "loa/runtime/asio/offload.hpp"
 
 #include <format>
 #include <fstream>
@@ -13,22 +13,6 @@ namespace {
 
 // Scale of `surface_screenshot` pages: keeps 10 pt text legible while a Letter page stays under 1200 px.
 constexpr float SCREENSHOT_SCALE = 1.5F;
-
-// Threads for parsing and rendering, as tokio's `spawn_blocking`.
-asio::thread_pool& blocking_pool() {
-    static asio::thread_pool pool(2);
-    return pool;
-}
-
-// Runs `work` on the blocking pool and resumes on the caller's executor.
-template <typename F>
-auto run_blocking(F work) -> asio::awaitable<decltype(work())> {
-    const auto home = co_await asio::this_coro::executor;
-    co_await asio::post(asio::bind_executor(blocking_pool(), asio::use_awaitable));
-    auto result = work();
-    co_await asio::post(asio::bind_executor(home, asio::use_awaitable));
-    co_return result;
-}
 
 Result<std::pair<Format, cs::Bytes>> read_file(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -76,7 +60,7 @@ Result<json::Value> DocSurface::answer(const DataQuery& query) const {
 
 Awaitable<Result<json::Value>> DocSurface::data(DataQuery query) {
     auto self = shared_from_this();
-    co_return co_await run_blocking([self, query = std::move(query)] { return self->answer(query); });
+    co_return co_await loa::runtime::offload([self, query = std::move(query)] { return self->answer(query); });
 }
 
 cs::SurfaceError DocSurface::mode_error() const { return cs::SurfaceError::mode(uri_, cs::SurfaceMode::Document); }
@@ -101,7 +85,7 @@ Awaitable<cs::Result<cs::Bytes>> DocSurface::screenshot() {
     if (format_ == Format::Png) co_return bytes_;
     auto self = shared_from_this();
     const float scale = is_image(format_) ? 1.0F : SCREENSHOT_SCALE;
-    auto png = co_await run_blocking([self, scale]() -> Result<cs::Bytes> {
+    auto png = co_await loa::runtime::offload([self, scale]() -> Result<cs::Bytes> {
         auto page = self->parsed_->render_page(0, scale, self->fonts_);
         if (!page) return std::unexpected(std::move(page.error()));
         auto png = page->to_png();
@@ -135,7 +119,7 @@ Result<std::shared_ptr<DocSurface>> DocsServer::open_file_blocking(const std::fi
 }
 
 Awaitable<Result<std::shared_ptr<DocSurface>>> DocsServer::open_file(std::filesystem::path path) {
-    co_return co_await run_blocking([this, path = std::move(path)] { return open_file_blocking(path); });
+    co_return co_await loa::runtime::offload([this, path = std::move(path)] { return open_file_blocking(path); });
 }
 
 void DocsServer::close(const cs::SurfaceUri& uri) {

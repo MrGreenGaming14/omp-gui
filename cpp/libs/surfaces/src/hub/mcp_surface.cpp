@@ -16,7 +16,7 @@
 #include "loa/surfaces/feed.hpp"
 #include "loa/surfaces/hub/tools.hpp"
 #include "loa/surfaces/pixels.hpp"
-#include "off_thread.hpp"
+#include "loa/runtime/asio/offload.hpp"
 
 namespace loa::surfaces::hub {
 
@@ -98,7 +98,7 @@ struct McpSurface::Shared {
 
     static Awaitable<cs::Result<ToolOutput>> call(std::shared_ptr<Shared> self, std::string_view tool, json::Object arguments) {
         const std::string name(tool);
-        auto result = co_await detail::off_thread<mcp::Result<mcp::model::CallToolResult>>(
+        auto result = co_await loa::runtime::offload(
             [manager = self->manager, server = self->server, name, arguments = std::move(arguments)]() mutable {
                 return manager.call_tool(server, name, std::move(arguments), mcp::AllowAll{});
             });
@@ -263,7 +263,7 @@ Awaitable<cs::Result<void>> McpSurface::input(cs::InputEvent event) {
 Awaitable<cs::Result<cs::Document>> McpSurface::document() {
     auto info = in_mode(cs::SurfaceMode::Document);
     if (!info) co_return std::unexpected(std::move(info.error()));
-    auto read = co_await detail::off_thread<mcp::Result<std::vector<mcp::model::ResourceContents>>>(
+    auto read = co_await loa::runtime::offload(
         [manager = shared_->manager, server = shared_->server, uri = info->uri.as_str()] { return manager.read_resource(server, uri); });
     if (!read) co_return std::unexpected(cs::SurfaceError::backend(read.error().to_string()));
     std::optional<std::pair<std::optional<std::string>, cs::Bytes>> found;

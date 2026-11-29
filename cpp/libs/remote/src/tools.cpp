@@ -1,9 +1,9 @@
 #include "loa/remote/tools.hpp"
 
-#include <asio.hpp>
-
 #include <functional>
 #include <thread>
+
+#include "loa/runtime/asio/offload.hpp"
 
 #include "loa/contracts/schema.hpp"
 #include "wire.hpp"
@@ -60,15 +60,9 @@ Awaitable<T> detached(std::function<T(const CancelToken&)> work) {
             CancelToken cancel;
             auto slot = asio::get_associated_cancellation_slot(handler);
             if (slot.is_connected()) slot.assign([cancel](asio::cancellation_type) { cancel.cancel(); });
-            auto guard = asio::make_work_guard(asio::get_associated_executor(handler));
-            std::thread([handler = std::move(handler), work = std::move(work), cancel, guard = std::move(guard)]() mutable {
+            std::thread([done = loa::runtime::Completion(std::move(handler)), work = std::move(work), cancel]() mutable {
                 T result = work(cancel);
-                auto executor = asio::get_associated_executor(handler);
-                asio::post(executor, [handler = std::move(handler), result = std::move(result)]() mutable {
-                    auto slot = asio::get_associated_cancellation_slot(handler);
-                    if (slot.is_connected()) slot.clear();
-                    std::move(handler)(std::move(result));
-                });
+                std::move(done).complete(std::move(result));
             }).detach();
         },
         asio::use_awaitable, std::move(work));

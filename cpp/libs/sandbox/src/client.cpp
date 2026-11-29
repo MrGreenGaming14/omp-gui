@@ -8,7 +8,7 @@
 #include <optional>
 #include <thread>
 
-#include "offload.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "process.hpp"
 
 namespace loa::sandbox {
@@ -140,7 +140,7 @@ Result<std::shared_ptr<StubClient>> StubClient::connect_blocking(Channel channel
 
 contracts::Awaitable<Result<std::shared_ptr<StubClient>>> StubClient::connect(Channel channel) {
     auto shared = std::make_shared<Channel>(std::move(channel));
-    co_return co_await detail::offload([shared] { return connect_blocking(std::move(*shared)); });
+    co_return co_await loa::runtime::offload([shared] { return connect_blocking(std::move(*shared)); });
 }
 
 Result<> StubClient::send(const proto::Request& request) const {
@@ -182,15 +182,15 @@ Result<proto::Bytes> StubClient::run_blocking(proto::ExecRequest exec) const {
 Result<> StubClient::shutdown_blocking() const { return send(proto::request::Shutdown{}); }
 
 contracts::Awaitable<Result<ExecOutput>> StubClient::exec(proto::ExecRequest exec) const {
-    co_return co_await detail::offload([this, exec = std::move(exec)]() mutable { return exec_blocking(std::move(exec)); });
+    co_return co_await loa::runtime::offload([this, exec = std::move(exec)]() mutable { return exec_blocking(std::move(exec)); });
 }
 
 contracts::Awaitable<Result<proto::Bytes>> StubClient::run(proto::ExecRequest exec) const {
-    co_return co_await detail::offload([this, exec = std::move(exec)]() mutable { return run_blocking(std::move(exec)); });
+    co_return co_await loa::runtime::offload([this, exec = std::move(exec)]() mutable { return run_blocking(std::move(exec)); });
 }
 
 contracts::Awaitable<Result<>> StubClient::shutdown() const {
-    co_return co_await detail::offload([this] { return shutdown_blocking(); });
+    co_return co_await loa::runtime::offload([this] { return shutdown_blocking(); });
 }
 
 } // namespace loa::sandbox

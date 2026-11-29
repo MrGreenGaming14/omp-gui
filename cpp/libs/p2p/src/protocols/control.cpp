@@ -1,9 +1,9 @@
 #include "loa/p2p/protocols/control.hpp"
 
-#include <asio.hpp>
-
 #include <future>
 #include <thread>
+
+#include "loa/runtime/asio/offload.hpp"
 
 #include "loa/p2p/auth.hpp"
 #include "loa/runtime/time.hpp"
@@ -116,17 +116,7 @@ std::optional<NodeId> Probe::probe(const SocketAddr& address) {
 
 trust::Awaitable<RenewResult> RenewVia::renew(trust::PublicKey issuer, trust::GrantId grant) const {
     // The control call blocks; it runs on its own thread and completes on the caller's executor.
-    co_return co_await asio::async_initiate<decltype(asio::use_awaitable), void(RenewResult)>(
-        [host = host_, issuer, grant = std::move(grant)](auto handler) mutable {
-            std::thread([host, issuer, grant = std::move(grant), handler = std::move(handler)]() mutable {
-                auto result = renew_blocking(*host, issuer, grant);
-                auto ex = asio::get_associated_executor(handler);
-                asio::post(ex, [handler = std::move(handler), result = std::move(result)]() mutable {
-                    std::move(handler)(std::move(result));
-                });
-            }).detach();
-        },
-        asio::use_awaitable);
+    co_return co_await loa::runtime::offload([host = host_, issuer, grant = std::move(grant)] { return renew_blocking(*host, issuer, grant); });
 }
 
 } // namespace loa::p2p::control

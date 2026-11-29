@@ -15,7 +15,7 @@
 #include "loa/sandbox/isolation.hpp"
 #include "loa/sandbox/sync.hpp"
 #include "loa/sandbox/worker.hpp"
-#include "offload.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "process.hpp"
 
 namespace loa::sandbox {
@@ -220,7 +220,7 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
                                                       std::string worker, SandboxTaskArgs args) const {
     std::optional<IsolatedCheckout> checkout;
     if (args.isolation) {
-        auto created = co_await detail::offload([cwd = template_.cwd] { return IsolatedCheckout::create(cwd); });
+        auto created = co_await loa::runtime::offload([cwd = template_.cwd] { return IsolatedCheckout::create(cwd); });
         if (!created) co_return std::unexpected(created.error());
         checkout.emplace(std::move(*created));
     }
@@ -239,7 +239,7 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
         if (!connected) co_return std::unexpected(connected.error());
         std::shared_ptr<const StubClient> client = std::move(*connected);
         if (copied) {
-            auto in = co_await detail::offload([&] { return sync::copy_in(*client, workspace); });
+            auto in = co_await loa::runtime::offload([&] { return sync::copy_in(*client, workspace); });
             if (!in) co_return std::unexpected(in.error());
         }
         // The harness needs a host cwd that shows nothing of the host or the checkout.
@@ -249,13 +249,13 @@ Awaitable<Result<SandboxTaskResult>> SandboxTask::work(std::shared_ptr<SandboxPr
                                                  harness_dir->path(), std::move(args));
         if (!final_message) co_return std::unexpected(final_message.error());
         if (copied) {
-            auto out = co_await detail::offload([&] { return sync::copy_out(*client, workspace); });
+            auto out = co_await loa::runtime::offload([&] { return sync::copy_out(*client, workspace); });
             if (!out) co_return std::unexpected(out.error());
         }
         if (auto down = co_await client->shutdown(); !down) co_return std::unexpected(down.error());
         std::optional<std::string> patch;
         if (checkout) {
-            auto bytes = co_await detail::offload([&] { return checkout->patch(); });
+            auto bytes = co_await loa::runtime::offload([&] { return checkout->patch(); });
             if (!bytes) co_return std::unexpected(bytes.error());
             patch = detail::lossy(*bytes);
         }

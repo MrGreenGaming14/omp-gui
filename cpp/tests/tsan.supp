@@ -1,0 +1,25 @@
+# ThreadSanitizer suppressions for the uninstrumented Rust FFI libraries (iroh-c-ffi, biscuit-capi).
+# They are built by cargo without -Zsanitizer=thread, so TSan cannot see tokio's/iroh's own
+# synchronisation and reports every handoff between their threads. Only stacks that contain a
+# Rust frame are suppressed; a race between two C++ stacks is still reported.
+# Usage: TSAN_OPTIONS="suppressions=$PWD/cpp/tests/tsan.supp" (see docs/cpp-port/RECIPE.md).
+
+# Rust v0 mangled symbols (`_R` + path tag): tokio, noq, iroh, std.
+race:^_RN
+race:^_RI
+race:^_RC
+race:^_RM
+race:^_RX
+race:^_RY
+# Rust sources, for frames symbolized by file only.
+race:/.cargo/registry/
+race:/.cargo/git/
+race:library/std/src/
+race:library/core/src/
+race:library/alloc/src/
+# Plain-named `extern "C"` entry points defined in Rust: the biscuit fork's `loa_bsc_*`.
+race:^loa_bsc_
+
+# tokio workers still running when a test ends (the runtime shuts down asynchronously).
+thread:^_RN
+thread:library/std/src/sys/thread/

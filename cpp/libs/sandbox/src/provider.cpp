@@ -7,7 +7,7 @@
 
 #include "loa/runtime/exec.hpp"
 #include "loa/sandbox/providers.hpp"
-#include "offload.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "process.hpp"
 
 namespace loa::sandbox {
@@ -73,7 +73,7 @@ Result<> ProcessSandbox::stop_blocking() {
 }
 
 Awaitable<Result<>> ProcessSandbox::stop() {
-    co_return co_await detail::offload([this] { return stop_blocking(); });
+    co_return co_await loa::runtime::offload([this] { return stop_blocking(); });
 }
 
 Result<std::unique_ptr<ProcessSandbox>> process(std::string_view provider, const HostCommand& command, WorkspaceMode mode,

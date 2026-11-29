@@ -6,7 +6,7 @@
 #include "loa/p2p/node.hpp"
 #include "loa/sandbox/providers.hpp"
 #include "loa/session/library.hpp"
-#include "offload.hpp"
+#include "loa/runtime/asio/offload.hpp"
 
 namespace loa::app::adapters {
 
@@ -85,7 +85,7 @@ contracts::Awaitable<sandbox::Result<sandbox::Channel>> NodeLink::open(std::stri
     if (!node) co_return std::unexpected(peer_error("peer networking is not running"));
     auto key = p2p::Node::parse_key(peer);
     if (!key) co_return std::unexpected(peer_error(key.error().to_string()));
-    auto stream = co_await detail::offload(
+    auto stream = co_await loa::runtime::offload(
         [node, key = *key] { return node->open_stream(key, sandbox::PEER_PROTOCOL, VERSION); });
     if (!stream) co_return std::unexpected(peer_error(stream.error().to_string()));
     co_return channel(std::move(*stream));

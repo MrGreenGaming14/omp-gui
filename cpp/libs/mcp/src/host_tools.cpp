@@ -1,10 +1,9 @@
 #include "loa/mcp/host_tools.hpp"
 
-#include <asio.hpp>
-
 #include <array>
 #include <cctype>
-#include <thread>
+
+#include "loa/runtime/asio/offload.hpp"
 
 #include "loa/mcp/toolkit.hpp"
 #include "loa/runtime/log.hpp"
@@ -22,19 +21,6 @@ namespace {
 std::string field(const json::Value& object, std::string_view key) {
     const auto* value = object.find(key);
     return value && value->as_string() ? *value->as_string() : std::string();
-}
-
-template <typename T, typename Work>
-contracts::Awaitable<T> off_thread(Work work) {
-    co_return co_await asio::async_initiate<decltype(asio::use_awaitable), void(T)>(
-        [work = std::move(work)](auto handler) mutable {
-            std::thread([work = std::move(work), handler = std::move(handler)]() mutable {
-                T result = work();
-                auto executor = asio::get_associated_executor(handler);
-                asio::post(executor, [handler = std::move(handler), result = std::move(result)]() mutable { handler(std::move(result)); });
-            }).detach();
-        },
-        asio::use_awaitable);
 }
 
 } // namespace
@@ -135,7 +121,7 @@ std::expected<ToolOutput, std::string> McpHostTools::run(std::string_view tool, 
 
 contracts::Awaitable<std::expected<std::string, std::string>> McpHostTools::call(std::string, std::string tool, std::string args) const {
     auto self = *this;
-    co_return co_await off_thread<std::expected<std::string, std::string>>(
+    co_return co_await loa::runtime::offload(
         [self = std::move(self), tool = std::move(tool), args = std::move(args)]() -> std::expected<std::string, std::string> {
             auto output = self.run(tool, args);
             if (!output) return std::unexpected(std::move(output.error()));
@@ -146,7 +132,7 @@ contracts::Awaitable<std::expected<std::string, std::string>> McpHostTools::call
 contracts::Awaitable<std::expected<std::vector<OutputBlock>, std::string>> McpHostTools::call_content(std::string, std::string tool,
                                                                                                      std::string args) const {
     auto self = *this;
-    co_return co_await off_thread<std::expected<std::vector<OutputBlock>, std::string>>(
+    co_return co_await loa::runtime::offload(
         [self = std::move(self), tool = std::move(tool), args = std::move(args)]() -> std::expected<std::vector<OutputBlock>, std::string> {
             auto output = self.run(tool, args);
             if (!output) return std::unexpected(std::move(output.error()));

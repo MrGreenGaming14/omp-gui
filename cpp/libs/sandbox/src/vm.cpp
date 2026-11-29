@@ -18,7 +18,7 @@
 
 #include "loa/runtime/json.hpp"
 #include "loa/sandbox/service.hpp"
-#include "offload.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "process.hpp"
 
 namespace loa::sandbox {
@@ -128,7 +128,7 @@ Result<std::unique_ptr<Sandbox>> FirecrackerProvider::start_blocking(const Sandb
 }
 
 Awaitable<Result<std::unique_ptr<Sandbox>>> FirecrackerProvider::start(const SandboxSpec& spec) const {
-    co_return co_await detail::offload([this, spec] { return start_blocking(spec); });
+    co_return co_await loa::runtime::offload([this, spec] { return start_blocking(spec); });
 }
 
 #endif
