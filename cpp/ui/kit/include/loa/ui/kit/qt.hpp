@@ -31,6 +31,11 @@ namespace loa::ui::kit::qt {
 inline constexpr float LINE_HEIGHT = 1.3F;
 // One line of role `r` text as iced lays it out, in whole pixels.
 [[nodiscard]] int line_height(theme::TextRole r);
+// The stylesheet `padding` that gives a QLineEdit with a `border`-pixel stylesheet border (the
+// app's inputs have 1) iced's text_input padding `[y, x]`: iced draws the border inside its
+// padding, Qt outside, and QLineEdit adds its own text margins (1px above and below, 2px at the
+// sides).
+[[nodiscard]] std::string line_edit_padding(float y, float x, int border = 1);
 
 // The UI font family for `f`: a copy of iced's family (Noto Sans, or fontconfig's `monospace`)
 // whose ascent + descent is iced's line box, `LineHeight::Relative(1.3)`, with the baseline
