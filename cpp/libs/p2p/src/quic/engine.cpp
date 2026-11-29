@@ -1,21 +1,18 @@
-
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/udp.h>
-
-#include <cerrno>
 
 #include <gnutls/crypto.h>
 
 #include <asio/post.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <format>
 #include <future>
 
 #include "loa/runtime/log.hpp"
-#include "loa/trust/key.hpp"
 #include "quic/internal.hpp"
 
 namespace loa::p2p::quic {
@@ -26,35 +23,43 @@ using namespace std::chrono_literals;
 constexpr std::array<std::uint8_t, 6> RELAY_PREFIX{0xfd, 0x15, 0x7e, 0x1a, 0x7b, 0x0e};
 constexpr auto STAGGER = 250ms;
 constexpr auto RELAY_AFTER = 500ms;
-
 constexpr int SOCKET_BUFFER = 4 << 20;
 constexpr int RECV_BATCH = 64;
+
+// One dial: the first handshake to finish wins.
+struct Race {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::shared_ptr<Conn> winner;
+    std::vector<std::shared_ptr<Conn>> attempts;
+    std::size_t total = 0, failed = 0;
+    std::string error = "timed out";
+    bool done = false;
+
+    void lose(std::string why) {
+        std::scoped_lock lock(mutex);
+        ++failed;
+        error = std::move(why);
+        cv.notify_all();
+    }
+};
+
 } // namespace
 
-Address Address::of(const asio::ip::udp::endpoint& ep) {
+Address Address::of(const void* addr, std::size_t len) {
     Address a;
-    std::memcpy(&a.storage, ep.data(), ep.size());
-    a.len = static_cast<socklen_t>(ep.size());
-    return a;
-}
-
-Address Address::of(const ngtcp2_addr& addr) {
-    Address a;
-    std::memcpy(&a.storage, addr.addr, addr.addrlen);
-    a.len = addr.addrlen;
+    std::memcpy(&a.storage, addr, len);
+    a.len = static_cast<socklen_t>(len);
     return a;
 }
 
 Address Address::relay(std::uint32_t index) {
-    Address a;
     sockaddr_in6 sin6{};
     sin6.sin6_family = AF_INET6;
     sin6.sin6_port = htons(1);
     std::memcpy(sin6.sin6_addr.s6_addr, RELAY_PREFIX.data(), RELAY_PREFIX.size());
     for (int i = 0; i < 4; ++i) sin6.sin6_addr.s6_addr[12 + i] = static_cast<std::uint8_t>(index >> (24 - 8 * i));
-    std::memcpy(&a.storage, &sin6, sizeof sin6);
-    a.len = sizeof sin6;
-    return a;
+    return of(&sin6, sizeof sin6);
 }
 
 std::optional<std::uint32_t> Address::relay_index() const {
@@ -73,30 +78,29 @@ asio::ip::udp::endpoint Address::endpoint() const {
     return ep;
 }
 
-Engine::Engine(Config c, TlsCredentials t, Key key)
-    : config(std::move(c)), tls(std::move(t)), public_key(key), socket_(io), work_(asio::make_work_guard(io)) {}
+Engine::Engine(Config c, Credentials creds_)
+    : config(std::move(c)), creds(std::move(creds_)), socket_(io), work_(asio::make_work_guard(io)) {}
 
 Result<std::shared_ptr<Engine>> Engine::start(Config config) {
     const auto identity = trust::NodeIdentity::from_secret_bytes(config.seed);
-    const Key key = identity.public_key().as_bytes();
-    auto tls = TlsCredentials::make(config.seed, key);
-    if (!tls) return std::unexpected(tls.error());
+    auto creds = make_credentials(config.seed, identity.public_key().as_bytes());
+    if (!creds) return std::unexpected(creds.error());
     const auto bind = config.bind;
-    auto relay = config.relay;
-    auto engine = std::make_shared<Engine>(std::move(config), std::move(*tls), key);
+    auto engine = std::make_shared<Engine>(std::move(config), std::move(*creds));
+    auto& socket = engine->socket_;
     std::error_code ec;
-    engine->socket_.open(bind.protocol(), ec);
-    if (!ec) engine->socket_.bind(bind, ec);
+    socket.open(bind.protocol(), ec);
+    if (!ec) socket.bind(bind, ec);
     if (ec) return fail(NodeError::Kind::net, std::format("binding {}:{}: {}", bind.address().to_string(), bind.port(), ec.message()));
-    engine->socket_.set_option(asio::socket_base::receive_buffer_size(SOCKET_BUFFER), ec);
-    engine->socket_.set_option(asio::socket_base::send_buffer_size(SOCKET_BUFFER), ec);
-    engine->socket_.non_blocking(true, ec);
+    socket.set_option(asio::socket_base::receive_buffer_size(SOCKET_BUFFER), ec);
+    socket.set_option(asio::socket_base::send_buffer_size(SOCKET_BUFFER), ec);
+    socket.non_blocking(true, ec);
     const int one = 1;
-    (void)::setsockopt(engine->socket_.native_handle(), SOL_UDP, UDP_GRO, &one, sizeof one);
-    engine->local_ = Address::of(engine->socket_.local_endpoint());
+    (void)::setsockopt(socket.native_handle(), SOL_UDP, UDP_GRO, &one, sizeof one);
+    engine->local_ = Address::of(socket.local_endpoint());
     auto* raw = engine.get();
-    if (relay)
-        engine->relay_ = std::make_unique<RelayClient>(*relay, identity, [raw](const Key& from, std::vector<std::uint8_t> packet) {
+    if (engine->config.relay)
+        engine->relay_ = std::make_unique<RelayClient>(*engine->config.relay, identity, [raw](const Key& from, std::vector<std::uint8_t> packet) {
             asio::post(raw->io, [raw, from, packet = std::move(packet)] {
                 if (auto conn = raw->on_datagram(Address::relay(0), raw->relay_address(from), packet)) conn->settle();
             });
@@ -115,7 +119,10 @@ void Engine::shutdown() {
         if (!thread_.joinable()) return;
         std::promise<void> done;
         asio::post(io, [&] {
-            close_all();
+            for (const auto& conn : std::set(conns_)) {
+                conn->close_now(0, "");
+                retire(conn);
+            }
             std::error_code ec;
             socket_.close(ec);
             done.set_value();
@@ -125,14 +132,6 @@ void Engine::shutdown() {
         io.stop();
         thread_.join();
     });
-}
-
-void Engine::close_all() {
-    const auto all = conns_;
-    for (const auto& conn : all) {
-        conn->close_now(0, "");
-        retire(conn);
-    }
 }
 
 void Engine::post(std::function<void()> work) { asio::post(io, std::move(work)); }
@@ -160,13 +159,8 @@ void Engine::receive() {
 ssize_t Engine::receive_one(Address& from, std::size_t& segment) {
     iovec iov{rx_buffer_.data(), rx_buffer_.size()};
     alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
-    msghdr msg{};
-    msg.msg_name = &from.storage;
-    msg.msg_namelen = sizeof from.storage;
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control;
-    msg.msg_controllen = sizeof control;
+    msghdr msg{.msg_name = &from.storage, .msg_namelen = sizeof from.storage, .msg_iov = &iov, .msg_iovlen = 1,
+               .msg_control = control, .msg_controllen = sizeof control, .msg_flags = 0};
     ssize_t n;
     do {
         n = ::recvmsg(socket_.native_handle(), &msg, 0);
@@ -198,13 +192,8 @@ void Engine::send_batch(const Address& to, std::span<const std::uint8_t> data, s
         Address dest = to;
         iovec iov{const_cast<std::uint8_t*>(data.data()), data.size()};
         alignas(cmsghdr) char control[CMSG_SPACE(sizeof(std::uint16_t))] = {};
-        msghdr msg{};
-        msg.msg_name = dest.sa();
-        msg.msg_namelen = dest.len;
-        msg.msg_iov = &iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control;
-        msg.msg_controllen = sizeof control;
+        msghdr msg{.msg_name = dest.sa(), .msg_namelen = dest.len, .msg_iov = &iov, .msg_iovlen = 1,
+                   .msg_control = control, .msg_controllen = sizeof control, .msg_flags = 0};
         auto* c = CMSG_FIRSTHDR(&msg);
         c->cmsg_level = SOL_UDP;
         c->cmsg_type = UDP_SEGMENT;
@@ -240,8 +229,7 @@ std::shared_ptr<Conn> Engine::on_datagram(const Address& local, const Address& r
         conn->on_packet(local, remote, data);
         return conn;
     }
-    if (data[0] & 0x80) return accept(local, remote, data); // unknown short headers are dropped
-    return nullptr;
+    return data[0] & 0x80 ? accept(local, remote, data) : nullptr; // unknown short headers are dropped
 }
 
 std::shared_ptr<Conn> Engine::accept(const Address& local, const Address& remote, std::span<const std::uint8_t> data) {
@@ -250,11 +238,10 @@ std::shared_ptr<Conn> Engine::accept(const Address& local, const Address& remote
     if (ngtcp2_accept(&hd, data.data(), data.size()) != 0) return nullptr;
     auto conn = std::make_shared<Conn>(*this, weak_from_this(), true, local, remote);
     conn->on_handshake = [this](const std::shared_ptr<Conn>& c, const std::string& error) {
-        if (!error.empty()) {
+        if (!error.empty())
             runtime::log::debug("p2p", std::format("QUIC handshake failed: {}", error));
-            return;
-        }
-        if (config.on_accept) config.on_accept(c);
+        else if (config.on_accept)
+            config.on_accept(c);
     };
     if (auto r = conn->init_server(hd, config.alpns); !r) {
         runtime::log::debug("p2p", r.error().message());
@@ -272,8 +259,6 @@ void Engine::add_cid(const ngtcp2_cid& cid, const std::shared_ptr<Conn>& conn) {
     conn->cids.push_back(std::move(key));
 }
 
-void Engine::remove_cid(const ngtcp2_cid& cid) { by_cid_.erase(cid_key(cid)); }
-
 void Engine::retire(const std::shared_ptr<Conn>& conn) {
     for (const auto& key : conn->cids)
         if (auto it = by_cid_.find(key); it != by_cid_.end() && it->second == conn) by_cid_.erase(it);
@@ -287,30 +272,8 @@ Address Engine::relay_address(const Key& peer) {
     return Address::relay(it->second);
 }
 
-namespace {
-
-struct Race {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::shared_ptr<Conn> winner;
-    std::vector<std::shared_ptr<Conn>> attempts;
-    std::size_t total = 0, failed = 0;
-    std::string error = "timed out";
-    bool done = false;
-
-    void lose(std::string why) {
-        std::scoped_lock lock(mutex);
-        ++failed;
-        error = std::move(why);
-        cv.notify_all();
-    }
-};
-
-} // namespace
-
 std::shared_ptr<Conn> Engine::launch(const Key& peer, const Address& to, const std::string& alpn, const Conn::Notify& notify) {
-    const Address from = to.relay_index() ? Address::relay(0) : local_;
-    auto conn = std::make_shared<Conn>(*this, weak_from_this(), false, from, to);
+    auto conn = std::make_shared<Conn>(*this, weak_from_this(), false, to.relay_index() ? Address::relay(0) : local_, to);
     conn->on_handshake = notify;
     if (auto r = conn->init_client(peer, alpn); !r) {
         retire(conn);
@@ -318,7 +281,7 @@ std::shared_ptr<Conn> Engine::launch(const Key& peer, const Address& to, const s
         return nullptr;
     }
     conns_.insert(conn);
-    conn->start();
+    conn->settle();
     return conn;
 }
 
@@ -375,8 +338,7 @@ std::vector<std::string> Engine::local_addrs() const {
     std::error_code ec;
     const auto ep = socket_.local_endpoint(ec);
     if (ec) return {};
-    const auto port = ep.port();
-    if (!ep.address().is_unspecified()) return {std::format("{}:{}", ep.address().to_string(), port)};
+    if (!ep.address().is_unspecified()) return {std::format("{}:{}", ep.address().to_string(), ep.port())};
     std::vector<std::string> out;
     ifaddrs* list = nullptr;
     if (::getifaddrs(&list) != 0) return out;
@@ -384,7 +346,7 @@ std::vector<std::string> Engine::local_addrs() const {
         if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
         char text[INET_ADDRSTRLEN] = {};
         ::inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(ifa->ifa_addr)->sin_addr, text, sizeof text);
-        out.push_back(std::format("{}:{}", text, port));
+        out.push_back(std::format("{}:{}", text, ep.port()));
     }
     ::freeifaddrs(list);
     std::ranges::sort(out);

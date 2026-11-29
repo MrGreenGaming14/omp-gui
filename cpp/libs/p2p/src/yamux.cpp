@@ -11,18 +11,13 @@
 namespace loa::p2p::yamux {
 
 std::array<std::uint8_t, HEADER_SIZE> encode(const Header& h) {
-    return {h.version,
-            static_cast<std::uint8_t>(h.tag),
-            static_cast<std::uint8_t>(h.flags >> 8),
-            static_cast<std::uint8_t>(h.flags),
-            static_cast<std::uint8_t>(h.stream_id >> 24),
-            static_cast<std::uint8_t>(h.stream_id >> 16),
-            static_cast<std::uint8_t>(h.stream_id >> 8),
-            static_cast<std::uint8_t>(h.stream_id),
-            static_cast<std::uint8_t>(h.length >> 24),
-            static_cast<std::uint8_t>(h.length >> 16),
-            static_cast<std::uint8_t>(h.length >> 8),
-            static_cast<std::uint8_t>(h.length)};
+    std::array<std::uint8_t, HEADER_SIZE> out{h.version, static_cast<std::uint8_t>(h.tag), static_cast<std::uint8_t>(h.flags >> 8),
+                                              static_cast<std::uint8_t>(h.flags)};
+    for (int i = 0; i < 4; ++i) {
+        out[4 + i] = static_cast<std::uint8_t>(h.stream_id >> (24 - 8 * i));
+        out[8 + i] = static_cast<std::uint8_t>(h.length >> (24 - 8 * i));
+    }
+    return out;
 }
 
 Result<Header> decode(std::span<const std::uint8_t, HEADER_SIZE> b) {
@@ -37,15 +32,12 @@ Result<Header> decode(std::span<const std::uint8_t, HEADER_SIZE> b) {
 namespace {
 
 struct StreamState {
-    explicit StreamState(std::uint32_t i, std::uint32_t send) : id(i), send_window(send) {}
     std::uint32_t id;
     std::uint32_t send_window;
     std::uint32_t recv_window = DEFAULT_CREDIT; // credit the peer still has
     std::uint32_t consumed = 0;                 // read by the application, not yet credited back
     std::deque<std::uint8_t> buf;
-    bool recv_closed = false;
-    bool send_closed = false;
-    bool reset = false;
+    bool recv_closed = false, send_closed = false, reset = false;
 };
 
 Bytes frame(const Header& h, std::span<const std::uint8_t> body = {}) {
@@ -91,12 +83,8 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
         end(std::move(why));
     }
     void forget_if_done(const std::shared_ptr<StreamState>& st) {
-        if (st->reset || (st->send_closed && st->recv_closed)) {
-            if (auto it = streams.find(st->id); it != streams.end() && it->second == st) streams.erase(it);
-        }
-    }
-    bool valid_remote(std::uint32_t id) const {
-        return id != 0 && (mode == Mode::client ? id % 2 == 0 : id % 2 == 1);
+        if (!st->reset && !(st->send_closed && st->recv_closed)) return;
+        if (auto it = streams.find(st->id); it != streams.end() && it->second == st) streams.erase(it);
     }
 
     void writer() {
@@ -119,68 +107,55 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
         socket->shutdown();
     }
 
+    // False at a clean end of stream before any byte.
     Result<bool> read_exact(std::span<std::uint8_t> buf) {
-        bool any = false;
-        while (!buf.empty()) {
+        for (bool any = false; !buf.empty(); any = true) {
             auto n = socket->read(buf);
             if (!n) return std::unexpected(n.error());
-            if (*n == 0) {
-                if (!any) return false;
-                return fail(NodeError::Kind::io, "early eof");
-            }
-            any = true;
+            if (*n == 0) return any ? fail(NodeError::Kind::io, "early eof") : Result<bool>(false);
             buf = buf.subspan(*n);
         }
         return true;
     }
 
     void reader() {
+        const auto stop = [&](std::string why, bool protocol) {
+            std::lock_guard lock(m);
+            protocol ? terminate(GO_AWAY_PROTOCOL_ERROR, std::move(why)) : end(std::move(why));
+        };
         std::array<std::uint8_t, HEADER_SIZE> head{};
         for (;;) {
             auto got = read_exact(head);
-            if (!got || !*got) {
-                std::lock_guard lock(m);
-                end(got ? "peer closed the connection" : got.error().to_string());
-                return;
-            }
+            if (!got || !*got) return stop(got ? "peer closed the connection" : got.error().to_string(), false);
             auto header = decode(head);
-            if (!header) {
-                std::lock_guard lock(m);
-                terminate(GO_AWAY_PROTOCOL_ERROR, header.error().to_string());
-                return;
-            }
+            if (!header) return stop(header.error().to_string(), true);
             Bytes body;
             if (header->tag == Tag::data && header->length > 0) {
-                if (header->length > MAX_FRAME_BODY) {
-                    std::lock_guard lock(m);
-                    terminate(GO_AWAY_PROTOCOL_ERROR, "yamux frame body too large");
-                    return;
-                }
+                if (header->length > MAX_FRAME_BODY) return stop("yamux frame body too large", true);
                 body.resize(header->length);
                 auto full = read_exact(body);
-                if (!full || !*full) {
-                    std::lock_guard lock(m);
-                    end(full ? "early eof" : full.error().to_string());
-                    return;
-                }
+                if (!full || !*full) return stop(full ? "early eof" : full.error().to_string(), false);
             }
             std::lock_guard lock(m);
-            if (ended) return;
-            if (!on_frame(*header, std::move(body))) return;
+            if (ended || !on_frame(*header, std::move(body))) return;
         }
     }
 
     bool on_frame(const Header& h, Bytes body) {
-        switch (h.tag) {
-        case Tag::go_away: end("connection is closed"); return false;
-        case Tag::ping:
+        const auto protocol = [&](std::string why) {
+            terminate(GO_AWAY_PROTOCOL_ERROR, std::move(why));
+            return false;
+        };
+        if (h.tag == Tag::go_away) {
+            end("connection is closed");
+            return false;
+        }
+        if (h.tag == Tag::ping) {
             if (!(h.flags & ACK) && (h.stream_id == 0 || streams.contains(h.stream_id)))
                 enqueue(frame(Header::ping(h.length, ACK)));
             return true;
-        case Tag::data:
-        case Tag::window_update: break;
         }
-        const bool data = h.tag == Tag::data;
+        const bool data = h.tag == Tag::data, fin = h.flags & FIN;
         const auto id = h.stream_id;
         auto it = streams.find(id);
         if (h.flags & RST) {
@@ -191,30 +166,16 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
             }
             return true;
         }
-        const bool fin = h.flags & FIN;
         if (h.flags & SYN) {
-            if (!valid_remote(id) || it != streams.end()) {
-                terminate(GO_AWAY_PROTOCOL_ERROR, std::format("invalid stream id {}", id));
-                return false;
-            }
+            const bool remote_id = id != 0 && id % 2 == (mode == Mode::client ? 0u : 1u);
+            if (!remote_id || it != streams.end()) return protocol(std::format("invalid stream id {}", id));
             if (streams.size() >= config.max_num_streams) {
                 terminate(data ? GO_AWAY_INTERNAL_ERROR : GO_AWAY_PROTOCOL_ERROR, "maximum number of streams reached");
                 return false;
             }
-            std::uint32_t send = DEFAULT_CREDIT;
-            if (data) {
-                if (body.size() > DEFAULT_CREDIT) {
-                    terminate(GO_AWAY_PROTOCOL_ERROR, "1st body of stream exceeds default credit");
-                    return false;
-                }
-            } else {
-                if (h.length > UINT32_MAX - DEFAULT_CREDIT) {
-                    terminate(GO_AWAY_PROTOCOL_ERROR, "header contains invalid credit");
-                    return false;
-                }
-                send += h.length;
-            }
-            auto st = std::make_shared<StreamState>(id, send);
+            if (data && body.size() > DEFAULT_CREDIT) return protocol("1st body of stream exceeds default credit");
+            if (!data && h.length > UINT32_MAX - DEFAULT_CREDIT) return protocol("header contains invalid credit");
+            auto st = std::make_shared<StreamState>(StreamState{.id = id, .send_window = DEFAULT_CREDIT + (data ? 0 : h.length)});
             st->recv_window -= static_cast<std::uint32_t>(body.size());
             st->buf.assign(body.begin(), body.end());
             st->recv_closed = fin;
@@ -227,17 +188,11 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
         if (it == streams.end()) return true; // possibly dropped earlier
         auto& st = *it->second;
         if (data) {
-            if (body.size() > st.recv_window) {
-                terminate(GO_AWAY_PROTOCOL_ERROR, "frame body larger than window of stream");
-                return false;
-            }
+            if (body.size() > st.recv_window) return protocol("frame body larger than window of stream");
             st.recv_window -= static_cast<std::uint32_t>(body.size());
             st.buf.insert(st.buf.end(), body.begin(), body.end());
         } else {
-            if (h.length > UINT32_MAX - st.send_window) {
-                terminate(GO_AWAY_PROTOCOL_ERROR, "could not increase the send window");
-                return false;
-            }
+            if (h.length > UINT32_MAX - st.send_window) return protocol("could not increase the send window");
             st.send_window += h.length;
         }
         if (fin) st.recv_closed = true;
@@ -252,7 +207,9 @@ namespace {
 using Impl = Session::Impl;
 
 struct Handle {
-    Handle(std::shared_ptr<Impl> s, std::shared_ptr<StreamState> t) : session(std::move(s)), st(std::move(t)) {}
+    std::shared_ptr<Impl> session;
+    std::shared_ptr<StreamState> st;
+
     ~Handle() {
         std::lock_guard lock(session->m);
         if (!session->ended && !st->reset && !(st->send_closed && st->recv_closed)) {
@@ -264,17 +221,15 @@ struct Handle {
         st->send_closed = st->recv_closed = true;
         session->forget_if_done(st);
     }
-    std::shared_ptr<Impl> session;
-    std::shared_ptr<StreamState> st;
 };
 
-class YamuxSend final : public SendHalf {
-  public:
-    explicit YamuxSend(std::shared_ptr<Handle> h) : h_(std::move(h)) {}
+struct YamuxSend final : SendHalf {
+    std::shared_ptr<Handle> h;
+    explicit YamuxSend(std::shared_ptr<Handle> handle) : h(std::move(handle)) {}
 
     Result<> write_all(std::span<const std::uint8_t> data) override {
-        auto& s = *h_->session;
-        auto& st = *h_->st;
+        auto& s = *h->session;
+        auto& st = *h->st;
         std::unique_lock lock(s.m);
         while (!data.empty()) {
             s.cv.wait(lock, [&] { return st.send_window > 0 || st.reset || st.send_closed || s.ended; });
@@ -290,52 +245,41 @@ class YamuxSend final : public SendHalf {
     }
 
     Result<> shutdown() override {
-        auto& s = *h_->session;
+        auto& s = *h->session;
         std::lock_guard lock(s.m);
-        auto& st = h_->st;
-        if (st->send_closed || st->reset) return {};
-        st->send_closed = true;
-        if (!s.ended) s.enqueue(frame(Header::data(st->id, 0, FIN)));
-        s.forget_if_done(st);
+        if (h->st->send_closed || h->st->reset) return {};
+        h->st->send_closed = true;
+        if (!s.ended) s.enqueue(frame(Header::data(h->st->id, 0, FIN)));
+        s.forget_if_done(h->st);
         return {};
     }
-
-  private:
-    std::shared_ptr<Handle> h_;
 };
 
-class YamuxRecv final : public RecvHalf {
-  public:
-    explicit YamuxRecv(std::shared_ptr<Handle> h) : h_(std::move(h)) {}
+struct YamuxRecv final : RecvHalf {
+    std::shared_ptr<Handle> h;
+    explicit YamuxRecv(std::shared_ptr<Handle> handle) : h(std::move(handle)) {}
 
     Result<std::size_t> read(std::span<std::uint8_t> buf) override {
         if (buf.empty()) return std::size_t{0};
-        auto& s = *h_->session;
-        auto& st = *h_->st;
+        auto& s = *h->session;
+        auto& st = *h->st;
         std::unique_lock lock(s.m);
         s.cv.wait(lock, [&] { return !st.buf.empty() || st.recv_closed || st.reset || s.ended; });
-        if (!st.buf.empty()) {
-            const auto n = std::min(buf.size(), st.buf.size());
-            std::copy_n(st.buf.begin(), n, buf.begin());
-            st.buf.erase(st.buf.begin(), st.buf.begin() + static_cast<std::ptrdiff_t>(n));
-            st.consumed += static_cast<std::uint32_t>(n);
-            if (st.consumed >= DEFAULT_CREDIT / 2 && !st.recv_closed && !s.ended) {
-                s.enqueue(frame(Header::window_update(st.id, st.consumed)));
-                st.recv_window += st.consumed;
-                st.consumed = 0;
-            }
-            return n;
+        if (st.buf.empty()) return st.reset ? fail(NodeError::Kind::io, "stream reset") : Result<std::size_t>(0);
+        const auto n = std::min(buf.size(), st.buf.size());
+        std::copy_n(st.buf.begin(), n, buf.begin());
+        st.buf.erase(st.buf.begin(), st.buf.begin() + static_cast<std::ptrdiff_t>(n));
+        st.consumed += static_cast<std::uint32_t>(n);
+        if (st.consumed >= DEFAULT_CREDIT / 2 && !st.recv_closed && !s.ended) {
+            s.enqueue(frame(Header::window_update(st.id, st.consumed)));
+            st.recv_window += std::exchange(st.consumed, 0);
         }
-        if (st.reset) return fail(NodeError::Kind::io, "stream reset");
-        return std::size_t{0};
+        return n;
     }
-
-  private:
-    std::shared_ptr<Handle> h_;
 };
 
 Stream make_stream(std::shared_ptr<Impl> s, std::shared_ptr<StreamState> st) {
-    auto h = std::make_shared<Handle>(std::move(s), std::move(st));
+    auto h = std::make_shared<Handle>(Handle{std::move(s), std::move(st)});
     return Stream{std::make_unique<YamuxSend>(h), std::make_unique<YamuxRecv>(h)};
 }
 
@@ -358,9 +302,8 @@ Result<Stream> Session::open() {
     if (impl_->streams.size() >= impl_->config.max_num_streams)
         return fail(NodeError::Kind::net, "maximum number of streams reached");
     if (impl_->next_id > UINT32_MAX - 2) return fail(NodeError::Kind::net, "number of stream ids has been exhausted");
-    const auto id = impl_->next_id;
-    impl_->next_id += 2;
-    auto st = std::make_shared<StreamState>(id, DEFAULT_CREDIT);
+    const auto id = std::exchange(impl_->next_id, impl_->next_id + 2);
+    auto st = std::make_shared<StreamState>(StreamState{.id = id, .send_window = DEFAULT_CREDIT});
     impl_->streams.emplace(id, st);
     impl_->enqueue(frame(Header::window_update(id, 0, SYN)));
     return make_stream(impl_, std::move(st));

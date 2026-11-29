@@ -28,11 +28,9 @@ add_library(loa_p2p STATIC
   src/protocols/projection.cpp
   src/protocols/session.cpp
   src/quic.cpp
-  src/quic/blake3.cpp
   src/quic/conn.cpp
   src/quic/engine.cpp
   src/quic/relay.cpp
-  src/quic/tls.cpp
   src/sessions.cpp
   src/tcp.cpp
   src/transport.cpp

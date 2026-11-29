@@ -18,12 +18,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <condition_variable>
+#include <csignal>
 #include <cstring>
 #include <deque>
 #include <format>
 #include <mutex>
-#include <csignal>
 #include <thread>
 
 #include "loa/p2p/yamux.hpp"
@@ -91,15 +92,6 @@ Result<Identity> make_identity(const std::array<std::uint8_t, 32>& seed) {
     return Identity{std::move(key), std::move(cert)};
 }
 
-Result<Bytes> der_of(X509* cert) {
-    unsigned char* out = nullptr;
-    const int len = i2d_X509(cert, &out);
-    if (len <= 0) return net_error("certificate encoding");
-    Bytes der(out, out + len);
-    OPENSSL_free(out);
-    return der;
-}
-
 Result<NodeId> id_of(X509* cert) {
     const auto invalid = [] { return fail(NodeError::Kind::invalid_key, "not an Ed25519 node certificate"); };
     unsigned char* out = nullptr;
@@ -140,22 +132,15 @@ int verify_node(X509_STORE_CTX* store, void*) {
     return 1;
 }
 
-int select_alpn(SSL*, const unsigned char** out, unsigned char* outlen, const unsigned char* in, unsigned inlen,
-                void* arg) {
-    const auto& served = *static_cast<const std::vector<std::string>*>(arg);
+// `arg` is the served labels in wire format, in preference order.
+int select_alpn(SSL*, const unsigned char** out, unsigned char* outlen, const unsigned char* in, unsigned inlen, void* arg) {
+    const auto& served = *static_cast<const Bytes*>(arg);
     if (served.empty()) return SSL_TLSEXT_ERR_NOACK;
-    for (const auto& label : served) {
-        for (unsigned i = 0; i < inlen; i += 1u + in[i]) {
-            const unsigned len = in[i];
-            if (i + 1 + len > inlen) break;
-            if (len == label.size() && std::memcmp(in + i + 1, label.data(), len) == 0) {
-                *out = in + i + 1;
-                *outlen = static_cast<unsigned char>(len);
-                return SSL_TLSEXT_ERR_OK;
-            }
-        }
-    }
-    return SSL_TLSEXT_ERR_ALERT_FATAL;
+    unsigned char* chosen = nullptr;
+    if (SSL_select_next_proto(&chosen, outlen, served.data(), static_cast<unsigned>(served.size()), in, inlen) != OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    *out = chosen;
+    return SSL_TLSEXT_ERR_OK;
 }
 
 Result<Ctx> make_ctx(const Identity& id) {
@@ -184,50 +169,31 @@ struct Addr {
 
 Result<Addr> parse_addr(const SocketAddr& text) {
     const auto bad = [&] { return fail(NodeError::Kind::invalid_address, std::format("invalid address \"{}\"", text)); };
-    std::string host;
-    std::string port;
-    if (text.starts_with('[')) {
-        const auto close = text.find("]:");
-        if (close == std::string::npos) return bad();
-        host = text.substr(1, close - 1);
-        port = text.substr(close + 2);
-    } else {
-        const auto colon = text.rfind(':');
-        if (colon == std::string::npos) return bad();
-        host = text.substr(0, colon);
-        port = text.substr(colon + 1);
-    }
-    unsigned long p = 0;
-    if (port.empty() || port.size() > 5 || !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; }) ||
-        (p = std::stoul(port)) > 65535)
-        return bad();
+    const bool v6 = text.starts_with('[');
+    const auto colon = v6 ? text.find("]:") : text.rfind(':');
+    if (colon == std::string::npos) return bad();
+    const auto host = v6 ? text.substr(1, colon - 1) : text.substr(0, colon);
+    const std::string_view port = std::string_view(text).substr(colon + (v6 ? 2 : 1));
+    unsigned p = 0;
+    const auto [end, ec] = std::from_chars(port.data(), port.data() + port.size(), p);
+    if (port.empty() || port.size() > 5 || ec != std::errc{} || end != port.data() + port.size() || p > 65535) return bad();
     Addr addr;
-    if (text.starts_with('[')) {
-        auto* v6 = reinterpret_cast<sockaddr_in6*>(&addr.storage);
-        v6->sin6_family = AF_INET6;
-        v6->sin6_port = htons(static_cast<std::uint16_t>(p));
-        if (inet_pton(AF_INET6, host.c_str(), &v6->sin6_addr) != 1) return bad();
-        addr.len = sizeof(sockaddr_in6);
-    } else {
-        auto* v4 = reinterpret_cast<sockaddr_in*>(&addr.storage);
-        v4->sin_family = AF_INET;
-        v4->sin_port = htons(static_cast<std::uint16_t>(p));
-        if (inet_pton(AF_INET, host.c_str(), &v4->sin_addr) != 1) return bad();
-        addr.len = sizeof(sockaddr_in);
-    }
+    auto& v4 = reinterpret_cast<sockaddr_in&>(addr.storage);
+    auto& in6 = reinterpret_cast<sockaddr_in6&>(addr.storage);
+    addr.storage.ss_family = v6 ? AF_INET6 : AF_INET;
+    (v6 ? in6.sin6_port : v4.sin_port) = htons(static_cast<std::uint16_t>(p));
+    addr.len = v6 ? sizeof in6 : sizeof v4;
+    if (inet_pton(addr.family(), host.c_str(), v6 ? static_cast<void*>(&in6.sin6_addr) : &v4.sin_addr) != 1) return bad();
     return addr;
 }
 
 SocketAddr format_addr(const sockaddr_storage& s) {
     char buf[INET6_ADDRSTRLEN] = {};
-    if (s.ss_family == AF_INET6) {
-        const auto& v6 = reinterpret_cast<const sockaddr_in6&>(s);
-        inet_ntop(AF_INET6, &v6.sin6_addr, buf, sizeof buf);
-        return std::format("[{}]:{}", buf, ntohs(v6.sin6_port));
-    }
+    const bool v6 = s.ss_family == AF_INET6;
     const auto& v4 = reinterpret_cast<const sockaddr_in&>(s);
-    inet_ntop(AF_INET, &v4.sin_addr, buf, sizeof buf);
-    return std::format("{}:{}", buf, ntohs(v4.sin_port));
+    const auto& in6 = reinterpret_cast<const sockaddr_in6&>(s);
+    inet_ntop(s.ss_family, v6 ? static_cast<const void*>(&in6.sin6_addr) : &v4.sin_addr, buf, sizeof buf);
+    return v6 ? std::format("[{}]:{}", buf, ntohs(in6.sin6_port)) : std::format("{}:{}", buf, ntohs(v4.sin_port));
 }
 
 std::string errno_text() { return std::strerror(errno); }
@@ -244,59 +210,48 @@ class TlsSocket final : public yamux::Socket {
     }
 
     Result<std::size_t> read(std::span<std::uint8_t> buf) override {
-        for (;;) {
-            int code = 0;
-            {
-                std::lock_guard lock(mutex_);
-                if (down_) return std::size_t{0};
-                ERR_clear_error();
-                const int n = SSL_read(ssl_.get(), buf.data(), static_cast<int>(std::min<std::size_t>(buf.size(), INT32_MAX)));
-                if (n > 0) return static_cast<std::size_t>(n);
-                code = SSL_get_error(ssl_.get(), n);
-                if (code == SSL_ERROR_ZERO_RETURN) return std::size_t{0};
-                if (code != SSL_ERROR_WANT_READ && code != SSL_ERROR_WANT_WRITE) {
-                    if (code == SSL_ERROR_SYSCALL && ERR_peek_error() == 0) return std::size_t{0};
-                    return fail(NodeError::Kind::io, ssl_errors());
-                }
-            }
-            wait(code == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT);
-        }
+        return pump(true, [&] { return SSL_read(ssl_.get(), buf.data(), clamp(buf.size())); });
     }
 
     Result<> write_all(std::span<const std::uint8_t> data) override {
         while (!data.empty()) {
-            int code = 0;
-            {
-                std::lock_guard lock(mutex_);
-                if (down_) return fail(NodeError::Kind::io, "connection is closed");
-                ERR_clear_error();
-                const int n = SSL_write(ssl_.get(), data.data(), static_cast<int>(std::min<std::size_t>(data.size(), INT32_MAX)));
-                if (n > 0) {
-                    data = data.subspan(static_cast<std::size_t>(n));
-                    continue;
-                }
-                code = SSL_get_error(ssl_.get(), n);
-                if (code != SSL_ERROR_WANT_READ && code != SSL_ERROR_WANT_WRITE)
-                    return fail(NodeError::Kind::io, ssl_errors());
-            }
-            wait(code == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT);
+            auto n = pump(false, [&] { return SSL_write(ssl_.get(), data.data(), clamp(data.size())); });
+            if (!n) return std::unexpected(n.error());
+            data = data.subspan(*n);
         }
         return {};
     }
 
     void shutdown() override {
         std::lock_guard lock(mutex_);
-        if (down_) return;
-        down_ = true;
+        if (std::exchange(down_, true)) return;
         ERR_clear_error();
         SSL_shutdown(ssl_.get()); // best effort close_notify
         ::shutdown(fd_, SHUT_RDWR);
     }
 
   private:
-    void wait(short events) const {
-        pollfd p{fd_, events, 0};
-        ::poll(&p, 1, 50);
+    static int clamp(std::size_t n) { return static_cast<int>(std::min<std::size_t>(n, INT32_MAX)); }
+
+    // Runs `op` until it moves bytes; 0 is a clean end of stream when reading.
+    template <class Op>
+    Result<std::size_t> pump(bool reading, Op op) {
+        for (;;) {
+            int code = 0;
+            {
+                std::lock_guard lock(mutex_);
+                if (down_) return reading ? Result<std::size_t>(0) : fail(NodeError::Kind::io, "connection is closed");
+                ERR_clear_error();
+                const int n = op();
+                if (n > 0) return static_cast<std::size_t>(n);
+                code = SSL_get_error(ssl_.get(), n);
+                if (reading && (code == SSL_ERROR_ZERO_RETURN || (code == SSL_ERROR_SYSCALL && ERR_peek_error() == 0)))
+                    return std::size_t{0};
+                if (code != SSL_ERROR_WANT_READ && code != SSL_ERROR_WANT_WRITE) return fail(NodeError::Kind::io, ssl_errors());
+            }
+            pollfd p{fd_, static_cast<short>(code == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT), 0};
+            ::poll(&p, 1, 50);
+        }
     }
 
     std::mutex mutex_;
@@ -421,7 +376,12 @@ Result<Handshaken> handshake(SSL_CTX* ctx, int fd, std::optional<NodeId> expecte
 Result<Bytes> node_certificate(const std::array<std::uint8_t, 32>& seed) {
     auto id = make_identity(seed);
     if (!id) return std::unexpected(id.error());
-    return der_of(id->cert.get());
+    unsigned char* out = nullptr;
+    const int len = i2d_X509(id->cert.get(), &out);
+    if (len <= 0) return net_error("certificate encoding");
+    Bytes der(out, out + len);
+    OPENSSL_free(out);
+    return der;
 }
 
 Result<NodeId> certificate_id(std::span<const std::uint8_t> der) {
@@ -434,7 +394,7 @@ Result<NodeId> certificate_id(std::span<const std::uint8_t> der) {
 struct Tcp::Impl {
     Ctx server;
     Ctx client;
-    std::vector<std::string> alpns;
+    Bytes alpns; // wire format
     Router router;
     int listener = -1;
     SocketAddr addr;
@@ -523,7 +483,10 @@ Result<std::shared_ptr<Tcp>> Tcp::bind(const std::array<std::uint8_t, 32>& seed,
     auto impl = std::make_shared<Impl>();
     impl->server = std::move(*server);
     impl->client = std::move(*client);
-    impl->alpns = router.alpns();
+    for (const auto& label : router.alpns()) {
+        impl->alpns.push_back(static_cast<std::uint8_t>(label.size()));
+        impl->alpns.insert(impl->alpns.end(), label.begin(), label.end());
+    }
     impl->router = std::move(router);
     SSL_CTX_set_alpn_select_cb(impl->server.get(), select_alpn, &impl->alpns);
 
