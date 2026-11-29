@@ -27,29 +27,6 @@ inline constexpr std::string_view HARNESS = "acp";
 // The `session/prompt` content blocks: the text, then one `resource_link` per attachment.
 [[nodiscard]] std::vector<Json> prompt_blocks(const loa::contracts::Prompt& prompt);
 
-class AcpSession final : public loa::contracts::HarnessSession {
-  public:
-    struct Impl;
-    explicit AcpSession(std::unique_ptr<Impl> impl);
-    // Kills the agent.
-    ~AcpSession() override;
-
-    [[nodiscard]] std::string native_id() const;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> send(loa::contracts::Prompt prompt) const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> interrupt() const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> answer(loa::core::NodeId decision,
-                                                                            loa::contracts::Answer answer) const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> set_mode(loa::core::SessionMode mode) const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<std::vector<loa::contracts::HarnessModel>>> models() const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> set_model(loa::contracts::ModelSelection selection) const override;
-    [[nodiscard]] std::string_view harness() const override { return HARNESS; }
-    [[nodiscard]] loa::contracts::SessionState state() const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> wait_idle() const override;
-    [[nodiscard]] loa::contracts::Awaitable<loa::contracts::Result<>> shutdown() const override;
-
-    std::unique_ptr<Impl> impl_;
-};
-
 // One instance serves one agent command line.
 class AcpAdapter final : public loa::contracts::Adapter {
   public:
@@ -95,5 +72,4 @@ void register_factory();
 namespace loa::harness {
 using acp::AcpAdapter;
 using acp::AcpMapper;
-using acp::AcpSession;
 } // namespace loa::harness

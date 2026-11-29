@@ -61,20 +61,21 @@ std::vector<HarnessModel> provider_models(const Value& providers) {
     return out;
 }
 
-struct OpenCodeSession::Impl {
+class OpenCodeSession final : public HarnessSession {
+  public:
     Client client;
     std::shared_ptr<PatchSink> sink;
     mutable std::mutex mutex;
     mutable std::condition_variable changed;
-    Mapper mapper;
+    mutable Mapper mapper;
     std::optional<std::string> context;
-    loa::core::SessionMode mode;
-    bool closed = false;
-    std::shared_ptr<EventStream> events;
-    std::thread worker;
+    mutable loa::core::SessionMode mode;
+    mutable bool closed = false;
+    mutable std::shared_ptr<EventStream> events;
+    mutable std::thread worker;
 
-    Impl(Client c, std::shared_ptr<PatchSink> s, Mapper m, std::optional<std::string> ctx,
-         loa::core::SessionMode md, EventStream e)
+    OpenCodeSession(Client c, std::shared_ptr<PatchSink> s, Mapper m, std::optional<std::string> ctx,
+                    loa::core::SessionMode md, EventStream e)
         : client(std::move(c)), sink(std::move(s)), mapper(std::move(m)), context(std::move(ctx)), mode(md),
           events(std::make_shared<EventStream>(std::move(e))) {
         worker = std::thread([this] {
@@ -92,16 +93,19 @@ struct OpenCodeSession::Impl {
             changed.notify_all();
         });
     }
-    ~Impl() { stop(); }
+    ~OpenCodeSession() override { stop(); }
+    OpenCodeSession(const OpenCodeSession&) = delete;
+    OpenCodeSession& operator=(const OpenCodeSession&) = delete;
+    std::string_view harness() const override { return "opencode"; }
     // Runs `f(mapper, writer)` under the lock and wakes waiters.
     template <typename F>
-    auto edit(F&& f) {
+    auto edit(F&& f) const {
         std::lock_guard lock(mutex);
         auto result = f(mapper, DomWriter(*sink));
         changed.notify_all();
         return result;
     }
-    void stop() {
+    void stop() const {
         {
             std::lock_guard lock(mutex);
             closed = true;
@@ -112,156 +116,147 @@ struct OpenCodeSession::Impl {
         // Dropping the transfer closes the connection; the server keeps running.
         events.reset();
     }
+
+    Awaitable<Result<>> send(Prompt prompt) const override {
+        const auto message_id = ids::ascending("msg", loa::core::now_ms());
+        Array parts{object({{"type", "text"}, {"text", prompt.text}})};
+        for (const auto& attachment : prompt.attachments) {
+            if (!attachment.path.is_absolute()) co_return std::unexpected(AdapterError::Format{"attachment requires an absolute file path"});
+            // curl's URL escaping is used by the HTTP client; file paths use RFC 8089 slash-delimited URLs.
+            std::string url = "file://" + attachment.path.generic_string();
+            parts.push_back(object({{"type", "file"}, {"url", url},
+                {"filename", attachment.path.filename().string()},
+                {"mime", attachment.mime.value_or("application/octet-stream")}}));
+        }
+        Value body = object({{"messageID", message_id}, {"parts", std::move(parts)}});
+        loa::core::NodeId turn;
+        std::string native_id;
+        {
+            std::lock_guard lock(mutex);
+            if (auto refused = kit::admit(closed, mapper.state() == SessionState::Idle))
+                co_return std::unexpected(std::move(*refused));
+            if (auto model = mapper.model()) {
+                auto selector = provider_model(*model);
+                if (!selector) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
+                body.set("model", std::move(*selector));
+            }
+            if (context) body.set("system", *context);
+            if (mode == loa::core::SessionMode::Plan) body.set("agent", "plan");
+            DomWriter writer(*sink);
+            auto started = mapper.begin_turn(writer, message_id, prompt.text, prompt.by);
+            if (!started) co_return std::unexpected(started.error());
+            turn = *started;
+            native_id = mapper.native_id();
+            changed.notify_all();
+        }
+        auto response = client.request("POST", "/session/" + native_id + "/prompt_async", std::move(body));
+        if (!response) {
+            auto failed = edit([&](Mapper& m, const DomWriter& w) { return m.fail_turn(w, turn, response.error().message()); });
+            co_return std::unexpected(failed ? response.error() : failed.error());
+        }
+        co_return Result<>{};
+    }
+
+    Awaitable<Result<>> interrupt() const override {
+        std::string id;
+        {
+            std::lock_guard lock(mutex);
+            if (closed) co_return std::unexpected(AdapterError::Closed{});
+            if (mapper.state() == SessionState::Idle) co_return Result<>{};
+            id = mapper.native_id();
+        }
+        auto response = client.request("POST", "/session/" + id + "/abort");
+        if (!response) co_return std::unexpected(response.error());
+        co_return edit([](Mapper& m, const DomWriter& w) { return m.cancel_turn(w); });
+    }
+
+    Awaitable<Result<>> answer(loa::core::NodeId decision, Answer answer) const override {
+        Reply reply;
+        {
+            std::lock_guard lock(mutex);
+            if (closed) co_return std::unexpected(AdapterError::Closed{});
+            auto planned = mapper.plan_reply(decision, answer);
+            if (!planned) co_return std::unexpected(planned.error());
+            if (*planned) reply = std::move(**planned);
+        }
+        if (!reply.path.empty()) {
+            auto response = client.request("POST", reply.path, reply.body);
+            if (!response) co_return std::unexpected(response.error());
+        }
+        co_return edit([&](Mapper& m, const DomWriter& w) { return m.record_answer(w, decision, answer); });
+    }
+
+    Awaitable<Result<>> set_model(ModelSelection selection) const override {
+        if (selection.role) co_return std::unexpected(AdapterError::Unsupported{"opencode", "model roles"});
+        if (!kit::split_model(selection.model)) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
+        std::lock_guard lock(mutex);
+        if (auto refused = kit::admit(closed, mapper.state() == SessionState::Idle))
+            co_return std::unexpected(std::move(*refused));
+        DomWriter writer(*sink);
+        co_return mapper.set_model(writer, selection.model);
+    }
+
+    Awaitable<Result<std::vector<HarnessModel>>> models() const override {
+        auto response = client.request("GET", "/config/providers");
+        if (!response) co_return std::unexpected(response.error());
+        co_return provider_models(*response);
+    }
+
+    Awaitable<Result<>> set_mode(loa::core::SessionMode mode) const override {
+        std::lock_guard lock(mutex);
+        if (auto refused = kit::admit(closed, mapper.state() == SessionState::Idle))
+            co_return std::unexpected(std::move(*refused));
+        this->mode = mode;
+        DomWriter writer(*sink);
+        auto set = writer.set(mapper.root(), loa::core::attr::MODE, loa::core::Value(mode));
+        if (!set) co_return std::unexpected(AdapterError::Commit{set.error()});
+        co_return Result<>{};
+    }
+
+    Awaitable<Result<>> compact(std::optional<std::string> instructions) const override {
+        if (instructions) co_return std::unexpected(AdapterError::Unsupported{"opencode", "custom compaction instructions"});
+        std::string id, model;
+        {
+            std::lock_guard lock(mutex);
+            if (closed) co_return std::unexpected(AdapterError::Closed{});
+            id = mapper.native_id();
+            model = mapper.model().value_or("");
+        }
+        auto selector = provider_model(model);
+        if (!selector) co_return std::unexpected(AdapterError::Format{"no provider/model is selected"});
+        auto response = client.request("POST", "/session/" + id + "/summarize", std::move(*selector));
+        if (!response) co_return std::unexpected(response.error());
+        co_return Result<>{};
+    }
+
+    SessionState state() const override {
+        std::lock_guard lock(mutex);
+        return closed ? SessionState::Closed : mapper.state();
+    }
+    Awaitable<Result<>> wait_idle() const override {
+        // Wait off the event worker's lock; the notification follows every mapped event.
+        auto executor = co_await asio::this_coro::executor;
+        asio::steady_timer timer(executor);
+        for (;;) {
+            {
+                std::lock_guard lock(mutex);
+                if (closed) co_return std::unexpected(AdapterError::Closed{});
+                if (mapper.state() == SessionState::Idle) co_return Result<>{};
+            }
+            timer.expires_after(std::chrono::milliseconds(20));
+            co_await timer.async_wait(asio::use_awaitable);
+        }
+    }
+    Awaitable<Result<>> shutdown() const override {
+        stop();
+        co_return Result<>{};
+    }
 };
 
-OpenCodeSession::OpenCodeSession(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-OpenCodeSession::~OpenCodeSession() = default;
-
 static SessionPtr open_session(Client client, std::shared_ptr<PatchSink> sink, Mapper mapper, const SessionConfig& config, EventStream events) {
-    return SessionPtr(new OpenCodeSession(std::make_unique<OpenCodeSession::Impl>(
+    return SessionPtr(new OpenCodeSession(
         std::move(client), std::move(sink), std::move(mapper), config.context,
-        config.mode.value_or(loa::core::SessionMode::Normal), std::move(events))));
-}
-
-Awaitable<Result<>> OpenCodeSession::send(Prompt prompt) const {
-    auto& inner = *impl_;
-    const auto message_id = ids::ascending("msg", loa::core::now_ms());
-    Array parts{object({{"type", "text"}, {"text", prompt.text}})};
-    for (const auto& attachment : prompt.attachments) {
-        if (!attachment.path.is_absolute()) co_return std::unexpected(AdapterError::Format{"attachment requires an absolute file path"});
-        // curl's URL escaping is used by the HTTP client; file paths use RFC 8089 slash-delimited URLs.
-        std::string url = "file://" + attachment.path.generic_string();
-        parts.push_back(object({{"type", "file"}, {"url", url},
-            {"filename", attachment.path.filename().string()},
-            {"mime", attachment.mime.value_or("application/octet-stream")}}));
-    }
-    Value body = object({{"messageID", message_id}, {"parts", std::move(parts)}});
-    loa::core::NodeId turn;
-    std::string native_id;
-    {
-        std::lock_guard lock(inner.mutex);
-        if (auto refused = kit::admit(inner.closed, inner.mapper.state() == SessionState::Idle))
-            co_return std::unexpected(std::move(*refused));
-        if (auto model = inner.mapper.model()) {
-            auto selector = provider_model(*model);
-            if (!selector) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
-            body.set("model", std::move(*selector));
-        }
-        if (inner.context) body.set("system", *inner.context);
-        if (inner.mode == loa::core::SessionMode::Plan) body.set("agent", "plan");
-        DomWriter writer(*inner.sink);
-        auto started = inner.mapper.begin_turn(writer, message_id, prompt.text, prompt.by);
-        if (!started) co_return std::unexpected(started.error());
-        turn = *started;
-        native_id = inner.mapper.native_id();
-        inner.changed.notify_all();
-    }
-    auto response = inner.client.request("POST", "/session/" + native_id + "/prompt_async", std::move(body));
-    if (!response) {
-        auto failed = inner.edit([&](Mapper& m, const DomWriter& w) { return m.fail_turn(w, turn, response.error().message()); });
-        co_return std::unexpected(failed ? response.error() : failed.error());
-    }
-    co_return Result<>{};
-}
-
-Awaitable<Result<>> OpenCodeSession::interrupt() const {
-    auto& inner = *impl_;
-    std::string id;
-    {
-        std::lock_guard lock(inner.mutex);
-        if (inner.closed) co_return std::unexpected(AdapterError::Closed{});
-        if (inner.mapper.state() == SessionState::Idle) co_return Result<>{};
-        id = inner.mapper.native_id();
-    }
-    auto response = inner.client.request("POST", "/session/" + id + "/abort");
-    if (!response) co_return std::unexpected(response.error());
-    co_return inner.edit([](Mapper& m, const DomWriter& w) { return m.cancel_turn(w); });
-}
-
-Awaitable<Result<>> OpenCodeSession::answer(loa::core::NodeId decision, Answer answer) const {
-    auto& inner = *impl_;
-    Reply reply;
-    {
-        std::lock_guard lock(inner.mutex);
-        if (inner.closed) co_return std::unexpected(AdapterError::Closed{});
-        auto planned = inner.mapper.plan_reply(decision, answer);
-        if (!planned) co_return std::unexpected(planned.error());
-        if (*planned) reply = std::move(**planned);
-    }
-    if (!reply.path.empty()) {
-        auto response = inner.client.request("POST", reply.path, reply.body);
-        if (!response) co_return std::unexpected(response.error());
-    }
-    co_return inner.edit([&](Mapper& m, const DomWriter& w) { return m.record_answer(w, decision, answer); });
-}
-
-Awaitable<Result<>> OpenCodeSession::set_model(ModelSelection selection) const {
-    if (selection.role) co_return std::unexpected(AdapterError::Unsupported{"opencode", "model roles"});
-    if (!kit::split_model(selection.model)) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
-    auto& inner = *impl_;
-    std::lock_guard lock(inner.mutex);
-    if (auto refused = kit::admit(inner.closed, inner.mapper.state() == SessionState::Idle))
-        co_return std::unexpected(std::move(*refused));
-    DomWriter writer(*inner.sink);
-    co_return inner.mapper.set_model(writer, selection.model);
-}
-
-Awaitable<Result<std::vector<HarnessModel>>> OpenCodeSession::models() const {
-    auto response = impl_->client.request("GET", "/config/providers");
-    if (!response) co_return std::unexpected(response.error());
-    co_return provider_models(*response);
-}
-
-Awaitable<Result<>> OpenCodeSession::set_mode(loa::core::SessionMode mode) const {
-    auto& inner = *impl_;
-    std::lock_guard lock(inner.mutex);
-    if (auto refused = kit::admit(inner.closed, inner.mapper.state() == SessionState::Idle))
-        co_return std::unexpected(std::move(*refused));
-    inner.mode = mode;
-    DomWriter writer(*inner.sink);
-    auto changed = writer.set(inner.mapper.root(), loa::core::attr::MODE, loa::core::Value(mode));
-    if (!changed) co_return std::unexpected(AdapterError::Commit{changed.error()});
-    co_return Result<>{};
-}
-
-Awaitable<Result<>> OpenCodeSession::compact(std::optional<std::string> instructions) const {
-    if (instructions) co_return std::unexpected(AdapterError::Unsupported{"opencode", "custom compaction instructions"});
-    std::string id, model;
-    {
-        std::lock_guard lock(impl_->mutex);
-        if (impl_->closed) co_return std::unexpected(AdapterError::Closed{});
-        id = impl_->mapper.native_id();
-        model = impl_->mapper.model().value_or("");
-    }
-    auto selector = provider_model(model);
-    if (!selector) co_return std::unexpected(AdapterError::Format{"no provider/model is selected"});
-    auto response = impl_->client.request("POST", "/session/" + id + "/summarize", std::move(*selector));
-    if (!response) co_return std::unexpected(response.error());
-    co_return Result<>{};
-}
-
-SessionState OpenCodeSession::state() const {
-    std::lock_guard lock(impl_->mutex);
-    return impl_->closed ? SessionState::Closed : impl_->mapper.state();
-}
-Awaitable<Result<>> OpenCodeSession::wait_idle() const {
-    // Wait off the event worker's lock; the notification follows every mapped event.
-    auto& inner = *impl_;
-    auto executor = co_await asio::this_coro::executor;
-    asio::steady_timer timer(executor);
-    for (;;) {
-        {
-            std::lock_guard lock(inner.mutex);
-            if (inner.closed) co_return std::unexpected(AdapterError::Closed{});
-            if (inner.mapper.state() == SessionState::Idle) co_return Result<>{};
-        }
-        timer.expires_after(std::chrono::milliseconds(20));
-        co_await timer.async_wait(asio::use_awaitable);
-    }
-}
-Awaitable<Result<>> OpenCodeSession::shutdown() const {
-    impl_->stop();
-    co_return Result<>{};
+        config.mode.value_or(loa::core::SessionMode::Normal), std::move(events)));
 }
 
 OpenCodeAdapter::OpenCodeAdapter(std::string base, std::optional<ServerAuth> auth)

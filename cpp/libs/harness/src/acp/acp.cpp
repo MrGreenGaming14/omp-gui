@@ -205,10 +205,20 @@ std::vector<Json> prompt_blocks(const Prompt& prompt) {
     return blocks;
 }
 
-struct AcpSession::Impl {
+namespace {
+
+class AcpSession final : public HarnessSession {
+  public:
     std::shared_ptr<Shared> shared;
     kit::StdioRpc<kit::JsonRpc2> rpc;
 
+    AcpSession(std::shared_ptr<Shared> s, kit::StdioRpc<kit::JsonRpc2> r) : shared(std::move(s)), rpc(std::move(r)) {}
+    // Kills the agent.
+    ~AcpSession() override {
+        shared->shutting_down.store(true);
+        rpc.kill();
+    }
+    std::string_view harness() const override { return HARNESS; }
     // Sends `method` with `key: value` and records the switch.
     Awaitable<Result<>> switch_to(std::string_view method, std::string_view key, std::string value) const {
         Json params(Object{{"sessionId", shared->id()}, {std::string(key), value}});
@@ -231,89 +241,82 @@ struct AcpSession::Impl {
             if (m != "plan") return m;
         return std::nullopt;
     }
+
+    Awaitable<Result<>> send(Prompt prompt) const override {
+        const Shared& s = *shared;
+        const auto id = rpc.next_id();
+        Json params(Object{{"sessionId", s.id()}, {"prompt", Array(prompt_blocks(prompt))}});
+        const Json frame = rpc.framing().request(Json(id), "session/prompt", std::move(params));
+        RpcResult<void> sent;
+        {
+            std::scoped_lock lock(s.mutex);
+            if (auto refused = kit::admit(s.mapper.ledger().state())) co_return std::unexpected(std::move(*refused));
+            auto applied = s.mapper.apply(input::Prompt{std::to_string(id), std::move(prompt)}, DomWriter(*s.sink));
+            s.state.set(s.mapper.ledger().state());
+            if (!applied) co_return std::unexpected(std::move(applied).error());
+            sent = rpc.send(frame);
+        }
+        if (sent) co_return Result<>{};
+        if (auto fed = s.feed(input::Response{std::to_string(id), std::unexpected(sent.error().message())}); !fed) co_return fed;
+        co_return std::unexpected(sent.error().to_adapter_error());
+    }
+
+    Awaitable<Result<>> interrupt() const override { co_return shared->feed(input::Interrupt{}); }
+
+    Awaitable<Result<>> answer(NodeId decision, Answer answer) const override {
+        auto reply = shared->with<std::optional<Reply>>([&](AcpMapper& m, const DomWriter& w) { return m.answer(decision, answer, w); });
+        if (!reply) co_return std::unexpected(std::move(reply).error());
+        if (*reply) co_return shared->reply(std::move(**reply));
+        co_return Result<>{};
+    }
+
+    Awaitable<Result<>> set_mode(SessionMode mode) const override {
+        auto id = mode_id(mode);
+        if (!id) co_return std::unexpected(unsupported("set_mode"));
+        {
+            std::scoped_lock lock(shared->mutex);
+            if (shared->mapper.mode_id() == std::optional<std::string_view>(*id)) co_return Result<>{};
+        }
+        co_return co_await switch_to("session/set_mode", "modeId", *id);
+    }
+
+    Awaitable<Result<std::vector<HarnessModel>>> models() const override {
+        std::scoped_lock lock(shared->slots);
+        if (!shared->models) co_return std::unexpected(unsupported("listing models"));
+        co_return *shared->models;
+    }
+
+    Awaitable<Result<>> set_model(ModelSelection selection) const override {
+        std::optional<bool> offered;
+        {
+            std::scoped_lock lock(shared->slots);
+            if (const auto& models = shared->models)
+                offered = std::ranges::any_of(*models, [&](const HarnessModel& m) { return m.id == selection.model; });
+        }
+        if (!offered) co_return std::unexpected(unsupported("set_model"));
+        if (selection.role) co_return std::unexpected(unsupported("model roles"));
+        if (!*offered) co_return std::unexpected(not_offered(selection.model));
+        co_return co_await switch_to("session/set_model", "modelId", std::move(selection.model));
+    }
+
+    SessionState state() const override { return shared->state.get(); }
+
+    Awaitable<Result<>> wait_idle() const override {
+        (void)co_await shared->state.wait_settled();
+        co_return Result<>{};
+    }
+
+    Awaitable<Result<>> shutdown() const override {
+        shared->shutting_down.store(true);
+        rpc.kill();
+        (void)co_await rpc.closed();
+        shared->host->release_all();
+        if (state() != SessionState::Closed) co_return shared->feed(input::Closed{true});
+        co_return Result<>{};
+    }
 };
 
-AcpSession::AcpSession(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-
-AcpSession::~AcpSession() {
-    impl_->shared->shutting_down.store(true);
-    impl_->rpc.kill();
-}
-
-std::string AcpSession::native_id() const { return impl_->shared->id(); }
-
-Awaitable<Result<>> AcpSession::send(Prompt prompt) const {
-    const auto& shared = *impl_->shared;
-    const auto id = impl_->rpc.next_id();
-    Json params(Object{{"sessionId", shared.id()}, {"prompt", Array(prompt_blocks(prompt))}});
-    const Json frame = impl_->rpc.framing().request(Json(id), "session/prompt", std::move(params));
-    RpcResult<void> sent;
-    {
-        std::scoped_lock lock(shared.mutex);
-        if (auto refused = kit::admit(shared.mapper.ledger().state())) co_return std::unexpected(std::move(*refused));
-        auto applied = shared.mapper.apply(input::Prompt{std::to_string(id), std::move(prompt)}, DomWriter(*shared.sink));
-        shared.state.set(shared.mapper.ledger().state());
-        if (!applied) co_return std::unexpected(std::move(applied).error());
-        sent = impl_->rpc.send(frame);
-    }
-    if (sent) co_return Result<>{};
-    if (auto fed = shared.feed(input::Response{std::to_string(id), std::unexpected(sent.error().message())}); !fed) co_return fed;
-    co_return std::unexpected(sent.error().to_adapter_error());
-}
-
-Awaitable<Result<>> AcpSession::interrupt() const { co_return impl_->shared->feed(input::Interrupt{}); }
-
-Awaitable<Result<>> AcpSession::answer(NodeId decision, Answer answer) const {
-    auto reply = impl_->shared->with<std::optional<Reply>>([&](AcpMapper& m, const DomWriter& w) { return m.answer(decision, answer, w); });
-    if (!reply) co_return std::unexpected(std::move(reply).error());
-    if (*reply) co_return impl_->shared->reply(std::move(**reply));
-    co_return Result<>{};
-}
-
-Awaitable<Result<>> AcpSession::set_mode(SessionMode mode) const {
-    auto id = impl_->mode_id(mode);
-    if (!id) co_return std::unexpected(unsupported("set_mode"));
-    {
-        std::scoped_lock lock(impl_->shared->mutex);
-        if (impl_->shared->mapper.mode_id() == std::optional<std::string_view>(*id)) co_return Result<>{};
-    }
-    co_return co_await impl_->switch_to("session/set_mode", "modeId", *id);
-}
-
-Awaitable<Result<std::vector<HarnessModel>>> AcpSession::models() const {
-    std::scoped_lock lock(impl_->shared->slots);
-    if (!impl_->shared->models) co_return std::unexpected(unsupported("listing models"));
-    co_return *impl_->shared->models;
-}
-
-Awaitable<Result<>> AcpSession::set_model(ModelSelection selection) const {
-    std::optional<bool> offered;
-    {
-        std::scoped_lock lock(impl_->shared->slots);
-        if (const auto& models = impl_->shared->models)
-            offered = std::ranges::any_of(*models, [&](const HarnessModel& m) { return m.id == selection.model; });
-    }
-    if (!offered) co_return std::unexpected(unsupported("set_model"));
-    if (selection.role) co_return std::unexpected(unsupported("model roles"));
-    if (!*offered) co_return std::unexpected(not_offered(selection.model));
-    co_return co_await impl_->switch_to("session/set_model", "modelId", std::move(selection.model));
-}
-
-SessionState AcpSession::state() const { return impl_->shared->state.get(); }
-
-Awaitable<Result<>> AcpSession::wait_idle() const {
-    (void)co_await impl_->shared->state.wait_settled();
-    co_return Result<>{};
-}
-
-Awaitable<Result<>> AcpSession::shutdown() const {
-    impl_->shared->shutting_down.store(true);
-    impl_->rpc.kill();
-    (void)co_await impl_->rpc.closed();
-    impl_->shared->host->release_all();
-    if (state() != SessionState::Closed) co_return impl_->shared->feed(input::Closed{true});
-    co_return Result<>{};
-}
+} // namespace
 
 AcpAdapter::AcpAdapter(const AcpAdapter& other) : program_(other.program_), args_(other.args_), missing_(other.missing_) {
     std::scoped_lock lock(other.mutex_);
@@ -360,11 +363,11 @@ struct AcpAdapter::Ops {
             shared->writer = rpc->writer();
         }
         shared->writer_ready.notify_all();
-        co_return std::make_unique<AcpSession>(std::unique_ptr<AcpSession::Impl>(new AcpSession::Impl{shared, std::move(*rpc)}));
+        co_return std::make_unique<AcpSession>(shared, std::move(*rpc));
     }
 
     static Awaitable<Result<wire::InitializeResponse>> initialize(const AcpSession& session) {
-        const auto& impl = *session.impl_;
+        const auto& impl = session;
         Json params(Object{
             {"protocolVersion", std::int64_t{wire::PROTOCOL_VERSION}},
             {"clientCapabilities", Object{{"fs", Object{{"readTextFile", true}, {"writeTextFile", true}}}, {"terminal", true}}},
@@ -386,7 +389,7 @@ struct AcpAdapter::Ops {
 
     // `session/new` (no `native_id`) or `session/load`.
     Awaitable<Result<>> open(const SessionConfig& config, const AcpSession& session, std::optional<std::string> native_id) const {
-        const auto& impl = *session.impl_;
+        const auto& impl = session;
         auto agent = co_await initialize(session);
         if (!agent) co_return std::unexpected(std::move(agent).error());
         if (native_id && !agent->load_session) co_return std::unexpected(unsupported("resume"));
@@ -425,7 +428,7 @@ struct AcpAdapter::Ops {
         co_return co_await adopt_modes(impl, std::move(opened.modes), config.mode);
     }
 
-    Awaitable<Result<>> adopt_models(const SessionConfig& config, const AcpSession::Impl& impl,
+    Awaitable<Result<>> adopt_models(const SessionConfig& config, const AcpSession& impl,
                                      std::optional<wire::SessionModelState> models) const {
         learn(std::nullopt, models.has_value());
         if (!models) co_return Result<>{};
@@ -448,7 +451,7 @@ struct AcpAdapter::Ops {
         co_return impl.shared->commit([&](AcpMapper& m, const DomWriter& w) { return m.model_changed(w, models->current_model_id); });
     }
 
-    Awaitable<Result<>> adopt_modes(const AcpSession::Impl& impl, std::optional<wire::SessionModeState> modes,
+    Awaitable<Result<>> adopt_modes(const AcpSession& impl, std::optional<wire::SessionModeState> modes,
                                     std::optional<SessionMode> wanted) const {
         if (!modes) {
             learn(false, std::nullopt);
@@ -499,8 +502,8 @@ Awaitable<Result<SessionPtr>> AcpAdapter::resume(SessionConfig config, const Dom
     auto session = co_await ops.connect(config, std::move(sink), root->id, std::move(model));
     if (!session) co_return std::unexpected(std::move(session).error());
     {
-        std::scoped_lock lock((*session)->impl_->shared->mutex);
-        (*session)->impl_->shared->mapper.adopt(dom);
+        std::scoped_lock lock((*session)->shared->mutex);
+        (*session)->shared->mapper.adopt(dom);
     }
     auto setup = co_await ops.open(config, **session, std::move(native_id));
     co_return co_await Ops::finish(std::move(*session), std::move(setup));
