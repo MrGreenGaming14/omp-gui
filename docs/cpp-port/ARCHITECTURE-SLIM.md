@@ -260,4 +260,32 @@ Composition:
 
 `wc -l` over `*.cpp *.hpp *.h *.inc *.proto`, excluding vendored code; src includes public headers.
 
-<!-- LINES -->
+Measured with `wc -l` on .cpp/.hpp/.h/.inc/.proto (no vendored code) at the slim2 head.
+
+| module | src before | tests before | src after | tests after |
+|---|---|---|---|---|
+| libs/app_runtime | 1409 | 682 | 0 | 0 |
+| libs/biscuit_ffi | 622 | 240 | 151 | 0 |
+| libs/bus | 2990 | 1041 | 1264 | 181 |
+| libs/contracts | 2072 | 364 | 1111 | 69 |
+| libs/core | 2014 | 254 | 1456 | 354 |
+| libs/harness | 20412 | 6280 | 10961 | 550 |
+| libs/mcp | 3989 | 1264 | 2922 | 362 |
+| libs/models | 787 | 966 | 558 | 136 |
+| libs/p2p | 8285 | 2944 | 4997 | 386 |
+| libs/projects | 2773 | 934 | 1485 | 195 |
+| libs/remote | 4559 | 1518 | 2269 | 374 |
+| libs/runtime | 4746 | 847 | 3513 | 448 |
+| libs/sandbox | 4141 | 1000 | 2375 | 307 |
+| libs/session | 1625 | 525 | 947 | 130 |
+| libs/settings | 8094 | 2454 | 3475 | 495 |
+| libs/surfaces | 15080 | 4210 | 8695 | 874 |
+| libs/trust | 2692 | 722 | 1951 | 264 |
+| libs/updater | 3175 | 810 | 2254 | 338 |
+| libs/view | 1857 | 86 | 0 | 0 |
+| GUI (cpp/app + cpp/ui) | 54,323 | 14,543 | 17,789 | 773 |
+| cpp/tests | 0 | 45 | 0 | 0 |
+| **total** | | **187,374** | | **74,409** |
+
+GUI breakdown after: ui/core 2028 · ui/kit 1095 · ui/panel 1693 · ui/sandbox 558 · ui/session 3402 · ui/settings 5649 · ui/surface 1419 · ui/terminal 1927 · app 18 · ui/tests 773
+
