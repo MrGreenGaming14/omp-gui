@@ -624,6 +624,10 @@ std::vector<AddedProtocol> Node::added_protocols() const {
     return added_;
 }
 
+Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
+    return extra::open(*this, peer, name, version);
+}
+
 std::vector<GrantInfo> Node::live_received() const {
     const auto now = now_ms();
     auto out = grants_->infos();
