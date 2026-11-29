@@ -28,8 +28,6 @@ using Pairs = std::vector<std::pair<std::string_view, Value>>;
 
 Attrs attrs(Pairs pairs) { return into_attrs(std::move(pairs)); }
 
-AdapterError commit_error(CommitError e) { return AdapterError::Commit{std::move(e)}; }
-
 std::string_view trim(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
@@ -62,7 +60,7 @@ class ScriptedSession final : public loa::contracts::HarnessSession {
             adapter_.shared_->seen.prompts.push_back(prompt.text);
         }
         auto turn = sink_->commit(Draft::insert(root_, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Running}, {attr::STARTED, now_ms()}})));
-        if (!turn) co_return std::unexpected(commit_error(turn.error()));
+        if (!turn) co_return std::unexpected(kit::commit_error(turn.error()));
         const NodeId t = turn->node;
         if (auto r = commit({Draft::insert(t, ElementKind::Message, attrs({{attr::ROLE, Role::User}, {attr::BY, prompt.by}}), prompt.text)}); !r)
             co_return r;
@@ -321,10 +319,9 @@ ScriptedAdapter ScriptedAdapter::with_effort() && {
 
 void ScriptedAdapter::set_subagent_transcript(std::string id, Dom dom, bool addressable) const {
     std::scoped_lock lock(shared_->mutex);
-    auto [it, inserted] = shared_->subagents.try_emplace(std::move(id));
-    if (inserted) it->second.addressable = addressable;
-    it->second.dom = std::move(dom);
-    it->second.addressable = addressable;
+    auto& entry = shared_->subagents[std::move(id)];
+    entry.dom = std::move(dom);
+    entry.addressable = addressable;
 }
 
 void ScriptedAdapter::set_subagent_error(std::string id, std::optional<std::string> transcript_error,
@@ -374,7 +371,7 @@ Awaitable<Result<SessionPtr>> ScriptedAdapter::start(loa::contracts::SessionConf
     // As the real adapters do through `kit::ledger::insert_root`.
     if (config.project) pairs.emplace_back(attr::PROJECT, *config.project);
     auto root = sink->commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs(std::move(pairs))));
-    if (!root) co_return std::unexpected(commit_error(root.error()));
+    if (!root) co_return std::unexpected(kit::commit_error(root.error()));
     co_return session(std::move(config), std::move(sink), root->node);
 }
 
@@ -403,7 +400,7 @@ Result<> ScriptedAdapter::import(const std::filesystem::path& native, PatchSink&
         rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
         LOA_COMMIT(turn, sink.commit(Draft::insert(root->node, ElementKind::Turn, attrs({{attr::STATUS, TurnStatus::Done}}))));
         if (auto m = sink.commit(Draft::insert(turn->node, ElementKind::Message, attrs({{attr::ROLE, Role::User}}), std::string(line))); !m)
-            return std::unexpected(commit_error(m.error()));
+            return std::unexpected(kit::commit_error(m.error()));
     }
     return {};
 }
