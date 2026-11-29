@@ -47,6 +47,8 @@ class Journal {
     [[nodiscard]] static Result<SessionMeta> inspect(const std::filesystem::path& dir);
     [[nodiscard]] static Result<core::Dom> read_dom(const std::filesystem::path& dir,
                                                     std::optional<std::uint64_t> at_seq = {});
+    // Patches from `from_seq` (1 when 0) to the end, without locking.
+    [[nodiscard]] static Result<std::vector<core::Patch>> read(const std::filesystem::path& dir, std::uint64_t from_seq = 1);
     // Every session directory under `root`, sorted by id; unreadable ones carry `error`.
     [[nodiscard]] static Result<std::vector<SessionMeta>> list(const std::filesystem::path& root);
     // Deletes a session directory; `locked` while open.
@@ -66,8 +68,6 @@ class Journal {
     [[nodiscard]] Result<> append(const core::Patch& patch, const core::Dom* applied = nullptr);
     [[nodiscard]] Result<> sync();
     [[nodiscard]] Result<> snapshot(const core::Dom& dom);
-    // Patches from `from_seq` (1 when 0) to the end.
-    [[nodiscard]] Result<std::vector<core::Patch>> read(std::uint64_t from_seq = 1) const;
     // The DOM at the end, or at `at_seq`.
     [[nodiscard]] Result<core::Dom> load(std::optional<std::uint64_t> at_seq = {}) const;
     // Drops every patch after `seq` (rewind).

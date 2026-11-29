@@ -355,10 +355,10 @@ Result<> Journal::snapshot(const core::Dom& dom) {
     return {};
 }
 
-Result<std::vector<core::Patch>> Journal::read(std::uint64_t from_seq) const {
-    auto bytes = slurp(meta_.dir / JOURNAL_FILE);
+Result<std::vector<core::Patch>> Journal::read(const fs::path& dir, std::uint64_t from_seq) {
+    auto bytes = slurp(dir / JOURNAL_FILE);
     if (!bytes) return std::unexpected(bytes.error());
-    auto s = scan(meta_.dir, std::string_view(*bytes).substr(0, end_), true);
+    auto s = scan(dir, *bytes, true);
     if (!s) return std::unexpected(s.error());
     const auto skip = std::min<std::uint64_t>(from_seq ? from_seq - 1 : 0, s->patches.size());
     s->patches.erase(s->patches.begin(), s->patches.begin() + static_cast<std::ptrdiff_t>(skip));

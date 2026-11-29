@@ -59,6 +59,10 @@ struct SessionConfig {
     std::map<std::string, std::string> env;
     // Executable to run instead of the one on `PATH`.
     std::optional<std::filesystem::path> executable;
+    // Written on the root at start: the session this one continues (forks without native support,
+    // compactions) and the parent patch it continues after.
+    std::optional<std::string> parent_session;
+    std::uint64_t forked_at = 0;
     // The app names the session itself (forks, rewinds), so harness titles are ignored.
     bool named = false;
 };

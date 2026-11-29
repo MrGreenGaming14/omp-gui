@@ -103,7 +103,7 @@ TEST_CASE("journal lock, fork, truncate, snapshot, list") {
     REQUIRE(j.snapshot(j.load().value()));
     REQUIRE(j.truncate(2));
     CHECK(j.last_seq() == 2);
-    CHECK(j.read().value().size() == 2);
+    CHECK(Journal::read(dir).value().size() == 2);
     CHECK(Journal::read_dom(dir).value().root()->str_attr("title") == "t1");
     auto list = Journal::list(tmp.path()).value();
     REQUIRE(list.size() == 2);
