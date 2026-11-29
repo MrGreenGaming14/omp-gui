@@ -137,6 +137,34 @@ Result<void> query(sqlite3* db, std::string_view sql, std::initializer_list<Bind
     return sqlite::query(db, sql, {binds.begin(), binds.size()}, sql_error, each);
 }
 
+Result<void> run(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds) {
+    if (auto ok = execute(db, sql, binds); !ok) return std::unexpected(ok.error());
+    return {};
+}
+
+template <class T, class Parse>
+Result<std::vector<T>> rows(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds, Parse parse) {
+    std::vector<T> out;
+    auto ok = query(db, sql, binds, [&](const Row& r) -> Result<void> {
+        auto value = parse(r);
+        if (!value) return std::unexpected(value.error());
+        out.push_back(std::move(*value));
+        return {};
+    });
+    if (!ok) return std::unexpected(ok.error());
+    return out;
+}
+
+Result<bool> exists(sqlite3* db, std::string_view sql, std::string_view id) {
+    bool found = false;
+    auto ok = query(db, sql, {id}, [&](const Row& r) -> Result<void> {
+        found = r.integer(0) != 0;
+        return {};
+    });
+    if (!ok) return std::unexpected(ok.error());
+    return found;
+}
+
 Result<ReceivedGrant> received_from_row(const Row& r) {
     auto issuer = row_key(r, 1);
     if (!issuer) return std::unexpected(issuer.error());
@@ -328,22 +356,16 @@ Result<IssuedGrant> GrantStore::issue(const NodeIdentity& issuer, const PublicKe
 namespace {
 
 Result<IssuedRow> active(sqlite3* db, std::mutex& lock, const GrantId& id) {
-    std::optional<IssuedRow> row;
+    Result<std::vector<IssuedRow>> found;
     {
         std::scoped_lock guard(lock);
-        auto ok = query(db, std::string(ISSUED) + " WHERE id = ?1", {sv(id.value)}, [&](const Row& r) -> Result<void> {
-            auto parsed = issued_from_row(r);
-            if (!parsed) return std::unexpected(parsed.error());
-            row = std::move(*parsed);
-            return {};
-        });
-        if (!ok) return std::unexpected(ok.error());
+        found = rows<IssuedRow>(db, std::string(ISSUED) + " WHERE id = ?1", {sv(id.value)}, issued_from_row);
     }
-    if (!row) return std::unexpected(TrustError::unknown_grant(id.value));
-    if (row->revoked_ms) return std::unexpected(TrustError::revoked(id.value));
-    return std::move(*row);
+    if (!found) return std::unexpected(found.error());
+    if (found->empty()) return std::unexpected(TrustError::unknown_grant(id.value));
+    if (found->back().revoked_ms) return std::unexpected(TrustError::revoked(id.value));
+    return std::move(found->back());
 }
-
 } // namespace
 
 Result<IssuedGrant> GrantStore::renew(const NodeIdentity& issuer, const GrantId& id, const PublicKey& requester,
@@ -416,33 +438,27 @@ Result<void> GrantStore::revoke(const PublicKey& issuer, const GrantId& id, std:
     }
     if (!changed) return std::unexpected(changed.error());
     if (*changed > 0) return record_revocation(id, issuer, now_ms);
-    bool known = false;
+    Result<bool> known;
     {
         std::scoped_lock guard(impl_->lock);
-        auto ok = query(impl_->db, "SELECT EXISTS(SELECT 1 FROM grants_issued WHERE id = ?1)", {sv(id.value)},
-                        [&](const Row& r) -> Result<void> {
-                            known = r.integer(0) != 0;
-                            return {};
-                        });
-        if (!ok) return ok;
+        known = exists(impl_->db, "SELECT EXISTS(SELECT 1 FROM grants_issued WHERE id = ?1)", id.value);
     }
-    if (known) return {};
+    if (!known) return std::unexpected(known.error());
+    if (*known) return {};
     return std::unexpected(TrustError::unknown_grant(id.value));
 }
 
 Result<void> GrantStore::record_revocation(const GrantId& id, const PublicKey& issuer, std::int64_t revoked_ms) const {
     const auto key = issuer.to_string();
     std::scoped_lock guard(impl_->lock);
-    auto ok = execute(impl_->db, "INSERT OR IGNORE INTO grants_revocations (id, issuer, revoked_ms) VALUES (?1, ?2, ?3)",
-                      {sv(id.value), sv(key), revoked_ms});
-    if (!ok) return std::unexpected(ok.error());
-    return {};
+    return run(impl_->db, "INSERT OR IGNORE INTO grants_revocations (id, issuer, revoked_ms) VALUES (?1, ?2, ?3)",
+               {sv(id.value), sv(key), revoked_ms});
 }
 
 Result<std::vector<IssuedRecord>> GrantStore::issued() const {
-    std::vector<IssuedRecord> out;
     std::scoped_lock guard(impl_->lock);
-    auto ok = query(impl_->db, std::string(ISSUED) + " ORDER BY created_ms, id", {}, [&](const Row& r) -> Result<void> {
+    return rows<IssuedRecord>(impl_->db, std::string(ISSUED) + " ORDER BY created_ms, id", {},
+                              [](const Row& r) -> Result<IssuedRecord> {
         auto row = issued_from_row(r);
         if (!row) return std::unexpected(row.error());
         IssuedRecord record{row->id, row->holder, std::nullopt, 0, false, std::nullopt, row->parent, row->created_ms, row->revoked_ms};
@@ -457,11 +473,8 @@ Result<std::vector<IssuedRecord>> GrantStore::issued() const {
             record.ttl_ms = n.ttl_ms;
             record.reshare = n.reshare;
         }
-        out.push_back(std::move(record));
-        return {};
+        return record;
     });
-    if (!ok) return std::unexpected(ok.error());
-    return out;
 }
 
 Result<ReceivedGrant> GrantStore::receive(const PublicKey& own, const PublicKey& root,
@@ -506,46 +519,26 @@ Result<ReceivedGrant> GrantStore::receive_checked(const PublicKey& own, const Pu
 
 Result<void> GrantStore::mark_refused(const GrantId& id, std::int64_t now_ms) const {
     std::scoped_lock guard(impl_->lock);
-    auto ok = execute(impl_->db, "UPDATE grants_received SET refused_ms = ?2 WHERE id = ?1", {sv(id.value), now_ms});
-    if (!ok) return std::unexpected(ok.error());
-    return {};
+    return run(impl_->db, "UPDATE grants_received SET refused_ms = ?2 WHERE id = ?1", {sv(id.value), now_ms});
 }
 
 Result<std::optional<ReceivedGrant>> GrantStore::received(const GrantId& id) const {
-    std::optional<ReceivedGrant> out;
     std::scoped_lock guard(impl_->lock);
-    auto ok = query(impl_->db, std::string(RECEIVED) + " WHERE id = ?1", {sv(id.value)}, [&](const Row& r) -> Result<void> {
-        auto grant = received_from_row(r);
-        if (!grant) return std::unexpected(grant.error());
-        out = std::move(*grant);
-        return {};
-    });
-    if (!ok) return std::unexpected(ok.error());
-    return out;
+    auto found = rows<ReceivedGrant>(impl_->db, std::string(RECEIVED) + " WHERE id = ?1", {sv(id.value)}, received_from_row);
+    if (!found) return std::unexpected(found.error());
+    if (found->empty()) return std::optional<ReceivedGrant>();
+    return std::optional<ReceivedGrant>(std::move(found->back()));
 }
 
 Result<std::vector<ReceivedGrant>> GrantStore::received_all() const {
-    std::vector<ReceivedGrant> out;
     std::scoped_lock guard(impl_->lock);
-    auto ok = query(impl_->db, std::string(RECEIVED) + " ORDER BY expires_ms, id", {}, [&](const Row& r) -> Result<void> {
-        auto grant = received_from_row(r);
-        if (!grant) return std::unexpected(grant.error());
-        out.push_back(std::move(*grant));
-        return {};
-    });
-    if (!ok) return std::unexpected(ok.error());
-    return out;
+    return rows<ReceivedGrant>(impl_->db, std::string(RECEIVED) + " ORDER BY expires_ms, id", {}, received_from_row);
 }
 
 bool GrantStore::is_revoked(const GrantId& grant) const {
-    bool revoked = true;
     std::scoped_lock guard(impl_->lock);
-    auto ok = query(impl_->db, "SELECT EXISTS(SELECT 1 FROM grants_revocations WHERE id = ?1)", {sv(grant.value)},
-                    [&](const Row& r) -> Result<void> {
-                        revoked = r.integer(0) != 0;
-                        return {};
-                    });
-    return ok ? revoked : true;
+    auto revoked = exists(impl_->db, "SELECT EXISTS(SELECT 1 FROM grants_revocations WHERE id = ?1)", grant.value);
+    return revoked.value_or(true);
 }
 
 } // namespace loa::trust

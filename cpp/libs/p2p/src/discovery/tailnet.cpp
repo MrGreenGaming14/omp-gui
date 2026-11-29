@@ -34,27 +34,6 @@ std::optional<std::string> dns_name(std::string_view raw) {
     return out;
 }
 
-std::vector<SocketAddr> lookup_host(const std::string& host, std::uint16_t port) {
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* found = nullptr;
-    std::vector<SocketAddr> out;
-    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found) != 0) return out;
-    for (auto* ai = found; ai; ai = ai->ai_next) {
-        char ip[INET6_ADDRSTRLEN] = {};
-        if (ai->ai_family == AF_INET) {
-            inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(ai->ai_addr)->sin_addr, ip, sizeof ip);
-            out.push_back(std::format("{}:{}", ip, port));
-        } else if (ai->ai_family == AF_INET6) {
-            inet_ntop(AF_INET6, &reinterpret_cast<sockaddr_in6*>(ai->ai_addr)->sin6_addr, ip, sizeof ip);
-            out.push_back(std::format("[{}]:{}", ip, port));
-        }
-    }
-    freeaddrinfo(found);
-    return out;
-}
-
 std::string_view trimmed(std::string_view s) {
     const auto first = s.find_first_not_of(" \t\r\n");
     if (first == std::string_view::npos) return {};
@@ -62,6 +41,32 @@ std::string_view trimmed(std::string_view s) {
 }
 
 } // namespace
+
+std::expected<std::vector<SocketAddr>, std::string> lookup_host(const std::string& host, std::uint16_t port) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* found = nullptr;
+    if (int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found); rc != 0)
+        return std::unexpected(gai_strerror(rc));
+    std::vector<SocketAddr> out;
+    for (auto* ai = found; ai; ai = ai->ai_next) {
+        char ip[INET6_ADDRSTRLEN] = {};
+        SocketAddr text;
+        if (ai->ai_family == AF_INET) {
+            inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(ai->ai_addr)->sin_addr, ip, sizeof ip);
+            text = std::format("{}:{}", ip, port);
+        } else if (ai->ai_family == AF_INET6) {
+            inet_ntop(AF_INET6, &reinterpret_cast<sockaddr_in6*>(ai->ai_addr)->sin6_addr, ip, sizeof ip);
+            text = std::format("[{}]:{}", ip, port);
+        } else {
+            continue;
+        }
+        if (std::ranges::find(out, text) == out.end()) out.push_back(std::move(text));
+    }
+    freeaddrinfo(found);
+    return out;
+}
 
 Result<std::vector<std::string>> parse_tailscale_status(std::string_view text) {
     auto root = json::parse(text);
@@ -111,7 +116,7 @@ Result<std::vector<NearbyPeer>> Tailnet::scan() const {
     if (!names) return std::unexpected(names.error());
     std::vector<std::pair<std::string, std::vector<SocketAddr>>> candidates;
     for (auto& name : *names) {
-        auto addresses = lookup_host(name, port_);
+        auto addresses = lookup_host(name, port_).value_or(std::vector<SocketAddr>{});
         candidates.emplace_back(std::move(name), std::move(addresses));
     }
     return admit_candidates(candidates, *probe_);

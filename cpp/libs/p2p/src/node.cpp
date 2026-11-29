@@ -1,8 +1,6 @@
 #include "loa/p2p/node.hpp"
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <sys/socket.h>
+#include "loa/p2p/discovery.hpp"
 
 #include <asio.hpp>
 
@@ -53,30 +51,10 @@ Result<std::vector<SocketAddr>> resolve(std::string_view address) {
         }
     }
     if (host.size() >= 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* found = nullptr;
-    if (int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found); rc != 0)
-        return invalid(gai_strerror(rc));
-    std::vector<SocketAddr> out;
-    for (auto* ai = found; ai; ai = ai->ai_next) {
-        char ip[INET6_ADDRSTRLEN] = {};
-        SocketAddr text;
-        if (ai->ai_family == AF_INET) {
-            inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(ai->ai_addr)->sin_addr, ip, sizeof ip);
-            text = std::format("{}:{}", ip, port);
-        } else if (ai->ai_family == AF_INET6) {
-            inet_ntop(AF_INET6, &reinterpret_cast<sockaddr_in6*>(ai->ai_addr)->sin6_addr, ip, sizeof ip);
-            text = std::format("[{}]:{}", ip, port);
-        } else {
-            continue;
-        }
-        if (std::ranges::find(out, text) == out.end()) out.push_back(std::move(text));
-    }
-    freeaddrinfo(found);
-    if (out.empty()) return invalid("no addresses");
-    return out;
+    auto out = lookup_host(host, port);
+    if (!out) return invalid(std::move(out.error()));
+    if (out->empty()) return invalid("no addresses");
+    return std::move(*out);
 }
 
 template <class T, class Work, class Late>

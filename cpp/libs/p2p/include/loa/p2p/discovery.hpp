@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -49,6 +50,10 @@ struct NearbyPeer {
 // `found` first, then the `old` ones it lacks unless `replace`; `old` when `found` is empty.
 [[nodiscard]] std::vector<SocketAddr> merge_addresses(std::span<const SocketAddr> old, std::vector<SocketAddr> found,
                                                       bool replace);
+
+// Resolves `host` to distinct `ip:port` texts; the error is the resolver's message.
+[[nodiscard]] std::expected<std::vector<SocketAddr>, std::string> lookup_host(const std::string& host,
+                                                                            std::uint16_t port);
 
 // Port: a source of nearby nodes.
 class Discoverer {
