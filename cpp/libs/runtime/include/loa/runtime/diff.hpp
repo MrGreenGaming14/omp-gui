@@ -1,7 +1,6 @@
 #pragma once
 
-// Myers line and word diffs, op-for-op identical to `similar` 3.2
-// (`TextDiff::configure().algorithm(Algorithm::Myers)` with no deadline).
+// Myers line and word diffs (linear-space divide and conquer).
 
 #include <cstddef>
 #include <cstdint>
@@ -27,8 +26,7 @@ struct Op {
     friend bool operator==(const Op&, const Op&) = default;
 };
 
-// Ops turning `old` into `new`: Myers with similar's preflight, heuristics, compaction
-// and replace grouping.
+// Ops turning `old` into `new`; a delete next to an insert becomes one replace.
 [[nodiscard]] std::vector<Op> diff_slices(std::span<const std::uint32_t> old, std::span<const std::uint32_t> new_);
 
 // A tokenized diff; the tokens view the input strings.

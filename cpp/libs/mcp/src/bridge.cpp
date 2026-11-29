@@ -1,4 +1,4 @@
-#include "loa/mcp/bridge.hpp"
+#include "loa/mcp/server.hpp"
 
 #include <asio.hpp>
 #include <asio/experimental/channel.hpp>
@@ -7,15 +7,16 @@
 #include <iterator>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <system_error>
 #include <variant>
 
-#include "loa/mcp/httpd.hpp"
 #include "loa/harness/omp/rpc/rpc.hpp"
 #include "loa/harness/omp/rpc/typed.hpp"
-#include "loa/mcp/toolkit.hpp"
 #include "loa/runtime/executor.hpp"
-#include "loa/runtime/text.hpp"
+#include "loa/runtime/util.hpp"
+
+#include <unistd.h>
 
 namespace loa::mcp::bridge {
 
@@ -30,6 +31,16 @@ using contracts::ToolResult;
 
 namespace {
 
+constexpr std::string_view PROVIDER_ID = "loa-omp-bridge";
+constexpr std::string_view MODEL_ID = "scripted";
+constexpr std::string_view TOKEN_ENV = "LOA_OMP_BRIDGE_TOKEN";
+// Set by omp for processes its tools spawn; the bridge's omp is never part of that session.
+constexpr std::array<std::string_view, 4> INHERITED_SESSION_ENV = {"PI_SESSION_FILE", "PI_SESSION_ID", "PI_TOOL_CALL_ID", "PI_TERMINAL_OWNER_PID"};
+// Tool output replayed in omp's transcript before the bridge starts a fresh omp session.
+constexpr std::size_t HISTORY_BUDGET_BYTES = std::size_t{8} << 20;
+constexpr std::string_view CALL_PREFIX = "loa-omp-bridge-call ";
+constexpr std::string_view DONE_TEXT = "Done.";
+
 std::string join(std::span<const std::string> items) {
     std::string out;
     for (std::size_t i = 0; i < items.size(); ++i) out += (i ? "," : "") + items[i];
@@ -39,6 +50,56 @@ std::string join(std::span<const std::string> items) {
 const std::string* str(const json::Value* object, std::string_view key) {
     const auto* value = object ? object->find(key) : nullptr;
     return value ? value->as_string() : nullptr;
+}
+
+// `<state_dir>/agent/models.yml`: the scripted provider at `base_url` (JSON, which is YAML).
+std::string models_config(std::string_view base_url) {
+    json::Value model = json::Object{
+        {"id", MODEL_ID},
+        {"name", "omp tools bridge (no model)"},
+        {"reasoning", false},
+        {"input", json::Array{"text"}},
+        {"cost", json::Object{{"input", 0}, {"output", 0}, {"cacheRead", 0}, {"cacheWrite", 0}}},
+        {"contextWindow", 1'000'000},
+        {"maxTokens", 4096},
+    };
+    json::Value provider = json::Object{{"baseUrl", base_url}, {"apiKey", TOKEN_ENV}, {"api", "openai-completions"}, {"models", json::Array{std::move(model)}}};
+    return json::dump(json::Object{{"providers", json::Object{{std::string(PROVIDER_ID), std::move(provider)}}}});
+}
+
+std::string bridge_config() {
+    return json::dump(json::Object{{"astGrep", json::Object{{"enabled", true}}}, {"tools", json::Object{{"xdev", false}}}});
+}
+
+Result<std::vector<HostToolSpec>> select_tools(const json::Array& dumped, std::span<const std::string> wanted) {
+    std::vector<HostToolSpec> out;
+    for (const auto& name : wanted) {
+        auto found = std::ranges::find_if(dumped, [&](const json::Value& tool) { return str(&tool, "name") && *str(&tool, "name") == name; });
+        if (found == dumped.end()) return fail(Errc::io, "unknown tool `" + name + "`");
+        const auto* schema = found->find("parameters");
+        if (!schema || !schema->is_object()) return fail(Errc::io, "omp reported no schema for `" + name + "`");
+        const auto* description = str(&*found, "description");
+        out.push_back(HostToolSpec{name, description ? *description : std::string(), json::dump(*schema)});
+    }
+    return out;
+}
+
+ToolOutput tool_output(const json::Value* result, bool is_error) {
+    ToolOutput out;
+    out.is_error = is_error;
+    const auto* content = result ? result->find("content") : nullptr;
+    if (!content || !content->as_array()) return out;
+    for (const auto& block : *content->as_array()) {
+        const auto *type = str(&block, "type"), *data = str(&block, "data"), *mime = str(&block, "mimeType");
+        if (type && *type == "image" && data && mime)
+            if (auto decoded = image(*data, *mime)) {
+                out.blocks.push_back(std::move(*decoded));
+                continue;
+            }
+        const auto* text = str(&block, "text");
+        out.blocks.emplace_back(TextBlock{text ? *text : json::dump(block)});
+    }
+    return out;
 }
 
 } // namespace
@@ -93,55 +154,6 @@ contracts::McpServerSpec OmpBridgeConfig::session_spec(const fs::path& program, 
     std::ranges::move(args(), std::back_inserter(stdio.args));
     for (const auto& [key, value] : env) stdio.env.emplace(key, value);
     return contracts::McpServerSpec{std::string(SERVER_NAME), std::move(stdio)};
-}
-
-std::string models_config(std::string_view base_url) {
-    json::Value model = json::Object{
-        {"id", MODEL_ID},
-        {"name", "omp tools bridge (no model)"},
-        {"reasoning", false},
-        {"input", json::Array{"text"}},
-        {"cost", json::Object{{"input", 0}, {"output", 0}, {"cacheRead", 0}, {"cacheWrite", 0}}},
-        {"contextWindow", 1'000'000},
-        {"maxTokens", 4096},
-    };
-    json::Value provider = json::Object{{"baseUrl", base_url}, {"apiKey", TOKEN_ENV}, {"api", "openai-completions"}, {"models", json::Array{std::move(model)}}};
-    return json::dump(json::Object{{"providers", json::Object{{std::string(PROVIDER_ID), std::move(provider)}}}});
-}
-
-std::string bridge_config() {
-    return json::dump(json::Object{{"astGrep", json::Object{{"enabled", true}}}, {"tools", json::Object{{"xdev", false}}}});
-}
-
-Result<std::vector<HostToolSpec>> select_tools(const json::Array& dumped, std::span<const std::string> wanted) {
-    std::vector<HostToolSpec> out;
-    for (const auto& name : wanted) {
-        auto found = std::ranges::find_if(dumped, [&](const json::Value& tool) { return str(&tool, "name") && *str(&tool, "name") == name; });
-        if (found == dumped.end()) return std::unexpected(Error::bridge("unknown tool `" + name + "`"));
-        const auto* schema = found->find("parameters");
-        if (!schema || !schema->is_object()) return std::unexpected(Error::bridge("omp reported no schema for `" + name + "`"));
-        const auto* description = str(&*found, "description");
-        out.push_back(HostToolSpec{name, description ? *description : std::string(), json::dump(*schema)});
-    }
-    return out;
-}
-
-ToolOutput tool_output(const json::Value* result, bool is_error) {
-    ToolOutput out;
-    out.is_error = is_error;
-    const auto* content = result ? result->find("content") : nullptr;
-    if (!content || !content->as_array()) return out;
-    for (const auto& block : *content->as_array()) {
-        const auto *type = str(&block, "type"), *data = str(&block, "data"), *mime = str(&block, "mimeType");
-        if (type && *type == "image" && data && mime)
-            if (auto decoded = image(*data, *mime)) {
-                out.blocks.push_back(std::move(*decoded));
-                continue;
-            }
-        const auto* text = str(&block, "text");
-        out.blocks.emplace_back(TextBlock{text ? *text : json::dump(block)});
-    }
-    return out;
 }
 
 // ---- the scripted provider ----
@@ -209,23 +221,21 @@ std::optional<std::string> completion(std::string_view body) {
     return out + "data: [DONE]\n\n";
 }
 
-ScriptedProvider::ScriptedProvider(std::unique_ptr<detail::HttpServer> server) : server_(std::move(server)) {}
-ScriptedProvider::~ScriptedProvider() = default;
+namespace {
 
-std::string ScriptedProvider::base_url() const { return "http://127.0.0.1:" + std::to_string(server_->port()) + "/v1"; }
-
-std::expected<std::unique_ptr<ScriptedProvider>, std::string> ScriptedProvider::start(std::string_view token) {
-    auto server = detail::HttpServer::start("127.0.0.1", 0, [expected = "Bearer " + std::string(token)](const detail::HttpRequest& request) {
+// The loopback OpenAI-compatible endpoint on 127.0.0.1; requests must carry `Bearer <token>`.
+Result<std::unique_ptr<HttpServer>> start_provider(std::string_view token) {
+    return HttpServer::start("127.0.0.1", 0, [expected = "Bearer " + std::string(token)](const HttpRequest& request) {
         const auto* auth = request.header("Authorization");
-        if (!auth || *auth != expected) return detail::HttpResponse{.status = 401};
-        if (request.method != "POST" || !request.path.ends_with("/chat/completions")) return detail::HttpResponse{.status = 404};
+        if (!auth || *auth != expected) return HttpResponse{.status = 401};
+        if (request.method != "POST" || !request.path.ends_with("/chat/completions")) return HttpResponse{.status = 404};
         auto stream = completion(request.body);
-        if (!stream) return detail::HttpResponse{.status = 400};
-        return detail::HttpResponse{.headers = {{"Cache-Control", "no-cache"}}, .body = std::move(*stream), .content_type = "text/event-stream"};
+        if (!stream) return HttpResponse{.status = 400};
+        return HttpResponse{.headers = {{"Cache-Control", "no-cache"}}, .body = std::move(*stream), .content_type = "text/event-stream"};
     });
-    if (!server) return std::unexpected(std::move(server).error());
-    return std::make_unique<ScriptedProvider>(std::move(*server));
 }
+
+} // namespace
 
 // ---- the executor ----
 
@@ -251,32 +261,32 @@ Awaitable<void> pump(std::shared_ptr<rpc::Events> events, std::shared_ptr<Inbox>
     }
 }
 
-Result<void> write_file(const fs::path& path, const std::string& text) {
+Result<> write_file(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
     out.close();
-    if (!out) return std::unexpected(Error::bridge("cannot write " + path.string()));
+    if (!out) return fail(Errc::io, "cannot write " + path.string());
     return {};
 }
 
 struct Launched {
     rpc::RpcClient rpc;
     rpc::Events events;
-    std::unique_ptr<ScriptedProvider> provider;
+    std::unique_ptr<HttpServer> provider;
     json::Array dumped;
 };
 
 // Starts omp against the provider and returns `get_state`'s `dumpTools`; `tools` limits omp to those.
 Awaitable<Result<Launched>> launch(OmpBridgeConfig config, std::optional<std::vector<std::string>> tools) {
     const std::string token = runtime::text::random_hex(16);
-    auto provider = ScriptedProvider::start(token);
-    if (!provider) co_return std::unexpected(Error::bridge(provider.error()));
+    auto provider = start_provider(token);
+    if (!provider) co_return std::unexpected(provider.error());
     const fs::path agent_dir = config.state_dir / "agent";
     std::error_code ec;
     fs::create_directories(agent_dir, ec);
-    if (ec) co_return std::unexpected(Error::bridge(ec.message()));
+    if (ec) co_return fail(Errc::io, ec.message());
     const fs::path overlay = config.state_dir / "bridge-config.yml";
-    for (auto written : {write_file(agent_dir / "models.yml", models_config((*provider)->base_url())), write_file(overlay, bridge_config())})
+    for (auto written : {write_file(agent_dir / "models.yml", models_config("http://127.0.0.1:" + std::to_string((*provider)->port()) + "/v1")), write_file(overlay, bridge_config())})
         if (!written) co_return std::unexpected(written.error());
 
     rpc::SpawnOptions options(config.program);
@@ -290,11 +300,11 @@ Awaitable<Result<Launched>> launch(OmpBridgeConfig config, std::optional<std::ve
     options.env.insert(options.env.end(), config.env.begin(), config.env.end());
     for (auto name : INHERITED_SESSION_ENV) options.env_remove.emplace_back(name);
     auto spawned = co_await rpc::RpcClient::spawn(std::move(options));
-    if (!spawned) co_return std::unexpected(Error::bridge(spawned.error().message()));
+    if (!spawned) co_return fail(Errc::io, spawned.error().message());
     auto state = co_await spawned->client.request<rpc::SessionState>(rpc::command::GetState{});
-    if (!state) co_return std::unexpected(Error::bridge(state.error().message()));
+    if (!state) co_return fail(Errc::io, state.error().message());
     auto dump = std::ranges::find_if(state->extra, [](const auto& entry) { return entry.first == "dumpTools"; });
-    if (dump == state->extra.end() || !dump->second.as_array()) co_return std::unexpected(Error::bridge("get_state has no dumpTools"));
+    if (dump == state->extra.end() || !dump->second.as_array()) co_return fail(Errc::io, "get_state has no dumpTools");
     co_return Launched{std::move(spawned->client), std::move(spawned->events), std::move(*provider), std::move(*dump->second.as_array())};
 }
 
@@ -306,11 +316,11 @@ struct OmpExecutor::Impl {
     std::shared_ptr<Inbox> inbox;
     // One call at a time: a slot in this channel is the lock.
     asio::experimental::channel<void(asio::error_code)> lock;
-    std::unique_ptr<ScriptedProvider> provider;
+    std::unique_ptr<HttpServer> provider;
     std::uint64_t calls = 0;
     std::size_t history_bytes = 0;
 
-    Impl(Strand strand, rpc::RpcClient rpc, std::unique_ptr<ScriptedProvider> provider)
+    Impl(Strand strand, rpc::RpcClient rpc, std::unique_ptr<HttpServer> provider)
         : strand(strand), rpc(std::move(rpc)), inbox(std::make_shared<Inbox>(strand, 1024)), lock(strand, 1), provider(std::move(provider)) {}
 
     ~Impl() {
@@ -459,10 +469,10 @@ int run_cli(std::span<const std::string> args) {
     }
     runtime::Executor exec(2);
     auto executor = asio::co_spawn(exec.context(), OmpExecutor::start(std::move(*config)), asio::use_future).get();
-    Result<void> served = executor ? ToolSetMcp((*executor)->tool_set(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve_stdio(exec)
-                                   : Result<void>(std::unexpected(executor.error()));
+    Result<> served = executor ? ToolSetMcp((*executor)->tool_set(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve(exec, STDIN_FILENO, STDOUT_FILENO)
+                                   : Result<>(std::unexpected(executor.error()));
     if (!served) {
-        std::cerr << "loa omp-bridge: " << served.error().to_string() << "\n";
+        std::cerr << "loa omp-bridge: " << served.error().msg << "\n";
         return 1;
     }
     return 0;

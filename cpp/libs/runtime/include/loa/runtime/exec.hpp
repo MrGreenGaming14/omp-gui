@@ -1,5 +1,7 @@
 #pragma once
 
+// Legacy process helpers over `proc.hpp`; D5 deletes this once callers use `Process`/`run` and `fs.hpp`.
+
 // Finding, writing and running executables. Children forked by other threads inherit
 // writable descriptors, so fresh files can hit `ETXTBSY`; these helpers avoid or retry it.
 
@@ -17,6 +19,8 @@
 #include <vector>
 
 #include "loa/runtime/error.hpp"
+#include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::runtime::exec {
 
@@ -36,26 +40,18 @@ auto retry_busy(F&& spawn) -> decltype(spawn()) {
     return spawn();
 }
 
-// Writes `contents` to `path` (created or truncated) with mode 0755, never holding it
-// open for writing in this process (`/bin/sh -c 'cat > "$1" && chmod 755 "$1"'`).
-[[nodiscard]] std::expected<void, Error> write_executable(const Path& path, std::string_view contents);
-
-// Whether `file` names an executable file: a regular file with any execute bit set.
-[[nodiscard]] bool is_executable(const Path& file);
-
-// `which` with the `PATH` value passed in: a bare name is searched in every non-empty entry,
-// a path with separators is checked as given. `pathext` only matters on Windows.
-[[nodiscard]] std::optional<Path> which_in(const Path& program, std::optional<std::string_view> path_var,
-                                           std::optional<std::string_view> pathext = std::nullopt);
-// `which_in` with the process `PATH` and `PATHEXT`.
-[[nodiscard]] std::optional<Path> which(const Path& program);
-// What `which` resolves, else `program` unchanged so a spawn fails with its usual error.
-[[nodiscard]] Path resolve(const Path& program);
-// `resolve` searching `path_var` (a child's own `PATH`) instead of the process `PATH` when given.
-[[nodiscard]] Path resolve_in(const Path& program, std::optional<std::string_view> path_var);
-
-// Whether the environment variable `name` is `PATH`: case-insensitive on Windows, exact elsewhere.
-[[nodiscard]] bool is_path_var(std::string_view name) noexcept;
+using fs::is_executable;
+using fs::is_path_var;
+using fs::which;
+using fs::which_in;
+using fs::write_executable;
+using runtime::kvm_available;
+using runtime::parse_version;
+using runtime::shell_quote;
+[[nodiscard]] inline Path resolve(const Path& program) { return fs::resolve(program); }
+[[nodiscard]] inline Path resolve_in(const Path& program, std::optional<std::string_view> path_var) {
+    return fs::resolve(program, path_var);
+}
 
 // The process environment (`environ`).
 [[nodiscard]] char* const* process_env() noexcept;
@@ -108,34 +104,6 @@ struct Output {
     std::string err;
 };
 
-// A running child with stdin on /dev/null and stdout/stderr piped. Killed (SIGKILL) and
-// reaped on destruction unless already waited for.
-class Child {
-  public:
-    // Spawns `cmd`, retrying `ETXTBSY` with `retry_busy`.
-    [[nodiscard]] static std::expected<Child, Error> spawn(const Command& cmd);
-
-    Child(Child&& other) noexcept;
-    Child& operator=(Child&& other) noexcept;
-    Child(const Child&) = delete;
-    Child& operator=(const Child&) = delete;
-    ~Child();
-
-    [[nodiscard]] int pid() const noexcept { return pid_; }
-
-    // Reads both streams to their end and reaps the child. With a timeout, gives up with
-    // `ErrorCode::timeout` when it passes (the child is then killed on destruction).
-    [[nodiscard]] std::expected<Output, Error> wait_with_output(std::optional<std::chrono::milliseconds> timeout = {});
-
-  private:
-    Child(int pid, int out, int err) noexcept : pid_(pid), out_(out), err_(err) {}
-    void reset() noexcept;
-
-    int pid_ = -1;
-    int out_ = -1;
-    int err_ = -1;
-};
-
 // Runs a command with stdin closed, capturing both output streams.
 [[nodiscard]] std::expected<Output, Error> output(const Command& cmd, std::optional<std::chrono::milliseconds> timeout = {});
 
@@ -164,14 +132,5 @@ class StderrTail {
     explicit StderrTail(std::shared_ptr<State> state) : state_(std::move(state)) {}
     std::shared_ptr<State> state_;
 };
-
-// `s` single-quoted for a POSIX shell.
-[[nodiscard]] std::string shell_quote(std::string_view s);
-
-// The first dotted version in `text`, optionally after `v`, with any `-pre`/`+build` suffix.
-[[nodiscard]] std::optional<std::string> parse_version(std::string_view text);
-
-// Whether this process may read and write `/dev/kvm`.
-[[nodiscard]] bool kvm_available() noexcept;
 
 } // namespace loa::runtime::exec

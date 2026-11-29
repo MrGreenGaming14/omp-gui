@@ -1,20 +1,25 @@
-#include "loa/mcp/spec.hpp"
+// Server specs, protocol values, imports from other apps, and the central config forms.
 
 #include <curl/curl.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <memory>
+#include <fstream>
+#include <iterator>
+#include <sstream>
+
+#include "loa/harness/omp/rpc/frames.hpp"
+#include "loa/mcp/mcp.hpp"
+#include "loa/mcp/server.hpp"
+#include "loa/settings/app/toml.hpp"
 
 namespace loa::mcp {
 
-namespace json = loa::runtime::json;
+namespace json = runtime::json;
+using Map = std::map<std::string, std::string>;
 
 namespace {
-
-// Headers the streamable HTTP client sets itself.
-constexpr std::array<std::string_view, 4> RESERVED_HEADERS = {"accept", "mcp-session-id", "last-event-id", "mcp-protocol-version"};
 
 bool any_of(std::string_view set, unsigned char c) { return set.find(static_cast<char>(c)) != std::string_view::npos; }
 
@@ -24,15 +29,29 @@ std::string lower(std::string s) {
 }
 
 std::string trim(std::string_view s) {
-    constexpr std::string_view ws = " \t\r\n\f\v";
-    const auto first = s.find_first_not_of(ws);
+    const auto first = s.find_first_not_of(" \t\r\n\f\v");
     if (first == std::string_view::npos) return {};
-    return std::string(s.substr(first, s.find_last_not_of(ws) - first + 1));
+    return std::string(s.substr(first, s.find_last_not_of(" \t\r\n\f\v") - first + 1));
 }
 
-// `shlex::split`: POSIX words with `'…'`, `"…"` (backslash escapes `$`, backquote, `"`, `\` and
-// newline), backslash escapes outside quotes, `#` comments at word starts. None on an unclosed
-// quote or a trailing backslash.
+const std::string* str(const Json* object, std::string_view key) {
+    const auto* value = object ? object->find(key) : nullptr;
+    return value ? value->as_string() : nullptr;
+}
+
+std::optional<std::string> opt(const Json& object, std::string_view key) {
+    const auto* text = str(&object, key);
+    return text ? std::optional(*text) : std::nullopt;
+}
+
+Result<std::string> required(const Json& object, std::string_view key, std::string_view what) {
+    if (!object.is_object()) return fail(Errc::parse, std::string(what) + " isn't an object");
+    if (const auto* text = str(&object, key)) return *text;
+    return fail(Errc::parse, std::string(what) + ": missing or invalid `" + std::string(key) + "`");
+}
+
+// POSIX shell words: `'…'`, `"…"` (backslash escapes `$`, backquote, `"`, `\`), backslash escapes
+// outside quotes, `#` comments at word starts. None on an unclosed quote or a trailing backslash.
 std::optional<std::vector<std::string>> shell_split(std::string_view in) {
     std::vector<std::string> words;
     std::size_t i = 0;
@@ -80,8 +99,8 @@ std::optional<std::vector<std::string>> shell_split(std::string_view in) {
     return words;
 }
 
-// `shlex::try_quote`: the word as is when it needs no quoting, else single quoted.
-std::optional<std::string> shell_quote(std::string_view word) {
+// The word as is when it needs no quoting, else single quoted; none with a NUL byte.
+std::optional<std::string> quote(std::string_view word) {
     if (word.find('\0') != std::string_view::npos) return std::nullopt;
     if (word.empty()) return "''";
     if (std::ranges::all_of(word, [](unsigned char c) { return std::isalnum(c) || any_of("+-./:@]_,=%^", c); })) return std::string(word);
@@ -90,12 +109,10 @@ std::optional<std::string> shell_quote(std::string_view word) {
     return out + "'";
 }
 
-// `http::HeaderName::from_bytes`: a non-empty token.
 bool header_name(std::string_view name) {
     return !name.empty() && std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || any_of("!#$%&'*+-.^_`|~", c); });
 }
 
-// `http::HeaderValue::from_str`: visible bytes, spaces and tabs.
 bool header_value(std::string_view value) {
     return std::ranges::all_of(value, [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); });
 }
@@ -104,11 +121,10 @@ struct ParsedUrl {
     std::string scheme, host, normalized;
 };
 
-std::expected<ParsedUrl, std::string> parse_url(std::string_view text) {
+Result<ParsedUrl> parse_url(std::string_view text) {
     std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), &curl_url_cleanup);
-    if (!url) return std::unexpected(std::string("out of memory"));
     if (const auto rc = curl_url_set(url.get(), CURLUPART_URL, std::string(text).c_str(), CURLU_NON_SUPPORT_SCHEME); rc != CURLUE_OK)
-        return std::unexpected(std::string(curl_url_strerror(rc)));
+        return fail(Errc::invalid_argument, curl_url_strerror(rc));
     auto part = [&](CURLUPart which, unsigned flags = 0) {
         char* out = nullptr;
         if (curl_url_get(url.get(), which, &out, flags) != CURLUE_OK || !out) return std::string();
@@ -117,7 +133,6 @@ std::expected<ParsedUrl, std::string> parse_url(std::string_view text) {
         return s;
     };
     ParsedUrl parsed{part(CURLUPART_SCHEME), part(CURLUPART_HOST), {}};
-    // WHATWG parsing lowercases the host; curl keeps it as written.
     if (!parsed.host.empty()) curl_url_set(url.get(), CURLUPART_HOST, lower(parsed.host).c_str(), 0);
     parsed.normalized = part(CURLUPART_URL, CURLU_NO_DEFAULT_PORT);
     return parsed;
@@ -125,10 +140,12 @@ std::expected<ParsedUrl, std::string> parse_url(std::string_view text) {
 
 } // namespace
 
+// ---- specs ----
+
 Result<> validate_name(std::string_view name) {
     if (!name.empty() && std::ranges::all_of(name, [](unsigned char c) { return (c < 128 && std::isalnum(c)) || any_of("-_.", c); }))
         return {};
-    return std::unexpected(Error::invalid_name(std::string(name)));
+    return fail(Errc::invalid_argument, "`" + std::string(name) + "` isn't a valid server name: use letters, digits, `-`, `_` or `.`");
 }
 
 bool same_url(std::string_view a, std::string_view b) {
@@ -138,18 +155,17 @@ bool same_url(std::string_view a, std::string_view b) {
 
 Result<StdioSpec> StdioSpec::parse(std::string_view line) {
     auto words = shell_split(line);
-    if (!words) return std::unexpected(Error::unclosed_quote());
+    if (!words) return fail(Errc::parse, "the command line has an unclosed quote");
     StdioSpec spec;
     auto word = words->begin();
     for (; word != words->end(); ++word) {
-        // `NAME=value` with a shell variable name.
-        const auto eq = word->find('=');
+        const auto eq = word->find('='); // `NAME=value` with a shell variable name
         if (eq == std::string::npos || eq == 0 || std::isdigit(static_cast<unsigned char>((*word)[0])) ||
             !std::ranges::all_of(word->substr(0, eq), [](unsigned char c) { return (c < 128 && std::isalnum(c)) || c == '_'; }))
             break;
         spec.env.insert_or_assign(word->substr(0, eq), word->substr(eq + 1));
     }
-    if (word == words->end()) return std::unexpected(Error::empty_command());
+    if (word == words->end()) return fail(Errc::invalid_argument, "the command line is empty");
     spec.command = std::move(*word++);
     spec.args.assign(std::make_move_iterator(word), std::make_move_iterator(words->end()));
     return spec;
@@ -158,59 +174,59 @@ Result<StdioSpec> StdioSpec::parse(std::string_view line) {
 std::optional<std::string> StdioSpec::command_line() const {
     std::string line;
     for (const auto& [name, value] : env) {
-        auto quoted = shell_quote(value);
+        auto quoted = quote(value);
         if (!quoted) return std::nullopt;
         line += name + "=" + *quoted + " ";
     }
-    auto command_word = shell_quote(command);
+    auto command_word = quote(command);
     if (!command_word) return std::nullopt;
     line += *command_word;
     for (const auto& arg : args) {
-        auto quoted = shell_quote(arg);
+        auto quoted = quote(arg);
         if (!quoted) return std::nullopt;
         line += " " + *quoted;
     }
     return line;
 }
 
-Result<HttpSpec> HttpSpec::make(std::string_view url, std::map<std::string, std::string> headers) {
+Result<HttpSpec> HttpSpec::make(std::string_view url, Map headers) {
     HttpSpec spec{trim(url), std::move(headers)};
-    if (auto ok = spec.validate(); !ok) return std::unexpected(std::move(ok.error()));
-    return spec;
+    return spec.validate().transform([&] { return std::move(spec); });
 }
 
 Result<> HttpSpec::validate() const {
+    auto bad = [&](const std::string& why) { return fail(Errc::invalid_argument, "`" + url + "` isn't a usable MCP url: " + why); };
     auto parsed = parse_url(url);
-    if (!parsed) return std::unexpected(Error::bad_url(url, parsed.error()));
-    if (parsed->scheme != "http" && parsed->scheme != "https") return std::unexpected(Error::bad_url(url, "the scheme must be http or https"));
-    if (parsed->host.empty()) return std::unexpected(Error::bad_url(url, "there is no host"));
+    if (!parsed) return bad(parsed.error().msg);
+    if (parsed->scheme != "http" && parsed->scheme != "https") return bad("the scheme must be http or https");
+    if (parsed->host.empty()) return bad("there is no host");
+    static constexpr std::array<std::string_view, 4> reserved = {"accept", "mcp-session-id", "last-event-id", "mcp-protocol-version"};
     for (const auto& [name, value] : headers) {
-        if (!header_name(name)) return std::unexpected(Error::header(name));
-        if (std::ranges::find(RESERVED_HEADERS, lower(name)) != RESERVED_HEADERS.end()) return std::unexpected(Error::reserved_header(name));
-        if (!header_value(value)) return std::unexpected(Error::header(name + ": " + value));
+        if (std::ranges::find(reserved, lower(name)) != reserved.end())
+            return fail(Errc::invalid_argument, "the `" + name + "` header is set by the MCP client and can't be overridden");
+        if (!header_name(name) || !header_value(value)) return fail(Errc::invalid_argument, "`" + name + "` isn't a valid HTTP header");
     }
     return {};
 }
 
 Result<std::pair<std::string, std::string>> parse_header(std::string_view line) {
     const auto colon = line.find(':');
-    if (colon == std::string_view::npos) return std::unexpected(Error::header(std::string(line)));
     auto name = trim(line.substr(0, colon));
-    auto value = trim(line.substr(colon + 1));
-    if (!header_name(name) || !header_value(value)) return std::unexpected(Error::header(std::string(line)));
+    auto value = colon == std::string_view::npos ? std::string() : trim(line.substr(colon + 1));
+    if (colon == std::string_view::npos || !header_name(name) || !header_value(value))
+        return fail(Errc::invalid_argument, "`" + std::string(line) + "` isn't a valid HTTP header");
     return std::pair{std::move(name), std::move(value)};
 }
 
 Result<ServerSpec> ServerSpec::make(std::string name, Transport transport) {
     ServerSpec spec{std::move(name), true, std::move(transport)};
-    if (auto ok = spec.validate(); !ok) return std::unexpected(std::move(ok.error()));
-    return spec;
+    return spec.validate().transform([&] { return std::move(spec); });
 }
 
 Result<> ServerSpec::validate() const {
     if (auto ok = validate_name(name); !ok) return ok;
     if (const auto* stdio = std::get_if<StdioSpec>(&transport))
-        return trim(stdio->command).empty() ? Result<>(std::unexpected(Error::empty_command())) : Result<>();
+        return trim(stdio->command).empty() ? fail(Errc::invalid_argument, "the command line is empty") : Result<>();
     return std::get<HttpSpec>(transport).validate();
 }
 
@@ -221,99 +237,313 @@ bool ServerSpec::same_server(const ServerSpec& other) const {
     return ha && hb && same_url(ha->url, hb->url);
 }
 
-namespace {
+settings::app::McpServer ServerSpec::to_config() const { return {session_spec().transport, enabled}; }
 
-json::Value string_map(const std::map<std::string, std::string>& map) { return json::Object(map.begin(), map.end()); }
-
-// serde's errors for the field `key` of `object`, read as `T`.
-template <typename T>
-std::expected<std::optional<T>, std::string> field(const json::Value& object, std::string_view key, std::string_view expected) {
-    const auto* value = object.find(key);
-    if (!value) return std::nullopt;
-    auto bad = [&](std::string_view sub, std::string_view what) {
-        return std::unexpected("invalid type for `" + std::string(key) + std::string(sub) + "`, expected " + std::string(what));
-    };
-    if constexpr (std::is_same_v<T, std::string>) {
-        if (const auto* text = value->as_string()) return *text;
-        return bad("", expected);
-    } else if constexpr (std::is_same_v<T, bool>) {
-        if (const auto* flag = value->as_bool()) return *flag;
-        return bad("", expected);
-    } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
-        const auto* items = value->as_array();
-        if (!items) return bad("", expected);
-        T out;
-        for (const auto& item : *items) {
-            if (!item.as_string()) return bad("", "a string");
-            out.push_back(*item.as_string());
-        }
-        return out;
-    } else {
-        const auto* items = value->as_object();
-        if (!items) return bad("", expected);
-        T out;
-        for (const auto& [k, v] : *items) {
-            if (!v.as_string()) return bad("." + k, "a string");
-            out.insert_or_assign(k, *v.as_string());
-        }
-        return out;
-    }
+contracts::McpServerSpec ServerSpec::session_spec() const {
+    if (const auto* stdio = std::get_if<StdioSpec>(&transport)) return {name, contracts::McpStdio{stdio->command, stdio->args, stdio->env}};
+    const auto& http = std::get<HttpSpec>(transport);
+    return {name, contracts::McpHttp{http.url, http.headers}};
 }
 
-} // namespace
+ServerSpec ServerSpec::from_config(std::string_view name, const settings::app::McpServer& server) {
+    if (const auto* stdio = std::get_if<contracts::McpStdio>(&server.transport))
+        return {std::string(name), server.enabled, StdioSpec{stdio->command, stdio->args, stdio->env, {}}};
+    const auto& http = std::get<contracts::McpHttp>(server.transport);
+    return {std::string(name), server.enabled, HttpSpec{http.url, http.headers}};
+}
 
-json::Value ServerSpec::to_json() const {
-    json::Object out{{"name", name}, {"enabled", enabled}};
-    if (const auto* stdio = std::get_if<StdioSpec>(&transport)) {
-        out.emplace_back("type", "stdio");
-        out.emplace_back("command", stdio->command);
-        if (!stdio->args.empty()) out.emplace_back("args", json::Array(stdio->args.begin(), stdio->args.end()));
-        if (!stdio->env.empty()) out.emplace_back("env", string_map(stdio->env));
-        if (stdio->cwd) out.emplace_back("cwd", stdio->cwd->string());
-    } else {
-        const auto& http = std::get<HttpSpec>(transport);
-        out.emplace_back("type", "http");
-        out.emplace_back("url", http.url);
-        if (!http.headers.empty()) out.emplace_back("headers", string_map(http.headers));
+ToolFilter project_filter(settings::app::ProjectSettings settings) {
+    return [settings = std::move(settings)](std::string_view server, std::string_view tool) { return settings.mcp_tool_enabled(server, tool); };
+}
+
+std::string harness_tool_name(std::string_view server, std::string_view tool) { return "mcp__" + std::string(server) + "__" + std::string(tool); }
+
+std::vector<std::string> session_disabled_tools(const settings::app::ProjectSettings& settings) {
+    std::vector<std::string> out(settings.disabled_tools.begin(), settings.disabled_tools.end());
+    for (const auto& [server, tools] : settings.disabled_mcp_tools)
+        for (const auto& tool : tools) out.push_back(harness_tool_name(server, tool));
+    return out;
+}
+
+std::string host_tool_name(std::string_view server, std::string_view tool) {
+    std::string out;
+    for (const char c : std::string(server) + "__" + std::string(tool)) {
+        const auto u = static_cast<unsigned char>(c);
+        if ((u & 0xC0) == 0x80) continue; // one `_` per non-ASCII character
+        out.push_back((u < 128 && (std::isalnum(u) || c == '_' || c == '-')) ? c : '_');
     }
     return out;
 }
 
-#define LOA_FIELD(var, T, key, what)                                         \
-    auto var = field<T>(value, key, what);                                   \
-    if (!var) return std::unexpected(std::move(var.error()))
-#define LOA_REQUIRED(var, key)                                               \
-    LOA_FIELD(var, std::string, key, "a string");                            \
-    if (!*var) return std::unexpected("missing field `" + std::string(key) + "`")
+std::optional<contracts::surface::SurfaceUri> surface_uri(const model::Resource& resource) {
+    auto uri = contracts::surface::SurfaceUri::parse(resource.uri);
+    return uri ? std::optional(std::move(*uri)) : std::nullopt;
+}
 
-std::expected<ServerSpec, std::string> ServerSpec::from_json(const json::Value& value) {
-    if (!value.is_object()) return std::unexpected(std::string("invalid type, expected a server spec map"));
-    using Map = std::map<std::string, std::string>;
-    LOA_REQUIRED(name, "name");
-    LOA_FIELD(enabled, bool, "enabled", "a boolean");
-    LOA_REQUIRED(kind, "type");
-    ServerSpec spec{std::move(**name), enabled->value_or(true), {}};
-    if (**kind == "stdio") {
-        LOA_REQUIRED(command, "command");
-        LOA_FIELD(args, std::vector<std::string>, "args", "a sequence");
-        LOA_FIELD(env, Map, "env", "a map");
-        StdioSpec stdio{std::move(**command), args->value_or(std::vector<std::string>{}), env->value_or(Map{}), std::nullopt};
-        if (const auto* cwd = value.find("cwd"); cwd && !cwd->is_null()) {
-            if (!cwd->as_string()) return std::unexpected(std::string("invalid type for `cwd`, expected a path"));
-            stdio.cwd = std::filesystem::path(*cwd->as_string());
-        }
-        spec.transport = std::move(stdio);
-    } else if (**kind == "http") {
-        LOA_REQUIRED(url, "url");
-        LOA_FIELD(headers, Map, "headers", "a map");
-        spec.transport = HttpSpec{std::move(**url), headers->value_or(Map{})};
-    } else {
-        return std::unexpected("unknown variant `" + **kind + "`, expected `stdio` or `http`");
+// ---- protocol values ----
+
+namespace model {
+
+Result<Tool> Tool::from_json(const Json& value) {
+    auto name = required(value, "name", "a tool");
+    if (!name) return std::unexpected(name.error());
+    Tool tool{std::move(*name), opt(value, "title"), opt(value, "description"), {}, value};
+    if (const auto* schema = value.find("inputSchema"); schema && schema->as_object()) tool.input_schema = *schema->as_object();
+    return tool;
+}
+
+Result<Resource> Resource::from_json(const Json& value) {
+    auto uri = required(value, "uri", "a resource");
+    auto name = uri ? required(value, "name", "a resource") : uri;
+    if (!name) return std::unexpected(name.error());
+    return Resource{std::move(*uri), std::move(*name), opt(value, "description"), opt(value, "mimeType"), value};
+}
+
+Result<ResourceContents> ResourceContents::from_json(const Json& value) {
+    auto uri = required(value, "uri", "resource contents");
+    if (!uri) return std::unexpected(uri.error());
+    if (auto text = opt(value, "text")) return ResourceContents{std::move(*uri), opt(value, "mimeType"), std::move(*text), false};
+    if (auto blob = opt(value, "blob")) return ResourceContents{std::move(*uri), opt(value, "mimeType"), std::move(*blob), true};
+    return fail(Errc::parse, "resource contents have neither `text` nor `blob`");
+}
+
+Result<CallToolResult> CallToolResult::from_json(const Json& value) {
+    if (!value.is_object()) return fail(Errc::parse, "a tool result isn't an object");
+    CallToolResult result;
+    if (const auto* content = value.find("content"); content && content->as_array()) result.content = *content->as_array();
+    if (const auto* structured = value.find("structuredContent"); structured && !structured->is_null()) result.structured_content = *structured;
+    if (const auto* error = value.find("isError"); error && error->as_bool()) result.is_error = *error->as_bool();
+    return result;
+}
+
+contracts::ToolOutput CallToolResult::to_output() const {
+    contracts::ToolOutput output;
+    auto text = [&](std::string s) { output.blocks.emplace_back(contracts::TextBlock{std::move(s)}); };
+    auto field = [](const Json* object, std::string_view key) {
+        const auto* s = str(object, key);
+        return s ? *s : std::string();
+    };
+    for (const auto& block : content) {
+        const auto kind = field(&block, "type");
+        const auto* resource = block.find("resource");
+        if (kind == "text") text(field(&block, "text"));
+        else if (kind == "image") {
+            if (auto decoded = image(field(&block, "data"), field(&block, "mimeType"))) output.blocks.push_back(std::move(*decoded));
+            else text("[undecodable " + field(&block, "mimeType") + " image]");
+        } else if (kind == "resource") {
+            if (str(resource, "text")) text(*str(resource, "text"));
+            else text(resource && resource->find("blob") ? "[binary resource " + field(resource, "uri") + "]" : "[resource]");
+        } else if (kind == "resource_link") text("[resource " + field(&block, "uri") + "]");
+        else if (kind == "audio") text("[" + field(&block, "mimeType") + " audio]");
+        else text("[unsupported content]");
     }
+    if (output.blocks.empty() && structured_content) text(json::dump(*structured_content));
+    output.is_error = is_error;
+    return output;
+}
+
+} // namespace model
+
+std::optional<contracts::OutputBlock> image(std::string_view data, std::string_view mime) {
+    std::string bytes;
+    if (!harness::omp::rpc::base64_decode(data, bytes)) return std::nullopt;
+    const auto* begin = reinterpret_cast<const std::byte*>(bytes.data());
+    return contracts::ImageBlock{std::string(mime), std::vector<std::byte>(begin, begin + bytes.size())};
+}
+
+// ---- imports ----
+
+namespace import {
+
+namespace {
+
+namespace toml = settings::app::toml;
+using Spec = std::expected<ServerSpec, std::string>;
+
+const Json* get(const Json& entry, std::string_view key) {
+    const auto* value = entry.find(key);
+    return value && !value->is_null() ? value : nullptr;
+}
+
+// A string field; `bad` set when present with another type.
+std::optional<std::string> text(const Json& entry, std::string_view key, std::string& bad) {
+    const auto* value = get(entry, key);
+    if (value && !value->as_string()) bad = "`" + std::string(key) + "` isn't a string";
+    return value && value->as_string() ? std::optional(*value->as_string()) : std::nullopt;
+}
+
+std::vector<std::string> strings(const Json& entry, std::string_view key, std::string& bad) {
+    std::vector<std::string> out;
+    const auto* value = get(entry, key);
+    if (value && !value->as_array()) bad = "`" + std::string(key) + "` isn't a list";
+    for (const auto& item : value && value->as_array() ? *value->as_array() : json::Array{}) {
+        if (item.as_string()) out.push_back(*item.as_string());
+        else bad = "`" + std::string(key) + "` holds a non string";
+    }
+    return out;
+}
+
+// Numbers and booleans are written as text.
+Map map(const Json& entry, std::string_view key, std::string& bad) {
+    Map out;
+    const auto* value = get(entry, key);
+    if (value && !value->as_object()) bad = "`" + std::string(key) + "` isn't a map";
+    for (const auto& [name, item] : value && value->as_object() ? *value->as_object() : json::Object{}) {
+        if (item.as_string()) out.insert_or_assign(name, *item.as_string());
+        else if (item.is_number() || item.is_bool()) out.insert_or_assign(name, json::dump(item));
+        else bad = "`" + std::string(key) + "." + name + "` isn't a string";
+    }
+    return out;
+}
+
+// One entry in any dialect: Claude/Cursor `type`/`headers`/`disabled`, Codex `http_headers`/`bearer_token`/`enabled`.
+Spec entry_spec(std::string_view name, const Json& entry) {
+    if (!entry.is_object()) return std::unexpected(std::string("the entry isn't an object"));
+    std::string bad;
+    const auto kind = text(entry, "type", bad);
+    const bool http = kind && (*kind == "http" || *kind == "streamable-http" || *kind == "streamableHttp");
+    if (kind == "sse") return std::unexpected(std::string("SSE servers aren't supported, only streamable HTTP"));
+    if (kind && *kind != "stdio" && !http) return std::unexpected("transport `" + *kind + "` isn't supported");
+    if (get(entry, "envFile")) return std::unexpected(std::string("`envFile` isn't supported"));
+    if (auto var = text(entry, "bearer_token_env_var", bad))
+        return std::unexpected("the bearer token comes from the environment variable `" + *var + "`, which isn't supported");
+    if (!map(entry, "env_http_headers", bad).empty())
+        return std::unexpected(std::string("headers taken from environment variables (`env_http_headers`) aren't supported"));
+    auto command = text(entry, "command", bad);
+    auto url = text(entry, "url", bad);
+    Transport transport;
+    if (command && !http) {
+        auto cwd = text(entry, "cwd", bad);
+        transport = StdioSpec{std::move(*command), strings(entry, "args", bad), map(entry, "env", bad),
+                              cwd ? std::optional<std::filesystem::path>(*cwd) : std::nullopt};
+    } else if (url) {
+        auto headers = map(entry, "headers", bad);
+        for (auto& [k, v] : map(entry, "http_headers", bad)) headers.insert_or_assign(k, std::move(v));
+        if (auto token = text(entry, "bearer_token", bad)) headers.insert_or_assign("Authorization", "Bearer " + *token);
+        transport = HttpSpec{std::move(*url), std::move(headers)};
+    } else if (bad.empty()) {
+        return std::unexpected(std::string("the entry needs a `command` or a `url`"));
+    }
+    if (!bad.empty()) return std::unexpected(bad);
+    const auto flag = [&](std::string_view key) { return get(entry, key) && get(entry, key)->as_bool() ? *get(entry, key)->as_bool() : std::optional<bool>(); };
+    ServerSpec spec{std::string(name), flag("enabled").value_or(true) && !flag("disabled").value_or(false), std::move(transport)};
+    if (auto ok = spec.validate(); !ok) return std::unexpected(ok.error().msg);
     return spec;
 }
 
-#undef LOA_REQUIRED
-#undef LOA_FIELD
+Json to_json(const toml::Value& value) {
+    return std::visit(
+        [](const auto& v) -> Json {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, toml::Datetime>) return v.text;
+            else if constexpr (std::is_same_v<T, toml::Array>) {
+                json::Array out;
+                for (const auto& item : v) out.push_back(to_json(item));
+                return out;
+            } else if constexpr (std::is_same_v<T, toml::Table>) {
+                json::Object out;
+                for (const auto& [k, item] : v) out.emplace_back(k, to_json(item));
+                return out;
+            } else return Json(v);
+        },
+        value.data);
+}
+
+// The `mcpServers`-style tables of a file's text, outermost first.
+Result<std::vector<Json>> server_tables(const Source& source, std::string_view text) {
+    if (source.app == App::Codex) {
+        auto root = toml::parse(text);
+        if (!root) return fail(Errc::parse, root.error());
+        auto it = root->find("mcp_servers");
+        if (it == root->end()) return std::vector<Json>{};
+        return std::vector<Json>{to_json(it->second)};
+    }
+    auto root = json::parse(text);
+    if (!root) return std::unexpected(root.error());
+    std::vector<Json> out;
+    if (const auto* servers = root->find("mcpServers")) out.push_back(*servers);
+    if (const auto* projects = source.project ? root->find("projects") : nullptr)
+        if (const auto* local = projects->find(source.project->string()); local && local->find("mcpServers"))
+            out.push_back(*local->find("mcpServers"));
+    return out;
+}
+
+} // namespace
+
+Result<std::vector<Found>> Source::read() const {
+    std::ifstream in(path, std::ios::binary);
+    std::error_code ec;
+    if (!in) {
+        if (!std::filesystem::exists(path, ec) && !ec) return std::vector<Found>();
+        return fail(Errc::io, "reading " + path.string());
+    }
+    std::ostringstream text;
+    text << in.rdbuf();
+    auto tables = server_tables(*this, text.str());
+    if (!tables) return fail(tables.error().code, "parsing " + path.string() + ": " + tables.error().msg);
+    std::vector<Found> out;
+    for (const auto& table : *tables) {
+        if (!table.as_object()) continue;
+        const auto first = out.size();
+        for (const auto& [name, entry] : *table.as_object()) out.push_back(Found{app, path, name, entry_spec(name, entry)});
+        std::ranges::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(), {}, &Found::name);
+    }
+    return out;
+}
+
+std::vector<Source> defaults(const std::filesystem::path& home, const std::optional<std::filesystem::path>& project) {
+    std::vector<Source> files{{App::Claude, home / ".claude.json", project}};
+    if (project) files.push_back({App::Claude, *project / ".mcp.json", {}});
+    files.push_back({App::Cursor, home / ".cursor/mcp.json", {}});
+    if (project) files.push_back({App::Cursor, *project / ".cursor/mcp.json", {}});
+    files.push_back({App::Codex, home / ".codex/config.toml", {}});
+    return files;
+}
+
+std::vector<ServerSpec> Report::imported() const {
+    std::vector<ServerSpec> out;
+    for (const auto& entry : entries)
+        if (entry.outcome == Outcome::imported) out.push_back(*entry.found.spec);
+    return out;
+}
+
+Report scan(std::span<const Source> files) {
+    Report report;
+    for (const auto& file : files) {
+        auto found = file.read();
+        if (!found) report.file_errors.emplace_back(file.path, found.error().msg);
+        else
+            for (auto& item : *found) {
+                const auto outcome = item.spec ? Outcome::imported : Outcome::unsupported;
+                auto detail = item.spec ? std::string() : item.spec.error();
+                report.entries.push_back({std::move(item), outcome, std::move(detail)});
+            }
+    }
+    return report;
+}
+
+Report plan(std::span<const ServerSpec> existing, std::vector<Found> found) {
+    std::vector<ServerSpec> known(existing.begin(), existing.end());
+    Report report;
+    for (auto& item : found) {
+        Entry entry{std::move(item), Outcome::unsupported, {}};
+        if (!entry.found.spec) {
+            entry.detail = entry.found.spec.error();
+        } else if (auto other = std::ranges::find_if(known, [&](const ServerSpec& o) {
+                       return o.same_server(*entry.found.spec) || o.name == entry.found.spec->name;
+                   });
+                   other != known.end()) {
+            entry.outcome = Outcome::duplicate;
+            entry.detail = other->name;
+        } else {
+            entry.outcome = Outcome::imported;
+            known.push_back(*entry.found.spec);
+        }
+        report.entries.push_back(std::move(entry));
+    }
+    return report;
+}
+
+} // namespace import
 
 } // namespace loa::mcp

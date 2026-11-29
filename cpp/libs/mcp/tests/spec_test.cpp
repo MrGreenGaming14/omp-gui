@@ -1,104 +1,110 @@
-// Ports of the inline tests of `spec.rs` and `manager.rs`.
-
 #include <doctest/doctest.h>
 
-#include "loa/mcp/manager.hpp"
-#include "loa/mcp/spec.hpp"
+#include <fstream>
+
+#include "loa/mcp/mcp.hpp"
+#include "loa/runtime/fs.hpp"
 
 using namespace loa::mcp;
-namespace json = loa::runtime::json;
-using Env = std::map<std::string, std::string>;
-using Words = std::vector<std::string>;
+using loa::Errc;
 
-TEST_CASE("command lines parse and round trip") {
+TEST_CASE("StdioSpec::parse") {
     struct Case {
         const char* line;
-        const char* command;
-        Words args;
-        Env env;
+        std::optional<StdioSpec> expected;
+        std::optional<std::string> back; // command_line(), when it differs from `line`
     };
     const Case cases[] = {
-        {R"(TOKEN=a\ b DEBUG=1 npx -y "@scope/server name" --dir='/tmp/x y')", "npx", {"-y", "@scope/server name", "--dir=/tmp/x y"},
-         {{"TOKEN", "a b"}, {"DEBUG", "1"}}},
-        {"server KEY=value", "server", {"KEY=value"}, {}},
+        {"npx -y server", StdioSpec{"npx", {"-y", "server"}, {}, {}}, {}},
+        {"TOKEN=abc npx \"@scope/x y\"", StdioSpec{"npx", {"@scope/x y"}, {{"TOKEN", "abc"}}, {}}, "TOKEN=abc npx '@scope/x y'"},
+        {"a 'it''s' \"q\\\"\"", StdioSpec{"a", {"its", "q\""}, {}, {}}, "a its 'q\"'"},
+        {"X=1", std::nullopt, {}},
+        {"cmd 'open", std::nullopt, {}},
+        {"", std::nullopt, {}},
     };
     for (const auto& c : cases) {
-        CAPTURE(c.line);
-        auto spec = StdioSpec::parse(c.line);
-        REQUIRE(spec);
-        CHECK(spec->command == c.command);
-        CHECK(spec->args == c.args);
-        CHECK(spec->env == c.env);
-        auto line = spec->command_line();
-        REQUIRE(line);
-        auto back = StdioSpec::parse(*line);
-        REQUIRE(back);
-        CHECK(*back == *spec);
-    }
-    const std::pair<const char*, const char*> bad[] = {{"  ", "empty"}, {"A=1", "empty"}, {"npx 'open", "unclosed"}};
-    for (const auto& [line, want] : bad) {
-        CAPTURE(line);
-        auto spec = StdioSpec::parse(line);
-        REQUIRE(!spec);
-        CHECK(spec.error().to_string().find(want) != std::string::npos);
+        SUBCASE(c.line) {
+            auto parsed = StdioSpec::parse(c.line);
+            REQUIRE(parsed.has_value() == c.expected.has_value());
+            if (!parsed) continue;
+            CHECK(*parsed == *c.expected);
+            CHECK(parsed->command_line() == c.back.value_or(c.line));
+        }
     }
 }
 
-TEST_CASE("urls, headers and names are checked") {
-    auto header = [](const char* name) { return std::map<std::string, std::string>{{name, "x"}}; };
-    CHECK(HttpSpec::make("https://mcp.example.com/mcp"));
-    CHECK(HttpSpec::make("ftp://example.com").error().kind == Error::Kind::Url);
-    CHECK(HttpSpec::make("not a url").error().kind == Error::Kind::Url);
-    CHECK(HttpSpec::make("http://127.0.0.1:1/mcp", header("Mcp-Session-Id")).error().kind == Error::Kind::ReservedHeader);
-    CHECK(HttpSpec::make("http://127.0.0.1:1/mcp", header("Bad Header")).error().kind == Error::Kind::Header);
-    CHECK(HttpSpec::make("http://127.0.0.1:1/mcp", header("Authorization")));
-    CHECK(HttpSpec::make("  https://trimmed.example.com/mcp ")->url == "https://trimmed.example.com/mcp");
-    CHECK(*parse_header("Authorization:  Bearer abc ") == std::pair<std::string, std::string>{"Authorization", "Bearer abc"});
-    CHECK(!parse_header("no colon"));
-    const std::pair<const char*, bool> names[] = {{"hub-mcp_2.0", true}, {"", false}, {"has space", false}, {"a/b", false}};
-    for (const auto& [name, ok] : names) {
-        CAPTURE(name);
-        CHECK(validate_name(name).has_value() == ok);
+TEST_CASE("spec validation") {
+    struct Case {
+        const char* name;
+        Transport transport;
+        bool ok;
+    };
+    const Case cases[] = {
+        {"ok", StdioSpec{"cmd", {}, {}, {}}, true},
+        {"bad name!", StdioSpec{"cmd", {}, {}, {}}, false},
+        {"blank", StdioSpec{"  ", {}, {}, {}}, false},
+        {"http", HttpSpec{"https://Example.com/mcp", {{"Authorization", "Bearer x"}}}, true},
+        {"scheme", HttpSpec{"ftp://example.com", {}}, false},
+        {"reserved", HttpSpec{"http://h/mcp", {{"Mcp-Session-Id", "x"}}}, false},
+        {"badheader", HttpSpec{"http://h/mcp", {{"a b", "x"}}}, false},
+    };
+    for (const auto& c : cases) {
+        SUBCASE(c.name) {
+            auto made = ServerSpec::make(c.name, c.transport);
+            CHECK(made.has_value() == c.ok);
+            if (!made) CHECK(made.error().code == Errc::invalid_argument);
+        }
     }
-    auto spec = ServerSpec::make("fs", *StdioSpec::parse("mcp-fs /tmp"));
-    REQUIRE(spec);
-    const auto value = spec->to_json();
-    CHECK(json::dump(value) == R"({"name":"fs","enabled":true,"type":"stdio","command":"mcp-fs","args":["/tmp"]})");
-    CHECK(*ServerSpec::from_json(value) == *spec);
-    auto defaulted = ServerSpec::from_json(*json::parse(R"({"name":"w","type":"http","url":"https://x.test"})"));
-    REQUIRE(defaulted);
-    CHECK(defaulted->enabled);
+    CHECK(same_url("http://EXAMPLE.com:80/x", "http://example.com/x"));
+    CHECK_FALSE(same_url("http://a/x", "http://a/y"));
+    CHECK(parse_header(" X-Key :  v ") == std::pair<std::string, std::string>{"X-Key", "v"});
+    CHECK_FALSE(parse_header("novalue"));
+    const ServerSpec spec{"s", false, StdioSpec{"cmd", {"a"}, {{"K", "V"}}, {}}};
+    CHECK(ServerSpec::from_config("s", spec.to_config()) == spec);
+    CHECK(harness_tool_name("srv", "t") == "mcp__srv__t");
+    CHECK(host_tool_name("s.v", "t\xC3\xA9") == "s_v__t_");
 }
 
-TEST_CASE("same_server compares transports, not names") {
-    auto stdio = [](const char* name, const char* line) { return *ServerSpec::make(name, *StdioSpec::parse(line)); };
-    auto http = [](const char* name, const char* url) { return *ServerSpec::make(name, *HttpSpec::make(url)); };
-    CHECK(stdio("a", "srv -v").same_server(stdio("b", "ENV=1 srv -v")));
-    CHECK(!stdio("a", "srv -v").same_server(stdio("a", "srv")));
-    CHECK(http("a", "https://X.test/mcp").same_server(http("b", "https://x.test:443/mcp")));
-    CHECK(http("a", "https://x.test").same_server(http("b", "https://x.test/")));
-    CHECK(!http("a", "https://x.test/a").same_server(http("b", "https://x.test/b")));
-    CHECK(!http("a", "https://x.test").same_server(stdio("a", "srv")));
-}
+TEST_CASE("import") {
+    auto dir = loa::runtime::TempDir::create();
+    REQUIRE(dir);
+    const auto home = dir->path(), project = dir->path() / "proj";
+    std::filesystem::create_directories(home / ".codex");
+    std::filesystem::create_directories(project);
+    std::ofstream(home / ".claude.json") << R"({"mcpServers":{"b":{"command":"npx","args":["b"]},"a":{"type":"sse","url":"http://x"}},
+        "projects":{")" + project.string() + R"(":{"mcpServers":{"local":{"type":"http","url":"http://l/mcp","headers":{"N":1}}}}}})";
+    std::ofstream(project / ".mcp.json") << "{ not json";
+    std::ofstream(home / ".codex" / "config.toml") << "[mcp_servers.c]\ncommand = \"npx\"\nargs = [\"b\"]\nenabled = false\n"
+                                                      "[mcp_servers.h]\nurl = \"http://h/mcp\"\nbearer_token = \"t\"\n";
+    auto report = import::scan(import::defaults(home, project));
+    REQUIRE(report.file_errors.size() == 1);
+    CHECK(report.file_errors[0].first == project / ".mcp.json");
 
-TEST_CASE("backoff doubles up to the cap") {
-    const Backoff backoff{std::chrono::milliseconds(100), std::chrono::seconds(1)};
-    std::vector<long long> delays;
-    for (std::uint32_t attempt = 0; attempt < 6; ++attempt) delays.push_back(backoff.delay(attempt).count());
-    CHECK(delays == std::vector<long long>{100, 200, 400, 800, 1000, 1000});
-    CHECK(backoff.delay(UINT32_MAX) == std::chrono::seconds(1));
-
-    const Options defaults;
-    CHECK(defaults.backoff.initial == std::chrono::milliseconds(500));
-    CHECK(defaults.backoff.max == std::chrono::seconds(30));
-    CHECK(defaults.connect_timeout == std::chrono::seconds(30));
-    std::vector<long long> restarts;
-    for (std::uint32_t attempt = 0; attempt < 9; ++attempt) restarts.push_back(defaults.backoff.delay(attempt).count());
-    CHECK(restarts == std::vector<long long>{500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000});
-}
-
-TEST_CASE("error messages read like the Rust ones") {
-    CHECK(Error::invalid_name("a b").to_string() == "`a b` isn't a valid server name: use letters, digits, `-`, `_` or `.`");
-    CHECK(Error::reserved_header("Accept").to_string() == "the `Accept` header is set by the MCP client and can't be overridden");
-    CHECK(Error::not_allowed("s", "t").to_string() == "tool `t` of server `s` isn't allowed here");
+    struct Case {
+        const char* name;
+        import::Outcome outcome;
+        std::string detail;
+    };
+    const Case expected[] = {
+        {"a", import::Outcome::unsupported, "SSE servers aren't supported, only streamable HTTP"},
+        {"b", import::Outcome::imported, ""},
+        {"local", import::Outcome::imported, ""},
+        {"c", import::Outcome::duplicate, "b"},
+        {"h", import::Outcome::imported, ""},
+    };
+    std::vector<import::Found> found;
+    for (auto& entry : report.entries) found.push_back(entry.found);
+    const auto planned = import::plan({}, std::move(found));
+    REQUIRE(planned.entries.size() == std::size(expected));
+    for (std::size_t i = 0; i < planned.entries.size(); ++i) {
+        SUBCASE(expected[i].name) {
+            CHECK(planned.entries[i].found.name == expected[i].name);
+            CHECK(planned.entries[i].outcome == expected[i].outcome);
+            CHECK(planned.entries[i].detail == expected[i].detail);
+        }
+    }
+    const auto imported = planned.imported();
+    REQUIRE(imported.size() == 3);
+    CHECK(std::get<HttpSpec>(imported[1].transport).headers.at("N") == "1");
+    CHECK(std::get<HttpSpec>(imported[2].transport).headers.at("Authorization") == "Bearer t");
 }
