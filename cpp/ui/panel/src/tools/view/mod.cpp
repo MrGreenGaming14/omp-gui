@@ -27,13 +27,20 @@ QWidget* card(const std::vector<QWidget*>& rows) {
     auto* content = new QWidget;
     auto* l = new QVBoxLayout(content);
     l->setContentsMargins(0, 0, 0, 0);
+    // Rust `rule::horizontal(1)`.
+    constexpr int RULE_WIDTH = 1;
     l->setSpacing(0);
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (i > 0) {
-            auto* rule = new QFrame;
-            rule->setFrameShape(QFrame::HLine);
+            // Rust: a 1px rule in the line colour, inset by Xs.
+            auto* rule = new QWidget;
             rule->setAccessibleName(QStringLiteral("divider"));
-            l->addWidget(rule);
+            rule->setFixedHeight(RULE_WIDTH);
+            rule->setAttribute(Qt::WA_StyledBackground, true);
+            rule->setStyleSheet(QString::fromStdString(std::format("background: {};", kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
+            auto* inset_rule = vcol({rule});
+            inset_rule->layout()->setContentsMargins(spi(SpaceRole::Xs), 0, spi(SpaceRole::Xs), 0);
+            l->addWidget(inset_rule);
         }
         l->addWidget(rows[i]);
     }
@@ -47,7 +54,11 @@ QWidget* note_row(std::string_view s) {
 }
 
 QPushButton* row_button(QWidget* content, std::string_view name, std::function<void()> on) {
-    return content_button(content, name, ButtonKind::row(false), std::move(on));
+    // Rust `row_pad`: S above and below, M at the sides.
+    auto* b = content_button(content, name, ButtonKind::row(false), std::move(on));
+    b->layout()->setContentsMargins(spi(SpaceRole::M), spi(SpaceRole::S), spi(SpaceRole::M), spi(SpaceRole::S));
+    b->setMinimumHeight(content->sizeHint().height() + 2 * spi(SpaceRole::S));
+    return b;
 }
 
 kit::Tone detail_tone(DetailState s) {
@@ -224,6 +235,8 @@ ToolsView::ToolsView(QWidget* parent) : QWidget(parent) {
     search_ = new QLineEdit;
     search_->setPlaceholderText(QStringLiteral("Filter tools, servers and hosts"));
     search_->setAccessibleName(QStringLiteral("tools filter"));
+    search_->setFont(kit::qt::font(TextRole::Label));
+    search_->setTextMargins(spi(SpaceRole::S) / 2, 0, spi(SpaceRole::S) / 2, 0);
     connect(search_, &QLineEdit::textEdited, this, [this](const QString& t) { emit message(tools::msg::FilterChanged{t.toStdString()}); });
     controls_ = new QWidget;
     body_ = new QWidget;
@@ -233,10 +246,26 @@ ToolsView::ToolsView(QWidget* parent) : QWidget(parent) {
 }
 
 void ToolsView::render(const tools::State& state) {
+    shown_ = state;
+    // A new view has no width yet: it starts stacked and its first resize lays it out in two columns if wide.
+    wide_ = testAttribute(Qt::WA_Resized) && width() >= tools::view::TWO_COLUMNS;
+    build();
+}
+
+void ToolsView::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (shown_ && (width() >= tools::view::TWO_COLUMNS) != wide_) {
+        wide_ = !wide_;
+        build();
+    }
+}
+
+void ToolsView::build() {
     using tools::Section;
     namespace m = tools::msg;
+    const auto& state = *shown_;
     tools::view::Emit emit_fn = [this](tools::Message msg) { emit message(msg); };
-    const bool wide = width() >= tv::TWO_COLUMNS;
+    const bool wide = wide_;
     const auto catalog = state.catalog();
 
     std::size_t builtin_count = 0;
@@ -267,6 +296,9 @@ void ToolsView::render(const tools::State& state) {
         auto* combo = new QComboBox;
         combo->setAccessibleName(QStringLiteral("project"));
         combo->setPlaceholderText(QStringLiteral("Choose a project"));
+        // Rust: Caption text, label-column wide.
+        combo->setFont(kit::qt::font(TextRole::Caption));
+        combo->setFixedWidth(px(theme::width(theme::LayoutRole::LabelColumn)));
         int current = -1;
         for (std::size_t i = 0; i < state.projects().size(); ++i) {
             combo->addItem(QString::fromStdString(state.projects()[i].name));
