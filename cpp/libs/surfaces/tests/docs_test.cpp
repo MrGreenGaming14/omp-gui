@@ -107,7 +107,7 @@ TEST_CASE("the docs server opens files as surfaces") {
     auto dir = loa::runtime::TempDir::create();
     test::write_docx(dir->path() / "a.docx");
     docs::DocsServer server(docs::Fonts::none());
-    auto surface = server.open_file_blocking(dir->path() / "a.docx");
+    auto surface = server.open_file(dir->path() / "a.docx");
     REQUIRE(surface);
     CHECK((*surface)->info().mode == cs::SurfaceMode::Document);
     CHECK((*surface)->info().name == "a.docx");
@@ -117,5 +117,5 @@ TEST_CASE("the docs server opens files as surfaces") {
     CHECK(server.surface((*surface)->uri()));
     server.close((*surface)->uri());
     CHECK(!server.surface((*surface)->uri()));
-    CHECK(server.open_file_blocking(dir->path() / "missing.docx").error().code == loa::Errc::io);
+    CHECK(server.open_file(dir->path() / "missing.docx").error().code == loa::Errc::io);
 }

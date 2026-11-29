@@ -55,8 +55,7 @@ TEST_CASE("still frames apply to a picture") {
 }
 
 TEST_CASE("the frame feed numbers frames and replays the last keyframe") {
-    asio::io_context io;
-    surfaces::FrameFeed feed(io.get_executor(), 4);
+    surfaces::FrameFeed feed(4);
     CHECK(!feed.republish_keyframe());
     auto rx = feed.subscribe();
     feed.publish(test::frame(99, cs::Encoding::Rgba, true, 4));

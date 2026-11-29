@@ -11,7 +11,7 @@
 #include <limits>
 #include <mutex>
 
-#include "loa/contracts/surface_channel.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/time.hpp"
 #include "surface.pb.h"
 
@@ -135,7 +135,6 @@ pb::StreamMessage close_message(std::string reason) {
     return message([&](pb::StreamMessage& m) { m.mutable_close()->set_reason(std::move(reason)); });
 }
 std::unexpected<Error> violation(std::string what) { return fail(Errc::protocol, "protocol violation: " + what); }
-std::unexpected<Error> surface_error(const cs::SurfaceError& e) { return std::unexpected(e.to_error()); }
 
 // ---- queues ---------------------------------------------------------------------------------
 
@@ -584,10 +583,10 @@ class Session {
         std::optional<cs::StreamInfo> stream;
         if (pixel) {
             auto subscribed = surface->frames();
-            if (!subscribed) co_return surface_error(subscribed.error());
+            if (!subscribed) co_return std::unexpected(subscribed.error());
             frames = std::move(*subscribed);
-            auto negotiated = co_await surface->negotiate(encodings);
-            if (!negotiated) co_return surface_error(negotiated.error());
+            auto negotiated = co_await runtime::offload([&] { return surface->negotiate(encodings); });
+            if (!negotiated) co_return std::unexpected(negotiated.error());
             stream = std::move(*negotiated);
         }
         auto accept = message([&](pb::StreamMessage& m) {
@@ -626,10 +625,10 @@ class Session {
         case pb::StreamMessage::BODY_NOT_SET: co_return true;
         case pb::StreamMessage::kInput:
             if (auto ev = input_from_wire((*next)->input()))
-                if (auto r = co_await surface.input(std::move(*ev)); !r) co_return surface_error(r.error());
+                if (auto r = co_await runtime::offload([&] { return surface.input(std::move(*ev)); }); !r) co_return std::unexpected(r.error());
             co_return true;
         case pb::StreamMessage::kKeyframeRequest:
-            if (auto r = co_await surface.request_keyframe(); !r) co_return surface_error(r.error());
+            if (auto r = co_await runtime::offload([&] { return surface.request_keyframe(); }); !r) co_return std::unexpected(r.error());
             co_return true;
         case pb::StreamMessage::kClose: co_return false;
         default: co_return co_await abort("unexpected message in pixel mode");
@@ -640,7 +639,7 @@ class Session {
     asio::awaitable<Result<bool>> on_frame(cs::Surface& surface, FrameEvent& got, const std::vector<cs::Encoding>& encodings,
                                            bool use_datagrams, std::pair<std::uint32_t, std::uint32_t>& size) {
         if (got.lagged > 0) // deltas can't be decoded until a keyframe
-            if (auto r = co_await surface.request_keyframe(); !r) co_return surface_error(r.error());
+            if (auto r = co_await runtime::offload([&] { return surface.request_keyframe(); }); !r) co_return std::unexpected(r.error());
         if (!got.frame) {
             if (auto r = co_await conn_->send(close_message("the surface closed")); !r) co_return std::unexpected(std::move(r).error());
             if (auto r = co_await conn_->finish(); !r) co_return std::unexpected(std::move(r).error());
@@ -676,13 +675,14 @@ class Session {
 
     asio::awaitable<Result<void>> serve_pixels(std::shared_ptr<cs::Surface> surface, std::shared_ptr<cs::FrameReceiver> frames,
                                                std::vector<cs::Encoding> encodings, bool datagrams, const cs::SurfaceInfo& info) {
-        if (auto r = co_await surface->request_keyframe(); !r) co_return surface_error(r.error());
+        if (auto r = co_await runtime::offload([&] { return surface->request_keyframe(); }); !r) co_return std::unexpected(r.error());
         auto ex = co_await asio::this_coro::executor;
         auto box = std::make_shared<Mailbox<ServerEvent>>(ex);
         Pump reading(ex, read_pump<ServerEvent>(conn_, box));
         Pump framing(ex, [](std::shared_ptr<cs::FrameReceiver> rx, std::shared_ptr<Mailbox<ServerEvent>> b) -> asio::awaitable<void> {
             for (;;) {
-                auto frame = co_await rx->recv();
+                auto frame = co_await runtime::offload([&] { return rx->recv(std::chrono::milliseconds(250)); });
+                if (frame && !*frame) continue; // nothing yet
                 const bool last = !frame.has_value();
                 if (!b->push(ServerEvent(std::in_place_index<1>, FrameEvent{std::move(frame), rx->take_lagged()})) || last) co_return;
             }
@@ -704,8 +704,8 @@ class Session {
 
     // Sends the file once, then waits for the viewer to close.
     asio::awaitable<Result<void>> serve_document(std::shared_ptr<cs::Surface> surface) {
-        auto doc = co_await surface->document();
-        if (!doc) co_return surface_error(doc.error());
+        auto doc = co_await runtime::offload([&] { return surface->document(); });
+        if (!doc) co_return std::unexpected(doc.error());
         const auto& data = doc->data;
         auto header = message([&](pb::StreamMessage& m) {
             auto* h = m.mutable_document_header();
@@ -845,7 +845,7 @@ Result<cs::SurfaceInfo> accepted_info(const pb::StreamMessage& reply, const cs::
     const auto& m = a.info();
     if (m.mode() != WIRE_PIXEL && m.mode() != WIRE_DOCUMENT) return violation(std::format("unknown surface mode {}", m.mode()));
     auto parsed = cs::SurfaceUri::parse(m.uri());
-    if (!parsed) return surface_error(parsed.error());
+    if (!parsed) return std::unexpected(parsed.error());
     if (*parsed != uri) return violation(std::format("asked for {}, the server opened {}", uri.as_str(), parsed->as_str()));
     return cs::SurfaceInfo{std::move(*parsed), m.name(), m.width(), m.height(),
                            m.mode() == WIRE_PIXEL ? cs::SurfaceMode::Pixel : cs::SurfaceMode::Document,

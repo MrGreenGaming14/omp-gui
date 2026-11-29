@@ -1,18 +1,13 @@
 #include "loa/surfaces/video.hpp"
 
-#include <asio/co_spawn.hpp>
-#include <asio/detached.hpp>
-#include <asio/use_future.hpp>
 #include <wels/codec_api.h>
 
 #include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <format>
-#include <future>
 #include <mutex>
 
-#include "loa/contracts/surface_channel.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/proc.hpp"
@@ -485,7 +480,6 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
 
     std::shared_ptr<const LiveVideo> live;
     std::weak_ptr<cs::Surface> source;
-    asio::any_io_executor executor;
     std::mutex mutex;
     std::optional<EncoderInfo> wanted;
     std::optional<cs::StreamInfo> stream;
@@ -502,9 +496,9 @@ struct VideoSurface::Shared : std::enable_shared_from_this<Shared> {
     void source_keyframe() {
         if (stop.load()) return;
         if (auto s = source.lock())
-            asio::co_spawn(executor, [](std::shared_ptr<cs::Surface> s) -> contracts::Awaitable<void> {
-                if (auto r = co_await s->request_keyframe(); !r) log::debug(TARGET, "asking the source for a keyframe: " + r.error().message());
-            }(std::move(s)), asio::detached);
+            std::thread([s = std::move(s)] { // off the frame thread: the source may block
+                if (auto r = s->request_keyframe(); !r) log::debug(TARGET, "asking the source for a keyframe: " + r.error().msg);
+            }).detach();
     }
 
     void warm(const EncoderInfo& info, std::pair<std::uint32_t, std::uint32_t> size) {
@@ -542,18 +536,9 @@ class Worker {
 
     void run(const std::shared_ptr<cs::FrameReceiver>& source) {
         while (!s_->stop.load()) {
-            auto next = asio::co_spawn(s_->executor, [](std::shared_ptr<cs::FrameReceiver> rx) -> contracts::Awaitable<cs::Result<std::shared_ptr<const cs::Frame>>> {
-                co_return co_await rx->recv();
-            }(source), asio::use_future);
-            while (next.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
-                if (s_->stop.load()) return;
-            cs::Result<std::shared_ptr<const cs::Frame>> first;
-            try {
-                first = next.get();
-            } catch (...) {
-                return; // the executor went away
-            }
+            auto first = source->recv(std::chrono::milliseconds(50));
             if (!first || s_->stop.load()) return;
+            if (!*first) continue; // nothing yet; look at `stop` again
             std::vector<std::shared_ptr<const cs::Frame>> batch{std::move(*first)};
             while (auto f = source->try_recv()) batch.push_back(std::move(f));
             if (source->take_lagged() > 0) s_->source_keyframe();
@@ -679,18 +664,17 @@ class Worker {
 } // namespace
 
 cs::Result<std::shared_ptr<VideoSurface>> VideoSurface::make(std::shared_ptr<cs::Surface> inner, std::shared_ptr<const LiveVideo> live,
-                                                             bool enabled, const asio::any_io_executor& executor) {
+                                                             bool enabled) {
     auto source = inner->frames();
     if (!source) return std::unexpected(source.error());
     auto shared = std::make_shared<Shared>();
     shared->live = std::move(live);
     shared->source = inner;
-    shared->executor = executor;
     shared->enabled = enabled;
     std::shared_ptr<VideoSurface> surface(new VideoSurface());
     surface->inner_ = std::move(inner);
     surface->shared_ = shared;
-    surface->frames_ = std::make_shared<cs::FrameSender>(executor, 8);
+    surface->frames_ = std::make_shared<cs::FrameSender>(8);
     surface->worker_ = std::thread([w = Worker(shared, surface->frames_), rx = std::move(*source)]() mutable { w.run(rx); });
     return surface;
 }
@@ -702,11 +686,11 @@ VideoSurface::~VideoSurface() {
     else worker_.join();
 }
 
-contracts::Awaitable<cs::Result<std::optional<cs::StreamInfo>>> VideoSurface::set_video(bool enabled) {
+cs::Result<std::optional<cs::StreamInfo>> VideoSurface::set_video(bool enabled) {
     shared_->enabled = enabled;
     auto accepted = shared_->locked([&] { return shared_->accepted; });
-    if (accepted.empty()) co_return stream();
-    co_return co_await negotiate(std::move(accepted));
+    if (accepted.empty()) return stream();
+    return negotiate(std::move(accepted));
 }
 
 cs::Result<std::shared_ptr<cs::FrameReceiver>> VideoSurface::frames() {
@@ -716,22 +700,22 @@ cs::Result<std::shared_ptr<cs::FrameReceiver>> VideoSurface::frames() {
     return frames;
 }
 
-contracts::Awaitable<cs::Result<void>> VideoSurface::request_keyframe() {
+cs::Result<> VideoSurface::request_keyframe() {
     shared_->keyframe = true;
-    co_return co_await inner_->request_keyframe();
+    return inner_->request_keyframe();
 }
 
-contracts::Awaitable<cs::Result<void>> VideoSurface::input(cs::InputEvent event) {
+cs::Result<> VideoSurface::input(cs::InputEvent event) {
     if (const auto* r = std::get_if<cs::input::Resize>(&event.input); r && r->width % 2 == 0 && r->height % 2 == 0 && frames_->receiver_count() > 0)
         if (auto wanted = shared_->locked([&] { return shared_->wanted; }); wanted && is_hardware(wanted->accel))
             shared_->warm(*wanted, {r->width, r->height});
-    co_return co_await inner_->input(std::move(event));
+    return inner_->input(std::move(event));
 }
 
-contracts::Awaitable<cs::Result<cs::Document>> VideoSurface::document() { co_return co_await inner_->document(); }
-contracts::Awaitable<cs::Result<cs::Bytes>> VideoSurface::screenshot() { co_return co_await inner_->screenshot(); }
+cs::Result<cs::Document> VideoSurface::document() { return inner_->document(); }
+cs::Result<cs::Bytes> VideoSurface::screenshot() { return inner_->screenshot(); }
 
-contracts::Awaitable<cs::Result<std::optional<cs::StreamInfo>>> VideoSurface::negotiate(std::vector<cs::Encoding> accepted) {
+cs::Result<std::optional<cs::StreamInfo>> VideoSurface::negotiate(std::vector<cs::Encoding> accepted) {
     std::optional<EncoderInfo> chosen;
     if (shared_->enabled) chosen = shared_->live->choose(accepted);
     cs::StreamInfo stream;
@@ -751,8 +735,8 @@ contracts::Awaitable<cs::Result<std::optional<cs::StreamInfo>>> VideoSurface::ne
         shared_->wanted = std::move(chosen);
         shared_->stream = stream;
     });
-    if (auto r = co_await request_keyframe(); !r) co_return std::unexpected(r.error());
-    co_return std::optional<cs::StreamInfo>(std::move(stream));
+    if (auto r = request_keyframe(); !r) return std::unexpected(r.error());
+    return std::optional<cs::StreamInfo>(std::move(stream));
 }
 
 std::optional<cs::StreamInfo> VideoSurface::stream() const {

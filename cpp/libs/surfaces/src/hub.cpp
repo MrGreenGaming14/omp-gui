@@ -1,19 +1,15 @@
 #include "loa/surfaces/hub.hpp"
 
-#include <asio.hpp>
-#include <asio/experimental/awaitable_operators.hpp>
-#include <asio/experimental/channel.hpp>
-
 #include <algorithm>
 #include <charconv>
+#include <condition_variable>
 #include <cstdlib>
 #include <fstream>
+#include <thread>
 
-#include "loa/contracts/surface_channel.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/time.hpp"
@@ -64,9 +60,9 @@ cs::SurfaceInfo declared_info(cs::SurfaceUri uri, const mcp::model::Resource& re
 // viewed (and right after input), input as clicks, scrolls and typing.
 class McpSurface final : public cs::Surface {
   public:
-    McpSurface(mcp::Manager manager, std::string server, cs::SurfaceInfo info, const asio::any_io_executor& ex)
-        : s_(std::make_shared<Shared>(std::move(manager), std::move(server), std::move(info), ex)) {
-        if (s_->info.mode == cs::SurfaceMode::Pixel) asio::co_spawn(s_->strand, poll(s_), asio::detached);
+    McpSurface(mcp::Manager manager, std::string server, cs::SurfaceInfo info)
+        : s_(std::make_shared<Shared>(std::move(manager), std::move(server), std::move(info))) {
+        if (s_->info.mode == cs::SurfaceMode::Pixel) std::thread(poll, std::weak_ptr<Shared>(s_)).detach();
     }
     ~McpSurface() override {
         s_->stopped = true;
@@ -77,68 +73,71 @@ class McpSurface final : public cs::Surface {
         return s_->info;
     }
     cs::Result<std::shared_ptr<cs::FrameReceiver>> frames() override {
-        if (s_->info.mode != cs::SurfaceMode::Pixel) return std::unexpected(cs::SurfaceError::mode(s_->info.uri, s_->info.mode));
+        if (s_->info.mode != cs::SurfaceMode::Pixel) return wrong_mode(s_->info);
         auto rx = s_->feed.subscribe();
         s_->wake();
         return rx;
     }
-    Awaitable<cs::Result<void>> request_keyframe() override {
+    cs::Result<> request_keyframe() override {
         s_->wake();
-        co_return cs::Result<void>{};
+        return {};
     }
-    Awaitable<cs::Result<void>> input(cs::InputEvent event) override;
-    Awaitable<cs::Result<cs::Document>> document() override;
-    Awaitable<cs::Result<cs::Bytes>> screenshot() override { co_return co_await shot(s_); }
+    cs::Result<> input(cs::InputEvent event) override;
+    cs::Result<cs::Document> document() override;
+    cs::Result<cs::Bytes> screenshot() override { return shot(*s_); }
 
   private:
     struct Shared {
-        Shared(mcp::Manager m, std::string srv, cs::SurfaceInfo i, const asio::any_io_executor& ex)
-            : manager(std::move(m)), server(std::move(srv)), info(std::move(i)), feed(ex, 4), strand(asio::make_strand(ex)), signal(strand, 1), timer(strand) {}
-        void wake() { asio::post(strand, [this] { signal.try_send(asio::error_code{}); }); }
+        Shared(mcp::Manager m, std::string srv, cs::SurfaceInfo i) : manager(std::move(m)), server(std::move(srv)), info(std::move(i)), feed(4) {}
+        void wake() {
+            std::lock_guard lock(mutex);
+            woken = true;
+            signal.notify_all();
+        }
         mcp::Manager manager;
         std::string server;
-        std::mutex mutex;
+        std::mutex mutex; // guards info, press, woken
+        std::condition_variable signal;
+        bool woken = false;
         cs::SurfaceInfo info;
         std::optional<cs::MouseButton> press;
         FrameFeed feed;
         std::atomic<std::uint64_t> input_done{0};
-        asio::strand<asio::any_io_executor> strand;
-        asio::experimental::channel<void(asio::error_code)> signal;
-        asio::steady_timer timer;
         std::atomic<bool> stopped{false};
     };
 
-    static Awaitable<cs::Result<contracts::ToolOutput>> call(std::shared_ptr<Shared> s, std::string tool, json::Object args) {
-        auto r = co_await runtime::offload([m = s->manager, srv = s->server, tool, args = std::move(args)]() mutable {
-            return m.call_tool(srv, tool, std::move(args), mcp::AllowAll{});
-        });
-        if (!r) co_return std::unexpected(cs::SurfaceError::backend(r.error().to_string()));
-        auto out = mcp::host_tools::to_output(*r);
-        if (out.is_error) co_return std::unexpected(cs::SurfaceError::backend(tool + " on " + s->server + ": " + out.joined_text()));
-        co_return out;
+    static std::unexpected<Error> wrong_mode(const cs::SurfaceInfo& info) {
+        return fail(Errc::unsupported, "`" + info.uri.as_str() + "` is a " + std::string(core::as_str(info.mode)) + " surface");
     }
 
-    static Awaitable<cs::Result<cs::Bytes>> shot(std::shared_ptr<Shared> s) {
-        json::Object args{{"uri", s->info.uri.as_str()}};
-        auto out = co_await call(s, std::string(SCREENSHOT), std::move(args));
-        if (!out) co_return std::unexpected(out.error());
+    static cs::Result<contracts::ToolOutput> call(Shared& s, const std::string& tool, json::Object args) {
+        auto r = s.manager.call_tool(s.server, tool, std::move(args), mcp::AllowAll{});
+        if (!r) return std::unexpected(r.error());
+        auto out = r->to_output();
+        if (out.is_error) return fail(Errc::rejected, tool + " on " + s.server + ": " + out.joined_text());
+        return out;
+    }
+
+    static cs::Result<cs::Bytes> shot(Shared& s) {
+        json::Object args{{"uri", s.info.uri.as_str()}};
+        auto out = call(s, std::string(SCREENSHOT), std::move(args));
+        if (!out) return std::unexpected(out.error());
         for (const auto& block : out->blocks)
             if (const auto* image = std::get_if<contracts::ImageBlock>(&block)) {
                 const auto* b = reinterpret_cast<const std::uint8_t*>(image->data.data());
-                co_return cs::Bytes(b, b + image->data.size());
+                return cs::Bytes(b, b + image->data.size());
             }
-        co_return std::unexpected(cs::SurfaceError::backend(std::string(SCREENSHOT) + " returned no image"));
+        return fail(Errc::protocol, std::string(SCREENSHOT) + " returned no image");
     }
 
-    static asio::awaitable<void> poll(std::weak_ptr<Shared> weak) {
-        using namespace asio::experimental::awaitable_operators;
+    static void poll(std::weak_ptr<Shared> weak) {
         for (;;) {
             auto s = weak.lock();
-            if (!s || s->stopped) co_return;
+            if (!s || s->stopped) return;
             if (s->feed.viewers() > 0) {
                 const auto seq = s->input_done.load();
-                auto png = co_await shot(s);
-                const auto size = png ? image_size(*png) : fail(Errc::io, png.error().message());
+                auto png = shot(*s);
+                const auto size = png ? image_size(*png) : std::unexpected(png.error());
                 if (size) {
                     {
                         std::lock_guard lock(s->mutex);
@@ -149,29 +148,30 @@ class McpSurface final : public cs::Surface {
                     log::debug(LOG, "mcp surface screenshot from " + s->server + ": " + size.error().msg);
                 }
             }
-            s->timer.expires_after(std::chrono::milliseconds(500));
-            co_await (s->signal.async_receive(asio::as_tuple(asio::use_awaitable)) || s->timer.async_wait(asio::as_tuple(asio::use_awaitable)));
+            std::unique_lock lock(s->mutex);
+            s->signal.wait_for(lock, std::chrono::milliseconds(500), [&] { return s->woken; });
+            s->woken = false;
         }
     }
 
     std::shared_ptr<Shared> s_;
 };
 
-Awaitable<cs::Result<void>> McpSurface::input(cs::InputEvent event) {
-    auto s = s_;
-    if (s->info.mode != cs::SurfaceMode::Pixel) co_return std::unexpected(cs::SurfaceError::mode(s->info.uri, s->info.mode));
-    json::Object args{{"uri", s->info.uri.as_str()}};
+cs::Result<> McpSurface::input(cs::InputEvent event) {
+    auto& s = *s_;
+    if (s.info.mode != cs::SurfaceMode::Pixel) return wrong_mode(s.info);
+    json::Object args{{"uri", s.info.uri.as_str()}};
     std::string tool;
     if (const auto* b = std::get_if<cs::input::MouseButton>(&event.input)) { // a press then a release of one button is a click
-        std::lock_guard lock(s->mutex);
-        if (b->pressed || std::exchange(s->press, std::nullopt) != b->button) {
-            if (b->pressed) s->press = b->button;
-            co_return cs::Result<void>{};
+        std::lock_guard lock(s.mutex);
+        if (b->pressed || std::exchange(s.press, std::nullopt) != b->button) {
+            if (b->pressed) s.press = b->button;
+            return {};
         }
     }
     if (const auto* b = std::get_if<cs::input::MouseButton>(&event.input)) {
         static constexpr const char* NAMES[] = {"left", "middle", "right"};
-        if (b->button > cs::MouseButton::Right) co_return std::unexpected(cs::SurfaceError::backend(std::string(CLICK) + " takes left, middle and right clicks"));
+        if (b->button > cs::MouseButton::Right) return fail(Errc::unsupported, std::string(CLICK) + " takes left, middle and right clicks");
         json::Array mods;
         for (const auto& [on, name] : {std::pair{b->modifiers.shift, "shift"}, {b->modifiers.ctrl, "ctrl"}, {b->modifiers.alt, "alt"}, {b->modifiers.meta, "meta"}})
             if (on) mods.emplace_back(name);
@@ -188,36 +188,32 @@ Awaitable<cs::Result<void>> McpSurface::input(cs::InputEvent event) {
         tool = TYPE;
         args.insert(args.end(), {{"text", ""}, {"submit", true}});
     } else {
-        co_return cs::Result<void>{};
+        return {};
     }
-    if (auto done = co_await call(s, tool, std::move(args)); !done) co_return std::unexpected(done.error());
-    for (auto seen = s->input_done.load(); seen < event.seq && !s->input_done.compare_exchange_weak(seen, event.seq);) {}
-    s->wake();
-    co_return cs::Result<void>{};
+    if (auto done = call(s, tool, std::move(args)); !done) return std::unexpected(done.error());
+    for (auto seen = s.input_done.load(); seen < event.seq && !s.input_done.compare_exchange_weak(seen, event.seq);) {}
+    s.wake();
+    return {};
 }
 
-Awaitable<cs::Result<cs::Document>> McpSurface::document() {
+cs::Result<cs::Document> McpSurface::document() {
     const auto info = this->info();
-    if (info.mode != cs::SurfaceMode::Document) co_return std::unexpected(cs::SurfaceError::mode(info.uri, info.mode));
-    auto read = co_await runtime::offload([m = s_->manager, srv = s_->server, uri = info.uri.as_str()] { return m.read_resource(srv, uri); });
-    if (!read) co_return std::unexpected(cs::SurfaceError::backend(read.error().to_string()));
+    if (info.mode != cs::SurfaceMode::Document) return wrong_mode(info);
+    auto read = s_->manager.read_resource(s_->server, info.uri.as_str());
+    if (!read) return std::unexpected(read.error());
     for (const auto& contents : *read) {
-        std::optional<std::string> mime;
         cs::Bytes data;
-        if (const auto* blob = std::get_if<mcp::model::BlobResourceContents>(&contents)) {
-            auto decoded = mcp::image(blob->blob, "");
+        if (contents.blob) {
+            auto decoded = mcp::base64_decode(contents.data);
             if (!decoded) continue;
-            const auto& d = std::get<contracts::ImageBlock>(*decoded).data;
-            data.assign(reinterpret_cast<const std::uint8_t*>(d.data()), reinterpret_cast<const std::uint8_t*>(d.data()) + d.size());
-            mime = blob->mime_type;
+            data.assign(decoded->begin(), decoded->end());
         } else {
-            const auto& text = std::get<mcp::model::TextResourceContents>(contents);
-            data.assign(text.text.begin(), text.text.end());
-            mime = text.mime_type;
+            data.assign(contents.data.begin(), contents.data.end());
         }
-        co_return cs::Document{info.name, mime.value_or(info.mime.value_or("application/octet-stream")), std::move(data)};
+        const auto& mime = contents.mime_type;
+        return cs::Document{info.name, mime.value_or(info.mime.value_or("application/octet-stream")), std::move(data)};
     }
-    co_return std::unexpected(cs::SurfaceError::backend(info.uri.as_str() + " has no contents"));
+    return fail(Errc::not_found, info.uri.as_str() + " has no contents");
 }
 
 } // namespace
@@ -233,7 +229,7 @@ class McpDeclared {
 // capture changes while no tab is open.
 class BrowserProvider {
   public:
-    BrowserProvider(const HubConfig& c) : config_(c.browser), display_(c.virtual_display), capture_(c.capture) {}
+    BrowserProvider(runtime::Executor& exec, const HubConfig& c) : exec_(exec), config_(c.browser), display_(c.virtual_display), capture_(c.capture) {}
 
     CaptureMode capture() const {
         std::lock_guard lock(mutex_);
@@ -254,18 +250,19 @@ class BrowserProvider {
         std::lock_guard lock(mutex_);
         return server_;
     }
-    Awaitable<Result<std::shared_ptr<browser::BrowserServer>>> server();
-    Awaitable<void> shutdown() {
+    Result<std::shared_ptr<browser::BrowserServer>> server();
+    void shutdown() {
         std::shared_ptr<browser::BrowserServer> server;
         {
             std::lock_guard lock(mutex_);
             server = std::exchange(server_, nullptr);
         }
         if (server)
-            if (auto r = co_await server->shutdown(); !r) log::warn(LOG, "stopping the browser: " + r.error().msg);
+            if (auto r = server->shutdown(); !r) log::warn(LOG, "stopping the browser: " + r.error().msg);
     }
 
   private:
+    runtime::Executor& exec_;
     std::optional<browser::BrowserConfig> config_;
     std::variant<std::string, std::pair<Path, Path>> display_;
     mutable std::mutex mutex_;
@@ -273,32 +270,32 @@ class BrowserProvider {
     std::shared_ptr<browser::BrowserServer> server_;
 };
 
-Awaitable<Result<std::shared_ptr<browser::BrowserServer>>> BrowserProvider::server() {
+Result<std::shared_ptr<browser::BrowserServer>> BrowserProvider::server() {
     const CaptureMode mode = capture();
     if (auto running = current()) {
-        if (mode_of(*running) == mode || !running->tabs().empty()) co_return running;
-        if (auto r = co_await running->shutdown(); !r) log::warn(LOG, "stopping the browser to switch its capture: " + r.error().msg);
+        if (mode_of(*running) == mode || !running->tabs().empty()) return running;
+        if (auto r = running->shutdown(); !r) log::warn(LOG, "stopping the browser to switch its capture: " + r.error().msg);
         std::lock_guard lock(mutex_);
         if (server_ == running) server_.reset();
     }
-    if (!config_) co_return fail(Errc::unsupported, "no Chrome or Chromium found");
+    if (!config_) return fail(Errc::unsupported, "no Chrome or Chromium found");
     auto config = *config_;
     if (mode == CaptureMode::VirtualDisplay) {
         const auto* setup = std::get_if<std::pair<Path, Path>>(&display_);
-        if (!setup) co_return fail(Errc::unsupported, "virtual display unavailable: " + std::get<std::string>(display_));
+        if (!setup) return fail(Errc::unsupported, "virtual display unavailable: " + std::get<std::string>(display_));
         config.executable = setup->second;
         config.capture = browser::VirtualDisplayConfig{setup->first};
     }
     if (config.profile_root) {
         std::error_code ec;
         std::filesystem::create_directories(*config.profile_root, ec);
-        if (ec) co_return fail(Errc::io, "creating " + config.profile_root->string() + ": " + ec.message());
+        if (ec) return fail(Errc::io, "creating " + config.profile_root->string() + ": " + ec.message());
     }
-    auto launched = co_await browser::BrowserServer::launch(std::move(config));
-    if (!launched) co_return std::unexpected(launched.error());
+    auto launched = browser::BrowserServer::launch(exec_, std::move(config));
+    if (!launched) return std::unexpected(launched.error());
     std::lock_guard lock(mutex_);
     server_ = *launched;
-    co_return std::move(*launched);
+    return std::move(*launched);
 }
 
 struct SurfaceHub::Passwords {
@@ -362,9 +359,9 @@ std::string_view Origin::server() const noexcept {
 
 // ---- the hub ------------------------------------------------------------------------------
 
-SurfaceHub::SurfaceHub(HubConfig config)
-    : config_(std::move(config)), vnc_passwords_(std::make_shared<Passwords>()), browser_(std::make_unique<BrowserProvider>(config_)), docs_(config_.fonts),
-      vnc_({}, [p = vnc_passwords_](std::string_view endpoint) -> std::optional<std::string> {
+SurfaceHub::SurfaceHub(runtime::Executor& exec, HubConfig config)
+    : config_(std::move(config)), vnc_passwords_(std::make_shared<Passwords>()), browser_(std::make_unique<BrowserProvider>(exec, config_)), docs_(config_.fonts),
+      vnc_(exec, {}, [p = vnc_passwords_](std::string_view endpoint) -> std::optional<std::string> {
           std::lock_guard lock(p->mutex);
           const auto it = p->by_endpoint.find(endpoint);
           return it == p->by_endpoint.end() ? std::nullopt : std::optional(it->second);
@@ -378,7 +375,9 @@ SurfaceHub::SurfaceHub(HubConfig config)
 
 SurfaceHub::~SurfaceHub() = default;
 
-std::shared_ptr<SurfaceHub> SurfaceHub::make(HubConfig config) { return std::shared_ptr<SurfaceHub>(new SurfaceHub(std::move(config))); }
+std::shared_ptr<SurfaceHub> SurfaceHub::make(runtime::Executor& exec, HubConfig config) {
+    return std::shared_ptr<SurfaceHub>(new SurfaceHub(exec, std::move(config)));
+}
 
 std::uint64_t SurfaceHub::subscribe(std::function<void(const HubEvent&)> sink) {
     std::lock_guard lock(mutex_);
@@ -410,21 +409,21 @@ Opened SurfaceHub::remember(Opened opened) {
     return opened;
 }
 
-Awaitable<Result<Opened>> SurfaceHub::open(OpenRequest req) {
+Result<Opened> SurfaceHub::open(OpenRequest req) {
     const auto wrap = [](std::shared_ptr<cs::Surface> s, Origin origin) {
         auto info = s->info();
         return Opened{std::move(info), std::move(origin), std::move(s)};
     };
     Result<Opened> opened = fail(Errc::internal, "unhandled request");
     if (const auto* url = std::get_if<open_request::Url>(&req)) {
-        auto server = co_await browser_->server();
-        if (!server) co_return std::unexpected(server.error());
-        auto tab = co_await (*server)->open_tab(normalize_url(url->url));
-        if (!tab) co_return std::unexpected(tab.error());
+        auto server = browser_->server();
+        if (!server) return std::unexpected(server.error());
+        auto tab = (*server)->open_tab(normalize_url(url->url));
+        if (!tab) return std::unexpected(tab.error());
         opened = wrap(std::move(*tab), {Origin::Kind::Browser});
     } else if (const auto* file = std::get_if<open_request::File>(&req)) {
-        auto doc = co_await docs_.open_file(file->path);
-        if (!doc) co_return std::unexpected(doc.error());
+        auto doc = docs_.open_file(file->path);
+        if (!doc) return std::unexpected(doc.error());
         opened = wrap(std::move(*doc), {Origin::Kind::Document});
     } else if (const auto* vm = std::get_if<open_request::Vm>(&req)) {
         const std::string address(trim(vm->address));
@@ -433,22 +432,22 @@ Awaitable<Result<Opened>> SurfaceHub::open(OpenRequest req) {
         const char* p = address.data() + colon + 1;
         if (colon == std::string::npos || colon == 0 || address.find('/') != std::string::npos ||
             std::from_chars(p + (*p == '+'), address.data() + address.size(), port).ptr != address.data() + address.size())
-            co_return fail(Errc::invalid_argument, "not a host:port address: " + address);
+            return fail(Errc::invalid_argument, "not a host:port address: " + address);
         {
             std::lock_guard lock(vnc_passwords_->mutex);
             if (vm->password && !vm->password->empty()) vnc_passwords_->by_endpoint.insert_or_assign(address, *vm->password);
             else vnc_passwords_->by_endpoint.erase(address);
         }
         auto uri = vnc_.add_endpoint(vnc::Endpoint{address, address});
-        if (!uri) co_return std::unexpected(uri.error().to_error());
+        if (!uri) return std::unexpected(uri.error());
         OpenRequest next = open_request::Uri{std::move(*uri)};
-        co_return co_await open(std::move(next));
+        return open(std::move(next));
     } else {
         const auto& uri = std::get<open_request::Uri>(req).uri;
-        if (auto found = this->opened(uri)) co_return std::move(*found);
+        if (auto found = this->opened(uri)) return std::move(*found);
         if (uri.server() == vnc::SERVER_NAME) {
-            auto s = co_await vnc_.open_rfb(uri);
-            if (!s) co_return std::unexpected(s.error().to_error());
+            auto s = vnc_.open_rfb(uri);
+            if (!s) return std::unexpected(s.error());
             opened = wrap(std::move(*s), {Origin::Kind::Vm});
         } else {
             std::optional<cs::SurfaceInfo> info;
@@ -460,14 +459,14 @@ Awaitable<Result<Opened>> SurfaceHub::open(OpenRequest req) {
                         if (i.uri == uri) info = i;
                 manager = mcp_->manager;
             }
-            if (!info) co_return not_found(uri);
-            if (!manager) co_return fail(Errc::unsupported, "no MCP manager");
+            if (!info) return not_found(uri);
+            if (!manager) return fail(Errc::unsupported, "no MCP manager");
             const auto server = std::string(uri.server());
-            opened = wrap(std::make_shared<McpSurface>(std::move(*manager), server, std::move(*info), co_await asio::this_coro::executor),
+            opened = wrap(std::make_shared<McpSurface>(std::move(*manager), server, std::move(*info)),
                           {Origin::Kind::Mcp, server});
         }
     }
-    co_return remember(std::move(*opened));
+    return remember(std::move(*opened));
 }
 
 std::optional<Opened> SurfaceHub::opened(const cs::SurfaceUri& uri) const {
@@ -476,7 +475,7 @@ std::optional<Opened> SurfaceHub::opened(const cs::SurfaceUri& uri) const {
     return it == open_.end() ? std::nullopt : std::optional(*it);
 }
 
-Awaitable<Result<void>> SurfaceHub::close(cs::SurfaceUri uri) {
+Result<> SurfaceHub::close(const cs::SurfaceUri& uri) {
     std::optional<Opened> closed;
     {
         std::lock_guard lock(mutex_);
@@ -488,16 +487,16 @@ Awaitable<Result<void>> SurfaceHub::close(cs::SurfaceUri uri) {
         std::erase_if(videos_, [&](const auto& v) { return v.first == uri; });
 #endif
     }
-    if (!closed) co_return not_found(uri);
+    if (!closed) return not_found(uri);
     if (closed->origin.kind == Origin::Kind::Browser)
         if (auto server = browser_->current())
-            if (auto r = co_await server->close_tab(uri); !r) co_return r;
+            if (auto r = server->close_tab(uri); !r) return r;
     if (closed->origin.kind == Origin::Kind::Document) docs_.close(uri);
-    emit(hub_event::Closed{std::move(uri)});
-    co_return Result<void>{};
+    emit(hub_event::Closed{uri});
+    return {};
 }
 
-Awaitable<std::vector<Listed>> SurfaceHub::list() {
+std::vector<Listed> SurfaceHub::list() {
     std::vector<Listed> out;
     std::vector<Opened> open;
     {
@@ -511,11 +510,11 @@ Awaitable<std::vector<Listed>> SurfaceHub::list() {
         for (const auto& [server, infos] : mcp_->declared)
             for (const auto& info : infos) closed.push_back({info, {Origin::Kind::Mcp, server}, false});
     }
-    if (auto vms = co_await vnc_.list())
+    if (auto vms = vnc_.list())
         for (auto& info : *vms) closed.push_back({std::move(info), {Origin::Kind::Vm}, false});
     for (auto& l : closed)
         if (!std::ranges::any_of(open, [&](const Opened& o) { return o.info.uri == l.info.uri; })) out.push_back(std::move(l));
-    co_return out;
+    return out;
 }
 
 CaptureMode SurfaceHub::capture() const { return browser_->capture(); }
@@ -530,18 +529,18 @@ Result<std::shared_ptr<browser::Tab>> SurfaceHub::tab(const cs::SurfaceUri& uri)
 
 Result<std::shared_ptr<docs::DocSurface>> SurfaceHub::document(const cs::SurfaceUri& uri) const { return docs_.surface(uri); }
 
-Awaitable<std::vector<std::pair<std::string, std::string>>> SurfaceHub::refresh_declared(mcp::Manager manager) {
+std::vector<std::pair<std::string, std::string>> SurfaceHub::refresh_declared(mcp::Manager manager) {
     {
         std::lock_guard lock(mcp_->mutex);
         mcp_->manager = manager;
     }
     using Declared = std::map<std::string, std::vector<cs::SurfaceInfo>>;
     using Failed = std::vector<std::pair<std::string, std::string>>;
-    auto [declared, failed] = co_await runtime::offload([manager = std::move(manager)] {
+    auto [declared, failed] = [&] {
         Declared declared;
         Failed failed;
         for (auto& view : manager.view(mcp::AllowAll{})) {
-            if (view.status.kind != mcp::Status::Kind::Running) continue;
+            if (view.status.kind != mcp::Status::Kind::running) continue;
             auto surfaces = manager.surfaces(view.spec.name);
             if (!surfaces) {
                 failed.emplace_back(view.spec.name, surfaces.error().to_string());
@@ -552,28 +551,28 @@ Awaitable<std::vector<std::pair<std::string, std::string>>> SurfaceHub::refresh_
             if (!infos.empty()) declared.emplace(view.spec.name, std::move(infos));
         }
         return std::pair{std::move(declared), std::move(failed)};
-    });
+    }();
     {
         std::lock_guard lock(mcp_->mutex);
         mcp_->declared = std::move(declared);
     }
     emit(hub_event::Declared{});
-    co_return failed;
+    return failed;
 }
 
 #ifdef LOA_SURFACES_REMOTE_VIDEO
-Awaitable<std::shared_ptr<const video::LiveVideo>> SurfaceHub::encoders() {
+std::shared_ptr<const video::LiveVideo> SurfaceHub::encoders() {
     {
         std::lock_guard lock(mutex_);
-        if (encoders_) co_return encoders_;
+        if (encoders_) return encoders_;
     }
-    auto probed = co_await runtime::offload([ffmpeg = config_.ffmpeg] { return std::make_shared<const video::LiveVideo>(video::LiveVideo::probe(ffmpeg)); });
+    auto probed = std::make_shared<const video::LiveVideo>(video::LiveVideo::probe(config_.ffmpeg));
     std::lock_guard lock(mutex_);
     if (!encoders_) encoders_ = std::move(probed);
-    co_return encoders_;
+    return encoders_;
 }
 
-Awaitable<void> SurfaceHub::set_video(bool enabled) {
+void SurfaceHub::set_video(bool enabled) {
     video_enabled_ = enabled;
     std::vector<std::shared_ptr<video::VideoSurface>> videos;
     {
@@ -581,34 +580,33 @@ Awaitable<void> SurfaceHub::set_video(bool enabled) {
         for (const auto& [_, v] : videos_) videos.push_back(v);
     }
     for (const auto& v : videos)
-        if (auto r = co_await v->set_video(enabled); !r) log::warn(LOG, "switching a surface's video: " + r.error().message());
+        if (auto r = v->set_video(enabled); !r) log::warn(LOG, "switching a surface's video: " + r.error().msg);
 }
 
-Awaitable<Result<std::shared_ptr<cs::Surface>>> SurfaceHub::network_surface(cs::SurfaceUri uri) {
+Result<std::shared_ptr<cs::Surface>> SurfaceHub::network_surface(const cs::SurfaceUri& uri) {
     auto found = opened(uri);
-    if (!found) co_return not_found(uri);
+    if (!found) return not_found(uri);
     const bool live = (found->origin.kind == Origin::Kind::Browser || found->origin.kind == Origin::Kind::Vm) && found->info.mode == cs::SurfaceMode::Pixel;
-    if (!live) co_return std::move(found->surface);
+    if (!live) return std::move(found->surface);
     const auto coded = [&]() -> std::shared_ptr<cs::Surface> { // under `mutex_`
         const auto it = std::ranges::find(videos_, uri, &decltype(videos_)::value_type::first);
         return it == videos_.end() ? nullptr : it->second;
     };
     {
         std::lock_guard lock(mutex_);
-        if (auto v = coded()) co_return v;
+        if (auto v = coded()) return v;
     }
-    auto live_video = co_await encoders();
-    const auto ex = co_await asio::this_coro::executor;
+    auto live_video = encoders();
     std::lock_guard lock(mutex_);
-    if (auto v = coded()) co_return v;
-    auto v = video::VideoSurface::make(std::move(found->surface), std::move(live_video), video_enabled_, ex);
-    if (!v) co_return std::unexpected(v.error().to_error());
+    if (auto v = coded()) return v;
+    auto v = video::VideoSurface::make(std::move(found->surface), std::move(live_video), video_enabled_);
+    if (!v) return std::unexpected(v.error());
     videos_.emplace_back(uri, *v);
-    co_return std::shared_ptr<cs::Surface>(std::move(*v));
+    return std::shared_ptr<cs::Surface>(std::move(*v));
 }
 #endif
 
-Awaitable<void> SurfaceHub::shutdown() {
+void SurfaceHub::shutdown() {
     {
         std::lock_guard lock(mutex_);
         open_.clear();
@@ -616,7 +614,7 @@ Awaitable<void> SurfaceHub::shutdown() {
         videos_.clear();
 #endif
     }
-    co_await browser_->shutdown();
+    browser_->shutdown();
 }
 
 core::Draft dom_opened(core::NodeId parent, const cs::SurfaceInfo& info, const Origin& origin) {

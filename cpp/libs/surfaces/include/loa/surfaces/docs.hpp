@@ -16,7 +16,6 @@
 #include <string_view>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
@@ -26,7 +25,6 @@ namespace loa::surfaces::docs {
 
 namespace cs = loa::contracts::surface;
 namespace json = loa::runtime::json;
-using contracts::Awaitable;
 using Rgba = RgbaImage;
 
 inline constexpr std::string_view SERVER_NAME = "docs";
@@ -120,14 +118,13 @@ class DocSurface final : public cs::Surface, public std::enable_shared_from_this
     [[nodiscard]] Format format() const noexcept { return format_; }
     [[nodiscard]] const Paged& parsed() const noexcept { return *parsed_; }
     [[nodiscard]] Result<json::Value> answer(const DataQuery& query) const;
-    [[nodiscard]] Awaitable<Result<json::Value>> data(DataQuery query);
 
     [[nodiscard]] cs::SurfaceInfo info() const override;
     [[nodiscard]] cs::Result<std::shared_ptr<cs::FrameReceiver>> frames() override;
-    [[nodiscard]] Awaitable<cs::Result<void>> request_keyframe() override;
-    [[nodiscard]] Awaitable<cs::Result<void>> input(cs::InputEvent event) override;
-    [[nodiscard]] Awaitable<cs::Result<cs::Document>> document() override;
-    [[nodiscard]] Awaitable<cs::Result<cs::Bytes>> screenshot() override;
+    [[nodiscard]] cs::Result<> request_keyframe() override;
+    [[nodiscard]] cs::Result<> input(cs::InputEvent event) override;
+    [[nodiscard]] cs::Result<cs::Document> document() override;
+    [[nodiscard]] cs::Result<cs::Bytes> screenshot() override;
 
   private:
     cs::SurfaceUri uri_;
@@ -142,8 +139,7 @@ class DocSurface final : public cs::Surface, public std::enable_shared_from_this
 class DocsServer {
   public:
     explicit DocsServer(Fonts fonts) : fonts_(std::move(fonts)) {}
-    [[nodiscard]] Awaitable<Result<std::shared_ptr<DocSurface>>> open_file(std::filesystem::path path);
-    [[nodiscard]] Result<std::shared_ptr<DocSurface>> open_file_blocking(const std::filesystem::path& path);
+    [[nodiscard]] Result<std::shared_ptr<DocSurface>> open_file(const std::filesystem::path& path);
     void close(const cs::SurfaceUri& uri);
     [[nodiscard]] Result<std::shared_ptr<DocSurface>> surface(const cs::SurfaceUri& uri) const;
 

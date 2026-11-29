@@ -16,14 +16,16 @@
 #include <variant>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
+#include <asio/awaitable.hpp>
+
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
 
 namespace loa::surfaces::proto {
 
 namespace cs = loa::contracts::surface;
-using contracts::Awaitable;
+// The protocol runs as coroutines on the transport's executor.
+template <typename T> using Awaitable = asio::awaitable<T>;
 using Bytes = std::vector<std::uint8_t>;
 
 inline constexpr std::uint32_t VERSION = 1;

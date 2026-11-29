@@ -13,14 +13,9 @@
 #include <thread>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/surfaces/pixels.hpp"
-
-namespace loa::contracts::surface {
-class FrameSender;
-}
 
 namespace loa::surfaces::video {
 
@@ -106,18 +101,17 @@ class VideoDecoder {
 class VideoSurface final : public cs::Surface {
   public:
     [[nodiscard]] static cs::Result<std::shared_ptr<VideoSurface>> make(std::shared_ptr<cs::Surface> inner,
-                                                                        std::shared_ptr<const LiveVideo> live, bool enabled,
-                                                                        const asio::any_io_executor& executor);
+                                                                        std::shared_ptr<const LiveVideo> live, bool enabled);
     ~VideoSurface() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<std::optional<cs::StreamInfo>>> set_video(bool enabled);
+    [[nodiscard]] cs::Result<std::optional<cs::StreamInfo>> set_video(bool enabled);
 
     [[nodiscard]] cs::SurfaceInfo info() const override { return inner_->info(); }
     [[nodiscard]] cs::Result<std::shared_ptr<cs::FrameReceiver>> frames() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<void>> request_keyframe() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<void>> input(cs::InputEvent event) override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<cs::Document>> document() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<cs::Bytes>> screenshot() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<std::optional<cs::StreamInfo>>> negotiate(std::vector<cs::Encoding> accepted) override;
+    [[nodiscard]] cs::Result<> request_keyframe() override;
+    [[nodiscard]] cs::Result<> input(cs::InputEvent event) override;
+    [[nodiscard]] cs::Result<cs::Document> document() override;
+    [[nodiscard]] cs::Result<cs::Bytes> screenshot() override;
+    [[nodiscard]] cs::Result<std::optional<cs::StreamInfo>> negotiate(std::vector<cs::Encoding> accepted) override;
     [[nodiscard]] std::optional<cs::StreamInfo> stream() const override;
     struct Shared;
 
