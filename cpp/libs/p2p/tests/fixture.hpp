@@ -24,8 +24,10 @@ struct Peer {
     std::shared_ptr<bus::Bus> bus = std::make_shared<bus::Bus>();
     std::shared_ptr<Node> node;
     std::vector<std::shared_ptr<bus::SessionWriter>> writers;
+    std::string relay; // an iroh relay URL, or none
 
-    explicit Peer(std::string name, std::vector<AddedProtocol> added = {}) : dir(std::move(*runtime::TempDir::create())) {
+    explicit Peer(std::string name, std::vector<AddedProtocol> added = {}, std::string relay_url = {})
+        : dir(std::move(*runtime::TempDir::create())), relay(std::move(relay_url)) {
         open(std::move(name), std::move(added));
     }
 
@@ -37,6 +39,7 @@ struct Peer {
         config.presence_interval = 3600s;
         config.renew_margin_ms = trust::DEFAULT_TTL_MS + 60'000; // held grants are always due
         config.sessions = dir.path() / "sessions";
+        config.relay = RelayConfig::self_hosted_at(relay);
         const std::array<std::uint8_t, 32> seed{static_cast<std::uint8_t>(config.name.at(0)), 7};
         auto opened = Node::open(std::move(config), trust::NodeIdentity::from_secret_bytes(seed),
                                  trust::key_source::Memory{"test"}, std::make_shared<BusSessions>(bus));

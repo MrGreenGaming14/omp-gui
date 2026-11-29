@@ -1,4 +1,4 @@
-# loa::p2p — the peer node: QUIC (ngtcp2 + GnuTLS) with an iroh relay, TCP+TLS fallback, discovery, protocols.
+# loa::p2p — the peer node: QUIC (ngtcp2 + GnuTLS) with an iroh relay (libwebsockets), TCP+TLS fallback, discovery, protocols.
 include(FetchContent)
 include(LoaNgtcp2)
 
@@ -19,6 +19,9 @@ FetchContent_Declare(loa_blake3
 FetchContent_MakeAvailable(loa_blake3)
 
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LWS REQUIRED IMPORTED_TARGET libwebsockets)
+
 add_library(loa_p2p STATIC src/discovery.cpp src/node.cpp src/peers.cpp src/protocols.cpp src/quic.cpp
   src/relay.cpp src/session.cpp src/transport.cpp src/wire.cpp)
 add_library(loa::p2p ALIAS loa_p2p)
@@ -26,7 +29,7 @@ target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 loa_proto(loa_p2p proto/p2p.proto)
 set_source_files_properties(src/discovery.cpp PROPERTIES INCLUDE_DIRECTORIES "${loa_mdns_SOURCE_DIR}")
 target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus
-  PRIVATE loa::runtime_sqlite loa::ngtcp2 BLAKE3::blake3)
+  PRIVATE loa::runtime_sqlite loa::ngtcp2 BLAKE3::blake3 PkgConfig::LWS)
 
 loa_add_test(p2p SOURCES tests/p2p_test.cpp tests/protocols_test.cpp LINK loa::p2p loa::bus loa::core)
 target_include_directories(loa_p2p_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -40,7 +40,19 @@ TEST_CASE("pairing over each transport") {
         }
     }
     SUBCASE("relay") {
-        MESSAGE("SKIP: a relay needs an iroh relay server, which the tests don't run");
+        const char* url = std::getenv("LOA_TEST_RELAY_URL");
+        if (!url) {
+            MESSAGE("SKIP: set LOA_TEST_RELAY_URL to an iroh relay (`iroh-relay --dev`: http://127.0.0.1:3340)");
+            return;
+        }
+        Peer owner("owner", {}, url), guest("guest", {}, url);
+        REQUIRE(guest.node->add_peer(owner.key())); // no address: only the relay reaches it
+        bool relayed = false; // each probe waits up to CALL_TIMEOUT while the relay connects
+        for (int i = 0; i < 10 && !relayed; ++i, std::this_thread::sleep_for(100ms)) {
+            guest.node->refresh_presence();
+            relayed = guest.node->peers().at(0).online && guest.node->peers()[0].transport == TransportKind::relay;
+        }
+        CHECK(relayed);
     }
 }
 
