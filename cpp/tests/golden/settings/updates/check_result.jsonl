@@ -1,3 +1,0 @@
-{"check":"tool_schemas","verdict":"pass","details":[]}
-{"check":"changelog","verdict":"harmful","details":["removed `foo`","renamed bar → baz"]}
-{"check":"rpc_protocol","verdict":"harmful","details":["check could not run: timeout"]}

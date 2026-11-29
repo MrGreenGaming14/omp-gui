@@ -1,1 +1,0 @@
-{"properties":{"name":{"type":"string","title":"Name","description":"Who","default":"héllo \"w\""},"count":{"type":"integer","default":42},"ratio":{"type":"number","default":2.5},"on":{"type":"boolean","default":true},"pick":{"type":"string","enum":["x","y","z"],"default":"y"},"tags":{"type":"array","items":{"type":"string","enum":["p","q"]}}}}
