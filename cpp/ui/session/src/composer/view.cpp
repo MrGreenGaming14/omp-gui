@@ -741,7 +741,7 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
     const auto s = px(theme::sp(SpaceRole::S));
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
-        auto label = picker == PickerId::Mode ? capitalized(r.label) : r.label;
+        const auto& label = r.label;
         // Rust `option_row`: the label with its detail beside it (below it for permissions), and
         // a check on the current option; never highlighted.
         auto* content = new QWidget;
@@ -778,7 +778,14 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
     const auto actions = state.menu_actions(picker);
     for (std::size_t n = 0; n < actions.size(); ++n) {
         const auto at = rows.size() + n;
-        auto* b = kit::widgets::menu_row(std::nullopt, actions[n], false, [this, picker, at] { send(msg::Pick{picker, at}); });
+        // Rust draws actions as option rows too (padding S, body text).
+        auto* content = new QWidget;
+        auto* row = hbox(content, SpaceRole::S);
+        row->addWidget(kit::widgets::label(actions[n], TextRole::Body, Tone::Normal));
+        row->addStretch(1);
+        auto* b = button(content, ButtonKind::row(false), actions[n]);
+        b->layout()->setContentsMargins(s, s, s, s);
+        connect(b, &QPushButton::clicked, this, [this, picker, at] { send(msg::Pick{picker, at}); });
         l->addWidget(b);
     }
     box->setFixedWidth(menu_width);
