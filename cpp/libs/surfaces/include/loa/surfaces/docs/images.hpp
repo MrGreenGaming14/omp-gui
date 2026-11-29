@@ -1,7 +1,6 @@
 #pragma once
 
-// Images: PNG, JPEG, GIF (first frame), WebP and BMP, one page at their pixel
-// size. Port of `loa-surfaces/src/docs/images.rs`.
+// Images: PNG, JPEG, GIF (first frame), WebP and BMP, one page at their pixel size.
 
 #include <cstdint>
 #include <memory>
@@ -11,7 +10,6 @@
 
 namespace loa::surfaces::docs::images {
 
-// Decodes `bytes` as `format`. An animated GIF yields its first frame.
 [[nodiscard]] Result<std::unique_ptr<Paged>> open(Format format, std::span<const std::uint8_t> bytes);
 
 // Resizes with the `image` crate's `FilterType::Triangle`.

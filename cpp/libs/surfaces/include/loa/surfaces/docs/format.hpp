@@ -1,13 +1,10 @@
 #pragma once
 
-// Document surfaces: PDF, XLSX, DOCX, PPTX and images. Port of
-// `loa-surfaces/src/docs/mod.rs`.
-//
-// `FORMATS` registers each format (MIME type, extensions, magic, parser); a
-// parsed file is a `Paged` document the viewer renders locally and the
-// `DocsServer` (`surface://docs/<id>`) serves and queries.
+// Document surfaces: PDF, XLSX, DOCX, PPTX and images. `formats()` registers
+// each format (MIME type, extensions, magic, parser); a parsed file is a
+// `Paged` document the viewer renders locally and the `DocsServer`
+// (`surface://docs/<id>`) serves and queries.
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -29,20 +26,24 @@ namespace loa::surfaces::docs {
 
 namespace json = loa::runtime::json;
 
-// The file formats the `docs` server opens.
+// The file formats the `docs` server opens; the images come last.
 enum class Format : std::uint8_t { Pdf, Xlsx, Docx, Pptx, Png, Jpeg, Gif, Webp, Bmp };
 
 class DocsError {
   public:
     enum class Kind : std::uint8_t { Io, Invalid, PageRange, Unsupported, Request, Pixels, Surface };
 
-    [[nodiscard]] static DocsError io(std::filesystem::path path, std::string source);
-    [[nodiscard]] static DocsError invalid(Format format, std::string message);
-    [[nodiscard]] static DocsError page_range(std::size_t index, std::size_t count);
-    [[nodiscard]] static DocsError unsupported(std::string what);
+    [[nodiscard]] static DocsError io(const std::filesystem::path& path, std::string source) {
+        return {Kind::Io, path.string(), std::move(source)};
+    }
+    [[nodiscard]] static DocsError invalid(Format format, std::string message) { return {Kind::Invalid, std::move(message), {}, format}; }
+    [[nodiscard]] static DocsError page_range(std::size_t index, std::size_t count) {
+        return {Kind::PageRange, {}, {}, std::nullopt, index, count};
+    }
+    [[nodiscard]] static DocsError unsupported(std::string what) { return {Kind::Unsupported, std::move(what)}; }
     // A query that doesn't fit the document (unknown sheet, bad range).
-    [[nodiscard]] static DocsError request(std::string message);
-    [[nodiscard]] static DocsError pixels(PixelError error);
+    [[nodiscard]] static DocsError request(std::string message) { return {Kind::Request, std::move(message)}; }
+    [[nodiscard]] static DocsError pixels(const PixelError& error) { return {Kind::Pixels, error.message()}; }
     [[nodiscard]] static DocsError surface(loa::contracts::surface::SurfaceError error);
 
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
@@ -51,58 +52,49 @@ class DocsError {
     // Set for `PageRange`.
     [[nodiscard]] std::size_t index() const noexcept { return index_; }
     [[nodiscard]] std::size_t count() const noexcept { return count_; }
-    // The Rust `Display` text.
     [[nodiscard]] std::string message() const;
-    // `From<DocsError> for SurfaceError`: the inner surface error, else `Backend(message)`.
+    // The inner surface error, else `Backend(message)`.
     [[nodiscard]] loa::contracts::surface::SurfaceError to_surface_error() const;
 
   private:
-    DocsError() = default;
-    Kind kind_ = Kind::Request;
+    DocsError(Kind kind, std::string text, std::string source = {}, std::optional<Format> format = std::nullopt,
+              std::size_t index = 0, std::size_t count = 0)
+        : kind_(kind), format_(format), index_(index), count_(count), text_(std::move(text)), source_(std::move(source)) {}
+
+    Kind kind_;
     std::optional<Format> format_;
-    std::size_t index_ = 0, count_ = 0;
-    std::string text_; // path, message or what, by kind
+    std::size_t index_, count_;
+    // Path, message or what, by kind; the message of a pixel or surface error.
+    std::string text_;
     std::string source_;
-    std::optional<PixelError> pixel_;
     std::optional<loa::contracts::surface::SurfaceError> surface_;
 };
 
 template <typename T>
 using Result = std::expected<T, DocsError>;
 
-// Image formats sniffed by their magic, as the `image` crate's `guess_format`.
-enum class ImageFormat : std::uint8_t { Png, Jpeg, Gif, WebP, Bmp };
-
-// How a file of a format is recognised by its content.
-struct Sniff {
-    enum class Kind : std::uint8_t { Magic, ZipPart, Image };
-    Kind kind;
-    // Magic prefix (Magic) or zip part name (ZipPart).
-    std::string_view bytes;
-    ImageFormat image = ImageFormat::Png;
-};
-
 class Paged;
 using Opener = Result<std::unique_ptr<Paged>> (*)(Format, std::span<const std::uint8_t>);
 
 struct DocFormat {
     Format format;
+    // The display name, e.g. `PDF`; lowercased it is the serde name.
     std::string_view name;
     std::string_view mime;
     std::span<const std::string_view> exts;
-    Sniff sniff;
+    // Content starting with `magic`, or a zip holding `zip_part`; images are recognised by their own magic.
+    std::string_view magic;
+    std::string_view zip_part;
     Opener open;
 };
 
 // Every format, in sniffing order.
 [[nodiscard]] std::span<const DocFormat> formats();
 
-[[nodiscard]] const DocFormat& spec(Format format);
-[[nodiscard]] std::string_view mime(Format format);
-// The display name, e.g. `PDF`.
-[[nodiscard]] std::string_view to_string(Format format);
-// The serde name, e.g. `pdf`.
-[[nodiscard]] std::string_view serde_name(Format format);
+[[nodiscard]] inline const DocFormat& spec(Format format) { return formats()[static_cast<std::size_t>(format)]; }
+[[nodiscard]] inline std::string_view mime(Format format) { return spec(format).mime; }
+[[nodiscard]] inline std::string_view to_string(Format format) { return spec(format).name; }
+[[nodiscard]] inline bool is_image(Format format) { return format >= Format::Png; }
 [[nodiscard]] std::optional<Format> from_mime(std::string_view mime);
 // From a file extension, case insensitive.
 [[nodiscard]] std::optional<Format> from_extension(std::string_view ext);
@@ -110,7 +102,6 @@ struct DocFormat {
 [[nodiscard]] std::optional<Format> detect(const std::filesystem::path& path, std::span<const std::uint8_t> bytes);
 // From magic bytes; Office files are zip archives told apart by their main part.
 [[nodiscard]] std::optional<Format> sniff(std::span<const std::uint8_t> bytes);
-[[nodiscard]] bool is_image(Format format);
 
 // Size of a page at scale 1, in points (1/72 inch), which are also surface
 // pixels at scale 1.
@@ -177,9 +168,7 @@ class Paged {
     [[nodiscard]] virtual std::size_t page_count() const = 0;
     // Size of page `index` (from 0) at scale 1.
     [[nodiscard]] virtual Result<PageSize> page_size(std::size_t index) const = 0;
-    // Page count for the supplied rendering options.
     [[nodiscard]] virtual std::size_t page_count_with_opts(const RenderOpts&) const { return page_count(); }
-    // Page size for the supplied rendering options.
     [[nodiscard]] virtual Result<PageSize> page_size_with_opts(std::size_t index, const RenderOpts&) const {
         return page_size(index);
     }
@@ -193,6 +182,8 @@ class Paged {
 };
 
 // Parses a document for local rendering on the viewing side.
-[[nodiscard]] Result<std::unique_ptr<Paged>> open_pages(Format format, std::span<const std::uint8_t> bytes);
+[[nodiscard]] inline Result<std::unique_ptr<Paged>> open_pages(Format format, std::span<const std::uint8_t> bytes) {
+    return spec(format).open(format, bytes);
+}
 
 } // namespace loa::surfaces::docs

@@ -2,6 +2,8 @@
 
 #include "loa/runtime/asio/offload.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -44,15 +46,11 @@ Result<json::Value> DocSurface::answer(const DataQuery& query) const {
             if (!size) return std::unexpected(std::move(size.error()));
             pages.push_back(size->to_json());
         }
-        // `DocInfo` field order and names.
-        return json::Value(json::Object{
-            {"uri", uri_.as_str()},
-            {"name", name_},
-            {"path", path_.string()},
-            {"format", serde_name(format_)},
-            {"mime", mime(format_)},
-            {"pages", std::move(pages)},
-        });
+        // `DocInfo` field order and names; the serde format name is the lowercased display name.
+        std::string format(to_string(format_));
+        std::ranges::transform(format, format.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return json::Value(json::Object{{"uri", uri_.as_str()}, {"name", name_}, {"path", path_.string()}, {"format", std::move(format)},
+                                        {"mime", mime(format_)}, {"pages", std::move(pages)}});
     }
     if (auto answer = parsed_->query(query)) return std::move(*answer);
     return std::unexpected(DocsError::request(std::format("{} files have no {}", to_string(format_), query.what())));

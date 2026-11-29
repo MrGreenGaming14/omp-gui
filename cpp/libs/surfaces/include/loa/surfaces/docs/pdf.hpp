@@ -1,7 +1,6 @@
 #pragma once
 
-// PDF pages rendered and read with QtPdf (`QPdfDocument`). Port of
-// `loa-surfaces/src/docs/pdf.rs`. Qt stays in `src/docs/pdf.cpp`.
+// PDF pages rendered and read with QtPdf (`QPdfDocument`); Qt stays in `src/docs/pdf.cpp`.
 
 #include <cstdint>
 #include <memory>

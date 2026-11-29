@@ -242,8 +242,6 @@ RunProps read_run_props(const pugi::xml_node& node) {
             rp.italic = read_bool(e);
         } else if (name == "u") {
             rp.underline = first_attr(e) != "none";
-        } else if (name == "highlight" || name == "vertAlign" || name == "sz") {
-            (void)first_attr(e);
         } else {
             return name == "rPrChange" || name == "ptab" || name == "shd" || name == "ins" || name == "del";
         }
@@ -272,12 +270,8 @@ ParaProps read_para_props(const pugi::xml_node& node) {
     ParaProps pp;
     scan(node, [&](const pugi::xml_node& e) {
         const auto name = lname(e);
-        if (name == "jc" || name == "textAlignment") {
-            (void)first_attr(e);
-        } else if (name == "pStyle") {
+        if (name == "pStyle") {
             pp.style = escape_owned(first_attr(e));
-        } else if (name == "rPr") {
-            (void)read_run_props(e);
         } else if (name == "numPr") {
             if (auto np = read_num_pr(e)) pp.numbering = *np;
         } else if (name == "pageBreakBefore") {
@@ -285,7 +279,7 @@ ParaProps read_para_props(const pugi::xml_node& node) {
             return false;
         } else {
             return name == "ind" || name == "spacing" || name == "pPrChange" || name == "sectPr" || name == "framePr" ||
-                   name == "shd" || name == "pBdr" || name == "tabs";
+                   name == "shd" || name == "pBdr" || name == "tabs" || name == "rPr";
         }
         return true;
     });
@@ -432,16 +426,7 @@ Section read_section(const pugi::xml_node& node) {
                 const auto an = ooxml::local_name(a);
                 if (an == "w" || an == "h") (an == "w" ? s.w : s.h) = static_cast<std::uint32_t>(value_to_dax(a.value()));
             }
-        } else if (name == "docGrid") {
-            bool ok = true;
-            for (const auto& a : e.attributes()) {
-                const auto an = ooxml::local_name(a);
-                const std::string_view v = a.value();
-                if (an == "type") ok &= v == "default" || v == "lines" || v == "linesAndChars" || v == "snapToChars";
-                else if (an == "linePitch" || an == "charSpace") ok &= parse_f64(v).has_value();
-            }
-            s.extra |= ok;
-        } else if (name == "pgNumType" || name == "titlePg") {
+        } else if (name == "docGrid" || name == "pgNumType" || name == "titlePg") {
             s.extra = true;
         } else if (name == "headerReference" || name == "footerReference") {
             const auto kind = ooxml::attr(e, "type").value_or("default");
@@ -482,13 +467,11 @@ Level read_level(const pugi::xml_node& node) {
         if (ooxml::local_name(a) == "ilvl") level.level = usize_or_fail(a.value());
     scan(node, [&](const pugi::xml_node& e) {
         const auto name = lname(e);
-        if (name == "pPr") (void)read_para_props(e);
-        else if (name == "rPr") (void)read_run_props(e);
-        else if (name == "pStyle" || name == "suff" || name == "lvlRestart" || name == "lvlJc") (void)first_attr(e);
-        else if (name == "start") level.start = static_cast<std::uint32_t>(usize_or_fail(first_attr(e)));
+        if (name == "pPr" || name == "rPr") return true;
+        if (name == "start") level.start = static_cast<std::uint32_t>(usize_or_fail(first_attr(e)));
         else if (name == "numFmt") level.format = first_attr(e);
         else if (name == "lvlText") level.text = first_attr(e);
-        return name == "pPr" || name == "rPr";
+        return false;
     });
     return level;
 }
@@ -511,7 +494,6 @@ Numberings read_numberings(const pugi::xml_node& root) {
             id_attr(e, "abstractNumId", abs.id);
             scan(e, [&](const pugi::xml_node& c) {
                 if (lname(c) == "lvl") abs.levels.push_back(read_level(c));
-                else if (lname(c) == "styleLink" || lname(c) == "numStyleLink") (void)first_attr(c);
                 return lname(c) == "lvl";
             });
         } else if (name == "num") {
@@ -733,7 +715,7 @@ class Reader {
         };
 
         auto& counters = counters_[num_id];
-        if (counters[level]) *counters[level] += *counters[level] == std::numeric_limits<std::uint32_t>::max() ? 0 : 1;
+        if (counters[level]) *counters[level] += *counters[level] == std::numeric_limits<std::uint32_t>::max() ? 0U : 1U;
         else counters[level] = start(level);
         for (std::size_t l = level + 1; l < LIST_LEVELS; ++l) counters[l].reset();
 

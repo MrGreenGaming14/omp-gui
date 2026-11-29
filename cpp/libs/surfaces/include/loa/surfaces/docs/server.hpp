@@ -1,7 +1,6 @@
 #pragma once
 
-// The `docs` surface server: opens files as document mode surfaces. Port of
-// `loa-surfaces/src/docs/server.rs`.
+// The `docs` surface server: opens files as document mode surfaces.
 
 #include <atomic>
 #include <filesystem>

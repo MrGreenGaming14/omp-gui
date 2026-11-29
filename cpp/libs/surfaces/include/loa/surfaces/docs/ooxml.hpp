@@ -1,8 +1,7 @@
 #pragma once
 
 // Office Open XML packages: zip parts (minizip), relationships and pugixml
-// attribute helpers shared by the DOCX, XLSX and PPTX readers. Port of
-// `loa-surfaces/src/docs/ooxml.rs`.
+// attribute helpers shared by the DOCX, XLSX and PPTX readers.
 
 #include <cstdint>
 #include <expected>

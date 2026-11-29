@@ -1,7 +1,7 @@
 #pragma once
 
 // PPTX presentations: slide text and shape geometry for the agent, and a
-// simple slide renderer. Port of `loa-surfaces/src/docs/pptx.rs`.
+// simple slide renderer.
 
 #include <cstdint>
 #include <map>
@@ -15,10 +15,8 @@
 
 namespace loa::surfaces::docs {
 
+// Serialized as `text`, `picture`, `table`, `other`.
 enum class ShapeKind : std::uint8_t { Text, Picture, Table, Other };
-
-// Serde name (`text`, `picture`, `table`, `other`).
-[[nodiscard]] std::string_view to_string(ShapeKind kind);
 
 // How a paragraph is drawn, from its first run's properties. Not serialized.
 struct ParaStyle {
@@ -37,7 +35,7 @@ struct Shape {
     // The `p:ph` type (`title`, `ctrTitle`, `body`, `subTitle`, `obj`, ...).
     std::optional<std::string> placeholder;
     float x = 0, y = 0, width = 0, height = 0;
-    // One entry per paragraph, line breaks as `\n`. Tables give one entry per
+    // One entry per paragraph, line breaks as `\n`; tables give one entry per
     // row, cells separated by ` | `.
     std::vector<std::string> paragraphs;
     // Part path of the picture (`ppt/media/image1.png`).
@@ -83,7 +81,7 @@ class PptxDoc final : public Paged {
     PptxDoc() = default;
     PageSize size_;
     std::vector<Slide> slides_;
-    // Picture bytes by part path (`ppt/media/image1.png`).
+    // Picture bytes by part path.
     std::map<std::string, std::vector<std::uint8_t>, std::less<>> media_;
 };
 

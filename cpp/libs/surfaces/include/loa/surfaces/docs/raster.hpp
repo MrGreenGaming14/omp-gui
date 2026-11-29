@@ -3,8 +3,7 @@
 // Software drawing used by the simple page renderers (XLSX grid, DOCX page,
 // PPTX slide): an RGBA canvas, rectangles, scaled image blits and text through
 // a system font found at runtime. Without a font, text degrades to one
-// outlined box per character so the layout stays visible. Port of
-// `loa-surfaces/src/docs/raster.rs`.
+// outlined box per character so the layout stays visible.
 
 #include <array>
 #include <cstdint>
