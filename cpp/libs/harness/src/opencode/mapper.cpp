@@ -74,6 +74,23 @@ std::expected<void, CommitError> sync_text(const DomWriter& w, NodeId node, std:
     return {};
 }
 
+// Sets `key` to `value` when it differs from `current` (an absent optional `value` is left alone).
+template <typename T>
+std::expected<void, CommitError> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
+    if (current == value) return {};
+    if (auto r = w.set(node, key, CValue(value)); !r) return r;
+    current = value;
+    return {};
+}
+template <typename T>
+std::expected<void, CommitError> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
+                                           const std::optional<T>& value) {
+    if (!value || current == value) return {};
+    if (auto r = w.set(node, key, CValue(*value)); !r) return r;
+    current = value;
+    return {};
+}
+
 std::optional<TodoState> todo_state(std::string_view status) {
     if (status == "completed") return TodoState::Done;
     return loa::core::parse<TodoState>(status);
@@ -307,11 +324,7 @@ Mapper::Result Mapper::session_updated(const DomWriter& w, const Value& info) {
         else LOA_CHECK_COMMIT(w.clear(root_, xattr::REVERT));
         revert_ = std::move(revert);
     }
-    auto oc = json_util::rest(info, SESSION_FIELDS);
-    if (oc != session_oc_) {
-        LOA_CHECK_COMMIT(w.set(root_, xattr::OC, CValue(oc)));
-        session_oc_ = std::move(oc);
-    }
+    LOA_CHECK_COMMIT(sync_attr(w, root_, xattr::OC, session_oc_, json_util::rest(info, SESSION_FIELDS)));
     return {};
 }
 
@@ -335,10 +348,7 @@ Mapper::Result Mapper::message_updated(const DomWriter& w, const Value& info) {
 Mapper::Result Mapper::user_message(const DomWriter& w, const std::string& id, const Value& info) {
     auto oc = json_util::rest(info, USER_FIELDS);
     if (auto it = messages_.find(id); it != messages_.end()) {
-        if (it->second.oc != oc) {
-            LOA_CHECK_COMMIT(w.set(it->second.turn, xattr::OC, CValue(oc)));
-            it->second.oc = std::move(oc);
-        }
+        LOA_CHECK_COMMIT(sync_attr(w, it->second.turn, xattr::OC, it->second.oc, oc));
         return {};
     }
     const auto created = int_at(info, "/time/created");
@@ -517,10 +527,7 @@ Mapper::Result Mapper::text_part(const DomWriter& w, const std::string& id, cons
         auto* text = std::get_if<TextPart>(&entry.kind);
         if (!text) return {};
         LOA_CHECK_COMMIT(sync_text(w, text->node, text->text, full));
-        if (entry.oc != oc) {
-            LOA_CHECK_COMMIT(w.set(text->node, xattr::OC, CValue(oc)));
-            entry.oc = std::move(oc);
-        }
+        LOA_CHECK_COMMIT(sync_attr(w, text->node, xattr::OC, entry.oc, oc));
         if (text->status == MessageStatus::Streaming && status == MessageStatus::Done) {
             LOA_CHECK_COMMIT(w.set(text->node, attr::STATUS, CValue(status)));
             text->status = status;
@@ -562,36 +569,23 @@ Mapper::Result Mapper::tool_part(const DomWriter& w, const std::string& id, cons
         if (auto* call = std::get_if<Call>(&it->second.kind)) {
             std::string& oc = it->second.oc;
             LOA_CHECK_COMMIT(sync_text(w, call->input, call->input_text, tool.input));
-            if (tool.title && call->title != tool.title) {
-                LOA_CHECK_COMMIT(w.set(call->node, attr::TITLE, CValue(*tool.title)));
-                call->title = tool.title;
-            }
-            if (tool.started && call->started != tool.started) {
-                LOA_CHECK_COMMIT(w.set(call->node, attr::STARTED, CValue(*tool.started)));
-                call->started = tool.started;
-            }
+            LOA_CHECK_COMMIT(sync_attr(w, call->node, attr::TITLE, call->title, tool.title));
+            LOA_CHECK_COMMIT(sync_attr(w, call->node, attr::STARTED, call->started, tool.started));
             if (tool.output) {
                 if (call->result) {
                     LOA_CHECK_COMMIT(sync_text(w, call->result->first, call->result->second, tool.output->first));
                 } else {
-                    auto r = insert_result(w.at(tool.ended.value_or(w.now())), call->node, tool.output->first, tool.output->second);
-                    if (!r) return std::unexpected(kit::commit_error(std::move(r).error()));
+                    LOA_COMMIT(r, insert_result(w.at(tool.ended.value_or(w.now())), call->node, tool.output->first, tool.output->second));
                     call->result = std::pair{*r, tool.output->first};
                 }
             }
-            if (tool.ended && call->ended != tool.ended) {
-                LOA_CHECK_COMMIT(w.set(call->node, attr::ENDED, CValue(*tool.ended)));
-                call->ended = tool.ended;
-            }
+            LOA_CHECK_COMMIT(sync_attr(w, call->node, attr::ENDED, call->ended, tool.ended));
             // A cancelled call stays cancelled: the interrupt decided it.
             if (tool.status != call->status && call->status != CallStatus::Cancelled) {
                 LOA_CHECK_COMMIT(w.set(call->node, attr::STATUS, CValue(tool.status)));
                 call->status = tool.status;
             }
-            if (oc != tool.oc) {
-                LOA_CHECK_COMMIT(w.set(call->node, xattr::OC, CValue(tool.oc)));
-                oc = tool.oc;
-            }
+            LOA_CHECK_COMMIT(sync_attr(w, call->node, xattr::OC, oc, tool.oc));
         }
     } else {
         const auto at = tool.started.value_or(w.now());
@@ -860,9 +854,7 @@ Mapper::Result Mapper::permission_asked(const DomWriter& w, const PermissionRequ
                 {std::string(xattr::OC), CValue(json::dump(oc))}};
     if (place.call) attrs.insert_or_assign(std::string(attr::CALL), CValue(*place.call));
     LOA_COMMIT(node, w.insert(place.parent, K::Decision, std::move(attrs), std::move(body)));
-    Pending pending;
-    pending.turn = place.turn;
-    return waiting(w, *node, request.id, std::move(pending));
+    return waiting(w, *node, request.id, Pending{.turn = place.turn});
 }
 
 Mapper::Result Mapper::question_asked(const DomWriter& w, const QuestionRequest& request,
@@ -886,12 +878,8 @@ Mapper::Result Mapper::question_asked(const DomWriter& w, const QuestionRequest&
         if (q.custom) attrs.insert_or_assign(std::string(xattr::CUSTOM), CValue(*q.custom));
         if (place.call) attrs.insert_or_assign(std::string(attr::CALL), CValue(*place.call));
         LOA_COMMIT(node, w.insert(place.parent, K::Decision, std::move(attrs), q.question));
-        Pending pending;
-        pending.question = true;
-        pending.index = index;
-        pending.count = count;
-        pending.turn = place.turn;
-        LOA_CHECK(waiting(w, *node, request.id, std::move(pending)));
+        LOA_CHECK(waiting(w, *node, request.id,
+                          Pending{.question = true, .index = index, .count = count, .turn = place.turn}));
     }
     return {};
 }
@@ -971,9 +959,7 @@ Mapper::Result Mapper::permission_replied(const DomWriter& w, const std::string&
                                    : reply == "always" ? loa::core::answer::ALLOW_SESSION
                                                        : loa::core::answer::DENY;
     for (NodeId node : waiting_on(request_id)) {
-        Answer a;
-        a.values = {std::string(value)};
-        LOA_CHECK(record_answer(w, node, a));
+        LOA_CHECK(record_answer(w, node, Answer{.values = {std::string(value)}}));
     }
     return {};
 }
@@ -985,9 +971,7 @@ Mapper::Result Mapper::question_replied(const DomWriter& w, const std::string& r
         if (!d.question) continue;
         auto values = d.index < answers.size() ? answers[d.index] : std::vector<std::string>{};
         if (values.empty()) continue;
-        Answer a;
-        a.values = std::move(values);
-        LOA_CHECK(record_answer(w, node, a));
+        LOA_CHECK(record_answer(w, node, Answer{.values = std::move(values)}));
     }
     return {};
 }
