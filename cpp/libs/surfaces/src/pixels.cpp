@@ -1,19 +1,12 @@
 #include "loa/surfaces/pixels.hpp"
 
-#include <png.h>
+#include <QBuffer>
+#include <QImage>
 
 #include <algorithm>
-#include <csetjmp>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <limits>
-
-#include <jpeglib.h>
-
-#include <algorithm>
-
 
 namespace loa::surfaces {
 
@@ -26,12 +19,6 @@ std::uint32_t be16(std::span<const std::uint8_t> d, std::size_t at) { return std
 std::uint32_t le16(std::span<const std::uint8_t> d, std::size_t at) { return std::uint32_t(d[at + 1]) << 8 | d[at]; }
 std::uint32_t le24(std::span<const std::uint8_t> d, std::size_t at) { return le16(d, at) | std::uint32_t(d[at + 2]) << 16; }
 std::uint32_t le32(std::span<const std::uint8_t> d, std::size_t at) { return le16(d, at) | le16(d, at + 2) << 16; }
-
-std::unexpected<Error> png_failure(png_image& image) {
-    std::string message = image.message;
-    png_image_free(&image);
-    return fail(Errc::parse, "PNG: " + message);
-}
 
 } // namespace
 
@@ -139,117 +126,36 @@ void RgbaImage::copy_rect(std::uint32_t src_x, std::uint32_t src_y, Rect region)
 
 Result<std::vector<std::uint8_t>> RgbaImage::to_png() const { return encode_png(width, height, data); }
 
-Result<std::vector<std::uint8_t>> encode_png(std::uint32_t width, std::uint32_t height,
-                                                  std::span<const std::uint8_t> rgba) {
+Result<std::vector<std::uint8_t>> encode_png(std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba) {
     const auto expected = rgba_len(width, height);
     if (!expected || *expected != rgba.size())
         return fail(Errc::invalid_argument, std::format("PNG: buffer length {} does not match the {}x{} RGBA picture", rgba.size(), width, height));
-    png_image image{};
-    image.version = PNG_IMAGE_VERSION;
-    image.width = width;
-    image.height = height;
-    image.format = PNG_FORMAT_RGBA;
-    png_alloc_size_t size = 0;
-    std::vector<std::uint8_t> out;
-    for (int pass = 0; pass < 2; ++pass) {
-        if (!png_image_write_to_memory(&image, pass ? out.data() : nullptr, &size, 0, rgba.data(), 0, nullptr))
-            return png_failure(image);
-        out.resize(size);
-    }
-    return out;
-}
-
-Result<RgbaImage> decode_png(std::span<const std::uint8_t> data) {
-    png_image image{};
-    image.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_memory(&image, data.data(), data.size())) return png_failure(image);
-    image.format = PNG_FORMAT_RGBA;
-    const auto len = rgba_len(image.width, image.height);
-    if (!len) {
-        png_image_free(&image);
-        return fail(Errc::parse, "PNG: picture too large");
-    }
-    RgbaImage out{image.width, image.height, std::vector<std::uint8_t>(*len)};
-    if (!png_image_finish_read(&image, nullptr, out.data.data(), 0, nullptr)) return png_failure(image);
-    return out;
+    QByteArray out;
+    QBuffer buffer(&out);
+    buffer.open(QIODevice::WriteOnly);
+    if (!QImage(rgba.data(), int(width), int(height), int(width) * 4, QImage::Format_RGBA8888).save(&buffer, "PNG"))
+        return fail(Errc::invalid_argument, std::format("PNG: cannot encode a {}x{} picture", width, height));
+    return std::vector<std::uint8_t>(out.begin(), out.end());
 }
 
 namespace {
-
-struct JpegError {
-    jpeg_error_mgr mgr;
-    std::jmp_buf jump;
-    char message[JMSG_LENGTH_MAX];
-};
-
-void jpeg_fail(j_common_ptr info) {
-    auto* error = reinterpret_cast<JpegError*>(info->err);
-    (*info->err->format_message)(info, error->message);
-    std::longjmp(error->jump, 1);
+Result<RgbaImage> from_qimage(QImage image, std::string_view format) {
+    if (image.isNull()) return fail(Errc::parse, std::string(format) + ": not a decodable picture");
+    image.convertTo(QImage::Format_RGBA8888);
+    RgbaImage out = RgbaImage::make(std::uint32_t(image.width()), std::uint32_t(image.height()));
+    for (std::uint32_t y = 0; y < out.height; ++y) std::memcpy(out.data.data() + std::size_t(y) * out.width * 4, image.constScanLine(int(y)), std::size_t(out.width) * 4);
+    return out;
 }
-
-void jpeg_quiet(j_common_ptr, int) {}
-
-bool jpeg_decode_raw(std::span<const std::uint8_t> data, JpegError* error, jpeg_decompress_struct* info,
-                     std::vector<std::uint8_t>* out, int* components, J_COLOR_SPACE* space) {
-    info->err = jpeg_std_error(&error->mgr);
-    error->mgr.error_exit = jpeg_fail;
-    error->mgr.emit_message = jpeg_quiet;
-    if (setjmp(error->jump)) {
-        jpeg_destroy_decompress(info);
-        return false;
-    }
-    jpeg_create_decompress(info);
-    jpeg_mem_src(info, data.data(), static_cast<unsigned long>(data.size()));
-    jpeg_read_header(info, TRUE);
-    switch (info->jpeg_color_space) {
-    case JCS_GRAYSCALE: info->out_color_space = JCS_GRAYSCALE; break;
-    case JCS_CMYK:
-    case JCS_YCCK: info->out_color_space = JCS_CMYK; break;
-    default: info->out_color_space = JCS_EXT_RGBA; break;
-    }
-    jpeg_start_decompress(info);
-    *components = info->output_components;
-    *space = info->out_color_space;
-    const std::size_t stride = std::size_t(info->output_width) * info->output_components;
-    out->resize(stride * info->output_height); // may throw bad_alloc; no longjmp in between
-    while (info->output_scanline < info->output_height) {
-        JSAMPROW row = out->data() + std::size_t(info->output_scanline) * stride;
-        jpeg_read_scanlines(info, &row, 1);
-    }
-    jpeg_finish_decompress(info);
-    return true;
-}
-
 } // namespace
 
-Result<RgbaImage> decode_jpeg(std::span<const std::uint8_t> data) {
-    JpegError error{};
-    jpeg_decompress_struct info{};
-    std::vector<std::uint8_t> raw;
-    int components = 0;
-    J_COLOR_SPACE space = JCS_UNKNOWN;
-    if (!jpeg_decode_raw(data, &error, &info, &raw, &components, &space))
-        return fail(Errc::parse, std::string("JPEG: ") + error.message);
-    const std::uint32_t width = info.output_width, height = info.output_height;
-    jpeg_destroy_decompress(&info);
-    std::vector<std::uint8_t> rgba;
-    if (space == JCS_EXT_RGBA) {
-        rgba = std::move(raw);
-    } else if (space == JCS_GRAYSCALE) {
-        rgba.reserve(raw.size() * 4);
-        for (auto g : raw) rgba.insert(rgba.end(), {g, g, g, 255});
-    } else { // CMYK as libjpeg stores Adobe's inverted channels.
-        rgba.reserve(raw.size());
-        for (std::size_t i = 0; i + 4 <= raw.size(); i += 4) {
-            const auto channel = [&](std::uint8_t v) { return std::uint8_t((unsigned(v) * raw[i + 3]) / 255); };
-            rgba.insert(rgba.end(), {channel(raw[i]), channel(raw[i + 1]), channel(raw[i + 2]), 255});
-        }
-    }
-    (void)components;
-    if (rgba_len(width, height) != rgba.size()) return fail(Errc::parse, "JPEG: short picture");
-    return RgbaImage{width, height, std::move(rgba)};
+// Any format Qt reads (`format` null: by content); also used by src/docs.cpp.
+Result<RgbaImage> decode_image(std::span<const std::uint8_t> data, const char* format) {
+    if (data.size() > std::size_t(INT32_MAX)) return fail(Errc::invalid_argument, "picture too large");
+    return from_qimage(QImage::fromData(data.data(), int(data.size()), format), format ? format : "image");
 }
+
+Result<RgbaImage> decode_png(std::span<const std::uint8_t> data) { return decode_image(data, "PNG"); }
+Result<RgbaImage> decode_jpeg(std::span<const std::uint8_t> data) { return decode_image(data, "JPEG"); }
 
 Result<void> apply_still(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height, const Frame& frame) {
     const Rect region = frame.region;

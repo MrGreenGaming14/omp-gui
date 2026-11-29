@@ -19,10 +19,9 @@ constexpr std::uint32_t MAX_ROWS = 1'048'576, MAX_COLUMNS = 16'384, RENDER_ROWS 
 constexpr float COLUMN_WIDTH = 64.0F, ROW_HEIGHT = 20.0F, ROW_HEADER_WIDTH = 40.0F, CELL_PADDING = 3.0F;
 constexpr std::uint64_t MAX_BLOCK_CELLS = 10'000;
 
-struct Failure {
-    Error error;
-};
-[[noreturn]] void invalid(std::string msg) { throw Failure{Error(Errc::parse, std::move(msg))}; }
+using ooxml::Failure;
+using ooxml::invalid;
+using ooxml::take;
 [[noreturn]] void reject(std::string msg) { throw Failure{Error(Errc::invalid_argument, std::move(msg))}; }
 
 using Pos = std::pair<std::uint32_t, std::uint32_t>; // row, column
@@ -301,12 +300,6 @@ class Reader {
     }
 
   private:
-    template <typename T>
-    static T take(Result<T> r) {
-        if (!r) throw Failure{std::move(r.error())};
-        return std::move(*r);
-    }
-
     void read_styles(const pugi::xml_document& doc) {
         std::unordered_map<std::size_t, NumFormat> custom;
         ooxml::each(doc, [&](const pugi::xml_node& e) {

@@ -22,15 +22,9 @@ constexpr std::string_view PRESENTATION_PART = "ppt/presentation.xml";
 using ooxml::Rel;
 using Media = std::map<std::string, std::string, std::less<>>;
 
-struct Failure { // thrown inside the reader, caught in `open_pptx`
-    Error error;
-};
-template <typename T>
-T take(Result<T> r) {
-    if (!r) throw Failure{std::move(r.error())};
-    return std::move(*r);
-}
-[[noreturn]] void invalid(std::string msg) { throw Failure{Error(Errc::parse, std::move(msg))}; }
+using ooxml::Failure;
+using ooxml::invalid;
+using ooxml::take;
 
 float pt(double emu) { return float(emu / EMU_PER_POINT); }
 bool blank(std::string_view s) { return s.find_first_not_of(" \t\r\n\f\v") == std::string_view::npos; }

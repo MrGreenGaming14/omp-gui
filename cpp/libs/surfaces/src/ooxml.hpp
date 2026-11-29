@@ -50,6 +50,16 @@ class Package {
 // The first attribute with local name `local`.
 [[nodiscard]] std::optional<std::string_view> attr(const pugi::xml_node& e, std::string_view local);
 
+// Thrown inside the readers and caught in `open_docx`/`open_xlsx`/`open_pptx`.
+struct Failure {
+    Error error;
+};
+[[noreturn]] inline void invalid(std::string msg) { throw Failure{Error(Errc::parse, std::move(msg))}; }
+template <typename T> T take(Result<T> r) {
+    if (!r) throw Failure{std::move(r.error())};
+    return std::move(*r);
+}
+
 // Visits every element below `node` depth first; `f` returns whether to descend into it.
 template <typename F>
 void each(const pugi::xml_node& node, F&& f) {
