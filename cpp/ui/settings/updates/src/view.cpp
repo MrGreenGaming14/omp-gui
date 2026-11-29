@@ -30,11 +30,7 @@ constexpr std::size_t DETAIL_LINES = 12;
 constexpr std::size_t NOTE_LINES = 16;
 
 QLabel* caption(std::string_view s, Tone tone = Tone::Muted) { return kw::label(s, TextRole::Caption, tone); }
-QLabel* dot(Tone tone) {
-    auto* d = kw::label("\u25cf", TextRole::Caption, tone);
-    d->setAccessibleName(QStringLiteral("status"));
-    return d;
-}
+QWidget* dot(Tone tone) { return kw::dot(tone); }
 
 // A fact name in the label column beside its value.
 QWidget* labeled(std::string_view name, std::string_view value) {

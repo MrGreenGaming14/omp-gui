@@ -65,8 +65,7 @@ QPushButton* action(std::string_view s, ButtonKind kind, std::function<void()> o
     return b;
 }
 
-// A small status light in `tone`.
-QWidget* dot(Tone tone) { return kw::label("\u25CF", TextRole::Caption, tone); }
+QWidget* dot(Tone tone) { return kw::dot(tone); }
 
 // A text input in the kit look; `name` identifies it across renders so focus survives a rebuild.
 QLineEdit* field(std::string_view name, std::string_view placeholder, std::string_view value, std::function<void(std::string)> on_input,

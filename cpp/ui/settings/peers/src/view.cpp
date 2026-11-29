@@ -31,11 +31,7 @@ constexpr std::size_t RESOURCE_ROWS = 8;
 
 Tone online(bool on) { return on ? Tone::Ok : Tone::Faint; }
 QLabel* caption(std::string_view s) { return kw::label(s, TextRole::Caption, Tone::Muted); }
-QLabel* dot(Tone tone) {
-    auto* d = kw::label("\u25cf", TextRole::Caption, tone);
-    d->setAccessibleName(QStringLiteral("status"));
-    return d;
-}
+QWidget* dot(Tone tone) { return kw::dot(tone); }
 QFrame* divider() {
     auto* f = new QFrame;
     f->setFrameShape(QFrame::HLine);

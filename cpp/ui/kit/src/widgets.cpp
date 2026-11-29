@@ -177,6 +177,32 @@ theme::ColorRole meter_role(float fraction) {
 
 QWidget* meter(float fraction, QWidget* parent) { return new Meter(fraction, parent); }
 
+namespace {
+class Dot final : public QWidget {
+  public:
+    Dot(Tone tone, QWidget* parent) : QWidget(parent), tone_(tone) {
+        setAccessibleName(QStringLiteral("status"));
+        const int d = static_cast<int>(std::lround(theme::sp(SpaceRole::Xs) + 2.0F));
+        setFixedSize(d, d);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        const qreal r = std::min<qreal>(theme::tokens()->radius(theme::RadiusRole::Dot), width() / 2.0);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(qt::qcolor(color(tone_)));
+        p.drawRoundedRect(rect(), r, r);
+    }
+
+  private:
+    Tone tone_;
+};
+} // namespace
+
+QWidget* dot(Tone tone, QWidget* parent) { return new Dot(tone, parent); }
+
 QWidget* section_header(std::string_view title, const std::vector<QWidget*>& actions, QWidget* parent) {
     auto* w = new QWidget(parent);
     w->setAccessibleName(qs(title));
