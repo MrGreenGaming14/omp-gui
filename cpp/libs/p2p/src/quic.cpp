@@ -432,12 +432,8 @@ std::string peer_reason(ngtcp2_conn* conn) {
 
 ngtcp2_callbacks make_callbacks(bool server) {
     ngtcp2_callbacks cb{};
-    if (server) {
-        cb.recv_client_initial = ngtcp2_crypto_recv_client_initial_cb;
-    } else {
-        cb.client_initial = ngtcp2_crypto_client_initial_cb;
-        cb.recv_retry = ngtcp2_crypto_recv_retry_cb;
-    }
+    if (server) cb.recv_client_initial = ngtcp2_crypto_recv_client_initial_cb;
+    else cb.client_initial = ngtcp2_crypto_client_initial_cb, cb.recv_retry = ngtcp2_crypto_recv_retry_cb;
     cb.recv_crypto_data = ngtcp2_crypto_recv_crypto_data_cb;
     cb.encrypt = ngtcp2_crypto_encrypt_cb;
     cb.decrypt = ngtcp2_crypto_decrypt_cb;

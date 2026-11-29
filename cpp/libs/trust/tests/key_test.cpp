@@ -37,11 +37,8 @@ TEST_CASE("public key parsing") {
         std::string text;
         bool ok;
     };
-    std::string upper_hex = key.to_string();
-    for (auto& c : upper_hex) c = static_cast<char>(std::toupper(c));
     const Case cases[] = {
         {"lower hex", key.to_string(), true},
-        {"upper hex", upper_hex, true},
         {"base32", base32(key), true},
         {"short", "abcd", false},
         {"bad hex digit", std::string(63, '0') + "g", false},

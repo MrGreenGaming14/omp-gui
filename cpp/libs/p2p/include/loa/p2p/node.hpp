@@ -64,10 +64,7 @@ class RecvHalf {
 };
 
 // One ordered, reliable bidirectional stream (QUIC stream, yamux stream or in-process pipe).
-struct Stream {
-    std::unique_ptr<SendHalf> send;
-    std::unique_ptr<RecvHalf> recv;
-};
+struct Stream { std::unique_ptr<SendHalf> send; std::unique_ptr<RecvHalf> recv; };
 // Two connected in-process streams.
 [[nodiscard]] std::pair<Stream, Stream> duplex(std::size_t capacity);
 
@@ -275,9 +272,7 @@ struct AnswerRequested {
     friend bool operator==(const AnswerRequested&, const AnswerRequested&) = default;
 };
 namespace node_event {
-struct Changed { // peers, grants, status or remote sessions changed
-    friend bool operator==(const Changed&, const Changed&) = default;
-};
+struct Changed { friend bool operator==(const Changed&, const Changed&) = default; }; // peers, grants, status or remote sessions changed
 } // namespace node_event
 using NodeEvent = std::variant<node_event::Changed, PromptRequested, AnswerRequested>;
 
@@ -319,21 +314,14 @@ struct NodeConfig {
 };
 
 namespace endpoint {
-struct Stopped {
-    friend bool operator==(const Stopped&, const Stopped&) = default;
-};
-struct Starting {
-    friend bool operator==(const Starting&, const Starting&) = default;
-};
+struct Stopped { friend bool operator==(const Stopped&, const Stopped&) = default; };
+struct Starting { friend bool operator==(const Starting&, const Starting&) = default; };
 struct Listening {
     std::vector<SocketAddr> udp;
     SocketAddr tcp;
     friend bool operator==(const Listening&, const Listening&) = default;
 };
-struct Failed {
-    std::string error;
-    friend bool operator==(const Failed&, const Failed&) = default;
-};
+struct Failed { std::string error; friend bool operator==(const Failed&, const Failed&) = default; };
 } // namespace endpoint
 using Endpoint = std::variant<endpoint::Stopped, endpoint::Starting, endpoint::Listening, endpoint::Failed>;
 

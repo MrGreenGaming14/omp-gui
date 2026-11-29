@@ -43,11 +43,6 @@ struct QuicOptions {
 };
 
 
-// `blake3::hash(input)`.
-[[nodiscard]] Key blake3_hash(std::span<const std::uint8_t> input);
-// `blake3::derive_key(context, material)`.
-[[nodiscard]] Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material);
-
 struct RelayUrl {
     bool tls = false;
     std::string host;
@@ -90,15 +85,6 @@ class RelayClient {
     std::thread thread_;
 };
 
-// Relay frame codec (iroh-relay `protos::{common,relay,handshake}`), exposed for tests.
-namespace relay_frame {
-inline constexpr std::uint8_t SERVER_CHALLENGE = 0, CLIENT_AUTH = 1, SERVER_CONFIRMS_AUTH = 2, SERVER_DENIES_AUTH = 3,
-                              CLIENT_TO_RELAY_DATAGRAM = 4, RELAY_TO_CLIENT_DATAGRAM = 6,
-                              RELAY_TO_CLIENT_DATAGRAM_BATCH = 7, PING = 9, PONG = 10;
-// `ClientAuth`: the public key, then the signature of `blake3::derive_key(<domain>, challenge)`.
-[[nodiscard]] std::vector<std::uint8_t> client_auth(const trust::NodeIdentity& identity, std::span<const std::uint8_t, 16> challenge);
-[[nodiscard]] std::vector<std::uint8_t> datagram(const Key& to, std::span<const std::uint8_t> packet);
-} // namespace relay_frame
 
 } // namespace loa::p2p::quic
 

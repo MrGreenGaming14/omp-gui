@@ -25,6 +25,13 @@
 namespace loa::p2p::quic {
 namespace {
 
+// Relay frame types (iroh-relay `protos::{common,relay,handshake}`).
+namespace relay_frame {
+constexpr std::uint8_t SERVER_CHALLENGE = 0, CLIENT_AUTH = 1, SERVER_CONFIRMS_AUTH = 2, SERVER_DENIES_AUTH = 3,
+                              CLIENT_TO_RELAY_DATAGRAM = 4, RELAY_TO_CLIENT_DATAGRAM = 6,
+                              RELAY_TO_CLIENT_DATAGRAM_BATCH = 7, PING = 9, PONG = 10;
+} // namespace relay_frame
+
 using namespace std::chrono_literals;
 
 constexpr char DOMAIN_SEP_CHALLENGE[] = "iroh-relay handshake v1 challenge signature";
@@ -81,7 +88,7 @@ struct WsMessage {
 
 } // namespace
 
-Key blake3_hash(std::span<const std::uint8_t> input) {
+static Key blake3_hash(std::span<const std::uint8_t> input) {
     blake3_hasher h;
     blake3_hasher_init(&h);
     blake3_hasher_update(&h, input.data(), input.size());
@@ -90,7 +97,7 @@ Key blake3_hash(std::span<const std::uint8_t> input) {
     return out;
 }
 
-Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material) {
+static Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material) {
     blake3_hasher h;
     blake3_hasher_init_derive_key_raw(&h, context.data(), context.size());
     blake3_hasher_update(&h, material.data(), material.size());
@@ -130,8 +137,8 @@ Result<RelayUrl> RelayUrl::parse(std::string_view url) {
     return out;
 }
 
+namespace {
 namespace relay_frame {
-
 std::vector<std::uint8_t> client_auth(const trust::NodeIdentity& identity, std::span<const std::uint8_t, 16> challenge) {
     const auto signature = identity.sign(blake3_derive_key(DOMAIN_SEP_CHALLENGE, challenge));
     const auto& key = identity.public_key().as_bytes();
@@ -151,6 +158,7 @@ std::vector<std::uint8_t> datagram(const Key& to, std::span<const std::uint8_t> 
 }
 
 } // namespace relay_frame
+} // namespace
 
 void RelayClient::wake() const {
     const std::uint64_t one = 1;

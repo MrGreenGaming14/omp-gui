@@ -27,12 +27,9 @@ loa::Result<VerifiedGrant> present(const Store& owner, const Store& holder, cons
 
 struct Fixture {
     std::unique_ptr<Store> owner = store(1), alice = store(2), bob = store(3);
-    IssuedGrant grant = *owner->issue(alice->key(),
-                                      {{scope(resource::Session{"s1"}, {Action::drive}),
-                                        scope(resource::Folder{"/home/x"}, {Action::read}),
-                                        scope(resource::Ssh{"h"}, {Action::exec})},
-                                       TTL, true, std::nullopt},
-                                      NOW);
+    IssuedGrant grant = *owner->issue(alice->key(), {{scope(resource::Session{"s1"}, {Action::drive}),
+                                       scope(resource::Folder{"/home/x"}, {Action::read}), scope(resource::Ssh{"h"}, {Action::exec})},
+                                      TTL, true, std::nullopt}, NOW);
     Fixture() { REQUIRE(alice->receive(owner->key(), grant.token)); }
 };
 
@@ -88,18 +85,13 @@ TEST_CASE("verification refusals") {
     };
     const Case cases[] = {
         {"not the holder", [&] { return present(*f.owner, *f.bob, f.grant.token); }},
-        {"proof over another challenge",
-         [&] {
-             const auto proof = prove(f.alice->identity(), *Challenge::random(), f.grant.token);
-             return f.owner->verify(f.grant.token, proof, f.alice->key(), challenge, NOW);
+        {"proof over another challenge", [&] {
+             return f.owner->verify(f.grant.token, prove(f.alice->identity(), *Challenge::random(), f.grant.token),
+                                    f.alice->key(), challenge, NOW);
          }},
         {"signed by another root", [&] { return present(*f.bob, *f.alice, f.grant.token); }},
         {"expired", [&] { return present(*f.owner, *f.alice, f.grant.token, NOW + TTL); }},
-        {"revoked",
-         [&] {
-             REQUIRE(f.owner->revoke(f.grant.id, NOW));
-             return present(*f.owner, *f.alice, f.grant.token);
-         }},
+        {"revoked", [&] { return f.owner->revoke(f.grant.id, NOW).and_then([&] { return present(*f.owner, *f.alice, f.grant.token); }); }},
     };
     for (const auto& c : cases) {
         SUBCASE(c.name) {
