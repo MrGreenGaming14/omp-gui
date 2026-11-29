@@ -69,8 +69,8 @@ TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-tr
     CHECK(status);
 
     QPushButton* vim = nullptr;
-    for (auto* p : view.findChildren<QPushButton*>())
-        if (p->text() == QStringLiteral("vim")) vim = p;
+    for (auto* l : view.findChildren<QLabel*>())
+        if (l->text() == QStringLiteral("vim")) vim = qobject_cast<QPushButton*>(l->parentWidget());
     REQUIRE_MESSAGE(vim, "tab title shown");
     got.clear();
     vim->click();

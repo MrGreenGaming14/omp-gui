@@ -22,6 +22,7 @@
 #include <QWheelEvent>
 
 #include "loa/ui/kit/icons.hpp"
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
 
@@ -90,8 +91,13 @@ bool printable(const QString& t) { return !t.isEmpty() && t[0].unicode() >= 0x20
 
 Metrics measure(const QFont& font) {
     static constexpr std::string_view SAMPLE = "MMMMMMMMMMMMMMMMMMMM";
-    const QFontMetricsF fm(font);
-    const auto size = static_cast<float>(QFontInfo(font).pixelSize());
+    // The canvas paints at this whole pixel size, so the cells are measured at it too; a point-sized font's
+    // fractional size measured narrower and runs overflowed the grid.
+    const int pixels = QFontInfo(font).pixelSize();
+    QFont painted = font;
+    painted.setPixelSize(pixels);
+    const QFontMetricsF fm(painted);
+    const auto size = static_cast<float>(pixels);
     return Metrics{size, static_cast<float>(fm.horizontalAdvance(qs(SAMPLE))) / static_cast<float>(SAMPLE.size()), size * LINE_HEIGHT};
 }
 
@@ -132,21 +138,20 @@ void Canvas::paintEvent(QPaintEvent*) {
     base.setPixelSize(std::max(1, px(metrics_.font_size)));
     const auto& overrides = emulator_->colors();
     for (std::size_t row = 0; row < rows; ++row) {
-        // Runs of one text style, drawn together.
-        QString run;
-        float run_x = 0;
+        // Runs of one text style share a font and pen; each glyph is drawn at its own cell, so the font's own
+        // advance (which can exceed the measured cell width after hinting) never pushes text off the grid.
+        std::vector<std::pair<float, QString>> run;
         QColor run_color;
         std::uint8_t run_style = 0;
         const auto flush = [&] {
-            const QString text = run.trimmed().isEmpty() ? QString() : run;
-            if (!text.isEmpty()) {
+            if (!run.empty()) {
                 QFont f = base;
                 f.setBold((run_style & flags::BOLD) != 0);
                 f.setItalic((run_style & flags::ITALIC) != 0);
                 p.setFont(f);
                 p.setPen(run_color);
-                p.drawText(QRectF(run_x, static_cast<float>(row) * ch, cw * static_cast<float>(run.size()) + cw, ch),
-                           Qt::AlignLeft | Qt::AlignVCenter | Qt::TextDontClip, text);
+                for (const auto& [x, text] : run)
+                    p.drawText(QRectF(x, static_cast<float>(row) * ch, cw * 2, ch), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextDontClip, text);
             }
             run.clear();
         };
@@ -166,21 +171,14 @@ void Canvas::paintEvent(QPaintEvent*) {
             const bool blank = cell.text.empty() || cell.text == U" " || cell.text == U"\t" || (cell.flags & flags::HIDDEN);
             const auto style = static_cast<std::uint8_t>(cell.flags & (flags::BOLD | flags::ITALIC));
             const QColor color = qcolor(fg);
-            if (cell.width == 2 || (!blank && !run.isEmpty() && (color != run_color || style != run_style))) flush();
-            if (run.isEmpty()) {
-                run_x = x;
+            if (blank) continue;
+            if (!run.empty() && (color != run_color || style != run_style)) flush();
+            if (run.empty()) {
                 run_color = color;
                 run_style = style;
             }
-            if (blank) {
-                run.append(QLatin1Char(' '));
-            } else {
-                run.append(QString::fromUcs4(cell.text.data(), static_cast<qsizetype>(cell.text.size())));
-            }
-            if (cell.width == 2) {
-                flush();
-                ++col;
-            }
+            run.emplace_back(x, QString::fromUcs4(cell.text.data(), static_cast<qsizetype>(cell.text.size())));
+            if (cell.width == 2) ++col;
         }
         flush();
     }
@@ -332,12 +330,23 @@ void TerminalView::render(const State& state) {
     auto* row = new QHBoxLayout(bar);
     row->setContentsMargins(px(theme::sp(SpaceRole::S)), px(theme::sp(SpaceRole::Xs)), px(theme::sp(SpaceRole::S)), px(theme::sp(SpaceRole::Xs)));
     row->setSpacing(px(theme::sp(SpaceRole::Xs)));
-    std::vector<w::Tab> tabs;
+    // Rust: each tab is one tab-styled button holding its title (clipped at the label column width) and its close
+    // button.
     for (const auto id : state.tabs()) {
-        auto* close = w::icon_button(Icon::X, TextRole::Caption, "Close terminal", [this, id] { emit message(msg::Close{id}); });
-        tabs.push_back(w::Tab{*state.title(id), std::nullopt, state.active() == id, [this, id] { emit message(msg::Select{id}); }, close});
+        auto* tab = new loa::ui::kit::LayoutButton;
+        tab->setAccessibleName(QStringLiteral("terminal tab"));
+        auto* inner = new QHBoxLayout(tab);
+        inner->setContentsMargins(px(theme::sp(SpaceRole::S)), px(theme::sp(SpaceRole::Xs)), px(theme::sp(SpaceRole::S)), px(theme::sp(SpaceRole::Xs)));
+        inner->setSpacing(px(theme::sp(SpaceRole::Xs)));
+        auto* title = w::label(*state.title(id), TextRole::Label, Tone::Normal);
+        title->setMaximumWidth(px(theme::width(theme::LayoutRole::LabelColumn)));
+        title->setAttribute(Qt::WA_TransparentForMouseEvents);
+        inner->addWidget(title);
+        inner->addWidget(w::icon_button(Icon::X, TextRole::Caption, "Close terminal", [this, id] { emit message(msg::Close{id}); }));
+        loa::ui::kit::qt::style_button(*tab, ButtonKind::tab(state.active() == id));
+        connect(tab, &QPushButton::clicked, this, [this, id] { emit message(msg::Select{id}); });
+        row->addWidget(tab);
     }
-    row->addWidget(w::tab_strip(tabs));
     row->addWidget(w::icon_button(Icon::Plus, TextRole::Caption, "New terminal", [this] { emit message(msg::NewTab{}); }));
     row->addStretch(1);
     delete layout_->replaceWidget(bar_, bar); // the returned old item is ours to free
