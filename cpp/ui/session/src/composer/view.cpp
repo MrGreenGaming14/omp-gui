@@ -268,7 +268,8 @@ ComposerEditor::ComposerEditor(QWidget* parent) : QPlainTextEdit(parent) {
     setFont(kit::qt::font(TextRole::Body));
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setStyleSheet(QStringLiteral("QPlainTextEdit { background: transparent; border: none; }"));
+    // The app stylesheet pads inputs; the editor's only inset is the document margin (Rust `padding(S)`).
+    setStyleSheet(QStringLiteral("QPlainTextEdit { background: transparent; border: none; padding: 0; }"));
     document()->setDocumentMargin(theme::sp(SpaceRole::S));
     highlighter_ = new ComposerHighlighter(document());
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this] { fit_height(); });
@@ -280,7 +281,10 @@ void ComposerEditor::fit_height() {
     const auto pad = 2 * px(theme::sp(SpaceRole::S));
     // iced's `min_height` bounds the text area; the padding comes on top.
     const auto min_h = px(2.6F * theme::text_size(TextRole::Body)) + pad;
-    const auto h = std::clamp(static_cast<int>(lines * line) + pad, min_h, px(MAX_EDITOR_HEIGHT));
+    const auto max_h = px(MAX_EDITOR_HEIGHT);
+    const auto h = std::clamp(static_cast<int>(lines * line) + pad, min_h, max_h);
+    // Like iced's editor, the text area grows without a scroller until it reaches its max height.
+    setVerticalScrollBarPolicy(h < max_h ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
     setMinimumHeight(h);
     setMaximumHeight(h);
 }
