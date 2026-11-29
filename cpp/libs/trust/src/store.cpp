@@ -94,6 +94,33 @@ std::unexpected<Error> denied(std::string what, const GrantId& id) {
     return fail(Errc::permission_denied, std::format("grant {} {}", id.value, what));
 }
 
+// The live grant `id` this node issued.
+Result<IssuedRecord> issued_record(runtime::Db& db, const GrantId& id) {
+    auto found = rows<IssuedRecord>(db, std::string(ISSUED) + " WHERE id = ?1", {id.value}, issued_of);
+    if (!found) return std::unexpected(found.error());
+    if (found->empty()) return fail(Errc::not_found, "grant " + id.value + " is unknown");
+    if (found->front().revoked_ms) return denied("is revoked", id);
+    return std::move(found->front());
+}
+
+// Checks what a new grant or re-share asks for; `scopes` none keeps the parent's.
+Result<> check_new(const std::optional<std::vector<Scope>>& scopes, std::int64_t ttl_ms) {
+    if (ttl_ms <= 0) return fail(Errc::invalid_argument, std::format("token lifetime {} is not positive", ttl_ms));
+    if (scopes && scopes->empty()) return fail(Errc::invalid_argument, "a grant needs at least one scope");
+    for (const auto& scope : scopes.value_or(std::vector<Scope>{}))
+        if (auto ok = scope.validate(); !ok) return std::unexpected(ok.error());
+    return {};
+}
+
+// A fresh token of root grant `r`, until its end.
+Result<IssuedGrant> mint_root(const NodeIdentity& identity, const IssuedRecord& r, std::int64_t now_ms) {
+    if (r.until_ms && *r.until_ms <= now_ms) return denied("has ended", r.id);
+    const auto expires_ms = std::min(saturating_add(now_ms, r.ttl_ms), r.until_ms.value_or(INT64_MAX));
+    auto token = mint(identity, r.id, r.holder, *r.scopes, expires_ms, r.reshare);
+    if (!token) return std::unexpected(token.error());
+    return IssuedGrant{r.id, r.holder, std::move(*token), expires_ms};
+}
+
 } // namespace
 
 Result<std::unique_ptr<Store>> Store::open(const std::filesystem::path& path, NodeIdentity identity) {
@@ -104,46 +131,32 @@ Result<std::unique_ptr<Store>> Store::open(const std::filesystem::path& path, No
 }
 
 Result<IssuedGrant> Store::issue(const PublicKey& holder, GrantSpec spec, std::int64_t now_ms) {
-    if (spec.scopes.empty()) return fail(Errc::invalid_argument, "a grant needs at least one scope");
-    if (spec.ttl_ms <= 0) return fail(Errc::invalid_argument, std::format("token lifetime {} is not positive", spec.ttl_ms));
-    for (const auto& scope : spec.scopes)
-        if (auto ok = scope.validate(); !ok) return std::unexpected(ok.error());
+    if (auto ok = check_new(spec.scopes, spec.ttl_ms); !ok) return std::unexpected(ok.error());
     const IssuedRecord record{GrantId::random(), holder, spec.scopes, spec.ttl_ms, spec.reshare, spec.until_ms};
-    if (spec.until_ms && *spec.until_ms <= now_ms) return denied("has ended", record.id);
-    const auto expires_ms = std::min(saturating_add(now_ms, spec.ttl_ms), spec.until_ms.value_or(INT64_MAX));
-    auto token = mint(identity_, record.id, holder, spec.scopes, expires_ms, spec.reshare);
-    if (!token) return std::unexpected(token.error());
+    auto issued = mint_root(identity_, record, now_ms);
+    if (!issued) return issued;
     const auto holder_hex = holder.to_string(), definition = definition_json(record);
     std::scoped_lock lock(mutex_);
     auto ok = db_.exec("INSERT INTO grants_issued (id, holder, spec, parent, created_ms) VALUES (?1, ?2, ?3, NULL, ?4)",
                        {record.id.value, holder_hex, definition, now_ms});
     if (!ok) return std::unexpected(ok.error());
-    return IssuedGrant{record.id, holder, std::move(*token), expires_ms};
+    return issued;
 }
 
 Result<IssuedGrant> Store::renew(const GrantId& id, const PublicKey& requester, std::int64_t now_ms) {
     std::scoped_lock lock(mutex_);
-    auto found = rows<IssuedRecord>(db_, std::string(ISSUED) + " WHERE id = ?1", {id.value}, issued_of);
-    if (!found) return std::unexpected(found.error());
-    if (found->empty()) return fail(Errc::not_found, "grant " + id.value + " is unknown");
-    const auto& r = found->front();
-    if (r.revoked_ms) return denied("is revoked", id);
-    if (r.holder != requester) return denied("is not held by the requester", id);
-    if (r.parent) return reshare_token(*r.parent, id, r.holder, Narrowing{r.scopes, r.ttl_ms, r.reshare}, now_ms);
-    if (r.until_ms && *r.until_ms <= now_ms) return denied("has ended", id);
-    const auto expires_ms = std::min(saturating_add(now_ms, r.ttl_ms), r.until_ms.value_or(INT64_MAX));
-    auto token = mint(identity_, id, r.holder, *r.scopes, expires_ms, r.reshare);
-    if (!token) return std::unexpected(token.error());
-    return IssuedGrant{id, r.holder, std::move(*token), expires_ms};
+    auto r = issued_record(db_, id);
+    if (!r) return std::unexpected(r.error());
+    if (r->holder != requester) return denied("is not held by the requester", id);
+    if (r->parent) return reshare_token(*r->parent, id, r->holder, Narrowing{r->scopes, r->ttl_ms, r->reshare}, now_ms);
+    return mint_root(identity_, *r, now_ms);
 }
 
 Result<IssuedGrant> Store::extend(const GrantId& id, std::optional<std::int64_t> until_ms, std::int64_t now_ms) {
     std::scoped_lock lock(mutex_);
-    auto found = rows<IssuedRecord>(db_, std::string(ISSUED) + " WHERE id = ?1", {id.value}, issued_of);
+    auto found = issued_record(db_, id);
     if (!found) return std::unexpected(found.error());
-    if (found->empty()) return fail(Errc::not_found, "grant " + id.value + " is unknown");
-    auto r = found->front();
-    if (r.revoked_ms) return denied("is revoked", id);
+    auto& r = *found;
     if (r.parent) return fail(Errc::invalid_argument, "only root grants can be extended, " + id.value + " is a re-share");
     r.until_ms = until_ms;
     const auto definition = definition_json(r);
@@ -154,11 +167,7 @@ Result<IssuedGrant> Store::extend(const GrantId& id, std::optional<std::int64_t>
 
 Result<IssuedGrant> Store::reshare(const GrantId& parent, const PublicKey& new_holder, Narrowing narrowing,
                                    std::int64_t now_ms) {
-    if (narrowing.ttl_ms <= 0)
-        return fail(Errc::invalid_argument, std::format("token lifetime {} is not positive", narrowing.ttl_ms));
-    if (narrowing.scopes && narrowing.scopes->empty()) return fail(Errc::invalid_argument, "a grant needs at least one scope");
-    for (const auto& scope : narrowing.scopes.value_or(std::vector<Scope>{}))
-        if (auto ok = scope.validate(); !ok) return std::unexpected(ok.error());
+    if (auto ok = check_new(narrowing.scopes, narrowing.ttl_ms); !ok) return std::unexpected(ok.error());
     std::scoped_lock lock(mutex_);
     auto issued = reshare_token(parent, GrantId::random(), new_holder, narrowing, now_ms);
     if (!issued) return issued;
