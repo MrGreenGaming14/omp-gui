@@ -64,6 +64,8 @@ class ShellView : public QWidget {
     QPointer<QScrollBar> panel_tabs_bar_;
     int panel_tabs_offset_ = 0;
     std::optional<float> panel_tabs_snap_;
+    // The project tab strip's scroll offset, kept across rebuilds.
+    int project_tabs_offset_ = 0;
     // The splitter grab areas, kept across renders so a drag keeps its mouse grab.
     QWidget* sidebar_edge_ = nullptr;
     QWidget* panel_edge_ = nullptr;

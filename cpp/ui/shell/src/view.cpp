@@ -481,8 +481,13 @@ QWidget* ShellView::build_sidebar(const layout::State& frame) {
         auto f = name->font();
         f.setBold(true);
         name->setFont(f);
+        // iced lays each line out 1.3 × its size tall; Qt's font metrics run taller and pushed the sidebar down.
+        constexpr float ICED_LINE_HEIGHT = 1.3F;
+        name->setFixedHeight(px(kit::theme::text_size(TextRole::Body) * ICED_LINE_HEIGHT));
         names->addWidget(name);
-        names->addWidget(kw::label(m.sub, TextRole::Caption, Tone::Muted));
+        auto* sub = kw::label(m.sub, TextRole::Caption, Tone::Muted);
+        sub->setFixedHeight(px(kit::theme::text_size(TextRole::Caption) * ICED_LINE_HEIGHT));
+        names->addWidget(sub);
         l->addLayout(names, 1);
         l->addWidget(icon_label(s.machines_open() ? Icon::ChevronUp : Icon::ChevronDown, TextRole::Body, Tone::Muted));
         col->addWidget(row_button(l, s.machines_open(), [this] { send_sidebar(sidebar::msg::ToggleMachines{}); }, m.name));
@@ -730,7 +735,9 @@ QWidget* ShellView::build_project_tabs(const layout::State& frame) {
         auto* close = kw::icon_button(Icon::X, "Close tab", [this, p] { send(layout::msg::Emit{in::CloseProjectTab{p}}); });
         tabs.push_back(kw::Tab{p, std::nullopt, active == p, [this, p] { send(layout::open_project(p)); }, close});
     }
-    l->addWidget(kw::tab_strip(tabs), 1);
+    auto* scroller = kw::scrolling_strip(kw::tab_strip(tabs), &project_tabs_offset_);
+    scroller->setObjectName(qs(layout::PROJECT_TABS_ID));
+    l->addWidget(scroller, 1, Qt::AlignVCenter);
     return strip;
 }
 
@@ -779,6 +786,7 @@ QWidget* ShellView::build_panel(const layout::State& frame) {
         const auto it = std::ranges::find(frame.tabs(), *active, &layout::PanelTab::id);
         const std::string title = it != frame.tabs().end() ? it->title : id;
         body->addStretch(1);
+        body->addWidget(icon_label(Icon::ExternalLink, TextRole::Title, Tone::Muted), 0, Qt::AlignHCenter);
         body->addWidget(kw::label(title + " is in its own window", TextRole::Body, Tone::Normal), 0, Qt::AlignHCenter);
         auto* actions = new QWidget;
         actions->setAccessibleName(QStringLiteral("detached actions"));

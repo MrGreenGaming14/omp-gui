@@ -11,6 +11,8 @@
 #include <QPointer>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 
 #include "loa/ui/shell/view.hpp"
 
@@ -253,5 +255,42 @@ TEST_CASE("a render keeps the focused piece's focus and selection") {
         CHECK(focus_outs == 2); // the parking focus changes only, as a popup would
         piece->removeEventFilter(&counter);
     }
+    view.close();
+}
+
+// Rust's project strip scrolls sideways like the panel tabs; a detached tab's panel note shows the
+// window icon, the title and Show window / Reattach here.
+TEST_CASE("the project tabs scroll and a detached tab leaves a note with its actions") {
+    app();
+    auto state = layout::State::make({}).first;
+    std::vector<std::string> open;
+    for (int i = 0; i < 30; ++i) open.push_back("project-" + std::to_string(i));
+    state.set_project_tabs(true);
+    state.set_open_projects(open);
+    state.set_tabs({{"diff", "Diff", std::nullopt}, {"files", "Files", std::nullopt}});
+    (void)state.update(layout::msg::SelectTab{"files"});
+    state.set_detached({"files"});
+
+    ShellView view;
+    std::vector<layout::Message> got;
+    QObject::connect(&view, &ShellView::message, [&](const layout::Message& m) { got.push_back(m); });
+    view.resize(1200, 700);
+    view.render(state);
+    view.show();
+    QApplication::processEvents();
+
+    {
+        auto* strip = view.findChild<QScrollArea*>(QString::fromLatin1(layout::PROJECT_TABS_ID.data()));
+        REQUIRE(strip != nullptr);
+        CHECK(strip->horizontalScrollBar()->maximum() > 0);
+    }
+    CHECK(find_text<QLabel>(view, "Files is in its own window") != nullptr);
+    auto* reattach = find_text<QPushButton>(view, "Reattach here");
+    REQUIRE(reattach != nullptr);
+    got.clear();
+    reattach->click();
+    REQUIRE(got.size() == 1);
+    CHECK(got[0] == layout::Message{layout::msg::Emit{in::ReattachTab{"files"}}});
+    CHECK(find_text<QPushButton>(view, "Show window") != nullptr);
     view.close();
 }

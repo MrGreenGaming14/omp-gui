@@ -160,9 +160,10 @@ std::string app_qss(const TokenSet& t) {
     const auto selection = css(t.color(ColorRole::Accent).scale_alpha(t.alpha(theme::AlphaRole::Tint)));
     const auto pad = px(t.spacing(theme::SpaceRole::Xs));
     std::string q;
+    // iced draws the selection under the text, which keeps the text colour; Qt would use HighlightedText.
     q += std::format("QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {}; color: {}; border: 1px solid {}; "
-                     "border-radius: {}px; padding: {}px; selection-background-color: {}; }}\n",
-                     side, text, line, chip, pad, selection);
+                     "border-radius: {}px; padding: {}px; selection-background-color: {}; selection-color: {}; }}\n",
+                     side, text, line, chip, pad, selection, text);
     q += "QLineEdit { " + line_edit_padding(static_cast<float>(pad), static_cast<float>(pad)) + "}\n";
     // The same for pick lists: QComboBox adds 1px above and below its text line.
     constexpr int QCOMBOBOX_MARGIN_Y = 1;
