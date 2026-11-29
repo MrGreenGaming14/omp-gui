@@ -4,7 +4,7 @@ How `CPP_PORT:` issues are claimed, worked and merged into `cpp-refactor`. Porti
 
 `cpp-refactor` is C++ only since the cutover (#410): it has no `crates/`, `Cargo.toml` or `Cargo.lock`. The Rust app the issues port lives on `origin/main`. Below, `$INT` is the integration worktree (a checkout of `cpp-refactor`) and `$RUST` a read-only checkout of `origin/main`.
 
-1. **Prerequisites.** Install the apt line from the README (RECIPE.md, "C++ dependency map") and rustup (the vendored `iroh_ffi` and `biscuit_ffi` forks are prebuilt with cargo). Authenticate `gh` as `Sweet-Rice`. Clone the repo, check out `cpp-refactor` into `$INT`, and add `$RUST` with `git -C $INT worktree add --detach $RUST origin/main`.
+1. **Prerequisites.** Install the apt line from the README (RECIPE.md, "C++ dependency map") and rustup (the vendored `biscuit_ffi` fork is prebuilt with cargo). Authenticate `gh` as `Sweet-Rice`. Clone the repo, check out `cpp-refactor` into `$INT`, and add `$RUST` with `git -C $INT worktree add --detach $RUST origin/main`.
 2. **Scheduler.** An eval Python cell with a fixed set of `agent()` handles, **at most 5 live**.
    - Ready set: open `cpp-port` issues whose `## Depends on` issues are all closed. Find them with `gh issue list --label cpp-port --state open --json number,title,body,assignees` and `gh issue view` for each dependency.
    - Skip issues that already have an assignee.

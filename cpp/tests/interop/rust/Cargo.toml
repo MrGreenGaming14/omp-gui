@@ -24,5 +24,8 @@ async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 http = "1"
 rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+# quic-dial: a raw iroh endpoint that reaches peers through a relay alone (same versions as loa-p2p).
+iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [workspace]

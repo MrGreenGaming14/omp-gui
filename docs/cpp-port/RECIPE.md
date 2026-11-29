@@ -40,7 +40,7 @@ Porting spec for the C++ rewrite on branch `cpp-refactor`. Issues are labeled `c
 | axum, hyper | cpp-httplib (one TU) |
 | rmcp | in-house MCP in `cpp/libs/mcp`: JSON-RPC 2.0 over stdio and streamable HTTP; client in T1, server in T2 |
 | russh, russh-sftp | libssh, `ssh-agent` auth only |
-| iroh | `iroh-c-ffi` fork, prebuilt static library (F3) |
+| iroh (QUIC transport, relay client) | native QUIC in `cpp/libs/p2p/src/quic/`: ngtcp2 1.26 (CMake `FetchContent`, pinned tag, static, GnuTLS backend) + system GnuTLS (`libgnutls28-dev`, RFC 7250 raw ed25519 keys), wire-compatible with iroh 1.5 direct paths; in-house iroh-relay 1.5 client (WebSocket upgrade, challenge auth, datagram frames) |
 | biscuit-auth | `biscuit-capi` fork on 6.0, prebuilt static library (F4) |
 | ed25519-dalek, sha1/sha2, hmac, getrandom, zeroize, rcgen, tokio-rustls | OpenSSL 3 (EVP, `RAND_bytes`, `OPENSSL_cleanse`, X509 self-signed ed25519 certs, TLS 1.3) |
 | yamux | in-house yamux in `cpp/libs/p2p`, wire-compatible with Rust `yamux` 0.14 |
@@ -66,9 +66,9 @@ Porting spec for the C++ rewrite on branch `cpp-refactor`. Issues are labeled `c
 
 F1 apt line (also used by CI):
 ```
-sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev
+sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libgnutls28-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev
 ```
-F3 and F4 also need a Rust toolchain (`rustup`, stable) to prebuild the FFI static libraries once. Their Cargo target directory is `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, shared across worktrees.
+F4 also needs a Rust toolchain (`rustup`, stable) to prebuild the biscuit FFI static library once. Its Cargo target directory is `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, shared across worktrees. The QUIC transport needs no Rust: ngtcp2 is fetched and built by CMake (a few seconds) and GnuTLS comes from `pkg-config gnutls`.
 
 ## Qt UI rules
 
@@ -91,7 +91,7 @@ F3 and F4 also need a Rust toolchain (`rustup`, stable) to prebuild the FFI stat
   - [ ] The state tests pass.
   - [ ] `QT_QPA_PLATFORM=offscreen timeout 5 ./build/app/loa-qt --smoke <screen>` exits 0.
 - **P3 additionally:**
-  - [ ] A C++ node and a Rust node built from `origin/main` connect over iroh on loopback and exchange one `omp/control/1` message.
+  - [ ] A C++ node and a Rust node built from `origin/main` connect over QUIC on loopback and exchange one `omp/control/1` message.
   - [ ] The same works over the TCP fallback.
 
 ### Running the Rust-node interop tests
@@ -112,6 +112,10 @@ cd - && ./build/libs/p2p/loa_p2p_tests -tc='interop*,golden: the C++ client*'
 The helper serves an echoing `omp/control/1` on seed `[1; 32]` (`serve`, `tcp-serve`, printing `ADDR <addr>`), dials one
 on seed `[2; 32]` (`dial`, `tcp-dial <key> <addr>`, printing `RUST DIAL OK`), and decodes yamux captures (`yamux-decode`).
 
+The C++/Rust suite in `cpp/tests/interop` (`run.sh`) covers the same ground against the Rust crates directly, plus the
+QUIC transport both ways and the relay: `run.sh` also builds `iroh-relay` 1.5 (`cargo install iroh-relay@1.5.0 --features
+server` into `~/.cache/loa/iroh-relay`) and runs it locally for the `relay:` cases.
+
 Grant tokens cross the other way through `cpp/tests/format_golden_gen`: `LOA_TRUST_WRITE_TOKEN=/tmp/t.bin
 ./build/libs/trust/loa_trust_tests -tc='a token minted here*'`, then `cargo run -- verify-token /tmp/t.bin` there prints
 `RUST VERIFY OK <grant id>`.
@@ -131,7 +135,7 @@ TSAN_OPTIONS="suppressions=$PWD/cpp/tests/tsan.supp halt_on_error=0" \
 - `setarch -R` disables ASLR: TSan's shadow mapping fails ("unexpected memory mapping") under the kernel's high-entropy
   mmap randomization.
 - `cpp/tests/tsan.supp` suppresses only stacks containing a Rust frame (v0 symbols `_R…`, Rust std/registry sources,
-  biscuit's `loa_bsc_*`): the iroh and biscuit FFI libraries are built by cargo without TSan instrumentation, so their
+  biscuit's `loa_bsc_*`): the biscuit FFI library is built by cargo without TSan instrumentation, so its
   tokio synchronisation is invisible and every handoff reads as a race. The one C++ entry is Asio's
   `shared_target_executor` release, ordered by an acquire fence TSan does not model (GCC's `-Wtsan` warning). Any other
   report is real.

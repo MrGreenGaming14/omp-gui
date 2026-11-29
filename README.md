@@ -12,11 +12,11 @@ The commands below use Bash on Ubuntu 24.04, matching the Linux CI environment. 
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev
+sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libgnutls28-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev
 sudo apt-get install -y curl git
 ```
 
-The peer network and grants link two vendored C libraries, `iroh-c-ffi` and `biscuit-capi` (`cpp/libs/iroh_ffi/fork`, `cpp/libs/biscuit_ffi/fork`), which are written in Rust. CMake prebuilds them with `cargo` once, into `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, so install a stable toolchain with [rustup](https://rustup.rs/):
+Grants link one vendored C library, `biscuit-capi` (`cpp/libs/biscuit_ffi/fork`), which is written in Rust. CMake prebuilds it with `cargo` once, into `${LOA_RUST_FFI_TARGET:-$HOME/.cache/loa/rust-ffi-target}`, so install a stable toolchain with [rustup](https://rustup.rs/) (the peer network's QUIC transport needs none: it is C++ on ngtcp2, fetched by CMake, and GnuTLS):
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
