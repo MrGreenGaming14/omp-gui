@@ -742,31 +742,35 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
         auto label = picker == PickerId::Mode ? capitalized(r.label) : r.label;
-        QPushButton* b = nullptr;
-        if (two_line && r.detail) {
-            b = kit::widgets::two_line_row(label, *r.detail, current == i, nullptr);
-        } else {
-            auto* content = new QWidget;
-            auto* row = hbox(content, SpaceRole::S);
-            auto* name = kit::widgets::label(label, TextRole::Body, Tone::Normal);
+        // Rust `option_row`: the label with its detail beside it (below it for permissions), and
+        // a check on the current option; never highlighted.
+        auto* content = new QWidget;
+        auto* row = hbox(content, SpaceRole::S);
+        auto* name = kit::widgets::label(label, TextRole::Body, Tone::Normal);
+        const bool checked = current == i;
+        const auto check = theme::text_size(TextRole::Body);
+        if (two_line) {
+            auto* lines = new QWidget;
+            auto* col = vbox(lines, SpaceRole::Xs);
+            col->addWidget(name);
+            if (r.detail) col->addWidget(kit::widgets::label(*r.detail, TextRole::Caption, Tone::Muted));
+            row->addWidget(lines, 1);
+        } else if (r.detail) {
             row->addWidget(name);
-            const bool checked = current == i;
-            const auto check = theme::text_size(TextRole::Body);
-            if (r.detail) {
-                // Rust wraps a long detail beside the label, inside the menu's fixed width. A
-                // button's layout ignores height-for-width, so the wrapped height is pinned here.
-                auto* detail = kit::widgets::label(*r.detail, TextRole::Caption, Tone::Muted);
-                detail->setWordWrap(true);
-                const auto room = menu_width - 2 * xs - 2 * s - name->sizeHint().width() - s - (checked ? px(check) + s : 0);
-                detail->setMinimumHeight(detail->heightForWidth(std::max(room, 1)));
-                row->addWidget(detail, 1);
-            } else {
-                row->addStretch(1);
-            }
-            if (checked) row->addWidget(pixmap_label(kit::icon(Icon::Check, check), "current"));
-            b = button(content, ButtonKind::row(false), label);
-            b->layout()->setContentsMargins(s, s, s, s);
+            // Rust wraps a long detail beside the label, inside the menu's fixed width. A
+            // button's layout ignores height-for-width, so the wrapped height is pinned here.
+            auto* detail = kit::widgets::label(*r.detail, TextRole::Caption, Tone::Muted);
+            detail->setWordWrap(true);
+            const auto room = menu_width - 2 * xs - 2 * s - name->sizeHint().width() - s - (checked ? px(check) + s : 0);
+            detail->setMinimumHeight(detail->heightForWidth(std::max(room, 1)));
+            row->addWidget(detail, 1);
+        } else {
+            row->addWidget(name);
+            row->addStretch(1);
         }
+        if (checked) row->addWidget(pixmap_label(kit::icon(Icon::Check, check), "current"));
+        auto* b = button(content, ButtonKind::row(false), label);
+        b->layout()->setContentsMargins(s, s, s, s);
         b->setEnabled(r.enabled);
         connect(b, &QPushButton::clicked, this, [this, picker, i] { send(msg::Pick{picker, i}); });
         l->addWidget(b);

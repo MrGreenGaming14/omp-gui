@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 
 #include "loa/ui/session/composer/view.hpp"
@@ -195,4 +196,26 @@ TEST_CASE("an unsupported harness still shows Rules and the workflow, disabled")
     QApplication::processEvents();
     CHECK(h.intents.empty());
     CHECK(h.state.open_picker() == std::nullopt);
+}
+
+// The effort card's slider survives re-renders mid-drag: it previews locally and reports the
+// level on release, which picks it.
+TEST_CASE("the effort slider picks the level released on") {
+    app();
+    Harness h;
+    h.state.set_efforts({"low", "medium", "high"}, "low");
+    h.view.resize(800, 400);
+    h.render();
+    h.view.show();
+    h.state.update(msg::Toggle{PickerId::Effort});
+    h.render();
+    QApplication::processEvents();
+    auto* slider = find<QWidget>(*h.view.window(), "Effort level");
+    REQUIRE(slider);
+    const QPointF end(slider->width() - 1, slider->height() / 2.0);
+    QMouseEvent press(QEvent::MouseButtonPress, end, slider->mapToGlobal(end), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(slider, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, slider->mapToGlobal(end), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(slider, &release);
+    CHECK(h.state.efforts().second == std::optional<std::string>("high"));
 }
