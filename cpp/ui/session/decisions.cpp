@@ -335,7 +335,9 @@ QWidget* Decisions::card(const core::Dom& dom, core::NodeId id) {
     }
     if (d->status != core::DecisionStatus::Waiting) {
         auto line = answer_summary(d->kind, d->answer);
-        if (d->by) line += " by " + (*d->by == wb_.services.node_key ? std::string("you") : d->by->size() > 16 ? d->by->substr(0, 8) + "\u2026" : *d->by);
+        // A multi-line answer (a form's fields) gets the answerer on a line of its own.
+        if (d->by) line += (line.find('\n') != std::string::npos ? "\nby " : " by ") +
+                           (*d->by == wb_.services.node_key ? std::string("you") : d->by->size() > 16 ? d->by->substr(0, 8) + "\u2026" : *d->by);
         if (d->reason) line += ": " + *d->reason;
         auto* said = label(qs(line), "label", "muted");
         said->setTextFormat(Qt::PlainText);

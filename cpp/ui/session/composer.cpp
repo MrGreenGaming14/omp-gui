@@ -574,9 +574,17 @@ void Composer::accept_popup() {
 }
 
 bool Composer::eventFilter(QObject* watched, QEvent* event) {
-    if (watched != editor_ || event->type() != QEvent::KeyPress) return QWidget::eventFilter(watched, event);
-    const auto* k = static_cast<QKeyEvent*>(event);
+    if (watched != editor_) return QWidget::eventFilter(watched, event);
+    // The popup is its own window: it goes when the editor loses focus or leaves the screen.
+    if (event->type() == QEvent::FocusOut || event->type() == QEvent::Hide) popup_->hide();
     const bool popup = popup_->isVisible();
+    // A window-level Escape shortcut must not swallow the key that closes the popup.
+    if (event->type() == QEvent::ShortcutOverride && popup && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        event->accept();
+        return true;
+    }
+    if (event->type() != QEvent::KeyPress) return QWidget::eventFilter(watched, event);
+    const auto* k = static_cast<QKeyEvent*>(event);
     if (popup && (k->key() == Qt::Key_Up || k->key() == Qt::Key_Down)) {
         const int row = popup_->currentRow() + (k->key() == Qt::Key_Down ? 1 : -1);
         popup_->setCurrentRow(std::clamp(row, 0, popup_->count() - 1));
