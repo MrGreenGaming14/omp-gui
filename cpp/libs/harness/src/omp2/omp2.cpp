@@ -311,7 +311,7 @@ Awaitable<Availability> Omp2Adapter::availability() const {
         auto sink = std::make_shared<MemorySink>();
         auto root = kit::insert_root(DomWriter(*sink), HARNESS, config);
         if (!root) co_return std::unexpected(std::move(root).error());
-        auto launched = co_await launch(executable_, config, sink, Omp2Mapper(*root), std::nullopt);
+        auto launched = co_await launch(exe, config, sink, Omp2Mapper(*root), std::nullopt);
         if (!launched) co_return std::unexpected(std::move(launched).error());
         co_return co_await launched->first->shutdown();
     };
