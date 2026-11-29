@@ -2,6 +2,7 @@
 // and the workflow editor, each over sample view models and wired to its own reducer.
 
 #include <QAbstractButton>
+#include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QVBoxLayout>
@@ -43,6 +44,8 @@ bool shows(QWidget& root, const char* text) {
         if (l->text() == want && l->isVisible()) return true;
     for (const auto* b : root.findChildren<QAbstractButton*>())
         if ((b->text() == want || b->accessibleName() == want) && b->isVisible()) return true;
+    for (const auto* c : root.findChildren<QComboBox*>())
+        if (c->currentText() == want && c->isVisible()) return true;
     return false;
 }
 
