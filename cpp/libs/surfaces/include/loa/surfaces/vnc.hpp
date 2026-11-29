@@ -17,9 +17,12 @@
 #include <string_view>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
+
+namespace loa::runtime {
+class Executor;
+}
 
 namespace loa::surfaces::vnc {
 
@@ -58,20 +61,21 @@ struct Cursor {
 // The X11 keysym of a DOM `key`/`code` pair.
 [[nodiscard]] std::optional<std::uint32_t> keysym(std::string_view key, std::string_view code);
 
+// The RFB connection runs on `exec`; the blocking calls must not come from its threads.
 class RfbSurface final : public cs::Surface {
   public:
-    [[nodiscard]] static contracts::Awaitable<Result<std::shared_ptr<RfbSurface>>> connect(cs::SurfaceUri uri, Endpoint endpoint,
-                                                                                          Passwords passwords, Options options);
+    [[nodiscard]] static Result<std::shared_ptr<RfbSurface>> connect(runtime::Executor& exec, cs::SurfaceUri uri, Endpoint endpoint,
+                                                                     Passwords passwords, Options options);
     ~RfbSurface() override;
 
     // The latest cursor shape the server sent.
     [[nodiscard]] std::shared_ptr<const Cursor> cursor() const;
     [[nodiscard]] cs::SurfaceInfo info() const override;
     [[nodiscard]] cs::Result<std::shared_ptr<cs::FrameReceiver>> frames() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<void>> request_keyframe() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<void>> input(cs::InputEvent event) override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<cs::Document>> document() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<cs::Bytes>> screenshot() override;
+    [[nodiscard]] cs::Result<> request_keyframe() override;
+    [[nodiscard]] cs::Result<> input(cs::InputEvent event) override;
+    [[nodiscard]] cs::Result<cs::Document> document() override;
+    [[nodiscard]] cs::Result<cs::Bytes> screenshot() override;
     struct Shared;
 
   private:
@@ -82,17 +86,18 @@ class RfbSurface final : public cs::Surface {
 // The `vm` surface server: one surface per endpoint, connected on first open.
 class RfbServer final : public cs::SurfaceServer {
   public:
-    RfbServer(std::vector<Endpoint> endpoints, Passwords passwords, Options options)
-        : endpoints_(std::move(endpoints)), passwords_(std::move(passwords)), options_(options) {}
+    RfbServer(runtime::Executor& exec, std::vector<Endpoint> endpoints, Passwords passwords, Options options)
+        : exec_(exec), endpoints_(std::move(endpoints)), passwords_(std::move(passwords)), options_(options) {}
 
     [[nodiscard]] cs::Result<cs::SurfaceUri> add_endpoint(Endpoint endpoint);
-    [[nodiscard]] contracts::Awaitable<cs::Result<std::shared_ptr<RfbSurface>>> open_rfb(cs::SurfaceUri uri);
+    [[nodiscard]] cs::Result<std::shared_ptr<RfbSurface>> open_rfb(const cs::SurfaceUri& uri);
     [[nodiscard]] std::string_view name() const override { return SERVER_NAME; }
-    [[nodiscard]] contracts::Awaitable<cs::Result<std::vector<cs::SurfaceInfo>>> list() override;
-    [[nodiscard]] contracts::Awaitable<cs::Result<std::shared_ptr<cs::Surface>>> open(const cs::SurfaceUri& uri) override;
+    [[nodiscard]] cs::Result<std::vector<cs::SurfaceInfo>> list() override;
+    [[nodiscard]] cs::Result<std::shared_ptr<cs::Surface>> open(const cs::SurfaceUri& uri) override;
 
   private:
     [[nodiscard]] std::shared_ptr<RfbSurface> live(const std::string& name);
+    runtime::Executor& exec_;
     std::mutex mutex_;
     std::vector<Endpoint> endpoints_;
     Passwords passwords_;

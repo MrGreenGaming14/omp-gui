@@ -1,18 +1,16 @@
-#include "loa/harness/claude/mapper.hpp"
+#include "mapper.hpp"
+#include "claude.hpp"
 
 #include <algorithm>
 #include <array>
 #include <sstream>
 
-#include "loa/harness/claude/driver.hpp"
-#include "../kit/json_util.hpp"
-#include "../kit/try.hpp"
 
 namespace loa::harness::claude {
 namespace {
 using namespace loa::core;
-using loa::contracts::AdapterError;
-using loa::contracts::Result;
+using loa::Error;
+using loa::Result;
 using loa::runtime::json::Array;
 using loa::runtime::json::Object;
 const Json& field(const Json& v, std::string_view key) { static const Json null; auto p = v.find(key); return p ? *p : null; }
@@ -68,12 +66,12 @@ Json control_response(std::string_view request_id, std::expected<Json,std::strin
 }
 
 
-Result<Mapper> Mapper::create(std::shared_ptr<PatchSink> sink, const loa::contracts::SessionConfig& config) {
+Result<Mapper> Mapper::create(PatchSink* sink, const loa::contracts::SessionConfig& config) {
     LOA_BIND(root, kit::insert_root(DomWriter(*sink),HARNESS,config));
     return Mapper(std::move(sink),*root,{},config.model,config.mode);
 }
-Result<Mapper> Mapper::attach(std::shared_ptr<PatchSink> sink, const Dom& dom) {
-    auto root=dom.root(); if (!root) return std::unexpected(AdapterError(AdapterError::Format{"the session DOM has no root"}));
+Result<Mapper> Mapper::attach(PatchSink* sink, const Dom& dom) {
+    auto root=dom.root(); if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM has no root")));
     auto optional_str=[&](std::string_view name)->std::optional<std::string>{ auto x=root->str_attr(name); return x ? std::optional(std::string(*x)) : std::nullopt; };
     auto mode=root->str_attr(attr::MODE);
     Mapper mapper(std::move(sink),root->id,optional_str(attr::NATIVE_ID),optional_str(attr::MODEL),mode ? parse<SessionMode>(*mode) : std::nullopt);
@@ -103,7 +101,7 @@ Result<NodeId> Mapper::begin_turn(std::string_view id) {
     return node;
 }
 Result<NodeId> Mapper::open_turn(std::string_view text, std::string_view by, std::string_view uuid) {
-    if(turn_open()) return std::unexpected(AdapterError(AdapterError::Busy{}));
+    if(turn_open()) return std::unexpected(::loa::Error(::loa::Errc::busy, "a turn is already running"));
     LOA_BIND(begun, begin_turn(uuid));
     LOA_CHECK_COMMIT(w().insert(*begun,ElementKind::Message,Attrs{{std::string(attr::ROLE),Role::User},{std::string(attr::STATUS),MessageStatus::Done},{std::string(attr::ID),std::string(uuid)},{std::string(attr::BY),std::string(by)}},std::string(text)));
     return *begun;
@@ -124,7 +122,7 @@ Result<> Mapper::end_turn(TurnStatus status) {
         if(auto child=std::get_if<kit::end_event::Child<Key>>(&event); child && child->key->starts_with("c:"))
             calls.emplace_back(child->key->substr(2),child->node);
     });
-    if(!ended) return std::unexpected(AdapterError(AdapterError::Commit{std::move(ended).error()}));
+    if(!ended) return std::unexpected(::loa::Error(std::move(ended).error()));
     for(auto& [id,node]:calls) { calls_.erase(id); LOA_CHECK_COMMIT(w().set(node,attr::ENDED,now_ms())); }
     pending_.clear(); stream_.reset(); return {};
 }
@@ -527,7 +525,7 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
     for(;at<pending_.size() && !found;++at)
         for(slot=0;slot<pending_[at].decisions.size();++slot)
             if(pending_[at].decisions[slot].first==decision && !pending_[at].decisions[slot].second) {found=true;break;}
-    if(!found) return std::unexpected(AdapterError(AdapterError::UnknownDecision{decision}));
+    if(!found) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
     --at;
     auto kind=pending_[at].kind;
     if(kind==DecisionKind::Approval || kind==DecisionKind::Plan) {
@@ -552,8 +550,7 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
                 }
                 return out+"]";
             };
-            return std::unexpected(AdapterError(AdapterError::Protocol{
-                "the answer must be one of "+debug(allowed)+", got "+debug(response.values)}));
+            return std::unexpected(::loa::Error(::loa::Errc::protocol, "the answer must be one of "+debug(allowed)+", got "+debug(response.values)));
         }
     }
     LOA_CHECK_COMMIT(w().set(decision,attr::ANSWER,Value(response.values)));

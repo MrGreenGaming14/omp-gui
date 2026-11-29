@@ -1,6 +1,5 @@
 // The service against a loopback sshd: commands, files, shells, host keys, approvals, limits.
 
-#include <asio.hpp>
 
 #include "fixture.hpp"
 
@@ -67,13 +66,9 @@ TEST_CASE("exec and files") {
         CHECK(s.last().session_id == rm::TERMINAL_SESSION);
     }
     SUBCASE("tools") {
-        asio::io_context io;
-        const auto set = rm::tool_set(s.service);
-        std::optional<loa::contracts::ToolResult> result;
-        asio::co_spawn(io, set.call({"s"}, std::string(rm::REMOTE_BASH), *loa::runtime::json::parse(R"({"host":"box","command":"echo ok"})")),
-                       [&](std::exception_ptr, loa::contracts::ToolResult r) { result = std::move(r); });
-        io.run();
-        REQUIRE((result && result->has_value()));
+        const auto tools = rm::tools(s.service);
+        auto result = loa::contracts::call_tool(tools, {"s"}, rm::REMOTE_BASH, R"({"host":"box","command":"echo ok"})");
+        REQUIRE_MESSAGE(result, result.error().msg);
     }
 }
 

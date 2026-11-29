@@ -16,7 +16,6 @@
 #include <fstream>
 #include <thread>
 
-#include "loa/runtime/asio/offload.hpp"
 #include "ooxml.hpp"
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -616,33 +615,31 @@ Result<json::Value> DocSurface::answer(const DataQuery& q) const {
     return fail(Errc::unsupported, std::format("{} files have no {}", spec(format_).name, q.kind == "text" ? "page text" : q.kind));
 }
 
-Awaitable<Result<json::Value>> DocSurface::data(DataQuery q) {
-    co_return co_await runtime::offload([self = shared_from_this(), q = std::move(q)] { return self->answer(q); });
-}
-
 cs::SurfaceInfo DocSurface::info() const {
     std::pair<std::uint32_t, std::uint32_t> px{1, 1};
     if (auto size = parsed_->page_size(0)) px = size->pixels(1.0F);
     return {uri_, name_, px.first, px.second, cs::SurfaceMode::Document, std::string(spec(format_).mime)};
 }
 
-cs::Result<std::shared_ptr<cs::FrameReceiver>> DocSurface::frames() { return std::unexpected(cs::SurfaceError::mode(uri_, cs::SurfaceMode::Document)); }
-Awaitable<cs::Result<void>> DocSurface::request_keyframe() { co_return std::unexpected(cs::SurfaceError::mode(uri_, cs::SurfaceMode::Document)); }
-Awaitable<cs::Result<void>> DocSurface::input(cs::InputEvent) { co_return std::unexpected(cs::SurfaceError::mode(uri_, cs::SurfaceMode::Document)); }
-Awaitable<cs::Result<cs::Document>> DocSurface::document() { co_return cs::Document{name_, std::string(spec(format_).mime), bytes_}; }
+namespace {
+std::unexpected<Error> not_pixels(const cs::SurfaceUri& uri) {
+    return fail(Errc::unsupported, "`" + std::string(uri.as_str()) + "` is a document surface");
+}
+} // namespace
 
-Awaitable<cs::Result<cs::Bytes>> DocSurface::screenshot() {
-    if (format_ == Format::Png) co_return bytes_;
-    auto png = co_await runtime::offload([self = shared_from_this()]() -> Result<cs::Bytes> {
-        auto page = self->parsed_->render(0, self->format_ >= Format::Png ? 1.0F : 1.5F, self->fonts_, RenderOpts{});
-        if (!page) return std::unexpected(page.error());
-        return page->to_png();
-    });
-    if (!png) co_return std::unexpected(cs::SurfaceError::backend(png.error().msg));
-    co_return std::move(*png);
+cs::Result<std::shared_ptr<cs::FrameReceiver>> DocSurface::frames() { return not_pixels(uri_); }
+cs::Result<> DocSurface::request_keyframe() { return not_pixels(uri_); }
+cs::Result<> DocSurface::input(cs::InputEvent) { return not_pixels(uri_); }
+cs::Result<cs::Document> DocSurface::document() { return cs::Document{name_, std::string(spec(format_).mime), bytes_}; }
+
+cs::Result<cs::Bytes> DocSurface::screenshot() {
+    if (format_ == Format::Png) return bytes_;
+    auto page = parsed_->render(0, format_ >= Format::Png ? 1.0F : 1.5F, fonts_, RenderOpts{});
+    if (!page) return std::unexpected(page.error());
+    return page->to_png();
 }
 
-Result<std::shared_ptr<DocSurface>> DocsServer::open_file_blocking(const std::filesystem::path& path) {
+Result<std::shared_ptr<DocSurface>> DocsServer::open_file(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return fail(Errc::io, "reading " + path.string() + ": " + std::strerror(errno));
     cs::Bytes bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -651,17 +648,13 @@ Result<std::shared_ptr<DocSurface>> DocsServer::open_file_blocking(const std::fi
     auto parsed = open_pages(*format, bytes);
     if (!parsed) return std::unexpected(parsed.error());
     auto uri = cs::SurfaceUri::make(SERVER_NAME, std::to_string(next_id_++));
-    if (!uri) return std::unexpected(uri.error().to_error());
+    if (!uri) return std::unexpected(uri.error());
     const auto file = path.filename();
     auto surface = std::make_shared<DocSurface>(*uri, file.empty() || file == "." || file == ".." ? path.string() : file.string(), path, *format, fonts_,
                                                 std::move(bytes), std::move(*parsed));
     std::lock_guard lock(mutex_);
     surfaces_.insert_or_assign(*uri, surface);
     return surface;
-}
-
-Awaitable<Result<std::shared_ptr<DocSurface>>> DocsServer::open_file(std::filesystem::path path) {
-    co_return co_await runtime::offload([this, path = std::move(path)] { return open_file_blocking(path); });
 }
 
 void DocsServer::close(const cs::SurfaceUri& uri) {

@@ -1,3 +1,4 @@
+find_package(tomlplusplus REQUIRED)
 find_package(CURL REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LOA_MCP_HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
@@ -7,7 +8,7 @@ add_library(loa::mcp ALIAS loa_mcp)
 target_include_directories(loa_mcp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_mcp
   PUBLIC loa::contracts loa::settings loa::runtime
-  PRIVATE loa::core loa::harness CURL::libcurl PkgConfig::LOA_MCP_HTTPLIB)
+  PRIVATE loa::core tomlplusplus::tomlplusplus CURL::libcurl PkgConfig::LOA_MCP_HTTPLIB)
 
 # The fixture tools served over stdio, for the client tests.
 add_executable(loa_mcp_fake_server tests/fake_server.cpp)

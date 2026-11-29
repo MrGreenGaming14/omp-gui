@@ -2,10 +2,7 @@
 
 #include "loa/sandbox/sandbox.hpp"
 
-#include <asio.hpp>
-#include <asio/experimental/awaitable_operators.hpp>
-#include <asio/experimental/concurrent_channel.hpp>
-
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -15,8 +12,7 @@
 
 #include "loa/contracts/tools.hpp"
 #include "loa/core/dom.hpp"
-#include "loa/core/sink.hpp"
-#include "loa/runtime/asio/offload.hpp"
+#include "loa/harness/harness.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "loa/runtime/time.hpp"
@@ -32,8 +28,6 @@
 namespace loa::sandbox {
 
 namespace json = runtime::json;
-using contracts::Awaitable;
-using contracts::ToolResult;
 
 // ---- client ----
 
@@ -335,22 +329,19 @@ constexpr std::string_view PREAMBLE =
 constexpr std::string_view HOST_TOOLS_TO_DISABLE[] = {"bash", "read", "write", "edit", "grep", "find", "glob", "ast_grep", "ast_edit", "eval",
                                                       "lsp",  "debug", "browser", "computer", "task", "fetch", "notebook", "ssh", "ask"};
 
-// A tool whose blocking `run` goes to a worker thread.
-class FnTool final : public contracts::DynTool {
-  public:
-    using Run = std::function<Result<std::string>(const json::Value&)>;
-    FnTool(contracts::HostToolSpec spec, Run run) : spec_(std::move(spec)), run_(std::move(run)) {}
-    contracts::HostToolSpec spec() const override { return spec_; }
-    Awaitable<ToolResult> call(const contracts::CallCtx&, json::Value args) const override {
-        auto out = co_await runtime::offload([this, args = std::move(args)] { return run_(args); });
-        if (!out) co_return std::unexpected(out.error().msg);
-        co_return contracts::ToolOutput::text(std::move(*out));
-    }
+using TextRun = std::function<Result<std::string>(const json::Value&)>;
 
-  private:
-    contracts::HostToolSpec spec_;
-    Run run_;
-};
+// A tool answering with the text `run` returns.
+contracts::ToolSpec text_tool(std::string_view name, std::string_view description, std::string schema, TextRun run) {
+    return {.name = std::string(name),
+            .description = std::string(description),
+            .input_schema = std::move(schema),
+            .run = [run = std::move(run)](const contracts::CallCtx&, const json::Value& args) -> Result<contracts::ToolOutput> {
+                auto out = run(args);
+                if (!out) return std::unexpected(out.error());
+                return contracts::ToolOutput::text(std::move(*out));
+            }};
+}
 
 std::string object_schema(std::string_view properties, std::string_view required) {
     return std::format(R"j({{"type":"object","properties":{{{}}},"required":[{}],"additionalProperties":false}})j", properties, required);
@@ -378,10 +369,10 @@ Result<std::string> text_of(Result<std::string> out) {
 }
 
 // `sandbox_bash`, `sandbox_read`, `sandbox_write` and `sandbox_list`, answered by the stub behind `client`.
-std::shared_ptr<contracts::ToolSet> stub_tools(std::shared_ptr<const Client> c) {
-    auto tools = std::make_shared<contracts::ToolSet>();
-    const auto add = [&](std::string_view name, std::string_view desc, std::string schema, FnTool::Run run) {
-        tools->add(std::make_shared<FnTool>(contracts::HostToolSpec{std::string(name), std::string(desc), std::move(schema)}, std::move(run)));
+std::vector<contracts::ToolSpec> stub_tools(std::shared_ptr<const Client> c) {
+    std::vector<contracts::ToolSpec> tools;
+    const auto add = [&](std::string_view name, std::string_view desc, std::string schema, TextRun run) {
+        tools.push_back(text_tool(name, desc, std::move(schema), std::move(run)));
     };
     add("sandbox_bash", "Runs a shell command inside the sandbox, in the workspace. Returns stdout, stderr and the exit code.",
         object_schema(R"j("command":{"type":"string","description":"Script for /bin/sh -c (cmd /C on Windows)"},"cwd":{"type":["string","null"],"description":"Directory relative to the workspace"},"timeout_ms":{"type":["integer","null"],"minimum":0})j",
@@ -430,27 +421,41 @@ std::shared_ptr<contracts::ToolSet> stub_tools(std::shared_ptr<const Client> c) 
 
 // ---- the worker ----
 
-using Approvals = asio::experimental::concurrent_channel<void(asio::error_code, core::NodeId)>;
-
-// Forwards commits to the journal and keeps a DOM for the final message. Approval requests go to
-// `approvals`: nobody watches a worker, and its tools only reach the sandbox the user already
-// approved with the `sandbox_task` call.
+// Forwards commits to the journal and keeps a DOM for the final message. Waiting approvals queue
+// up for `next_approval`: nobody watches a worker, and its tools only reach the sandbox the user
+// already approved with the `sandbox_task` call.
 class Mirror final : public core::PatchSink {
   public:
-    Mirror(std::shared_ptr<core::PatchSink> inner, std::shared_ptr<Approvals> approvals) : inner_(std::move(inner)), approvals_(std::move(approvals)) {}
+    explicit Mirror(std::shared_ptr<core::PatchSink> inner) : inner_(std::move(inner)) {}
 
-    std::expected<core::Patch, core::CommitError> commit_at(core::Draft draft, std::int64_t ts) override {
+    Result<core::Patch> commit_at(core::Draft draft, std::int64_t ts) override {
         std::scoped_lock lock(mutex_); // held across the commit so patches reach the mirror in sequence
         auto patch = inner_->commit_at(std::move(draft), ts);
         if (!patch) return patch;
-        if (auto applied = dom_.apply(*patch); !applied) return std::unexpected(core::commit_error::Apply{applied.error()});
+        if (auto applied = dom_.apply(*patch); !applied) return std::unexpected(applied.error());
         const auto* node = dom_.get(patch->node);
         if (node && node->kind == core::ElementKind::Decision && node->str_attr(core::attr::KIND) == core::as_str(core::DecisionKind::Approval) &&
             node->str_attr(core::attr::STATUS) == core::as_str(core::DecisionStatus::Waiting) &&
             (std::holds_alternative<core::op::Insert>(patch->op) ||
-             (std::holds_alternative<core::op::Set>(patch->op) && std::get<core::op::Set>(patch->op).name == core::attr::STATUS)))
-            (void)approvals_->try_send(asio::error_code{}, patch->node);
+             (std::holds_alternative<core::op::Set>(patch->op) && std::get<core::op::Set>(patch->op).name == core::attr::STATUS))) {
+            approvals_.push_back(patch->node);
+            waiting_.notify_all();
+        }
         return patch;
+    }
+    // The next waiting approval; none once `close`d.
+    std::optional<core::NodeId> next_approval() {
+        std::unique_lock lock(mutex_);
+        waiting_.wait(lock, [&] { return closed_ || !approvals_.empty(); });
+        if (approvals_.empty()) return std::nullopt;
+        auto next = approvals_.front();
+        approvals_.pop_front();
+        return next;
+    }
+    void close() {
+        std::scoped_lock lock(mutex_);
+        closed_ = true;
+        waiting_.notify_all();
     }
     std::optional<std::string> final() const {
         std::scoped_lock lock(mutex_);
@@ -459,16 +464,16 @@ class Mirror final : public core::PatchSink {
 
   private:
     std::shared_ptr<core::PatchSink> inner_;
-    std::shared_ptr<Approvals> approvals_;
     mutable std::mutex mutex_;
+    std::condition_variable waiting_;
+    std::deque<core::NodeId> approvals_;
+    bool closed_ = false;
     core::Dom dom_;
 };
 
-Error adapter_error(const contracts::AdapterError& e) { return Error(Errc::unknown, e.message()); }
-
 // Everything one `sandbox_task` tool needs, copied from the service when the session starts.
 struct Task {
-    std::shared_ptr<const contracts::Adapter> adapter;
+    const harness::Harness* harness;
     contracts::SessionConfig templ;
     WorkerJournal journal;
     Machine machine;
@@ -479,8 +484,8 @@ struct Task {
 
 // Runs the worker session to the end of its first turn in the empty `harness_cwd`; its pending
 // approvals are answered `allow_once`.
-Awaitable<Result<std::optional<std::string>>> run_worker(const Task& t, std::shared_ptr<contracts::ToolSet> tools, std::string session_id,
-                                                         fs::path harness_cwd, TaskArgs args) {
+Result<std::optional<std::string>> run_worker(const Task& t, std::vector<contracts::ToolSpec> tools, std::string session_id, fs::path harness_cwd,
+                                              TaskArgs args) {
     auto config = t.templ;
     config.session_id = session_id;
     config.cwd = std::move(harness_cwd);
@@ -488,123 +493,96 @@ Awaitable<Result<std::optional<std::string>>> run_worker(const Task& t, std::sha
     const auto extra = args.agent ? args.agent : t.templ.context;
     config.context = extra ? std::format("{}\n\n{}", PREAMBLE, *extra) : std::string(PREAMBLE);
     config.mcp_servers.clear();
-    config.host_tools = tools->specs();
-    config.host_tool_handler = tools;
+    config.host_tools = std::move(tools);
     for (const auto tool : HOST_TOOLS_TO_DISABLE) {
         if (std::ranges::find(config.disabled_tools, tool) == config.disabled_tools.end()) config.disabled_tools.emplace_back(tool);
     }
-    auto approvals = std::make_shared<Approvals>(co_await asio::this_coro::executor, 1024);
     auto inner = t.journal(session_id);
-    if (!inner) co_return std::unexpected(inner.error());
-    auto mirror = std::make_shared<Mirror>(std::move(*inner), approvals);
-    auto started = co_await t.adapter->start(std::move(config), mirror);
-    if (!started) co_return std::unexpected(adapter_error(started.error()));
-    const std::shared_ptr<contracts::HarnessSession> session = std::move(*started);
+    if (!inner) return std::unexpected(inner.error());
+    Mirror mirror(std::move(*inner)); // outlives the engine writing to it
+    auto engine = harness::Engine::start(*t.harness, std::move(config), contracts::Mode::start, mirror);
+    if (!engine) return std::unexpected(engine.error());
     const auto by = t.templ.node;
-    auto run = [&]() -> Awaitable<contracts::Result<>> {
-        if (auto sent = co_await session->send(contracts::Prompt{args.task, {}, by}); !sent) co_return sent;
-        co_return co_await session->wait_idle();
-    };
-    // The mirror keeps the sender, so this only ends on a failed answer (or when `run` wins).
-    auto allow = [&]() -> Awaitable<contracts::Result<>> {
-        for (;;) {
-            auto [ec, decision] = co_await approvals->async_receive(asio::as_tuple(asio::use_awaitable));
-            if (ec) co_return contracts::Result<>{};
-            contracts::Answer answer{{std::string(core::answer::ALLOW_ONCE)}, std::nullopt, by};
-            if (auto answered = co_await session->answer(decision, std::move(answer)); !answered) co_return answered;
+    std::optional<Error> refused; // a failed answer; the turn it blocks is interrupted
+    std::thread allow([&] {
+        while (auto decision = mirror.next_approval()) {
+            auto answered = (*engine)->answer(contracts::Answer{*decision, {std::string(core::answer::ALLOW_ONCE)}, std::nullopt, by});
+            if (answered) continue;
+            refused = answered.error();
+            (void)(*engine)->interrupt();
+            return;
         }
-    };
-    using namespace asio::experimental::awaitable_operators;
-    auto first = co_await (run() || allow());
-    auto result = std::visit([](auto r) { return r; }, std::move(first));
-    auto shutdown = co_await session->shutdown();
-    if (!result) co_return std::unexpected(adapter_error(result.error()));
-    if (!shutdown) co_return std::unexpected(adapter_error(shutdown.error()));
-    co_return mirror->final();
+    });
+    auto result = (*engine)->send(contracts::Prompt{args.task, {}, by});
+    if (result) result = (*engine)->wait_idle();
+    mirror.close();
+    allow.join();
+    (*engine)->shutdown();
+    if (refused) return std::unexpected(*refused);
+    if (!result) return std::unexpected(result.error());
+    return mirror.final();
 }
 
 // Unique in this process, so containers, remote directories and worker sessions never collide.
 std::atomic<std::uint64_t> NEXT_RUN{1};
 
 // Starts the sandbox, runs the worker on it, copies the work back and always stops the sandbox.
-Awaitable<Result<TaskResult>> work(const Task& t, const Provider& provider, std::string name, std::string worker, TaskArgs args) {
+Result<TaskResult> work(const Task& t, const Provider& provider, std::string name, std::string worker, TaskArgs args) {
     std::unique_ptr<Checkout> checkout;
     if (args.isolation) {
-        auto created = co_await runtime::offload([&] { return Checkout::create(t.templ.cwd); });
-        if (!created) co_return std::unexpected(created.error());
+        auto created = Checkout::create(t.templ.cwd);
+        if (!created) return std::unexpected(created.error());
         checkout = std::move(*created);
     }
     const auto workspace = checkout ? checkout->path() : t.templ.cwd;
-    // Never inherit the host adapter's env (which can contain API keys).
-    auto started = co_await runtime::offload([&] { return provider.start(t.machine, t.config, Spec{name, workspace, {}, args.options}); });
-    if (!started) co_return std::unexpected(started.error());
+    // Never inherit the host harness's env (which can contain API keys).
+    auto started = provider.start(t.machine, t.config, Spec{name, workspace, {}, args.options});
+    if (!started) return std::unexpected(started.error());
     std::shared_ptr<Sandbox> sandbox = std::move(*started);
     const bool copied = sandbox->mode == WorkspaceMode::copied;
-    auto inner = [&]() -> Awaitable<Result<TaskResult>> {
-        auto client = co_await runtime::offload([&]() -> Result<std::shared_ptr<Client>> {
-            auto c = Client::connect(sandbox->channel);
-            if (c && copied) {
-                if (auto in = copy_in(**c, workspace); !in) return std::unexpected(in.error());
-            }
-            return c;
-        });
-        if (!client) co_return std::unexpected(client.error());
+    auto inner = [&]() -> Result<TaskResult> {
+        auto client = Client::connect(sandbox->channel);
+        if (!client) return std::unexpected(client.error());
+        if (copied) {
+            if (auto in = copy_in(**client, workspace); !in) return std::unexpected(in.error());
+        }
         // The harness needs a host cwd that shows nothing of the host or the checkout.
         auto harness_dir = runtime::TempDir::create();
-        if (!harness_dir) co_return std::unexpected(harness_dir.error());
-        auto final = co_await run_worker(t, stub_tools(*client), worker, harness_dir->path(), std::move(args));
-        if (!final) co_return std::unexpected(final.error());
-        co_return co_await runtime::offload([&]() -> Result<TaskResult> {
-            if (auto out = copied ? copy_out(**client, workspace) : Result<>{}; !out) return std::unexpected(out.error());
-            if (auto down = (*client)->shutdown(); !down) return std::unexpected(down.error());
-            std::optional<std::string> patch;
-            if (checkout) {
-                auto bytes = checkout->patch();
-                if (!bytes) return std::unexpected(bytes.error());
-                patch = wire::lossy(*bytes);
-            }
-            return TaskResult{worker, std::move(*final), std::move(patch)};
-        });
+        if (!harness_dir) return std::unexpected(harness_dir.error());
+        auto final = run_worker(t, stub_tools(*client), worker, harness_dir->path(), std::move(args));
+        if (!final) return std::unexpected(final.error());
+        if (auto out = copied ? copy_out(**client, workspace) : Result<>{}; !out) return std::unexpected(out.error());
+        if (auto down = (*client)->shutdown(); !down) return std::unexpected(down.error());
+        std::optional<std::string> patch;
+        if (checkout) {
+            auto bytes = checkout->patch();
+            if (!bytes) return std::unexpected(bytes.error());
+            patch = wire::lossy(*bytes);
+        }
+        return TaskResult{worker, std::move(*final), std::move(patch)};
     };
-    auto result = co_await inner();
-    auto stopped = co_await runtime::offload([&] { return sandbox->stop(); });
-    if (result && !stopped) co_return std::unexpected(stopped.error());
-    co_return result;
+    auto result = inner();
+    auto stopped = sandbox->stop();
+    if (result && !stopped) return std::unexpected(stopped.error());
+    return result;
 }
 
-Awaitable<Result<TaskResult>> execute(std::shared_ptr<const Task> t, TaskArgs args) {
+Result<TaskResult> execute(const Task& t, TaskArgs args) {
     const auto* provider = find_provider(args.kind);
-    if (!provider || std::ranges::find(t->kinds, args.kind) == t->kinds.end())
-        co_return fail(Errc::not_found, std::format("no provider for sandbox kind `{}`", to_string(args.kind)));
+    if (!provider || std::ranges::find(t.kinds, args.kind) == t.kinds.end())
+        return fail(Errc::not_found, std::format("no provider for sandbox kind `{}`", to_string(args.kind)));
     const auto run = NEXT_RUN.fetch_add(1);
     // With the start time, ids stay unique across app restarts and machines too.
     const auto started = runtime::time::now_ms();
-    auto worker = std::format("{}-sandbox-{:x}-{}", t->templ.session_id, started, run);
-    t->runs->update(run, [](RunEntry&) {}, Run{run, t->templ.session_id, worker, args.kind, args.task, args.isolation, t->templ.cwd});
-    auto result = co_await work(*t, *provider, std::format("loa-sbx-{}-{:x}-{}", ::getpid(), started, run), std::move(worker), std::move(args));
-    t->runs->update(run, [&](RunEntry& e) {
+    auto worker = std::format("{}-sandbox-{:x}-{}", t.templ.session_id, started, run);
+    t.runs->update(run, [](RunEntry&) {}, Run{run, t.templ.session_id, worker, args.kind, args.task, args.isolation, t.templ.cwd});
+    auto result = work(t, *provider, std::format("loa-sbx-{}-{:x}-{}", ::getpid(), started, run), std::move(worker), std::move(args));
+    t.runs->update(run, [&](RunEntry& e) {
         if (result) e.state = Finished{result->final_message, result->patch, result->patch ? patch_files(*result->patch) : std::vector<PatchFile>{}};
         else e.state = Failed{result.error().msg};
     });
-    co_return result;
+    return result;
 }
-
-class TaskTool final : public contracts::DynTool {
-  public:
-    TaskTool(std::shared_ptr<const Task> task, contracts::HostToolSpec spec) : task_(std::move(task)), spec_(std::move(spec)) {}
-    contracts::HostToolSpec spec() const override { return spec_; }
-    Awaitable<ToolResult> call(const contracts::CallCtx&, json::Value json) const override {
-        auto args = TaskArgs::from_json(json);
-        if (!args) co_return std::unexpected(args.error().msg);
-        auto result = co_await execute(task_, std::move(*args));
-        if (!result) co_return std::unexpected(result.error().msg);
-        co_return contracts::ToolOutput::text(json::dump(result->to_json()));
-    }
-
-  private:
-    std::shared_ptr<const Task> task_;
-    contracts::HostToolSpec spec_;
-};
 
 } // namespace
 
@@ -614,12 +592,10 @@ std::vector<ProviderStatus> Service::probe() const {
     return out;
 }
 
-std::optional<std::pair<contracts::HostToolSpec, std::shared_ptr<const contracts::HostTools>>> Service::host_tool(
-    std::shared_ptr<const contracts::Adapter> adapter, const contracts::SessionConfig& templ) const {
-    auto task = std::make_shared<Task>(Task{std::move(adapter), templ, journal_, machine_, config_, runs_, {}});
+std::optional<contracts::ToolSpec> Service::host_tool(const harness::Harness& harness, const contracts::SessionConfig& templ) const {
+    auto task = std::make_shared<Task>(Task{&harness, templ, journal_, machine_, config_, runs_, {}});
     // The worker gets the sandbox tools instead; nothing of the parent's host tools may reach it.
     task->templ.host_tools.clear();
-    task->templ.host_tool_handler = nullptr;
     std::string kinds, available;
     for (const auto& p : providers()) {
         if (p.check(machine_, config_, false).availability != Availability::ready) continue;
@@ -628,8 +604,8 @@ std::optional<std::pair<contracts::HostToolSpec, std::shared_ptr<const contracts
         available += std::format("\n- {}: {}", to_string(p.kind), p.describe(machine_, config_));
     }
     if (task->kinds.empty()) return std::nullopt;
-    contracts::HostToolSpec spec{
-        std::string(TASK_TOOL),
+    return text_tool(
+        TASK_TOOL,
         "Run a task as a worker agent whose commands and file operations happen inside a sandbox; its model calls stay on "
         "this host. Returns the worker's final message. With isolation (the workspace must be a git repository) the worker "
         "works on an isolated checkout and the result carries `patch`, a unified diff of its changes, while the workspace "
@@ -642,10 +618,14 @@ std::optional<std::pair<contracts::HostToolSpec, std::shared_ptr<const contracts
                         R"j("isolation":{{"type":"boolean","default":false,"description":"Work on an isolated checkout and return a patch"}},)j"
                         R"j("agent":{{"type":["string","null"],"description":"Instructions of the agent the worker plays"}},"model_role":{{"type":["string","null"]}})j",
                         kinds),
-            R"j("task","kind")j")};
-    auto tools = std::make_shared<contracts::ToolSet>();
-    tools->add(std::make_shared<TaskTool>(task, spec));
-    return std::pair{std::move(spec), std::shared_ptr<const contracts::HostTools>(std::move(tools))};
+            R"j("task","kind")j"),
+        [task](const json::Value& json) -> Result<std::string> {
+            auto args = TaskArgs::from_json(json);
+            if (!args) return std::unexpected(args.error());
+            auto result = execute(*task, std::move(*args));
+            if (!result) return std::unexpected(result.error());
+            return json::dump(result->to_json());
+        });
 }
 
 } // namespace loa::sandbox

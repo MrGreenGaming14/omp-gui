@@ -1,13 +1,12 @@
 #pragma once
 
-// Shared by the mcp tests and the fake stdio server: a small `ToolSet` whose tools echo, return an
+// Shared by the mcp tests and the fake stdio server: a few tools that tools echo, return an
 // image, fail, or (in the child) exit.
-
-#include <asio.hpp>
 
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "loa/contracts/tools.hpp"
 #include "loa/runtime/json.hpp"
@@ -20,27 +19,24 @@ using loa::contracts::ToolOutput;
 // 1x1 PNG, base64.
 inline constexpr const char* PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
-struct FnTool final : loa::contracts::DynTool {
-    std::string name;
-    std::function<loa::contracts::ToolResult(const json::Value&)> run;
-    FnTool(std::string n, std::function<loa::contracts::ToolResult(const json::Value&)> r) : name(std::move(n)), run(std::move(r)) {}
-    loa::contracts::HostToolSpec spec() const override {
-        return {name, "the " + name + " tool", R"({"type":"object","properties":{"text":{"type":"string"}}})"};
-    }
-    loa::contracts::Awaitable<loa::contracts::ToolResult> call(const loa::contracts::CallCtx&, json::Value args) const override {
-        return loa::contracts::ready(run(args));
-    }
-};
+// A tool named `name` with a `text` argument that runs `run`.
+inline loa::contracts::ToolSpec tool(std::string name, std::function<loa::Result<ToolOutput>(const json::Value&)> run) {
+    return {.name = name,
+            .description = "the " + name + " tool",
+            .input_schema = R"({"type":"object","properties":{"text":{"type":"string"}}})",
+            .run = [run = std::move(run)](const loa::contracts::CallCtx&, const json::Value& args) { return run(args); }};
+}
 
-inline loa::contracts::ToolSet tools() {
-    loa::contracts::ToolSet set;
-    set.add(std::make_shared<FnTool>("echo", [](const json::Value& args) -> loa::contracts::ToolResult {
-        const auto* text = args.find("text");
-        return ToolOutput{{loa::contracts::TextBlock{text && text->as_string() ? *text->as_string() : ""}}, false};
-    }));
-    set.add(std::make_shared<FnTool>("fail", [](const json::Value&) -> loa::contracts::ToolResult { return std::unexpected("it failed"); }));
-    set.add(std::make_shared<FnTool>("exit", [](const json::Value&) -> loa::contracts::ToolResult { std::_Exit(3); }));
-    return set;
+inline std::vector<loa::contracts::ToolSpec> tools() {
+    return {
+        tool("echo",
+             [](const json::Value& args) -> loa::Result<ToolOutput> {
+                 const auto* text = args.find("text");
+                 return ToolOutput{{loa::contracts::TextBlock{text && text->as_string() ? *text->as_string() : ""}}, false};
+             }),
+        tool("fail", [](const json::Value&) -> loa::Result<ToolOutput> { return loa::fail(loa::Errc::rejected, "it failed"); }),
+        tool("exit", [](const json::Value&) -> loa::Result<ToolOutput> { std::_Exit(3); }),
+    };
 }
 
 } // namespace fixture

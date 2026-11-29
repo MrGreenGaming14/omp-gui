@@ -1,6 +1,7 @@
 // SurfaceHub routing: open requests, the open set, events, and the agent tools.
 
 #include "loa/surfaces/hub.hpp"
+#include "loa/runtime/executor.hpp"
 #include "support.hpp"
 
 namespace surfaces = loa::surfaces;
@@ -8,11 +9,16 @@ namespace json = loa::runtime::json;
 
 namespace {
 
+loa::runtime::Executor& executor() {
+    static loa::runtime::Executor exec(2);
+    return exec;
+}
+
 std::shared_ptr<surfaces::SurfaceHub> make_hub(const std::filesystem::path& dir) {
     surfaces::HubConfig config;
     config.screenshot_dir = dir / "shots";
     config.virtual_display = std::string("not in tests");
-    return surfaces::SurfaceHub::make(std::move(config));
+    return surfaces::SurfaceHub::make(executor(), std::move(config));
 }
 
 } // namespace
@@ -47,11 +53,9 @@ TEST_CASE("open requests route by kind") {
     };
     for (const auto& c : cases) {
         SUBCASE(c.name) {
-            test::run([&]() -> asio::awaitable<void> {
-                auto opened = co_await hub->open(c.req);
-                CHECK(opened.has_value() == !c.error);
-                if (!opened && c.error != loa::Errc::unknown) CHECK_MESSAGE(opened.error().code == *c.error, opened.error().msg);
-            });
+            auto opened = hub->open(c.req);
+            CHECK(opened.has_value() == !c.error);
+            if (!opened && c.error != loa::Errc::unknown) CHECK_MESSAGE(opened.error().code == *c.error, opened.error().msg);
         }
     }
 }
@@ -62,21 +66,21 @@ TEST_CASE("the open set, events and closing") {
     auto hub = make_hub(dir->path());
     std::vector<std::size_t> events;
     hub->subscribe([&](const surfaces::HubEvent& e) { events.push_back(e.index()); });
-    test::run([&]() -> asio::awaitable<void> {
-        auto opened = co_await hub->open(surfaces::open_request::File{dir->path() / "s.xlsx"});
+    {
+        auto opened = hub->open(surfaces::open_request::File{dir->path() / "s.xlsx"});
         REQUIRE(opened);
-        auto again = co_await hub->open(surfaces::open_request::Uri{opened->info.uri});
+        auto again = hub->open(surfaces::open_request::Uri{opened->info.uri});
         REQUIRE(again);
         CHECK(again->surface == opened->surface);
-        auto listed = co_await hub->list();
+        auto listed = hub->list();
         REQUIRE(listed.size() == 1);
         CHECK(listed[0].open);
         CHECK(listed[0].origin.server() == "docs");
         CHECK(hub->document(opened->info.uri));
-        CHECK(co_await hub->close(opened->info.uri));
+        CHECK(hub->close(opened->info.uri));
         CHECK(!hub->opened(opened->info.uri));
-        CHECK((co_await hub->close(opened->info.uri)).error().code == loa::Errc::not_found);
-    });
+        CHECK(hub->close(opened->info.uri).error().code == loa::Errc::not_found);
+    }
     CHECK(events == std::vector<std::size_t>{0, 1});
     auto draft = surfaces::dom_opened(loa::core::NodeId{}, {test::uri("docs", "1"), "s.xlsx", 0, 0, cs::SurfaceMode::Document, {}}, {surfaces::Origin::Kind::Document});
     (void)draft;
@@ -95,11 +99,11 @@ TEST_CASE("agent tools") {
         const char* contains;
     };
     std::string uri;
-    test::run([&]() -> asio::awaitable<void> {
-        auto opened = co_await hub->open(surfaces::open_request::File{dir->path() / "p.pptx"});
+    {
+        auto opened = hub->open(surfaces::open_request::File{dir->path() / "p.pptx"});
         REQUIRE(opened);
         uri = opened->info.uri.as_str();
-    });
+    }
     const Case cases[] = {
         {"list", std::nullopt, surfaces::LIST, "{}", true, R"("server": "docs")"},
         {"document data", std::nullopt, surfaces::DOCUMENT_DATA, R"({"uri":")" + uri + R"(","query":{"kind":"slides"}})", true, "Hello"},
@@ -111,14 +115,11 @@ TEST_CASE("agent tools") {
     };
     for (const auto& c : cases) {
         SUBCASE(c.name) {
-            test::run([&]() -> asio::awaitable<void> {
-                const auto set = surfaces::tool_set(hub, c.scope);
-                const loa::contracts::CallCtx ctx;
-                auto r = co_await set.call(ctx, std::string(c.tool), *json::parse(c.args));
-                CHECK(r.has_value() == c.ok);
-                const std::string text = r ? r->joined_text() : r.error();
-                CHECK_MESSAGE(text.find(c.contains) != std::string::npos, text);
-            });
+            const auto tools = surfaces::tools(hub, c.scope);
+            auto r = loa::contracts::call_tool(tools, {}, c.tool, c.args);
+            CHECK(r.has_value() == c.ok);
+            const std::string text = r ? r->joined_text() : r.error().msg;
+            CHECK_MESSAGE(text.find(c.contains) != std::string::npos, text);
         }
     }
 }

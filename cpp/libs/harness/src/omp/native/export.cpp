@@ -16,8 +16,8 @@ using namespace detail;
 
 namespace json = loa::runtime::json;
 namespace attr = loa::core::attr;
-using loa::contracts::AdapterError;
-using loa::contracts::Result;
+using loa::Error;
+using loa::Result;
 using loa::core::Dom;
 using loa::core::ElementKind;
 using loa::core::MessageKind;
@@ -169,7 +169,7 @@ class Writer {
 Result<std::string> export_string(const Dom& dom) {
     const Node* session = dom.root();
     if (!session || session->kind != ElementKind::Session)
-        return std::unexpected(AdapterError::Format{"the DOM has no <session> root"});
+        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the DOM has no <session> root")));
 
     std::vector<std::pair<std::int64_t, std::string_view>> raws;
     for (const Node& node : dom.iter()) {
@@ -181,8 +181,8 @@ Result<std::string> export_string(const Dom& dom) {
         } else if (auto entry = node.str_attr(X_ENTRY)) {
             raw = *entry;
         } else {
-            return std::unexpected(AdapterError::Format{std::format("<{}> {} has {} but no {}", loa::core::as_str(node.kind),
-                                                                    loa::core::to_string(node.id), X_LINE, X_ENTRY)});
+            return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::format("<{}> {} has {} but no {}", loa::core::as_str(node.kind),
+                                                                    loa::core::to_string(node.id), X_LINE, X_ENTRY))));
         }
         raws.emplace_back(*line, raw);
     }

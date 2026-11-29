@@ -1,19 +1,19 @@
-#include "loa/harness/omp2/wire.hpp"
+#include "wire.hpp"
 
 #include <algorithm>
 #include <array>
 #include <format>
 #include <limits>
 
-#include "../omp/rpc/de.hpp"
+#include "de.hpp"
 
 namespace loa::harness::omp2::wire {
 
 using loa::runtime::json::Array;
 using loa::runtime::json::Object;
-using omp::rpc::detail::def;
-using omp::rpc::detail::get;
-using omp::rpc::detail::req;
+using detail::def;
+using detail::get;
+using detail::req;
 
 // Decoders for wire types live here, not in the anonymous namespace: `detail`'s containers find them through ADL.
 bool get(const Json& v, Handle& out) { return get(v, out.value); }

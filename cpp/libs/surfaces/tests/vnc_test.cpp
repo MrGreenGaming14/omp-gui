@@ -1,6 +1,7 @@
 // RFB against a scripted server on loopback, plus the pure protocol tables.
 
 #include "loa/surfaces/vnc.hpp"
+#include "loa/runtime/executor.hpp"
 #include "support.hpp"
 
 namespace vnc = loa::surfaces::vnc;
@@ -70,25 +71,27 @@ TEST_CASE("RFB handshake, frames and input against a scripted server") {
                 take(s, 10); // the update request after the update
                 key_event = take(s, 8);
             });
-            test::run([&]() -> asio::awaitable<void> {
-                auto surface = co_await vnc::RfbSurface::connect(test::uri("vm", "x"), {"x", server.address()},
-                                                                 [](std::string_view) { return std::optional<std::string>("secret"); }, {});
+            {
+                loa::runtime::Executor exec(1);
+                auto surface = vnc::RfbSurface::connect(exec, test::uri("vm", "x"), {"x", server.address()},
+                                                        [](std::string_view) { return std::optional<std::string>("secret"); }, {});
                 REQUIRE_MESSAGE(surface, surface.error().msg);
                 auto frames = (*surface)->frames();
                 REQUIRE(frames);
                 auto info = (*surface)->info();
                 CHECK(info.name == "desk");
                 CHECK(info.width == 4);
-                co_await (*surface)->request_keyframe();
-                auto frame = co_await (*frames)->recv(); // the black picture of ServerInit may come first
-                for (int i = 0; i < 3 && frame && (*frame)->data[0] != 255; ++i) frame = co_await (*frames)->recv();
-                REQUIRE(frame);
+                CHECK((*surface)->request_keyframe());
+                const auto timeout = std::chrono::seconds(5);
+                auto frame = (*frames)->recv(timeout); // the black picture of ServerInit may come first
+                for (int i = 0; i < 3 && frame && *frame && (*frame)->data[0] != 255; ++i) frame = (*frames)->recv(timeout);
+                REQUIRE((frame && *frame));
                 CHECK((*frame)->data.size() == 32);
                 CHECK((*frame)->data[0] == 255);
                 CHECK((*frame)->data[3] == 255); // opaque
-                auto sent = co_await (*surface)->input({1, 0, cs::input::Key{"a", "KeyA", true, {}}});
+                auto sent = (*surface)->input({1, 0, cs::input::Key{"a", "KeyA", true, {}}});
                 CHECK(sent);
-            });
+            }
             CHECK(key_event == cs::Bytes{4, 1, 0, 0, 0, 0, 0, 'a'});
         }
     }
@@ -110,11 +113,10 @@ TEST_CASE("RFB failures") {
                 put(s, c.server_says);
                 take(s, 12);
             });
-            test::run([&]() -> asio::awaitable<void> {
-                auto surface = co_await vnc::RfbSurface::connect(test::uri("vm", "x"), {"x", server.address()}, {}, {});
-                REQUIRE(!surface);
-                CHECK(surface.error().code == c.code);
-            });
+            loa::runtime::Executor exec(1);
+            auto surface = vnc::RfbSurface::connect(exec, test::uri("vm", "x"), {"x", server.address()}, {}, {});
+            REQUIRE(!surface);
+            CHECK(surface.error().code == c.code);
         }
     }
 }

@@ -1,16 +1,15 @@
 // The service: host limits, approvals and host key prompts, audited `remote_bash` /
 // `remote_file` / login shells, the tools over it and their loopback MCP server.
 
-#include <asio.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <format>
 #include <thread>
 
 #include "internal.hpp"
 #include "loa/core/dom.hpp"
-#include "loa/mcp/toolkit.hpp"
-#include "loa/runtime/asio/offload.hpp"
+#include "loa/mcp/server.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/text.hpp"
 #include "loa/runtime/text_utf8.hpp"
@@ -389,48 +388,27 @@ Result<FileOutput> Service::file(std::string_view session, const std::string& ho
 
 namespace {
 
-// Runs `work` on its own thread; cancelling the awaiting coroutine stops its token, so the
-// cancellation is still audited.
-template <typename T> contracts::Awaitable<T> detached(std::function<T(std::stop_token)> work) {
-    co_return co_await asio::async_initiate<const asio::use_awaitable_t<>&, void(T)>(
-        [](auto handler, std::function<T(std::stop_token)> work) {
-            std::stop_source stop;
-            auto slot = asio::get_associated_cancellation_slot(handler);
-            if (slot.is_connected()) slot.assign([stop](asio::cancellation_type) mutable { stop.request_stop(); });
-            std::thread([done = runtime::Completion(std::move(handler)), work = std::move(work), stop]() mutable {
-                T result = work(stop.get_token());
-                std::move(done).complete(std::move(result));
-            }).detach();
-        },
-        asio::use_awaitable, std::move(work));
-}
-
 std::optional<std::string> opt_str(const json::Value& v, std::string_view key) {
     const auto* f = v.find(key);
     return f && f->as_string() ? std::optional(*f->as_string()) : std::nullopt;
 }
 
-// One tool: `run` gets the session, the arguments and a stop token.
-class ServiceTool final : public contracts::DynTool {
-  public:
-    using Run = std::function<contracts::ToolResult(std::string session, const json::Value& args, std::stop_token stop)>;
-    ServiceTool(contracts::HostToolSpec spec, Run run) : spec_(std::move(spec)), run_(std::move(run)) {}
-    contracts::HostToolSpec spec() const override { return spec_; }
-    contracts::ToolAnnotations annotations() const override { return {std::nullopt, false, true}; }
-    contracts::Awaitable<contracts::ToolResult> call(const contracts::CallCtx& ctx, json::Value args) const override {
-        if (!args.is_object() || !opt_str(args, "host")) co_return std::unexpected(std::format("invalid arguments for `{}`: missing field `host`", spec_.name));
-        co_return co_await detached<contracts::ToolResult>([run = run_, session = ctx.session_id, args = std::move(args)](std::stop_token stop) {
-            return run(session, args, stop);
-        });
-    }
-
-  private:
-    contracts::HostToolSpec spec_;
-    Run run_;
-};
+// One destructive tool over the service; `run` gets the session and arguments that name a `host`.
+using Run = std::function<Result<contracts::ToolOutput>(const std::string& session, const json::Value& args)>;
+contracts::ToolSpec service_tool(std::string_view name, std::string description, std::string_view schema, Run run) {
+    return {.name = std::string(name),
+            .description = std::move(description),
+            .input_schema = std::string(schema),
+            .destructive = true,
+            .run = [name = std::string(name), run = std::move(run)](const contracts::CallCtx& ctx, const json::Value& args) -> Result<contracts::ToolOutput> {
+                if (!args.is_object() || !opt_str(args, "host"))
+                    return fail(Errc::invalid_argument, std::format("invalid arguments for `{}`: missing field `host`", name));
+                return run(ctx.session_id, args);
+            }};
+}
 
 // The JSON the model reads; a tool error when `failed`.
-contracts::ToolResult output(const Result<json::Value>& r, bool failed) {
+contracts::ToolOutput output(const Result<json::Value>& r, bool failed) {
     if (!r) return contracts::ToolOutput::error(r.error().msg);
     auto text = json::dump_pretty(*r);
     return failed ? contracts::ToolOutput::error(std::move(text)) : contracts::ToolOutput::text(std::move(text));
@@ -472,38 +450,36 @@ Result<FileOp> file_op(const json::Value& a) {
 
 } // namespace
 
-contracts::ToolSet tool_set(std::shared_ptr<Service> service) {
-    contracts::ToolSet set;
-    set.add(std::make_shared<ServiceTool>(
-        contracts::HostToolSpec{std::string(REMOTE_BASH),
-                                "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's "
-                                "limits and the user's approval.",
-                                std::string(BASH_SCHEMA)},
-        [service](std::string session, const json::Value& a, std::stop_token stop) -> contracts::ToolResult {
-            const auto command = opt_str(a, "command");
-            if (!command) return std::unexpected(std::string("invalid arguments for `remote_bash`: missing field `command`"));
-            const auto* t = a.find("timeout_secs");
-            auto r = service->bash(session, *opt_str(a, "host"), *command, opt_str(a, "cwd"), t ? t->as_u64() : std::nullopt, stop);
-            if (!r) return output(std::unexpected(r.error()), true);
-            return output(r->to_json(), r->exit_status != std::optional<std::uint32_t>(0));
-        }));
-    set.add(std::make_shared<ServiceTool>(
-        contracts::HostToolSpec{std::string(REMOTE_FILE),
-                                "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` "
-                                "with `new`. Writes are atomic where the server allows.",
-                                std::string(FILE_SCHEMA)},
-        [service](std::string session, const json::Value& a, std::stop_token stop) -> contracts::ToolResult {
-            auto op = file_op(a);
-            if (!op) return std::unexpected(op.error().msg);
-            auto r = service->file(session, *opt_str(a, "host"), opt_str(a, "path").value_or(""), std::move(*op), stop);
-            return output(r ? Result<json::Value>(r->to_json()) : std::unexpected(r.error()), false);
-        }));
-    return set;
+std::vector<contracts::ToolSpec> tools(std::shared_ptr<Service> service) {
+    return {
+        service_tool(REMOTE_BASH,
+                     "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's "
+                     "limits and the user's approval.",
+                     BASH_SCHEMA,
+                     [service](const std::string& session, const json::Value& a) -> Result<contracts::ToolOutput> {
+                         const auto command = opt_str(a, "command");
+                         if (!command) return fail(Errc::invalid_argument, "invalid arguments for `remote_bash`: missing field `command`");
+                         const auto* t = a.find("timeout_secs");
+                         auto r = service->bash(session, *opt_str(a, "host"), *command, opt_str(a, "cwd"), t ? t->as_u64() : std::nullopt, {});
+                         if (!r) return output(std::unexpected(r.error()), true);
+                         return output(r->to_json(), r->exit_status != std::optional<std::uint32_t>(0));
+                     }),
+        service_tool(REMOTE_FILE,
+                     "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` "
+                     "with `new`. Writes are atomic where the server allows.",
+                     FILE_SCHEMA,
+                     [service](const std::string& session, const json::Value& a) -> Result<contracts::ToolOutput> {
+                         auto op = file_op(a);
+                         if (!op) return std::unexpected(op.error());
+                         auto r = service->file(session, *opt_str(a, "host"), opt_str(a, "path").value_or(""), std::move(*op), {});
+                         return output(r ? Result<json::Value>(r->to_json()) : std::unexpected(r.error()), false);
+                     }),
+    };
 }
 
 // ---- loopback MCP ----
 
-Result<RemoteHttp> RemoteHttp::start(contracts::ToolSet tools, runtime::Executor& exec) {
+Result<RemoteHttp> RemoteHttp::start(std::vector<contracts::ToolSpec> tools) {
     auto tokens = std::make_shared<Tokens>();
     auto auth = [tokens](const mcp::HttpHeaders& headers) -> std::optional<contracts::CallCtx> {
         for (const auto& [name, value] : headers) {
@@ -517,7 +493,7 @@ Result<RemoteHttp> RemoteHttp::start(contracts::ToolSet tools, runtime::Executor
     };
     const auto server = mcp::ToolSetMcp(std::move(tools), SERVER_NAME)
                             .with_instructions("Work on SSH hosts that do not run the app. Host names come from the user's Remote hosts list.");
-    auto http = server.serve_http(exec, "127.0.0.1", 0, std::move(auth));
+    auto http = server.serve_http("127.0.0.1", 0, std::move(auth));
     if (!http) return fail(Errc::io, http.error().to_string());
     auto url = http->url();
     return RemoteHttp(std::make_unique<mcp::ToolSetMcpHttp>(std::move(*http)), std::move(tokens), std::move(url));

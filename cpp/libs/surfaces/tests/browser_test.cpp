@@ -2,6 +2,7 @@
 // Chrome is installed.
 
 #include "loa/surfaces/browser.hpp"
+#include "loa/runtime/executor.hpp"
 #include "support.hpp"
 
 namespace browser = loa::surfaces::browser;
@@ -88,20 +89,19 @@ TEST_CASE("a live tab over CDP") {
         return;
     }
     config->sandbox = false;
-    test::run([&]() -> asio::awaitable<void> {
-        auto server = co_await browser::BrowserServer::launch(*config);
-        REQUIRE_MESSAGE(server, server.error().msg);
-        auto tab = co_await (*server)->open_tab("data:text/html,<title>T</title><button>Press</button>");
-        REQUIRE_MESSAGE(tab, tab.error().msg);
-        CHECK((*tab)->info().name == "T");
-        auto text = co_await (*tab)->page_text();
-        CHECK(text.value_or("") == "Press");
-        auto outline = co_await (*tab)->outline();
-        REQUIRE(outline);
-        CHECK(std::ranges::any_of(*outline, [](auto& n) { return n.role == "button" && n.name == "Press"; }));
-        auto png = co_await (*tab)->screenshot();
-        CHECK((png && loa::surfaces::png_size(*png)));
-        CHECK(co_await (*server)->close_tab((*tab)->uri()));
-        CHECK(co_await (*server)->shutdown());
-    });
+    loa::runtime::Executor exec(2);
+    auto server = browser::BrowserServer::launch(exec, *config);
+    REQUIRE_MESSAGE(server, server.error().msg);
+    auto tab = (*server)->open_tab("data:text/html,<title>T</title><button>Press</button>");
+    REQUIRE_MESSAGE(tab, tab.error().msg);
+    CHECK((*tab)->info().name == "T");
+    auto text = (*tab)->page_text();
+    CHECK(text.value_or("") == "Press");
+    auto outline = (*tab)->outline();
+    REQUIRE(outline);
+    CHECK(std::ranges::any_of(*outline, [](auto& n) { return n.role == "button" && n.name == "Press"; }));
+    auto png = (*tab)->screenshot();
+    CHECK((png && loa::surfaces::png_size(*png)));
+    CHECK((*server)->close_tab((*tab)->uri()));
+    CHECK((*server)->shutdown());
 }

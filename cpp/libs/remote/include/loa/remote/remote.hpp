@@ -23,13 +23,13 @@
 #include <variant>
 #include <vector>
 
+#include "loa/contracts/harness.hpp"
 #include "loa/contracts/tools.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/settings/app/schema.hpp"
+#include "loa/settings/settings.hpp"
 
 namespace loa::runtime {
-class Executor;
 class Db;
 } // namespace loa::runtime
 namespace loa::mcp {
@@ -39,7 +39,7 @@ class ToolSetMcpHttp;
 namespace loa::remote {
 
 namespace fs = std::filesystem;
-using RemoteHost = settings::app::RemoteHost;
+using RemoteHost = settings::RemoteHost;
 
 inline constexpr std::string_view SERVER_NAME = "remote"; // MCP server name
 inline constexpr std::string_view REMOTE_BASH = "remote_bash";
@@ -354,14 +354,15 @@ class Service {
     std::set<std::tuple<std::string, std::string, bool>> grants_; // (session, host, commands?)
 };
 
-// Both tools over `service`, as host tools (and through `RemoteHttp` over MCP).
-[[nodiscard]] contracts::ToolSet tool_set(std::shared_ptr<Service> service);
+// Both tools over `service`, as host tools (and through `RemoteHttp` over MCP). A call blocks the
+// calling thread until the host answers.
+[[nodiscard]] std::vector<contracts::ToolSpec> tools(std::shared_ptr<Service> service);
 
 // The tools on loopback streamable HTTP for harnesses that connect to MCP servers themselves.
 // Each session gets its own bearer token naming the session; unknown tokens get 401.
 class RemoteHttp {
   public:
-    [[nodiscard]] static Result<RemoteHttp> start(contracts::ToolSet tools, runtime::Executor& exec);
+    [[nodiscard]] static Result<RemoteHttp> start(std::vector<contracts::ToolSpec> tools);
     RemoteHttp(RemoteHttp&&) noexcept;
     RemoteHttp& operator=(RemoteHttp&&) noexcept;
     ~RemoteHttp();

@@ -9,10 +9,9 @@
 #include <iterator>
 #include <sstream>
 
-#include "loa/harness/omp/rpc/frames.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/settings/app/toml.hpp"
+#include <toml++/toml.hpp>
 
 namespace loa::mcp {
 
@@ -237,7 +236,11 @@ bool ServerSpec::same_server(const ServerSpec& other) const {
     return ha && hb && same_url(ha->url, hb->url);
 }
 
-settings::app::McpServer ServerSpec::to_config() const { return {session_spec().transport, enabled}; }
+settings::McpServer ServerSpec::to_config() const {
+    if (const auto* stdio = std::get_if<StdioSpec>(&transport)) return {.enabled = enabled, .command = stdio->command, .args = stdio->args, .env = stdio->env};
+    const auto& http = std::get<HttpSpec>(transport);
+    return {.enabled = enabled, .url = http.url, .headers = http.headers};
+}
 
 contracts::McpServerSpec ServerSpec::session_spec() const {
     if (const auto* stdio = std::get_if<StdioSpec>(&transport)) return {name, contracts::McpStdio{stdio->command, stdio->args, stdio->env}};
@@ -245,20 +248,18 @@ contracts::McpServerSpec ServerSpec::session_spec() const {
     return {name, contracts::McpHttp{http.url, http.headers}};
 }
 
-ServerSpec ServerSpec::from_config(std::string_view name, const settings::app::McpServer& server) {
-    if (const auto* stdio = std::get_if<contracts::McpStdio>(&server.transport))
-        return {std::string(name), server.enabled, StdioSpec{stdio->command, stdio->args, stdio->env, {}}};
-    const auto& http = std::get<contracts::McpHttp>(server.transport);
-    return {std::string(name), server.enabled, HttpSpec{http.url, http.headers}};
+ServerSpec ServerSpec::from_config(std::string_view name, const settings::McpServer& server) {
+    if (server.command) return {std::string(name), server.enabled, StdioSpec{*server.command, server.args, server.env, {}}};
+    return {std::string(name), server.enabled, HttpSpec{server.url.value_or(""), server.headers}};
 }
 
-ToolFilter project_filter(settings::app::ProjectSettings settings) {
+ToolFilter project_filter(settings::ProjectSettings settings) {
     return [settings = std::move(settings)](std::string_view server, std::string_view tool) { return settings.mcp_tool_enabled(server, tool); };
 }
 
 std::string harness_tool_name(std::string_view server, std::string_view tool) { return "mcp__" + std::string(server) + "__" + std::string(tool); }
 
-std::vector<std::string> session_disabled_tools(const settings::app::ProjectSettings& settings) {
+std::vector<std::string> session_disabled_tools(const settings::ProjectSettings& settings) {
     std::vector<std::string> out(settings.disabled_tools.begin(), settings.disabled_tools.end());
     for (const auto& [server, tools] : settings.disabled_mcp_tools)
         for (const auto& tool : tools) out.push_back(harness_tool_name(server, tool));
@@ -344,11 +345,34 @@ contracts::ToolOutput CallToolResult::to_output() const {
 
 } // namespace model
 
+std::optional<std::string> base64_decode(std::string_view text) {
+    // Strict standard alphabet, four-character groups, canonical padding.
+    static constexpr std::string_view ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (text.size() % 4 != 0) return std::nullopt;
+    std::string out;
+    out.reserve(text.size() / 4 * 3);
+    for (std::size_t i = 0; i < text.size(); i += 4) {
+        const bool pad2 = text[i + 2] == '=', pad3 = text[i + 3] == '=';
+        if ((pad2 && !pad3) || ((pad2 || pad3) && i + 4 != text.size())) return std::nullopt;
+        std::uint32_t group = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const auto pos = (k == 2 && pad2) || (k == 3 && pad3) ? 0 : ALPHABET.find(text[i + k]);
+            if (pos == std::string_view::npos) return std::nullopt;
+            group = group << 6 | static_cast<std::uint32_t>(pos);
+        }
+        if ((pad2 && (group & 0xffff)) || (pad3 && (group & 0xff))) return std::nullopt;
+        out.push_back(static_cast<char>(group >> 16));
+        if (!pad2) out.push_back(static_cast<char>(group >> 8 & 0xff));
+        if (!pad3) out.push_back(static_cast<char>(group & 0xff));
+    }
+    return out;
+}
+
 std::optional<contracts::OutputBlock> image(std::string_view data, std::string_view mime) {
-    std::string bytes;
-    if (!harness::omp::rpc::base64_decode(data, bytes)) return std::nullopt;
-    const auto* begin = reinterpret_cast<const std::byte*>(bytes.data());
-    return contracts::ImageBlock{std::string(mime), std::vector<std::byte>(begin, begin + bytes.size())};
+    auto bytes = base64_decode(data);
+    if (!bytes) return std::nullopt;
+    const auto* begin = reinterpret_cast<const std::byte*>(bytes->data());
+    return contracts::ImageBlock{std::string(mime), std::vector<std::byte>(begin, begin + bytes->size())};
 }
 
 // ---- imports ----
@@ -357,7 +381,6 @@ namespace import {
 
 namespace {
 
-namespace toml = settings::app::toml;
 using Spec = std::expected<ServerSpec, std::string>;
 
 const Json* get(const Json& entry, std::string_view key) {
@@ -431,32 +454,54 @@ Spec entry_spec(std::string_view name, const Json& entry) {
     return spec;
 }
 
-Json to_json(const toml::Value& value) {
-    return std::visit(
-        [](const auto& v) -> Json {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, toml::Datetime>) return v.text;
-            else if constexpr (std::is_same_v<T, toml::Array>) {
-                json::Array out;
-                for (const auto& item : v) out.push_back(to_json(item));
-                return out;
-            } else if constexpr (std::is_same_v<T, toml::Table>) {
-                json::Object out;
-                for (const auto& [k, item] : v) out.emplace_back(k, to_json(item));
-                return out;
-            } else return Json(v);
-        },
-        value.data);
+Json to_json(const toml::node& n) {
+    if (const auto* t = n.as_table()) {
+        json::Object out;
+        for (const auto& [k, item] : *t) out.emplace_back(std::string(k.str()), to_json(item));
+        return out;
+    }
+    if (const auto* a = n.as_array()) {
+        json::Array out;
+        for (const auto& item : *a) out.push_back(to_json(item));
+        return out;
+    }
+    if (auto s = n.value_exact<std::string>()) return *s;
+    if (auto i = n.value_exact<std::int64_t>()) return *i;
+    if (auto d = n.value_exact<double>()) return *d;
+    if (auto b = n.value_exact<bool>()) return *b;
+    std::ostringstream text; // dates and times
+    n.visit([&](const auto& v) { text << v; });
+    return text.str();
+}
+
+Result<toml::table> parse_toml(std::string_view text) {
+#if TOML_EXCEPTIONS
+    try {
+        return toml::parse(text);
+    } catch (const toml::parse_error& e) {
+        std::ostringstream m;
+        m << e;
+        return fail(Errc::parse, m.str());
+    }
+#else
+    auto r = toml::parse(text);
+    if (!r) {
+        std::ostringstream m;
+        m << r.error();
+        return fail(Errc::parse, m.str());
+    }
+    return std::move(r).table();
+#endif
 }
 
 // The `mcpServers`-style tables of a file's text, outermost first.
 Result<std::vector<Json>> server_tables(const Source& source, std::string_view text) {
     if (source.app == App::Codex) {
-        auto root = toml::parse(text);
-        if (!root) return fail(Errc::parse, root.error());
-        auto it = root->find("mcp_servers");
-        if (it == root->end()) return std::vector<Json>{};
-        return std::vector<Json>{to_json(it->second)};
+        auto root = parse_toml(text);
+        if (!root) return std::unexpected(root.error());
+        const auto* servers = root->get("mcp_servers");
+        if (!servers) return std::vector<Json>{};
+        return std::vector<Json>{to_json(*servers)};
     }
     auto root = json::parse(text);
     if (!root) return std::unexpected(root.error());

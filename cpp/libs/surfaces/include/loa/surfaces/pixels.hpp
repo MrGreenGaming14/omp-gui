@@ -18,14 +18,8 @@
 #include <memory>
 #include <mutex>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
-
-namespace loa::contracts::surface {
-class FrameSender;
-class FrameReceiver;
-}
 
 namespace loa::surfaces {
 
@@ -94,7 +88,7 @@ inline constexpr std::size_t INPUT_HISTORY = 256;
 // loses the oldest ones (tokio broadcast's `Lagged`).
 class FrameFeed {
   public:
-    FrameFeed(const asio::any_io_executor& executor, std::size_t backlog);
+    explicit FrameFeed(std::size_t backlog);
     ~FrameFeed();
     FrameFeed(const FrameFeed&) = delete;
     FrameFeed& operator=(const FrameFeed&) = delete;

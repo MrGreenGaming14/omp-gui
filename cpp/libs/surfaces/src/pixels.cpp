@@ -14,7 +14,6 @@
 
 #include <algorithm>
 
-#include "loa/contracts/surface_channel.hpp"
 
 namespace loa::surfaces {
 
@@ -324,8 +323,7 @@ Result<std::pair<std::uint32_t, std::uint32_t>> image_size(std::span<const std::
 }
 
 
-FrameFeed::FrameFeed(const asio::any_io_executor& executor, std::size_t backlog)
-    : tx_(std::make_unique<loa::contracts::surface::FrameSender>(executor, backlog)) {}
+FrameFeed::FrameFeed(std::size_t backlog) : tx_(std::make_unique<loa::contracts::surface::FrameSender>(backlog)) {}
 
 FrameFeed::~FrameFeed() = default;
 

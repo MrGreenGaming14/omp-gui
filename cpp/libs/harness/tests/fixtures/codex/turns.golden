@@ -1,6 +1,6 @@
 ! error a turn is already running
 = Waiting
-! error harness protocol error: `bogus` isn't an answer to this decision
+! error `bogus` isn't an answer to this decision
 > 71 {"decision":"acceptForSession"}
 > 72 {"decision":"decline"}
 = Idle
@@ -9,7 +9,7 @@
 > 43 {"answers":{}}
 > "p-1" {"permissions":{"network":true},"scope":"turn"}
 > "p-2" {"permissions":{}}
-! error harness protocol error: a form answer must be one JSON object
+! error a form answer must be one JSON object
 > 44 {"action":"accept","content":{"name":"x"}}
 > 45 {"action":"accept","content":null}
 > 46 {"action":"decline","content":null}

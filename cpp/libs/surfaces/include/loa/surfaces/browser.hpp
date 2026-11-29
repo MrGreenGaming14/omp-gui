@@ -17,16 +17,18 @@
 #include <variant>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
+
+namespace loa::runtime {
+class Executor;
+}
 
 namespace loa::surfaces::browser {
 
 namespace cs = loa::contracts::surface;
 namespace json = loa::runtime::json;
-using contracts::Awaitable;
 using Path = std::filesystem::path;
 
 inline constexpr std::string_view SERVER_NAME = "browser";
@@ -114,6 +116,8 @@ class InputMapper {
 
 class Instance;
 
+// The CDP connection runs on the server's executor; the blocking calls must not come from its
+// threads.
 class Tab final : public cs::Surface {
   public:
     struct Impl;
@@ -121,17 +125,17 @@ class Tab final : public cs::Surface {
     ~Tab() override;
     [[nodiscard]] const cs::SurfaceUri& uri() const;
     // Loads `url` and waits for the load event.
-    [[nodiscard]] Awaitable<Result<PageInfo>> navigate(std::string url);
-    [[nodiscard]] Awaitable<Result<PageInfo>> page_info();
-    [[nodiscard]] Awaitable<Result<std::string>> page_text();
-    [[nodiscard]] Awaitable<Result<std::vector<OutlineNode>>> outline();
+    [[nodiscard]] Result<PageInfo> navigate(std::string url);
+    [[nodiscard]] Result<PageInfo> page_info();
+    [[nodiscard]] Result<std::string> page_text();
+    [[nodiscard]] Result<std::vector<OutlineNode>> outline();
 
     [[nodiscard]] cs::SurfaceInfo info() const override;
     [[nodiscard]] cs::Result<std::shared_ptr<cs::FrameReceiver>> frames() override;
-    [[nodiscard]] Awaitable<cs::Result<void>> request_keyframe() override;
-    [[nodiscard]] Awaitable<cs::Result<void>> input(cs::InputEvent event) override;
-    [[nodiscard]] Awaitable<cs::Result<cs::Document>> document() override;
-    [[nodiscard]] Awaitable<cs::Result<cs::Bytes>> screenshot() override;
+    [[nodiscard]] cs::Result<> request_keyframe() override;
+    [[nodiscard]] cs::Result<> input(cs::InputEvent event) override;
+    [[nodiscard]] cs::Result<cs::Document> document() override;
+    [[nodiscard]] cs::Result<cs::Bytes> screenshot() override;
     [[nodiscard]] Impl& impl() const { return *impl_; }
 
   private:
@@ -141,24 +145,24 @@ class Tab final : public cs::Surface {
 class BrowserServer final : public cs::SurfaceServer {
   public:
     // Screencast mode launches the shared headless Chrome now; display mode one per tab.
-    [[nodiscard]] static Awaitable<Result<std::shared_ptr<BrowserServer>>> launch(BrowserConfig config);
+    [[nodiscard]] static Result<std::shared_ptr<BrowserServer>> launch(runtime::Executor& exec, BrowserConfig config);
     ~BrowserServer() override;
     [[nodiscard]] const BrowserConfig& config() const { return config_; }
-    [[nodiscard]] Awaitable<Result<std::shared_ptr<Tab>>> open_tab(std::string url);
+    [[nodiscard]] Result<std::shared_ptr<Tab>> open_tab(std::string url);
     [[nodiscard]] Result<std::shared_ptr<Tab>> tab(const cs::SurfaceUri& uri) const;
     [[nodiscard]] std::vector<std::shared_ptr<Tab>> tabs() const;
-    [[nodiscard]] Awaitable<Result<void>> close_tab(cs::SurfaceUri uri);
+    [[nodiscard]] Result<> close_tab(const cs::SurfaceUri& uri);
     // Closes every tab and browser; later `open_tab` calls fail with `closed`.
-    [[nodiscard]] Awaitable<Result<void>> shutdown();
+    [[nodiscard]] Result<> shutdown();
     [[nodiscard]] std::string_view name() const override { return SERVER_NAME; }
-    [[nodiscard]] Awaitable<cs::Result<std::vector<cs::SurfaceInfo>>> list() override;
-    [[nodiscard]] Awaitable<cs::Result<std::shared_ptr<cs::Surface>>> open(const cs::SurfaceUri& uri) override;
+    [[nodiscard]] cs::Result<std::vector<cs::SurfaceInfo>> list() override;
+    [[nodiscard]] cs::Result<std::shared_ptr<cs::Surface>> open(const cs::SurfaceUri& uri) override;
 
   private:
-    BrowserServer(BrowserConfig config, std::shared_ptr<Instance> shared);
-    [[nodiscard]] Awaitable<Result<std::shared_ptr<Tab>>> open_page(cs::SurfaceUri uri);
-    [[nodiscard]] Awaitable<Result<void>> close(std::shared_ptr<Tab> tab);
+    struct Async;
+    BrowserServer(runtime::Executor& exec, BrowserConfig config, std::shared_ptr<Instance> shared);
 
+    runtime::Executor& exec_;
     BrowserConfig config_;
     std::shared_ptr<Instance> shared_; // the headless browser all tabs share, in screencast mode
     mutable std::mutex mutex_;

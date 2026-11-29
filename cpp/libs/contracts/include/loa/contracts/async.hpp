@@ -1,6 +1,6 @@
 #pragma once
 
-// Forward declarations only: ports declare coroutines without pulling Asio into
+// LEGACY (deleted once settings drops Awaitable): forward declarations only, so ports
 // their headers. Implementations include <asio.hpp> themselves.
 namespace asio {
 class any_io_executor;

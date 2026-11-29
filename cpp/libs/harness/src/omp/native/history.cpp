@@ -1,6 +1,6 @@
 // Project-scoped history discovery for omp's JSONL session files.
 
-#include "loa/harness/omp/native.hpp"
+#include "../native.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -12,14 +12,12 @@
 
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/text_utf8.hpp"
-#include "../../kit/try.hpp"
 
-namespace loa::harness::omp::native {
+namespace loa::harness {
 
 namespace fs = std::filesystem;
 namespace json = loa::runtime::json;
 using loa::Error;
-using loa::ErrorCode;
 
 namespace {
 
@@ -30,7 +28,7 @@ template <typename T>
 using IoResult = std::expected<T, Error>;
 
 Error io_error(const std::error_code& ec, std::string_view what = {}) {
-    const auto code = ec == std::errc::no_such_file_or_directory ? ErrorCode::not_found
+    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found
                     : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
                     : ec == std::errc::permission_denied ? ErrorCode::permission_denied : ErrorCode::io;
     std::string message = ec.message() + " (os error " + std::to_string(ec.value()) + ")";
@@ -95,7 +93,7 @@ IoResult<std::optional<ProjectSession>> inspect_session(const fs::path& path, co
     if (!cwd_path.is_absolute()) return std::nullopt;
     auto canonical_cwd = loa::runtime::fs::canonicalize(cwd_path);
     if (!canonical_cwd) {
-        if (canonical_cwd.error().code() == ErrorCode::not_found || canonical_cwd.error().code() == ErrorCode::invalid_argument)
+        if (canonical_cwd.error().code() == Errc::not_found || canonical_cwd.error().code() == ErrorCode::invalid_argument)
             return std::nullopt;
         return std::unexpected(std::move(canonical_cwd.error()));
     }
@@ -112,7 +110,7 @@ IoResult<std::optional<ProjectSession>> inspect_session(const fs::path& path, co
 
 } // namespace
 
-namespace detail {
+namespace {
 
 std::expected<std::vector<ProjectSession>, Error> matching_sessions(const fs::path& agent_dir, const fs::path& folder) {
     std::error_code ec;
@@ -143,8 +141,7 @@ std::expected<std::vector<ProjectSession>, Error> matching_sessions(const fs::pa
 }
 
 std::expected<void, Error> remove_sessions(
-    const std::vector<ProjectSession>& sessions,
-    const std::function<std::expected<void, Error>(const fs::path&)>& remove_dir) {
+    const std::vector<ProjectSession>& sessions, const std::function<std::expected<void, Error>(const fs::path&)>& remove_dir) {
     for (const ProjectSession& session : sessions) {
         fs::path sidecar = session.path;
         sidecar.replace_extension();
@@ -152,20 +149,20 @@ std::expected<void, Error> remove_sessions(
         const auto status = fs::symlink_status(sidecar, ec);
         if (!ec && fs::is_directory(status)) {
             if (auto removed = remove_dir(sidecar); !removed)
-                return std::unexpected(removed.error().context("can't remove " + sidecar.string()));
+                return std::unexpected(Error(removed.error().code, "can't remove " + sidecar.string() + ": " + removed.error().msg));
         }
         if (!fs::remove(session.path, ec) || ec) {
             if (!ec) ec = std::make_error_code(std::errc::no_such_file_or_directory);
-            return std::unexpected(io_error(ec).context("can't remove " + session.path.string()));
+            return std::unexpected(Error(Errc::io, "can't remove " + session.path.string() + ": " + ec.message()));
         }
     }
     return {};
 }
 
-} // namespace detail
+} // namespace
 
 std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path& agent_dir, const fs::path& folder) {
-    LOA_BIND(sessions, detail::matching_sessions(agent_dir, folder));
+    LOA_BIND(sessions, matching_sessions(agent_dir, folder));
     std::ranges::sort(*sessions, [](const ProjectSession& a, const ProjectSession& b) {
         return std::tie(b.modified, a.path, a.id) < std::tie(a.modified, b.path, b.id);
     });
@@ -180,12 +177,12 @@ std::expected<std::optional<ProjectSession>, Error> project_session(const fs::pa
 }
 
 std::expected<void, Error> delete_project_session(const fs::path& agent_dir, const fs::path& folder, std::string_view id) {
-    LOA_BIND(sessions, detail::matching_sessions(agent_dir, folder));
+    LOA_BIND(sessions, matching_sessions(agent_dir, folder));
     std::erase_if(*sessions, [&](const ProjectSession& session) { return session.id != id; });
     if (sessions->empty())
-        return std::unexpected(Error(ErrorCode::not_found,
+        return std::unexpected(Error(Errc::not_found,
                                      "no saved OMP session " + std::string(id) + " for " + folder.string()));
-    return detail::remove_sessions(*sessions, [](const fs::path& path) -> std::expected<void, Error> {
+    return remove_sessions(*sessions, [](const fs::path& path) -> std::expected<void, Error> {
         std::error_code ec;
         fs::remove_all(path, ec);
         if (ec) return std::unexpected(io_error(ec));
@@ -193,4 +190,4 @@ std::expected<void, Error> delete_project_session(const fs::path& agent_dir, con
     });
 }
 
-} // namespace loa::harness::omp::native
+} // namespace loa::harness

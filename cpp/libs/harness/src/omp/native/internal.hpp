@@ -5,15 +5,11 @@
 #include <string>
 #include <string_view>
 
-#include "loa/contracts/harness.hpp"
-#include "loa/core/dom.hpp"
-#include "loa/core/sink.hpp"
-#include "loa/harness/native.hpp"
-#include "loa/runtime/json.hpp"
+#include "../native.hpp"
 
 namespace loa::harness::omp::native::detail {
 
-inline constexpr std::string_view HARNESS = loa::harness::native::OMP;
+inline constexpr std::string_view HARNESS = "omp";
 // The exact JSON line of the entry an element stands for.
 inline constexpr std::string_view X_ENTRY = "x-omp-entry";
 // The position of that line among the file's non-blank, valid lines.

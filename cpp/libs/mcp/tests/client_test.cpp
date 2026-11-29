@@ -3,7 +3,6 @@
 #include "fixture.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/executor.hpp"
 #include "loa/runtime/fs.hpp"
 
 using namespace loa::mcp;
@@ -90,12 +89,11 @@ TEST_CASE("Manager over stdio") {
 }
 
 TEST_CASE("Manager over HTTP and persisted") {
-    loa::runtime::Executor exec(2);
-    auto served = ToolSetMcp(fixture::tools(), "fake-http").serve_http(exec, "127.0.0.1", 0);
+    auto served = ToolSetMcp(fixture::tools(), "fake-http").serve_http("127.0.0.1", 0);
     REQUIRE(served);
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
-    auto store = loa::settings::app::ConfigStore::in_dir(dir->path());
+    auto store = loa::settings::Store::in_dir(dir->path());
     {
         auto manager = Manager::make(fast, store);
         auto installed = manager.install({"web", true, HttpSpec{served->url(), {}}});
@@ -103,10 +101,10 @@ TEST_CASE("Manager over HTTP and persisted") {
         CHECK(installed->size() == 3);
         exercise(manager, "web");
 
-        HostTools host(manager, AllowAll{});
-        REQUIRE(host.specs().size() == 3);
-        CHECK(host.run("web__echo", R"({"text":"x"})")->joined_text() == "x");
-        CHECK(host.run("web__fail", "{}").error() == "it failed");
+        const auto host = host_tools(manager, AllowAll{});
+        REQUIRE(host.size() == 3);
+        CHECK(loa::contracts::call_tool(host, {}, "web__echo", R"({"text":"x"})")->joined_text() == "x");
+        CHECK(loa::contracts::call_tool(host, {}, "web__fail", "{}").error().msg == "it failed");
         manager.shutdown();
     }
     auto reloaded = Manager::make(fast, store);

@@ -15,7 +15,7 @@
 #include <map>
 #include <string>
 
-#include "loa/contracts/surface_channel.hpp"
+#include "loa/contracts/surface.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "loa/surfaces/pixels.hpp"
 
@@ -43,24 +43,24 @@ inline cs::SurfaceUri uri(const std::string& server, const std::string& name) { 
 // A scripted surface: frames are published by the test, inputs and keyframe requests recorded.
 class FakeSurface final : public cs::Surface {
   public:
-    FakeSurface(const asio::any_io_executor& ex, cs::SurfaceInfo info, std::optional<cs::Document> doc = {})
-        : info_(std::move(info)), doc_(std::move(doc)), sender(ex, 64) {}
+    explicit FakeSurface(cs::SurfaceInfo info, std::optional<cs::Document> doc = {})
+        : info_(std::move(info)), doc_(std::move(doc)), sender(64) {}
     cs::SurfaceInfo info() const override { return info_; }
     cs::Result<std::shared_ptr<cs::FrameReceiver>> frames() override { return sender.subscribe(); }
-    loa::contracts::Awaitable<cs::Result<void>> request_keyframe() override {
+    cs::Result<> request_keyframe() override {
         ++keyframes;
-        co_return cs::Result<void>{};
+        return {};
     }
-    loa::contracts::Awaitable<cs::Result<void>> input(cs::InputEvent e) override {
+    cs::Result<> input(cs::InputEvent e) override {
         std::lock_guard lock(mutex);
         inputs.push_back(std::move(e));
-        co_return cs::Result<void>{};
+        return {};
     }
-    loa::contracts::Awaitable<cs::Result<cs::Document>> document() override {
-        if (!doc_) co_return std::unexpected(cs::SurfaceError::mode(info_.uri, info_.mode));
-        co_return *doc_;
+    cs::Result<cs::Document> document() override {
+        if (!doc_) return loa::fail(loa::Errc::unsupported, "not a document");
+        return *doc_;
     }
-    loa::contracts::Awaitable<cs::Result<cs::Bytes>> screenshot() override { co_return cs::Bytes{}; }
+    cs::Result<cs::Bytes> screenshot() override { return cs::Bytes{}; }
 
     cs::SurfaceInfo info_;
     std::optional<cs::Document> doc_;

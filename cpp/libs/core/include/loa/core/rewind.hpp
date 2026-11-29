@@ -5,33 +5,13 @@
 // kind or parent differs between the two is treated as two different elements.
 
 #include <cstdint>
-#include <expected>
 #include <string>
 #include <variant>
 #include <vector>
 
 #include "loa/core/dom.hpp"
-#include "loa/core/patch.hpp"
 
 namespace loa::core::rewind {
-
-namespace inexpressible {
-// Ids are never reused, so a node only in the target can't be inserted again.
-struct Added {
-    NodeId node;
-    friend bool operator==(const Added&, const Added&) = default;
-};
-// An `<ext>` attribute named like the reserved text name can't be `set`.
-struct TextAttr {
-    NodeId node;
-    friend bool operator==(const TextAttr&, const TextAttr&) = default;
-};
-} // namespace inexpressible
-
-// Why drafts can't move one DOM to the other.
-using Inexpressible = std::variant<inexpressible::Added, inexpressible::TextAttr>;
-
-[[nodiscard]] std::string to_string(const Inexpressible& e);
 
 // Commit these drafts, in order, to the current session.
 struct Drafts {
@@ -41,7 +21,7 @@ struct Drafts {
 // Fork the session's journal at the target's `seq` and continue there.
 struct Fork {
     std::uint64_t seq;
-    Inexpressible why;
+    std::string why;
     friend bool operator==(const Fork&, const Fork&) = default;
 };
 // How a rewind moves the session DOM to the target state.
@@ -62,7 +42,7 @@ struct RewindPlan {
 
 // Drafts that turn `old_dom` into `new_dom`: removes of the removed subtrees,
 // then sets and appends on changed nodes, each in `old_dom`'s document order.
-[[nodiscard]] std::expected<std::vector<Draft>, Inexpressible> drafts(const Dom& old_dom, const Dom& new_dom);
+[[nodiscard]] Result<std::vector<Draft>> drafts(const Dom& old_dom, const Dom& new_dom);
 
 // True for work in progress a rewind has to stop or restart: running or
 // waiting turns, streaming messages, pending or running calls, running jobs

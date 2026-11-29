@@ -15,7 +15,6 @@
 #include "loa/core/base64.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/proc.hpp"
 
@@ -701,7 +700,7 @@ std::chrono::milliseconds Backoff::delay(std::uint32_t attempt) const {
 
 struct Manager::Inner {
     Options options;
-    std::optional<settings::app::ConfigStore> store;
+    std::optional<settings::Store> store;
     std::mutex mutex;
     std::map<std::string, std::shared_ptr<Server>, std::less<>> servers;
     // Everything stored, including entries that don't validate, so a save never drops them.
@@ -730,9 +729,9 @@ struct Manager::Inner {
         auto next = stored;
         if (auto ok = change(next); !ok) return ok;
         if (store) {
-            std::map<std::string, settings::app::McpServer> table;
+            std::map<std::string, settings::McpServer> table;
             for (const auto& spec : next) table.insert_or_assign(spec.name, spec.to_config());
-            auto saved = store->edit([&](settings::app::Config& config) { config.mcp_servers = std::move(table); });
+            auto saved = store->edit([&](settings::Config& config) { config.mcp_servers = std::move(table); });
             if (!saved) return fail(Errc::io, "saving the MCP servers: " + saved.error().to_string());
         }
         stored = std::move(next);
@@ -762,7 +761,7 @@ struct Manager::Inner {
     }
 };
 
-Manager Manager::make(Options options, std::optional<settings::app::ConfigStore> store) {
+Manager Manager::make(Options options, std::optional<settings::Store> store) {
     static const bool curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     if (!curl_ready) runtime::log::warn("loa_mcp", "curl_global_init failed; HTTP servers won't connect");
     auto inner = std::make_shared<Inner>();
@@ -971,53 +970,35 @@ Result<std::vector<model::Tool>> Manager::probe(const ServerSpec& spec) const {
 
 // ---- host tools ----
 
-HostTools::HostTools(Manager manager, ToolFilter filter) : manager_(std::move(manager)), filter_(std::move(filter)) {
-    for (auto& server : manager_.view(filter_)) {
+std::vector<contracts::ToolSpec> host_tools(Manager manager, ToolFilter filter) {
+    std::vector<contracts::ToolSpec> out;
+    for (auto& server : manager.view(filter)) {
         if (server.status.kind != Status::Kind::running) continue;
         const auto& server_name = server.spec.name;
         for (auto& view : server.tools) {
             if (!view.allowed) continue;
             const auto& tool = view.tool;
             auto name = host_tool_name(server_name, tool.name);
-            if (routes_.contains(name)) {
+            if (contracts::find_tool(out, name)) {
                 runtime::log::warn("loa_mcp", name + ": two MCP tools map to the same host tool name; keeping the first");
                 continue;
             }
             std::string description = tool.description && !tool.description->empty()
                                           ? "[" + server_name + "] " + *tool.description
                                           : "Tool `" + tool.name + "` of the MCP server `" + server_name + "`";
-            specs_.push_back(contracts::HostToolSpec{name, std::move(description), json::dump(Json(tool.input_schema))});
-            routes_.emplace(std::move(name), std::pair{server_name, tool.name});
+            auto run = [manager, filter, server = server_name, tool = tool.name](const contracts::CallCtx&, const Json& args) -> Result<contracts::ToolOutput> {
+                std::optional<JsonObject> arguments;
+                if (const auto* object = args.as_object()) arguments = *object;
+                else if (!args.is_null()) return fail(Errc::invalid_argument, "arguments must be a JSON object, got " + json::dump(args));
+                auto result = manager.call_tool(server, tool, std::move(arguments), filter);
+                if (!result) return std::unexpected(result.error());
+                return result->to_output();
+            };
+            out.push_back(contracts::ToolSpec{.name = std::move(name), .description = std::move(description),
+                                              .input_schema = json::dump(Json(tool.input_schema)), .run = std::move(run)});
         }
     }
-}
-
-std::expected<contracts::ToolOutput, std::string> HostTools::run(std::string_view tool, std::string_view args) const {
-    auto route = routes_.find(tool);
-    if (route == routes_.end()) return std::unexpected("unknown MCP tool `" + std::string(tool) + "`");
-    auto parsed = json::parse(args);
-    if (!parsed) return std::unexpected("arguments are not JSON: " + parsed.error().msg);
-    std::optional<JsonObject> arguments;
-    if (const auto* object = parsed->as_object()) arguments = *object;
-    else if (!parsed->is_null()) return std::unexpected("arguments must be a JSON object, got " + json::dump(*parsed));
-    auto result = manager_.call_tool(route->second.first, route->second.second, std::move(arguments), filter_);
-    if (!result) return std::unexpected(result.error().msg);
-    auto output = result->to_output();
-    if (output.is_error) return std::unexpected(output.joined_text());
-    return output;
-}
-
-contracts::Awaitable<std::expected<std::string, std::string>> HostTools::call(std::string, std::string tool, std::string args) const {
-    co_return co_await runtime::offload([self = *this, tool = std::move(tool), args = std::move(args)] {
-        return self.run(tool, args).transform([](const contracts::ToolOutput& output) { return output.joined_text(); });
-    });
-}
-
-contracts::Awaitable<std::expected<std::vector<contracts::OutputBlock>, std::string>> HostTools::call_content(std::string, std::string tool,
-                                                                                                             std::string args) const {
-    co_return co_await runtime::offload([self = *this, tool = std::move(tool), args = std::move(args)] {
-        return self.run(tool, args).transform([](contracts::ToolOutput&& output) { return std::move(output.blocks); });
-    });
+    return out;
 }
 
 } // namespace loa::mcp

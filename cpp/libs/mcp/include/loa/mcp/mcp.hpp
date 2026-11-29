@@ -18,11 +18,11 @@
 #include <vector>
 
 #include "loa/contracts/harness.hpp"
-#include "loa/contracts/output.hpp"
+#include "loa/contracts/tools.hpp"
 #include "loa/contracts/surface.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/settings/app/store.hpp"
+#include "loa/settings/settings.hpp"
 
 namespace loa::mcp {
 
@@ -67,9 +67,9 @@ struct ServerSpec {
     // Whether both reach the same server, whatever their names.
     [[nodiscard]] bool same_server(const ServerSpec& other) const;
     // The central config entry and session spec forms (a stdio `cwd` is dropped) and back.
-    [[nodiscard]] settings::app::McpServer to_config() const;
+    [[nodiscard]] settings::McpServer to_config() const;
     [[nodiscard]] contracts::McpServerSpec session_spec() const;
-    [[nodiscard]] static ServerSpec from_config(std::string_view name, const settings::app::McpServer& server);
+    [[nodiscard]] static ServerSpec from_config(std::string_view name, const settings::McpServer& server);
     friend bool operator==(const ServerSpec&, const ServerSpec&) = default;
 };
 
@@ -131,11 +131,11 @@ struct AllowAll {
     bool operator()(std::string_view, std::string_view) const noexcept { return true; }
 };
 // The MCP tool toggles of one project.
-[[nodiscard]] ToolFilter project_filter(settings::app::ProjectSettings settings);
+[[nodiscard]] ToolFilter project_filter(settings::ProjectSettings settings);
 // Claude Code's `mcp__server__tool`.
 [[nodiscard]] std::string harness_tool_name(std::string_view server, std::string_view tool);
 // Built in tools as they are, MCP tools as `harness_tool_name`s.
-[[nodiscard]] std::vector<std::string> session_disabled_tools(const settings::app::ProjectSettings& settings);
+[[nodiscard]] std::vector<std::string> session_disabled_tools(const settings::ProjectSettings& settings);
 // `server__tool` with characters model APIs refuse replaced by `_`.
 [[nodiscard]] std::string host_tool_name(std::string_view server, std::string_view tool);
 // The `surface://` uri a resource declares, if it is a surface.
@@ -234,7 +234,7 @@ struct ServerView {
 // is loaded from and saved to its `mcp_servers` table. Copies share the same servers.
 class Manager {
   public:
-    [[nodiscard]] static Manager make(Options options = {}, std::optional<settings::app::ConfigStore> store = {});
+    [[nodiscard]] static Manager make(Options options = {}, std::optional<settings::Store> store = {});
 
     // Called on supervisor threads for each event, after it happened.
     void subscribe(EventSink sink) const;
@@ -281,25 +281,8 @@ class Manager {
 };
 
 // The allowed tools of every running server as host tools (`host_tool_name`), for harnesses that take
-// the app's tools that way (omp). A snapshot taken at construction; calls go through the `Manager`.
-class HostTools final : public contracts::HostTools {
-  public:
-    HostTools(Manager manager, ToolFilter filter);
-    [[nodiscard]] std::span<const contracts::HostToolSpec> specs() const noexcept { return specs_; }
-    [[nodiscard]] bool empty() const noexcept { return specs_.empty(); }
-    // Runs on the calling thread; an `isError` result is an error with its text.
-    [[nodiscard]] std::expected<contracts::ToolOutput, std::string> run(std::string_view tool, std::string_view args) const;
-
-    [[nodiscard]] contracts::Awaitable<std::expected<std::string, std::string>> call(std::string session_id, std::string tool,
-                                                                                    std::string args) const override;
-    [[nodiscard]] contracts::Awaitable<std::expected<std::vector<contracts::OutputBlock>, std::string>> call_content(
-        std::string session_id, std::string tool, std::string args) const override;
-
-  private:
-    Manager manager_;
-    ToolFilter filter_;
-    std::vector<contracts::HostToolSpec> specs_;
-    std::map<std::string, std::pair<std::string, std::string>, std::less<>> routes_;
-};
+// the app's tools that way (omp). A snapshot taken now; each `run` calls through `manager` on the
+// calling thread, and an `isError` result comes back as an error output.
+[[nodiscard]] std::vector<contracts::ToolSpec> host_tools(Manager manager, ToolFilter filter);
 
 } // namespace loa::mcp

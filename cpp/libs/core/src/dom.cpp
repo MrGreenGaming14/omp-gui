@@ -30,55 +30,6 @@ std::optional<bool> Node::bool_attr(std::string_view name) const {
     return v ? v->as_bool() : std::nullopt;
 }
 
-std::string to_string(const ApplyError& e) {
-    using namespace apply_error;
-    return std::visit(overloaded{
-                          [](const Sequence& v) {
-                              return std::format("patch seq {} applied to a DOM that expects {}", v.got, v.expected);
-                          },
-                          [](const MissingNode& v) { return std::format("node {} doesn't exist", v.node.value); },
-                          [](const IdReused& v) {
-                              return std::format("node id {} was used before, the next free id is {}", v.got.value,
-                                                 v.next.value);
-                          },
-                          [](const RootExists&) { return std::string("the document already has a root"); },
-                          [](const Index& v) {
-                              return std::format("index {} is past the {} children of node {}", v.index, v.len,
-                                                 v.parent.value);
-                          },
-                          [](const Schema& v) { return to_string(v.error); },
-                      },
-                      e);
-}
-
-std::string to_string(const PartsError& e) {
-    using namespace parts_error;
-    return std::visit(overloaded{
-                          [](const Duplicate& v) { return std::format("node {} appears twice", v.node.value); },
-                          [](const Link& v) {
-                              return std::format("node {} lists child {}, which is missing, listed twice or names "
-                                                 "another parent",
-                                                 v.parent.value, v.child.value);
-                          },
-                          [](const Unreachable& v) {
-                              return std::format("node {} can't be reached from the root", v.node.value);
-                          },
-                          [](const Roots& v) { return std::format("expected one root, found {}", v.count); },
-                          [](const NextId& v) {
-                              return std::format("next id {} isn't above node {}", v.next.value, v.max.value);
-                          },
-                      },
-                      e);
-}
-
-loa::Error to_error(const ApplyError& e) {
-    const auto code = std::holds_alternative<apply_error::MissingNode>(e) ? ErrorCode::not_found
-                                                                          : ErrorCode::invalid_argument;
-    return {code, to_string(e)};
-}
-
-loa::Error to_error(const PartsError& e) { return {ErrorCode::parse, to_string(e)}; }
-
 const Node* Descendants::next() {
     while (!stack_.empty()) {
         const NodeId id = stack_.back();
@@ -91,19 +42,19 @@ const Node* Descendants::next() {
     return nullptr;
 }
 
-std::expected<Dom, PartsError> Dom::from_parts(std::vector<Node> nodes, NodeId next_id, std::uint64_t seq) {
+Result<Dom> Dom::from_parts(std::vector<Node> nodes, NodeId next_id, std::uint64_t seq) {
     Dom dom;
     dom.nodes_.reserve(nodes.size());
     for (Node& node : nodes) {
         const NodeId id = node.id;
-        if (!dom.nodes_.try_emplace(id, std::move(node)).second) return std::unexpected(parts_error::Duplicate{id});
+        if (!dom.nodes_.try_emplace(id, std::move(node)).second) return fail(Errc::corrupt, std::format("node {} appears twice", id.value));
     }
     std::size_t roots = 0;
     for (const auto& [id, node] : dom.nodes_) {
         if (node.parent != NodeId::DOCUMENT) continue;
         if (roots++ == 0) dom.root_ = id;
     }
-    if (roots > 1 || (roots == 0 && !dom.nodes_.empty())) return std::unexpected(parts_error::Roots{roots});
+    if (roots > 1 || (roots == 0 && !dom.nodes_.empty())) return fail(Errc::corrupt, std::format("expected one root, found {}", roots));
     // Every listed child must exist, name its lister and be listed once.
     std::unordered_set<NodeId> seen;
     seen.reserve(dom.nodes_.size());
@@ -118,16 +69,16 @@ std::expected<Dom, PartsError> Dom::from_parts(std::vector<Node> nodes, NodeId n
         for (NodeId child : dom.nodes_.at(parent).children) {
             auto it = dom.nodes_.find(child);
             const bool linked = it != dom.nodes_.end() && it->second.parent == parent && seen.insert(child).second;
-            if (!linked) return std::unexpected(parts_error::Link{child, parent});
+            if (!linked) return fail(Errc::corrupt, std::format("node {} has a broken link to child {}", parent.value, child.value));
             stack.push_back(child);
         }
     }
     NodeId max = NodeId::DOCUMENT;
     for (const auto& [id, node] : dom.nodes_) {
-        if (!seen.contains(id)) return std::unexpected(parts_error::Unreachable{id});
+        if (!seen.contains(id)) return fail(Errc::corrupt, std::format("node {} is unreachable", id.value));
         max = std::max(max, id);
     }
-    if (next_id <= max) return std::unexpected(parts_error::NextId{next_id, max});
+    if (next_id <= max) return fail(Errc::corrupt, std::format("next id {} is not above node {}", next_id.value, max.value));
     dom.last_id_ = next_id.value - 1;
     dom.seq_ = seq;
     return dom;
@@ -176,62 +127,48 @@ std::vector<const Node*> Dom::ancestors(NodeId id) const {
 }
 
 Patch Dom::prepare(Draft draft, std::int64_t ts) const {
-    return std::visit(overloaded{
-                          [&](Draft::Insert& d) {
-                              return Patch{seq_ + 1, next_id(), ts,
-                                           op::Insert{d.parent, d.index, d.kind, std::move(d.attrs), std::move(d.text)}};
-                          },
-                          [&](Draft::Set& d) {
-                              return Patch{seq_ + 1, d.node, ts, op::Set{std::move(d.name), std::move(d.value)}};
-                          },
-                          [&](Draft::Append& d) { return Patch{seq_ + 1, d.node, ts, op::Append{std::move(d.text)}}; },
-                          [&](Draft::Remove& d) { return Patch{seq_ + 1, d.node, ts, op::Remove{}}; },
-                      },
-                      draft.v);
+    const NodeId id = std::holds_alternative<op::Insert>(draft.op) ? next_id() : draft.node;
+    return Patch{seq_ + 1, id, ts, std::move(draft.op)};
 }
 
-std::expected<Patch, ApplyError> Dom::commit(Draft draft, std::int64_t ts) {
+Result<Patch> Dom::commit(Draft draft, std::int64_t ts) {
     Patch patch = prepare(std::move(draft), ts);
     if (auto ok = apply(patch); !ok) return std::unexpected(std::move(ok.error()));
     return patch;
 }
 
-std::expected<void, ApplyError> Dom::apply(const Patch& patch) {
+Result<> Dom::apply(const Patch& patch) {
     if (auto ok = check(patch); !ok) return ok;
     mutate(patch);
     return {};
 }
 
-std::expected<void, ApplyError> Dom::check(const Patch& patch) const {
-    if (patch.seq != seq_ + 1) return std::unexpected(apply_error::Sequence{seq_ + 1, patch.seq});
+Result<> Dom::check(const Patch& patch) const {
+    if (patch.seq != seq_ + 1) return fail(Errc::invalid_argument, std::format("patch seq {} applied to a DOM that expects {}", patch.seq, seq_ + 1));
     const NodeId id = patch.node;
-    auto schema = [](std::expected<void, SchemaError> r) -> std::expected<void, ApplyError> {
-        if (!r) return std::unexpected(apply_error::Schema{std::move(r.error())});
-        return {};
-    };
     return std::visit(
         overloaded{
-            [&](const op::Insert& o) -> std::expected<void, ApplyError> {
-                if (id.value <= last_id_) return std::unexpected(apply_error::IdReused{id, next_id()});
+            [&](const op::Insert& o) -> Result<> {
+                if (id.value <= last_id_) return fail(Errc::invalid_argument, std::format("node id {} was used before", id.value));
                 std::optional<ElementKind> parent_kind;
                 if (o.parent == NodeId::DOCUMENT) {
-                    if (root_) return std::unexpected(apply_error::RootExists{});
+                    if (root_) return fail(Errc::invalid_argument, "the document already has a root");
                 } else {
                     const Node* p = get(o.parent);
-                    if (!p) return std::unexpected(apply_error::MissingNode{o.parent});
+                    if (!p) return fail(Errc::not_found, std::format("node {} doesn't exist", o.parent.value));
                     if (o.index && *o.index > p->children.size())
-                        return std::unexpected(apply_error::Index{o.parent, *o.index, p->children.size()});
+                        return fail(Errc::invalid_argument, std::format("index {} is past the children of node {}", *o.index, o.parent.value));
                     parent_kind = p->kind;
                 }
-                return schema(validate_insert(parent_kind, o.kind, o.attrs));
+                return (validate_insert(parent_kind, o.kind, o.attrs));
             },
-            [&](const op::Set& o) -> std::expected<void, ApplyError> {
+            [&](const op::Set& o) -> Result<> {
                 const Node* n = get(id);
-                if (!n) return std::unexpected(apply_error::MissingNode{id});
-                return schema(validate_set(n->kind, o.name, o.value ? &*o.value : nullptr));
+                if (!n) return fail(Errc::not_found, std::format("node {} doesn't exist", id.value));
+                return (validate_set(n->kind, o.name, o.value ? &*o.value : nullptr));
             },
-            [&](const auto&) -> std::expected<void, ApplyError> {
-                if (!contains(id)) return std::unexpected(apply_error::MissingNode{id});
+            [&](const auto&) -> Result<> {
+                if (!contains(id)) return fail(Errc::not_found, std::format("node {} doesn't exist", id.value));
                 return {};
             },
         },
@@ -275,6 +212,73 @@ void Dom::mutate(const Patch& patch) {
                },
                patch.op);
     seq_ = patch.seq;
+}
+
+Draft Draft::insert(NodeId parent, ElementKind kind, Attrs attrs, std::string text) {
+    return {parent, op::Insert{parent, std::nullopt, kind, std::move(attrs), std::move(text)}};
+}
+Draft Draft::insert_at(NodeId parent, std::uint32_t index, ElementKind kind, Attrs attrs, std::string text) {
+    return {parent, op::Insert{parent, index, kind, std::move(attrs), std::move(text)}};
+}
+Draft Draft::set(NodeId node, std::string name, Value value) { return {node, op::Set{std::move(name), std::move(value)}}; }
+Draft Draft::clear(NodeId node, std::string name) { return {node, op::Set{std::move(name), std::nullopt}}; }
+Draft Draft::set_text(NodeId node, std::string text) { return set(node, std::string(TEXT), Value(std::move(text))); }
+Draft Draft::append(NodeId node, std::string text) { return {node, op::Append{std::move(text)}}; }
+Draft Draft::remove(NodeId node) { return {node, op::Remove{}}; }
+
+Dom MemorySink::dom() const {
+    std::scoped_lock lock(mutex_);
+    return dom_;
+}
+
+std::vector<Patch> MemorySink::patches() const {
+    std::scoped_lock lock(mutex_);
+    return patches_;
+}
+
+Result<Patch> MemorySink::commit_at(Draft draft, std::int64_t ts) {
+    std::scoped_lock lock(mutex_);
+    auto patch = dom_.commit(std::move(draft), ts);
+    if (patch) patches_.push_back(*patch);
+    return patch;
+}
+
+Result<NodeId> DomWriter::commit(Draft draft) const {
+    auto patch = sink_->commit_at(std::move(draft), now());
+    if (!patch) return std::unexpected(std::move(patch.error()));
+    return patch->node;
+}
+
+namespace {
+Result<> drop(Result<NodeId> r) {
+    if (!r) return std::unexpected(std::move(r.error()));
+    return {};
+}
+} // namespace
+
+Result<NodeId> DomWriter::insert(NodeId parent, ElementKind kind, Attrs attrs, std::string text) const {
+    return commit(Draft::insert(parent, kind, std::move(attrs), std::move(text)));
+}
+Result<> DomWriter::set(NodeId node, std::string_view name, Value value) const {
+    return drop(commit(Draft::set(node, std::string(name), std::move(value))));
+}
+Result<> DomWriter::clear(NodeId node, std::string_view name) const {
+    return drop(commit(Draft::clear(node, std::string(name))));
+}
+Result<> DomWriter::remove(NodeId node) const { return drop(commit(Draft::remove(node))); }
+Result<> DomWriter::append(NodeId node, std::string text) const {
+    return drop(commit(Draft::append(node, std::move(text))));
+}
+Result<> DomWriter::set_text(NodeId node, std::string text) const {
+    return drop(commit(Draft::set_text(node, std::move(text))));
+}
+Result<> DomWriter::close(NodeId node, Value status) const {
+    if (auto ok = set(node, attr::STATUS, std::move(status)); !ok) return ok;
+    return set(node, attr::ENDED, now());
+}
+Result<NodeId> DomWriter::ext(NodeId parent, std::string_view harness, std::string_view kind, std::string raw) const {
+    Attrs attrs{{std::string(attr::HARNESS), Value(harness)}, {std::string(attr::TYPE), Value(kind)}};
+    return insert(parent, ElementKind::Ext, std::move(attrs), std::move(raw));
 }
 
 } // namespace loa::core

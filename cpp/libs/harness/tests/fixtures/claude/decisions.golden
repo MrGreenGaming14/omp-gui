@@ -1,7 +1,7 @@
 = Waiting
 > {"response":{"request_id":"req-7","response":{"behavior":"allow","updatedInput":{"command":"ls"},"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"ls:*","toolName":"Bash"}],"type":"addRules"}]},"subtype":"success"},"type":"control_response"}
 ! error unknown decision 6
-! error harness protocol error: the answer must be one of ["allow_once", "allow_session", "deny"], got ["approve"]
+! error the answer must be one of ["allow_once", "allow_session", "deny"], got ["approve"]
 > {"response":{"request_id":"req-8","response":{"behavior":"deny","message":"not in this repo"},"subtype":"success"},"type":"control_response"}
 > {"response":{"request_id":"req-10","response":{"behavior":"allow","updatedInput":{"file_path":"/c"}},"subtype":"success"},"type":"control_response"}
 = Running

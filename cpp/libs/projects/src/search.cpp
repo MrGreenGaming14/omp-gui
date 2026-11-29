@@ -225,34 +225,31 @@ constexpr std::string_view READ_SCHEMA = R"({"type":"object","additionalProperti
 "max_bytes":{"type":["integer","null"],"minimum":1,"maximum":32000}}})";
 
 // A tool whose JSON arguments go to `run` with the caller's project.
-class ProjectTool final : public contracts::DynTool {
-  public:
-    using Run = std::function<Result<std::string>(const std::string& caller, const std::string& project, const json::Value& args)>;
-    ProjectTool(const Service::Inner* inner, contracts::HostToolSpec spec, Run run) : inner_(inner), spec_(std::move(spec)), run_(std::move(run)) {}
-    contracts::HostToolSpec spec() const override { return spec_; }
-    contracts::Awaitable<contracts::ToolResult> call(const contracts::CallCtx& ctx, json::Value args) const override {
-        auto dom = inner_->load(ctx.session_id);
-        auto project = dom && *dom ? project_of(**dom) : std::nullopt;
-        if (!project) return contracts::ready(std::unexpected(std::string("this session is not in a project")));
-        auto out = run_(ctx.session_id, *project, args);
-        return contracts::ready(out ? contracts::ToolResult(contracts::ToolOutput::text(std::move(*out))) : std::unexpected(out.error().msg));
-    }
-
-  private:
-    const Service::Inner* inner_;
-    contracts::HostToolSpec spec_;
-    Run run_;
-};
+using ProjectRun = std::function<Result<std::string>(const std::string& caller, const std::string& project, const json::Value& args)>;
+contracts::ToolSpec project_tool(const Service::Inner* inner, std::string_view name, std::string description, std::string_view schema,
+                                 ProjectRun run) {
+    return {.name = std::string(name),
+            .description = std::move(description),
+            .input_schema = std::string(schema),
+            .read_only = true,
+            .run = [inner, run = std::move(run)](const contracts::CallCtx& ctx, const json::Value& args) -> Result<contracts::ToolOutput> {
+                auto dom = inner->load(ctx.session_id);
+                auto project = dom && *dom ? project_of(**dom) : std::nullopt;
+                if (!project) return fail(Errc::invalid_argument, "this session is not in a project");
+                auto out = run(ctx.session_id, *project, args);
+                if (!out) return std::unexpected(out.error());
+                return contracts::ToolOutput::text(std::move(*out));
+            }};
+}
 } // namespace
 
-std::shared_ptr<contracts::ToolSet> Service::tools() const {
-    auto set = std::make_shared<contracts::ToolSet>();
-    set->add(std::make_shared<ProjectTool>(
-        inner_.get(),
-        contracts::HostToolSpec{std::string(PROJECT_SEARCH),
-                                "Search the other sessions of this project by text or element type (decisions, calls, messages, todos, ...). Returns "
-                                "hits with session id, node id, a snippet and where the node sits. Read a hit with project_read.",
-                                std::string(SEARCH_SCHEMA)},
+std::vector<contracts::ToolSpec> Service::tools() const {
+    std::vector<contracts::ToolSpec> set;
+    set.push_back(project_tool(
+        inner_.get(), PROJECT_SEARCH,
+        "Search the other sessions of this project by text or element type (decisions, calls, messages, todos, ...). Returns "
+        "hits with session id, node id, a snippet and where the node sits. Read a hit with project_read.",
+        SEARCH_SCHEMA,
         [this](const std::string& caller, const std::string& project, const json::Value& j) -> Result<std::string> {
             auto a = settings::from_json<SearchArgs>(j);
             if (!a) return fail(Errc::invalid_argument, "invalid arguments for `project_search`: " + a.error().msg);
@@ -271,11 +268,10 @@ std::shared_ptr<contracts::ToolSet> Service::tools() const {
             return json::dump(json::Object{{"total", static_cast<std::uint64_t>(page->total)}, {"hits", std::move(hits)},
                                            {"next_cursor", page->next_cursor ? json::Value(*page->next_cursor) : json::Value()}});
         }));
-    set->add(std::make_shared<ProjectTool>(
-        inner_.get(),
-        contracts::HostToolSpec{std::string(PROJECT_READ),
-                                "Read the full record behind a project_search hit or a digest pointer: the element and everything inside it, in pages.",
-                                std::string(READ_SCHEMA)},
+    set.push_back(project_tool(
+        inner_.get(), PROJECT_READ,
+        "Read the full record behind a project_search hit or a digest pointer: the element and everything inside it, in pages.",
+        READ_SCHEMA,
         [this](const std::string&, const std::string& project, const json::Value& j) -> Result<std::string> {
             auto a = settings::from_json<ReadArgs>(j);
             if (!a) return fail(Errc::invalid_argument, "invalid arguments for `project_read`: " + a.error().msg);

@@ -21,46 +21,17 @@ constexpr std::size_t DERIVED_TITLE_CHARS = 60;
 // Title of a session that has neither a title nor a prompt yet.
 constexpr std::string_view UNTITLED = "New session";
 
-// Length of the Unicode `White_Space` character `s` starts with, else 0 (Rust `char::is_whitespace`).
-std::size_t space_len(std::string_view s) {
-    if (s.empty()) return 0;
-    const auto b0 = static_cast<unsigned char>(s[0]);
-    if (b0 == ' ' || (b0 >= '\t' && b0 <= '\r')) return 1;
-    if (s.size() >= 2 && b0 == 0xC2) {
-        const auto b1 = static_cast<unsigned char>(s[1]);
-        return b1 == 0x85 || b1 == 0xA0 ? 2 : 0;
-    }
-    if (s.size() < 3) return 0;
-    const auto b1 = static_cast<unsigned char>(s[1]), b2 = static_cast<unsigned char>(s[2]);
-    const char32_t c = (char32_t(b0 & 0x0F) << 12) | (char32_t(b1 & 0x3F) << 6) | char32_t(b2 & 0x3F);
-    if ((b0 & 0xF0) != 0xE0) return 0;
-    const bool space = c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
-                       c == 0x205F || c == 0x3000;
-    return space ? 3 : 0;
+constexpr std::string_view SPACE = " \t\r\n\v\f";
+
+std::string_view trim_end(std::string_view s) {
+    const auto end = s.find_last_not_of(SPACE);
+    return end == std::string_view::npos ? std::string_view{} : s.substr(0, end + 1);
 }
 
-// Length of the white space `s` ends with (whole characters).
-std::size_t trailing_space_len(std::string_view s) {
-    std::size_t total = 0;
-    while (total < s.size()) {
-        auto rest = s.substr(0, s.size() - total);
-        std::size_t start = rest.size() - 1;
-        while (start > 0 && (static_cast<unsigned char>(rest[start]) & 0xC0) == 0x80) --start;
-        auto len = space_len(rest.substr(start));
-        if (len == 0 || len != rest.size() - start) break;
-        total += len;
-    }
-    return total;
+std::string_view trim(std::string_view s) {
+    const auto start = s.find_first_not_of(SPACE);
+    return start == std::string_view::npos ? std::string_view{} : trim_end(s.substr(start));
 }
-
-std::string_view trim_start(std::string_view s) {
-    while (auto n = space_len(s)) s.remove_prefix(n);
-    return s;
-}
-
-std::string_view trim_end(std::string_view s) { return s.substr(0, s.size() - trailing_space_len(s)); }
-
-std::string_view trim(std::string_view s) { return trim_end(trim_start(s)); }
 
 // `element`'s `ended` time; the minimum without one.
 std::int64_t ended_at(const core::Node& element) {
@@ -105,21 +76,13 @@ bool any_waiting(const core::Dom& dom) {
 } // namespace
 
 std::optional<std::string> derived_title(std::string_view prompt) {
-    // `str::lines`: split on `\n`, drop one trailing `\r`, no final empty line.
     std::string_view line;
-    bool found = false;
-    while (!prompt.empty()) {
-        auto nl = prompt.find('\n');
-        auto raw = prompt.substr(0, nl);
+    while (line.empty() && !prompt.empty()) {
+        const auto nl = prompt.find('\n');
+        line = trim(prompt.substr(0, nl));
         prompt = nl == std::string_view::npos ? std::string_view{} : prompt.substr(nl + 1);
-        if (raw.ends_with('\r')) raw.remove_suffix(1);
-        if (auto t = trim(raw); !t.empty()) {
-            line = t;
-            found = true;
-            break;
-        }
     }
-    if (!found) return std::nullopt;
+    if (line.empty()) return std::nullopt;
     std::size_t chars = 0;
     for (std::size_t i = 0; i < line.size(); ++i) {
         if ((static_cast<unsigned char>(line[i]) & 0xC0) == 0x80) continue;

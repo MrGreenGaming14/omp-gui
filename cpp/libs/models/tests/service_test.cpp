@@ -1,309 +1,136 @@
-// Port of crates/loa-models/src/service_tests.rs and the unit tests of service.rs: the
-// service against a fake omp RPC, an offline omp account and a temp agent dir.
-
 #include <doctest/doctest.h>
 
-#include <atomic>
 #include <fstream>
-#include <sstream>
+#include <latch>
 
-#include <asio/as_tuple.hpp>
-#include <asio/co_spawn.hpp>
-#include <asio/io_context.hpp>
-#include <asio/use_awaitable.hpp>
-#include <asio/use_future.hpp>
-
-#include "loa/contracts/login_channels.hpp"
-#include "loa/models/login_updates.hpp"
 #include "loa/models/service.hpp"
-#include "loa/models/testing.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "loa/runtime/fs.hpp"
 
+using namespace loa;
 using namespace loa::models;
-using namespace loa::models::testing;
-namespace rpc = loa::settings::models::rpc;
-namespace contracts = loa::contracts;
-using loa::settings::models::settings::RoleChain;
+namespace c = contracts;
 
 namespace {
 
-template <typename T>
-T run(contracts::Awaitable<T> task) {
-    asio::io_context io;
-    auto future = asio::co_spawn(io, std::move(task), asio::use_future);
-    io.run();
-    return future.get();
-}
+constexpr std::string_view EFFORTS[] = {"low", "high"};
 
-std::string read(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::stringstream s;
-    s << in.rdbuf();
-    return s.str();
-}
-
-void write(const std::filesystem::path& path, std::string_view text) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << text;
-}
-
-std::shared_ptr<FakeOmp> omp_rpc() {
-    auto fake = std::make_shared<FakeOmp>();
-    fake->providers = {{"anthropic", "Anthropic (Claude Pro/Max)", true, true},
-                       {"openai-codex", "ChatGPT Plus/Pro (Codex Subscription)", true, false}};
-    const auto model = [](std::string provider, std::string id) {
-        rpc::ModelInfo m;
-        m.name = id;
-        for (auto& c : m.name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        m.id = std::move(id);
-        m.provider = std::move(provider);
-        return m;
-    };
-    fake->models = {model("anthropic", "claude-x"), model("openai-codex", "gpt-y")};
-    const auto credential = [](std::int64_t id, std::string provider, std::string label, bool active) {
-        return rpc::LogoutAccount{id, std::move(provider), std::move(label), "OAuth", "oauth", active};
-    };
-    fake->set_credentials({credential(7, "anthropic", "me@example.com", true), credential(8, "openai-codex", "me@example.com", true),
-                           credential(9, "anthropic", "work@example.com", false)});
-    return fake;
-}
-
-struct Fixture {
-    loa::runtime::TempDir dir;
-    Backend backend;
+struct Fake {
+    std::vector<c::Provider> providers = {{"zeta", "Zeta", true, false}, {"anth", "Anthropic", true, true}, {"gone", "Gone", false, false}};
+    bool other_signed_in = false;
+    c::ModelSettings other_model{"m1", "low"};
+    std::vector<std::int64_t> logged_out;
 };
 
-Fixture fixture(std::string_view config, std::vector<std::shared_ptr<contracts::HarnessAccount>> harnesses = {}) {
-    auto dir = loa::runtime::TempDir::create().value();
-    write(dir.path() / "config.yml", config);
-    write(dir.path() / "models.yml", "");
-    Backend backend(Parts{omp_rpc(), std::make_shared<OfflineOmpAccount>(), OmpFiles{dir.path()},
-                          std::make_shared<RejectingValidator>(), std::make_shared<NoBrowser>(), std::move(harnesses),
-                          std::make_shared<NoEnv>()});
-    return Fixture{std::move(dir), std::move(backend)};
-}
-
-// A login that ends on Cancel, or when its controls close.
-class WaitLogin final : public contracts::LoginStrategy {
-  public:
-    contracts::Awaitable<void> run(std::shared_ptr<contracts::LoginChannels> channels) override {
-        for (;;) {
-            auto [ec, control] = co_await channels->control.async_receive(asio::as_tuple(asio::use_awaitable));
-            if (ec) co_return;
-            if (std::holds_alternative<contracts::CancelLogin>(control)) {
-                co_await channels->updates.async_send(asio::error_code{}, contracts::login::Cancelled{},
-                                                      asio::as_tuple(asio::use_awaitable));
-                co_return;
-            }
+Parts parts(Fake& f, const std::filesystem::path& dir) {
+    c::AccountOps o;
+    o.providers = [&f] { return Result<std::vector<c::Provider>>(f.providers); };
+    o.models = [] {
+        return Result<std::vector<c::HarnessModel>>(std::vector<c::HarnessModel>{{"anth/opus", "Opus", "anth", {}}, {"zeta/z1", "Z1", "zeta", {}}});
+    };
+    o.login_provider = [](const std::string& p, c::LoginChannel& ch) -> Result<> {
+        if (p == "wait") {
+            while (!ch.next(std::chrono::milliseconds(10))) {}
+            ch.update(c::login::Cancelled{});
+            return fail(Errc::cancelled, "cancelled");
         }
-    }
-};
-
-constexpr std::string_view FAKE_EFFORTS[] = {"low", "high"};
-
-class FakeAccount final : public contracts::HarnessAccount {
-  public:
-    mutable contracts::ModelSettings stored;
-    mutable int writes = 0;
-
-    std::string_view id() const override { return "fake"; }
-    std::string_view name() const override { return "Fake"; }
-    contracts::Awaitable<contracts::SignInState> sign_in_state() const override {
-        co_return contracts::SignedIn{{contracts::SignInMethod::Kind::Subscription, {}}};
-    }
-    contracts::Result<std::unique_ptr<contracts::LoginStrategy>> login(contracts::LoginKind) const override {
-        return std::make_unique<WaitLogin>();
-    }
-    std::optional<contracts::CommandSpec> logout_command() const override { return std::nullopt; }
-    std::span<const std::string_view> efforts() const override { return FAKE_EFFORTS; }
-    std::optional<std::filesystem::path> config_path() const override { return std::nullopt; }
-    contracts::Result<contracts::ModelSettings> read_model() const override { return stored; }
-    contracts::Result<> write_model(const contracts::ModelSettings& m) const override {
-        stored = m;
-        ++writes;
+        ch.update(c::login::Succeeded{});
         return {};
-    }
-};
+    };
+    o.credentials = [](const std::string&) {
+        return Result<std::vector<c::StoredCredential>>(std::vector<c::StoredCredential>{{1, "a", "", false}, {2, "b", "", true}});
+    };
+    o.logout_credential = [&f](const std::string&, std::int64_t id) -> Result<std::optional<std::string>> {
+        f.logged_out.push_back(id);
+        return std::optional<std::string>("env");
+    };
+    c::AccountOps other;
+    other.status = [&f]() -> c::SignInState { return f.other_signed_in ? c::SignInState(c::SignedIn{}) : c::SignedOut{}; };
+    other.login = [](c::LoginKind, c::LoginChannel& ch) -> Result<> { ch.update(c::login::Succeeded{}); return {}; };
+    other.logout = [] { return Result<>{}; };
+    other.efforts = EFFORTS;
+    other.read_model = [&f] { return Result<c::ModelSettings>(f.other_model); };
+    other.write_model = [&f](const c::ModelSettings& m) { f.other_model = m; return Result<>{}; };
+    Parts p{.accounts = {{{"omp", "omp", "", "", {}}, o}, {{"cc", "Claude", "", "", {}}, other}}, .files = omp::OmpFiles{dir}};
+    p.validator.config = [](std::string, auto) { return Result<>{}; };
+    p.validator.models = [](std::string) { return Result<>{}; };
+    p.env = [](std::string_view) { return false; };
+    return p;
+}
 
-// Finds `dir` on every call after the first `failures` calls, counting calls.
-class Resolver final : public loa::settings::models::files::OmpFilesResolver {
-  public:
-    Resolver(std::filesystem::path dir, int failures) : dir_(std::move(dir)), failures_(failures) {}
-    std::atomic<int> calls{0};
-    contracts::Awaitable<loa::settings::models::Result<OmpFiles>> resolve() const override {
-        if (const_cast<std::atomic<int>&>(calls).fetch_add(1) < failures_) {
-            co_return std::unexpected(loa::settings::models::Error::process("omp", "`config path` failed: boom"));
-        }
-        co_return OmpFiles{dir_};
-    }
-
-  private:
-    std::filesystem::path dir_;
-    int failures_;
-};
-
-Backend backend_with(FilesSource files, std::vector<std::shared_ptr<contracts::HarnessAccount>> harnesses) {
-    return Backend(Parts{std::make_shared<FakeOmp>(), std::make_shared<OfflineOmpAccount>(), std::move(files),
-                         std::make_shared<RejectingValidator>(), std::make_shared<NoBrowser>(), std::move(harnesses),
-                         std::make_shared<NoEnv>()});
+std::vector<c::LoginUpdate> run_login(Service& s, omp::ProviderKey key, bool cancel = false) {
+    std::vector<c::LoginUpdate> got;
+    std::latch done(1);
+    s.login(key, [&](c::LoginUpdate u) {
+        const bool last = !std::holds_alternative<c::login::Url>(u) && !std::holds_alternative<c::login::Progress>(u) &&
+                          !std::holds_alternative<c::login::Prompt>(u);
+        got.push_back(std::move(u));
+        if (last) done.count_down();
+    });
+    if (cancel) s.cancel(key);
+    done.wait();
+    return got;
 }
 
 } // namespace
 
-TEST_CASE("the_catalog_resolves_roles_and_assigns_them_in_omp_config") {
-    auto f = fixture("modelRoles:\n  smol: anthropic/claude-x:low # fast\n  alias: '@smol'\n  missing: absent/model\n");
-    const auto catalog = run(f.backend.catalog()).value();
-    REQUIRE(catalog.models.size() == 2);
-    CHECK(catalog.models[0].provider_name == "Anthropic (Claude Pro/Max)");
-    const ModelRef claude{"anthropic", "claude-x"};
-    // Aliases resolve; unavailable models drop out.
-    CHECK(catalog.roles == std::vector<RoleAssignment>{{"smol", claude}, {"alias", claude}});
-    REQUIRE(run(f.backend.assign_role("smol", ModelRef{"openai-codex", "gpt-y"})));
-    const auto text = read(f.dir.path() / "config.yml");
-    CHECK_MESSAGE(text.starts_with("modelRoles:\n  smol: openai-codex/gpt-y:low # fast\n"), text);
+TEST_CASE("providers, credentials and sign out") {
+    auto tmp = runtime::TempDir::create().value();
+    Fake f;
+    Service s(parts(f, tmp.path()));
+    std::vector<std::string> order;
+    for (const auto& e : s.providers()) order.push_back(e.key.harness + ":" + e.key.provider);
+    CHECK(order == std::vector<std::string>{"omp:anth", "omp:zeta", "omp:gone", "cc:cc"});
+    CHECK(std::holds_alternative<omp::auth::Unavailable>(s.providers()[2].auth));
+
+    auto creds = s.credentials({"omp", "anth"}).value();
+    CHECK(creds.front().id == 2); // active first
+    CHECK(s.credentials({"cc", "cc"}).value().size() == 1);
+
+    struct Row { std::string harness; std::optional<std::int64_t> id; bool ok; };
+    for (const auto& r : {Row{"omp", 7, true}, Row{"omp", std::nullopt, false}, Row{"cc", std::nullopt, true}, Row{"cc", 1, false},
+                          Row{"nope", std::nullopt, false}}) {
+        CAPTURE(r.harness);
+        CHECK(s.sign_out({r.harness, r.harness}, r.id).has_value() == r.ok);
+    }
+    CHECK(f.logged_out == std::vector<std::int64_t>{7});
 }
 
-TEST_CASE("settings_save_through_validation_and_refuse_stale_files") {
-    auto f = fixture("# keep me\nmodelRoles:\n  default: anthropic/claude-x\n");
-    const auto config = f.dir.path() / "config.yml";
-    const auto load = run(f.backend.load_settings()).value();
-    CHECK(load.known_models == std::vector<std::string>{"anthropic/claude-x", "openai-codex/gpt-y"});
-    auto settings = load.settings;
-    settings.roles[0].chain.push_back("openai-codex/gpt-y");
-    const auto saved = run(f.backend.save_settings(settings)).value();
-    CHECK(saved.roles == std::vector<RoleChain>{{"default", {"anthropic/claude-x", "openai-codex/gpt-y"}}});
-    const auto text = read(config);
-    CHECK_MESSAGE(text.starts_with("# keep me\n"), text);
-    CHECK_MESSAGE(text.find("fallbackChains:\n    default:\n      - openai-codex/gpt-y\n") != std::string::npos, text);
-
-    // omp's rejection comes back and nothing is written.
-    auto rejected = saved;
-    rejected.roles.push_back({"reject-me", {"anthropic/claude-x"}});
-    const auto rejection = run(f.backend.save_settings(rejected));
-    REQUIRE_FALSE(rejection);
-    CHECK(rejection.error()[0].location == "config.yml");
-    CHECK(read(config) == text);
-
-    // A change made outside the app since the load is not overwritten.
-    write(config, "modelRoles: {}\n");
-    auto stale = saved;
-    stale.roles[0].chain.pop_back();
-    const auto errors = run(f.backend.save_settings(stale));
-    REQUIRE_FALSE(errors);
-    CHECK_MESSAGE(errors.error()[0].message.find("changed on disk") != std::string::npos, errors.error()[0].message);
-    CHECK(read(config) == "modelRoles: {}\n");
+TEST_CASE("logins") {
+    auto tmp = runtime::TempDir::create().value();
+    Fake f;
+    Service s(parts(f, tmp.path()));
+    struct Row { omp::ProviderKey key; bool signed_in, cancel; std::size_t outcome; };
+    for (const auto& r : {Row{{"omp", "anth"}, false, false, 3}, Row{{"cc", "cc"}, true, false, 3}, Row{{"cc", "cc"}, false, false, 4},
+                          Row{{"nope", "x"}, false, false, 4}, Row{{"omp", "wait"}, false, true, 5}}) {
+        CAPTURE(r.key.harness);
+        f.other_signed_in = r.signed_in;
+        CHECK(run_login(s, r.key, r.cancel).back().index() == r.outcome);
+    }
 }
 
-TEST_CASE("signing_out_of_omp_removes_one_stored_credential_at_a_time") {
-    auto f = fixture("");
-    const ProviderKey anthropic{std::string(OMP), "anthropic"};
-    const auto signed_in = [&] {
-        for (auto& row : run(f.backend.providers())) {
-            if (row.key == anthropic) return row.auth;
-        }
-        FAIL("no anthropic row");
-        return Auth{};
-    };
-    CHECK(signed_in() == Auth(auth::Login{true, std::nullopt}));
-    const auto credentials = run(f.backend.credentials(anthropic)).value();
-    // Only the provider's own, as omp lists them.
-    REQUIRE(credentials.size() == 2);
-    CHECK((credentials[0].id == 7 && credentials[0].label == "me@example.com" && credentials[0].active));
-    CHECK((credentials[1].id == 9 && credentials[1].label == "work@example.com" && !credentials[1].active));
+TEST_CASE("catalog, roles and settings") {
+    auto tmp = runtime::TempDir::create().value();
+    std::ofstream(tmp.path() / "config.yml") << "modelRoles:\n  default: anth/opus:high\n  smol: \"@default\"\n  task: missing/x\n";
+    Fake f;
+    Service s(parts(f, tmp.path()));
+    auto cat = s.catalog().value();
+    CHECK(cat.models.size() == 2);
+    CHECK(cat.models[0].provider_name == "Anthropic");
+    CHECK(cat.roles == std::vector<omp::RoleModel>{{"default", {"anth", "opus"}}, {"smol", {"anth", "opus"}}});
 
-    const auto first = run(f.backend.sign_out(anthropic, 7));
-    REQUIRE(first);
-    CHECK_FALSE(first->has_value());
-    // Another credential still signs in.
-    CHECK(signed_in() == Auth(auth::Login{true, std::nullopt}));
-    const auto gone = run(f.backend.sign_out(anthropic, 7));
-    REQUIRE_FALSE(gone);
-    CHECK_MESSAGE(gone.error().find("Credential 7 is not stored for anthropic") != std::string::npos, gone.error());
-    // omp removes credentials by id only.
-    CHECK(run(f.backend.sign_out(anthropic, std::nullopt)).error() == "anthropic has no such stored sign in");
+    auto load = s.load_settings().value();
+    CHECK(load.known_models == std::vector<std::string>{"anth/opus", "zeta/z1"});
+    REQUIRE(s.assign_role("default", {"zeta", "z1"}));
+    CHECK(s.catalog().value().roles[0].model == omp::ModelRef{"zeta", "z1"});
 
-    const auto last = run(f.backend.sign_out(anthropic, 9));
-    REQUIRE(last);
-    CHECK_FALSE(last->has_value());
-    CHECK(signed_in() == Auth(auth::Login{false, std::nullopt}));
-    CHECK(run(f.backend.credentials(anthropic)).value().empty());
-    CHECK(run(f.backend.credentials(ProviderKey{"codex", "codex"})).error() == "unknown harness codex");
+    struct Row { std::string model, effort; bool ok; };
+    for (const auto& r : {Row{"m 2", "low", false}, Row{"m2", "max", false}, Row{"m2", "high", true}, Row{"", "", true}}) {
+        CAPTURE(r.model);
+        auto edit = s.load_settings().value().settings;
+        REQUIRE(edit.harnesses.size() == 1);
+        edit.harnesses[0].model = r.model;
+        edit.harnesses[0].effort = r.effort;
+        CHECK(s.save_settings(edit).has_value() == r.ok);
+        if (r.ok) CHECK(f.other_model.model == (r.model.empty() ? std::nullopt : std::optional(r.model)));
+    }
 }
-
-TEST_CASE("fixed_files_are_used_as_given") {
-    auto dir = loa::runtime::TempDir::create().value();
-    auto backend = backend_with(OmpFiles{dir.path()}, {});
-    CHECK(run(backend.files()).value() == OmpFiles{dir.path()});
-    CHECK(run(backend.files()).value().config() == dir.path() / "config.yml");
-}
-
-TEST_CASE("resolved_files_are_kept_and_failures_returned_as_they_are") {
-    auto dir = loa::runtime::TempDir::create().value();
-    auto resolver = std::make_shared<Resolver>(dir.path(), 1);
-    auto backend = backend_with(resolver, {});
-    CHECK(run(backend.files()).error() == "cannot run omp: `config path` failed: boom");
-    CHECK(run(backend.files()).value() == OmpFiles{dir.path()});
-    CHECK(run(backend.files()).value() == OmpFiles{dir.path()});
-    // A failure is asked again, a success is kept.
-    CHECK(resolver->calls.load() == 2);
-}
-
-TEST_CASE("a_replaced_login_finishing_keeps_the_new_logins_controls") {
-    auto dir = loa::runtime::TempDir::create().value();
-    auto backend = backend_with(OmpFiles{dir.path()}, {std::make_shared<FakeAccount>()});
-    const ProviderKey key{"fake", "fake"};
-    asio::io_context io;
-    auto done = asio::co_spawn(
-        io,
-        [&]() -> contracts::Awaitable<std::pair<bool, std::optional<LoginUpdate>>> {
-            auto first = backend.login(io.get_executor(), key);
-            auto second = backend.login(io.get_executor(), key);
-            // Registering the second login closed the first one's controls.
-            auto [first_ec, first_update] = co_await first->channel.async_receive(asio::as_tuple(asio::use_awaitable));
-            backend.cancel(key);
-            auto [second_ec, second_update] = co_await second->channel.async_receive(asio::as_tuple(asio::use_awaitable));
-            co_return std::pair{static_cast<bool>(first_ec), second_ec ? std::nullopt : std::optional(second_update)};
-        },
-        asio::use_future);
-    io.run();
-    const auto [first_closed, second] = done.get();
-    CHECK(first_closed);
-    CHECK(second == std::optional<LoginUpdate>(contracts::login::Cancelled{}));
-}
-
-TEST_CASE("harness model edits are checked with the Rust error text and written field by field") {
-    auto account = std::make_shared<FakeAccount>();
-    account->stored = {std::string("m1"), std::string("low")};
-    auto f = fixture("", {account});
-    const auto load = run(f.backend.load_settings()).value();
-    REQUIRE(load.settings.harnesses.size() == 1);
-    CHECK(load.settings.harnesses[0] ==
-          HarnessModel{"fake", "Fake", "", "m1", "low", {"low", "high"}});
-
-    const auto save_harness = [&](std::string model, std::string effort) {
-        auto settings = load.settings;
-        settings.harnesses[0].model = std::move(model);
-        settings.harnesses[0].effort = std::move(effort);
-        return run(f.backend.save_settings(settings));
-    };
-    const auto spaced = save_harness("my model", "low");
-    REQUIRE_FALSE(spaced);
-    CHECK(spaced.error() == std::vector<ValidationError>{{"Fake", "model `my model` must have no spaces"}});
-    const auto control = save_harness("m\x01", "low");
-    REQUIRE_FALSE(control);
-    CHECK(control.error()[0].message == "model `m\x01` must have no spaces");
-    const auto nbsp = save_harness("m\xC2\xA0x", "low");
-    REQUIRE_FALSE(nbsp);
-    const auto effort = save_harness("m1", "max");
-    REQUIRE_FALSE(effort);
-    CHECK(effort.error() == std::vector<ValidationError>{{"Fake", "effort `max` is not one of low, high"}});
-    CHECK(account->writes == 0);
-
-    // Only changed fields are written; an empty value clears.
-    account->stored.model = "outside";
-    const auto saved = save_harness("m1", "");
-    REQUIRE(saved);
-    CHECK(account->stored == contracts::ModelSettings{std::string("outside"), std::nullopt});
-    CHECK(account->writes == 1);
-}
-

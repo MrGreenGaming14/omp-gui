@@ -15,7 +15,7 @@
 #include <cstring>
 #include <format>
 
-#include "loa/contracts/surface_channel.hpp"
+#include "loa/runtime/executor.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/time.hpp"
 #include "loa/surfaces/pixels.hpp"
@@ -574,7 +574,7 @@ std::optional<std::uint32_t> keysym(std::string_view key, std::string_view code)
 struct RfbSurface::Shared : std::enable_shared_from_this<Shared> {
     Shared(const asio::any_io_executor& ex, cs::SurfaceUri uri, Endpoint endpoint, Passwords passwords, Options options)
         : uri(std::move(uri)), endpoint(std::move(endpoint)), passwords(std::move(passwords)), options(options), strand(asio::make_strand(ex)),
-          feed(ex, std::max<std::size_t>(options.frame_capacity, 1)), write_lock(strand, 1), backoff(strand) {}
+          feed(std::max<std::size_t>(options.frame_capacity, 1)), write_lock(strand, 1), backoff(strand) {}
 
     cs::SurfaceUri uri;
     Endpoint endpoint;
@@ -799,14 +799,15 @@ struct RfbSurface::Shared : std::enable_shared_from_this<Shared> {
     }
 };
 
-contracts::Awaitable<Result<std::shared_ptr<RfbSurface>>> RfbSurface::connect(cs::SurfaceUri uri, Endpoint endpoint, Passwords passwords, Options options) {
-    auto shared = std::make_shared<Shared>(co_await asio::this_coro::executor, std::move(uri), std::move(endpoint), std::move(passwords), options);
-    auto reader = co_await asio::co_spawn(shared->strand, shared->establish(), asio::use_awaitable);
-    if (!reader) co_return std::unexpected(std::move(reader).error());
+Result<std::shared_ptr<RfbSurface>> RfbSurface::connect(runtime::Executor& exec, cs::SurfaceUri uri, Endpoint endpoint, Passwords passwords,
+                                                        Options options) {
+    auto shared = std::make_shared<Shared>(exec.context().get_executor(), std::move(uri), std::move(endpoint), std::move(passwords), options);
+    auto reader = asio::co_spawn(shared->strand, shared->establish(), asio::use_future).get();
+    if (!reader) return std::unexpected(std::move(reader).error());
     asio::co_spawn(shared->strand, [](std::shared_ptr<Shared> s, std::unique_ptr<Reader> r) -> asio::awaitable<void> {
         co_await s->supervise(std::move(r));
     }(shared, std::move(*reader)), asio::detached);
-    co_return std::shared_ptr<RfbSurface>(new RfbSurface(std::move(shared)));
+    return std::shared_ptr<RfbSurface>(new RfbSurface(std::move(shared)));
 }
 
 RfbSurface::~RfbSurface() {
@@ -826,34 +827,30 @@ cs::SurfaceInfo RfbSurface::info() const {
 
 cs::Result<std::shared_ptr<cs::FrameReceiver>> RfbSurface::frames() { return shared_->feed.subscribe(); }
 
-contracts::Awaitable<cs::Result<void>> RfbSurface::request_keyframe() {
+cs::Result<> RfbSurface::request_keyframe() {
     std::lock_guard lock(shared_->mutex);
     shared_->send(shared_->fb.full());
-    co_return cs::Result<void>{};
+    return {};
 }
 
-contracts::Awaitable<cs::Result<void>> RfbSurface::input(cs::InputEvent event) {
+cs::Result<> RfbSurface::input(cs::InputEvent event) {
     auto s = shared_;
-    auto r = co_await asio::co_spawn(s->strand, [](std::shared_ptr<Shared> s, cs::InputEvent e) -> asio::awaitable<Result<void>> {
+    return asio::co_spawn(s->strand, [](std::shared_ptr<Shared> s, cs::InputEvent e) -> asio::awaitable<Result<void>> {
         co_return co_await s->write(&e);
-    }(s, std::move(event)), asio::use_awaitable);
-    if (!r) co_return std::unexpected(cs::SurfaceError::backend(r.error().msg));
-    co_return cs::Result<void>{};
+    }(s, std::move(event)), asio::use_future).get();
 }
 
-contracts::Awaitable<cs::Result<cs::Document>> RfbSurface::document() {
-    co_return std::unexpected(cs::SurfaceError::mode(shared_->uri, cs::SurfaceMode::Pixel));
+cs::Result<cs::Document> RfbSurface::document() {
+    return fail(Errc::unsupported, "`" + shared_->uri.as_str() + "` is a pixel surface");
 }
 
-contracts::Awaitable<cs::Result<cs::Bytes>> RfbSurface::screenshot() {
+cs::Result<cs::Bytes> RfbSurface::screenshot() {
     RgbaImage fb;
     {
         std::lock_guard lock(shared_->mutex);
         fb = shared_->fb;
     }
-    auto png = fb.to_png();
-    if (!png) co_return std::unexpected(cs::SurfaceError::backend(png.error().msg));
-    co_return std::move(*png);
+    return fb.to_png();
 }
 
 // ---- the server ---------------------------------------------------------------------------
@@ -878,26 +875,26 @@ cs::Result<cs::SurfaceUri> RfbServer::add_endpoint(Endpoint endpoint) {
     return uri;
 }
 
-contracts::Awaitable<cs::Result<std::shared_ptr<RfbSurface>>> RfbServer::open_rfb(cs::SurfaceUri uri) {
+cs::Result<std::shared_ptr<RfbSurface>> RfbServer::open_rfb(const cs::SurfaceUri& uri) {
     std::optional<Endpoint> found;
     {
         std::lock_guard lock(mutex_);
         const auto it = std::ranges::find(endpoints_, uri.name(), &Endpoint::name);
         if (uri.server() == SERVER_NAME && it != endpoints_.end()) found = *it;
     }
-    if (!found) co_return std::unexpected(cs::SurfaceError::not_found(uri));
-    if (auto surface = live(found->name)) co_return surface;
+    if (!found) return fail(Errc::not_found, "no surface `" + uri.as_str() + "`");
+    if (auto surface = live(found->name)) return surface;
     const std::string name = found->name;
-    auto surface = co_await RfbSurface::connect(uri, std::move(*found), passwords_, options_);
-    if (!surface) co_return std::unexpected(cs::SurfaceError::backend(surface.error().msg));
+    auto surface = RfbSurface::connect(exec_, uri, std::move(*found), passwords_, options_);
+    if (!surface) return std::unexpected(surface.error());
     std::lock_guard lock(mutex_);
     if (const auto it = open_.find(name); it != open_.end())
-        if (auto existing = it->second.lock()) co_return existing;
+        if (auto existing = it->second.lock()) return existing;
     open_.insert_or_assign(name, *surface);
-    co_return std::move(*surface);
+    return std::move(*surface);
 }
 
-contracts::Awaitable<cs::Result<std::vector<cs::SurfaceInfo>>> RfbServer::list() {
+cs::Result<std::vector<cs::SurfaceInfo>> RfbServer::list() {
     std::vector<Endpoint> endpoints;
     {
         std::lock_guard lock(mutex_);
@@ -910,16 +907,16 @@ contracts::Awaitable<cs::Result<std::vector<cs::SurfaceInfo>>> RfbServer::list()
             continue;
         }
         auto uri = cs::SurfaceUri::make(SERVER_NAME, e.name);
-        if (!uri) co_return std::unexpected(uri.error());
+        if (!uri) return std::unexpected(uri.error());
         out.push_back({std::move(*uri), e.name, 0, 0, cs::SurfaceMode::Pixel, std::nullopt});
     }
-    co_return out;
+    return out;
 }
 
-contracts::Awaitable<cs::Result<std::shared_ptr<cs::Surface>>> RfbServer::open(const cs::SurfaceUri& uri) {
-    auto surface = co_await open_rfb(uri);
-    if (!surface) co_return std::unexpected(surface.error());
-    co_return std::shared_ptr<cs::Surface>(std::move(*surface));
+cs::Result<std::shared_ptr<cs::Surface>> RfbServer::open(const cs::SurfaceUri& uri) {
+    auto surface = open_rfb(uri);
+    if (!surface) return std::unexpected(surface.error());
+    return std::shared_ptr<cs::Surface>(std::move(*surface));
 }
 
 } // namespace loa::surfaces::vnc

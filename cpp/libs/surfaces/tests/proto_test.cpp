@@ -9,8 +9,8 @@ namespace {
 
 const std::vector<cs::Encoding> ALL{cs::Encoding::Rgba, cs::Encoding::Jpeg, cs::Encoding::Png, cs::Encoding::H264};
 
-std::shared_ptr<test::FakeSurface> pixel_surface(const asio::any_io_executor& ex) {
-    return std::make_shared<test::FakeSurface>(ex, cs::SurfaceInfo{test::uri("test", "s"), "s", 64, 32, cs::SurfaceMode::Pixel, std::nullopt});
+std::shared_ptr<test::FakeSurface> pixel_surface() {
+    return std::make_shared<test::FakeSurface>(cs::SurfaceInfo{test::uri("test", "s"), "s", 64, 32, cs::SurfaceMode::Pixel, std::nullopt});
 }
 
 asio::awaitable<void> wait_until(const std::function<bool()>& ready) {
@@ -34,7 +34,7 @@ TEST_CASE("pixel sessions deliver frames and inputs") {
         SUBCASE(c.name) {
             test::run([&]() -> asio::awaitable<void> {
                 auto ex = co_await asio::this_coro::executor;
-                auto surface = pixel_surface(ex);
+                auto surface = pixel_surface();
                 auto [server, client] = memory_pair(ex, c.max_datagram);
                 bool served = false;
                 asio::co_spawn(ex, serve(surface, std::move(server)), [&](std::exception_ptr, auto) { served = true; });
@@ -67,7 +67,7 @@ TEST_CASE("document sessions and rejections") {
     test::run([]() -> asio::awaitable<void> {
         auto ex = co_await asio::this_coro::executor;
         const cs::Bytes data(200'000, 7);
-        auto doc = std::make_shared<test::FakeSurface>(ex, cs::SurfaceInfo{test::uri("docs", "1"), "a.pdf", 1, 1, cs::SurfaceMode::Document, "application/pdf"},
+        auto doc = std::make_shared<test::FakeSurface>(cs::SurfaceInfo{test::uri("docs", "1"), "a.pdf", 1, 1, cs::SurfaceMode::Document, "application/pdf"},
                                                        cs::Document{"a.pdf", "application/pdf", data});
         auto [server, client] = memory_pair(ex, 1200);
         asio::co_spawn(ex, serve(doc, std::move(server)), asio::detached);
