@@ -12,13 +12,12 @@
 #include <format>
 #include <thread>
 
+#include "bus.pb.h"
 #include "loa/bus/proto.hpp"
 #include "loa/runtime/fs.hpp"
-#include "loa/runtime/proto.hpp"
 
 namespace loa::bus {
 
-namespace wire = loa::runtime::proto;
 namespace je = journal_error;
 using detail::raise;
 using detail::raise_io;
@@ -82,26 +81,11 @@ std::vector<snapshot::Meta> list_snapshots(const std::filesystem::path& dir) {
 }
 
 detail::Header decode_header(std::span<const std::uint8_t> bytes, const std::filesystem::path& path) {
-    const auto corrupt = [&] { raise(je::CorruptHeader{path}); };
-    detail::Header h;
-    wire::Reader r(bytes);
-    while (!r.done()) {
-        auto tag = r.tag();
-        if (!tag) corrupt();
-        if ((tag->field == 1 || tag->field == 2) && tag->type == wire::WireType::len) {
-            auto s = r.len();
-            if (!s) corrupt();
-            std::string v(s->begin(), s->end());
-            if (tag->field == 1) h.session_id = std::move(v);
-            else h.parent_session = std::move(v);
-        } else if (tag->field == 3 && tag->type == wire::WireType::varint) {
-            auto v = r.varint();
-            if (!v) corrupt();
-            h.forked_at = *v;
-        } else if ((tag->field >= 1 && tag->field <= 3) || !r.skip(*tag)) {
-            corrupt();
-        }
-    }
+    pb::Header m;
+    if (!m.ParseFromArray(bytes.data(), static_cast<int>(bytes.size()))) raise(je::CorruptHeader{path});
+    detail::Header h{m.session_id()};
+    if (m.has_parent_session()) h.parent_session = m.parent_session();
+    if (m.has_forked_at()) h.forked_at = m.forked_at();
     return h;
 }
 
@@ -280,13 +264,13 @@ frame::Bytes write_header(const Header& h) {
     const auto pre = frame::preamble(journal_magic, FORMAT_VERSION);
     frame::Bytes bytes(pre.begin(), pre.end());
     // A header is far below the record limit.
+    pb::Header m;
+    m.set_session_id(h.session_id);
+    if (h.parent_session) m.set_parent_session(*h.parent_session);
+    if (h.forked_at) m.set_forked_at(*h.forked_at);
     (void)frame::put(bytes, [&](frame::Bytes& b) {
-        wire::put_str(b, 1, h.session_id);
-        if (h.parent_session) wire::put_str(b, 2, *h.parent_session, true);
-        if (h.forked_at) {
-            wire::put_tag(b, 3, wire::WireType::varint);
-            wire::put_varint(b, *h.forked_at);
-        }
+        const auto s = m.SerializeAsString();
+        b.insert(b.end(), s.begin(), s.end());
     });
     return bytes;
 }

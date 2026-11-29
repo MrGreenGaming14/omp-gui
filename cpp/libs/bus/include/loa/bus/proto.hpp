@@ -1,25 +1,7 @@
 #pragma once
 
-// Protobuf wire format of patches and DOMs (port of `crates/loa-bus/src/proto.rs`).
-//
-// The journal stores patches in this format and peers exchange them in it.
-// Messages and field numbers (frozen; change a message only by adding fields):
-//
-//   Value     { oneof kind { bool 1; sint64 2; double 3; string 4; bytes 5; ValueList 6 } }
-//   ValueList { repeated Value items = 1 }
-//   Attr      { string name = 1; optional Value value = 2 }  -- attribute maps travel sorted by name
-//   Patch     { uint64 seq = 1; uint64 node = 2; int64 ts = 3; optional Op op = 4 }
-//   Op        { oneof kind { Insert 1; Set 2; Append 3; Remove 4 } }
-//   Insert    { uint64 parent = 1; optional uint32 index = 2; string kind = 3; repeated Attr attrs = 4; string text = 5 }
-//   Set       { string name = 1; optional Value value = 2 }   -- absent clears the attribute
-//   Append    { string text = 1 }
-//   Remove    { }
-//   Node      { uint64 id = 1; string kind = 2; uint64 parent = 3; packed uint64 children = 4;
-//               repeated Attr attrs = 5; string text = 6 }
-//   Dom       { uint64 seq = 1; uint64 next_id = 2; repeated Node nodes = 3 }
-//
-// Encoding matches prost byte for byte: fields in tag order, proto3 defaults
-// omitted, set `optional`/oneof fields always written.
+// Protobuf wire format of patches and DOMs (journal and peers); messages in
+// libs/bus/proto/bus.proto. Encoding matches prost byte for byte.
 
 #include <cstdint>
 #include <expected>
@@ -72,8 +54,6 @@ using ProtoError = std::variant<proto_error::Decode, proto_error::MissingOp, pro
 // Appends the encoded message to `out`.
 void encode(const core::Value& value, Bytes& out);
 void encode(const core::Patch& patch, Bytes& out);
-void encode(const core::Node& node, Bytes& out);
-void encode(const core::Dom& dom, Bytes& out);
 
 [[nodiscard]] Bytes encode_patch(const core::Patch& patch);
 [[nodiscard]] Bytes encode_dom(const core::Dom& dom);

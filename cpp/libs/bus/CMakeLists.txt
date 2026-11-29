@@ -10,6 +10,7 @@ add_library(loa_bus STATIC
   src/store.cpp
   src/writer.cpp)
 add_library(loa::bus ALIAS loa_bus)
+loa_proto(loa_bus proto/bus.proto)
 target_include_directories(loa_bus PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_bus PUBLIC loa::core PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
 # Discovery visits bus before core, so the core option may not be cached yet.

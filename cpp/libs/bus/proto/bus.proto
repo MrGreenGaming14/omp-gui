@@ -1,0 +1,69 @@
+// Journal/peer patch and DOM format. Field numbers and types are frozen
+// (prost defs in loa-bus proto.rs); change a message only by adding fields.
+syntax = "proto3";
+option optimize_for = LITE_RUNTIME;
+package loa.bus.pb;
+
+message Value {
+  oneof kind {
+    bool b = 1;
+    sint64 i = 2;
+    double f = 3;
+    string s = 4;
+    bytes raw = 5;
+    ValueList list = 6;
+  }
+}
+message ValueList { repeated Value items = 1; }
+// Attribute maps travel sorted by name.
+message Attr {
+  string name = 1;
+  Value value = 2;
+}
+message Patch {
+  uint64 seq = 1;
+  uint64 node = 2;
+  int64 ts = 3;
+  Op op = 4;
+}
+message Op {
+  oneof kind {
+    Insert insert = 1;
+    Put put = 2;
+    Append append = 3;
+    Remove remove = 4;
+  }
+}
+message Insert {
+  uint64 parent = 1;
+  optional uint32 index = 2;
+  string kind = 3;
+  repeated Attr attrs = 4;
+  string text = 5;
+}
+// Absent value clears the attribute.
+message Put {
+  string name = 1;
+  Value value = 2;
+}
+message Append { string text = 1; }
+message Remove {}
+message Node {
+  uint64 id = 1;
+  string kind = 2;
+  uint64 parent = 3;
+  repeated uint64 children = 4;
+  repeated Attr attrs = 5;
+  string text = 6;
+}
+message Dom {
+  uint64 seq = 1;
+  uint64 next_id = 2;
+  repeated Node nodes = 3;
+}
+// Journal file header record.
+message Header {
+  string session_id = 1;
+  optional string parent_session = 2;
+  optional uint64 forked_at = 3;
+}
