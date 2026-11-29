@@ -99,7 +99,6 @@ using JournalError =
                  journal_error::InvalidSessionId, journal_error::Exists, journal_error::NotFound,
                  journal_error::Locked, journal_error::Closed, journal_error::Proto>;
 
-// The Rust `Display` text.
 [[nodiscard]] std::string to_string(const JournalError& e);
 [[nodiscard]] loa::Error to_error(const JournalError& e);
 

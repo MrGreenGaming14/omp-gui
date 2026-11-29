@@ -165,7 +165,6 @@ struct TextType {
 using SchemaError = std::variant<schema_error::Parent, schema_error::UnknownAttr, schema_error::Type,
                                  schema_error::EnumValue, schema_error::Required, schema_error::TextType>;
 
-// The Rust `Display` text.
 [[nodiscard]] std::string to_string(const SchemaError& e);
 [[nodiscard]] loa::Error to_error(const SchemaError& e);
 

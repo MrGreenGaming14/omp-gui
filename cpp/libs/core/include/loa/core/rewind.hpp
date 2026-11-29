@@ -31,7 +31,6 @@ struct TextAttr {
 // Why drafts can't move one DOM to the other.
 using Inexpressible = std::variant<inexpressible::Added, inexpressible::TextAttr>;
 
-// The Rust `Display` text.
 [[nodiscard]] std::string to_string(const Inexpressible& e);
 
 // Commit these drafts, in order, to the current session.

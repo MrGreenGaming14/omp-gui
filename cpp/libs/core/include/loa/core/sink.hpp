@@ -39,7 +39,6 @@ struct Journal {
 using CommitError = std::variant<commit_error::Apply, commit_error::NotWriter, commit_error::Closed,
                                  commit_error::Journal>;
 
-// The Rust `Display` text.
 [[nodiscard]] std::string to_string(const CommitError& e);
 [[nodiscard]] loa::Error to_error(const CommitError& e);
 

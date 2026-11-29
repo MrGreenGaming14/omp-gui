@@ -66,7 +66,6 @@ struct Parts {
 using ProtoError = std::variant<proto_error::Decode, proto_error::MissingOp, proto_error::MissingValue,
                                 proto_error::UnknownKind, proto_error::DuplicateAttr, proto_error::Parts>;
 
-// The Rust `Display` text.
 [[nodiscard]] std::string to_string(const ProtoError& e);
 [[nodiscard]] loa::Error to_error(const ProtoError& e);
 

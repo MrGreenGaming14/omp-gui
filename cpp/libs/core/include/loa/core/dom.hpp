@@ -99,7 +99,6 @@ struct NextId {
 using PartsError = std::variant<parts_error::Duplicate, parts_error::Link, parts_error::Unreachable,
                                 parts_error::Roots, parts_error::NextId>;
 
-// The Rust `Display` texts.
 [[nodiscard]] std::string to_string(const ApplyError& e);
 [[nodiscard]] std::string to_string(const PartsError& e);
 [[nodiscard]] loa::Error to_error(const ApplyError& e);
