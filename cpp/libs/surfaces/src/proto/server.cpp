@@ -3,9 +3,8 @@
 #include <algorithm>
 #include <format>
 
-#include <zlib.h>
-
 #include "loa/contracts/surface_channel.hpp"
+#include "codec.hpp"
 #include "loa/surfaces/proto/fragment.hpp"
 #include "pumps.hpp"
 
@@ -31,17 +30,6 @@ asio::awaitable<void> frame_pump(std::shared_ptr<cs::FrameReceiver> frames, std:
     }
 }
 
-std::uint32_t crc32_of(const Bytes& data) {
-    uLong crc = ::crc32(0L, Z_NULL, 0);
-    std::size_t off = 0;
-    while (off < data.size()) {
-        const auto n = static_cast<uInt>(std::min<std::size_t>(data.size() - off, 1U << 30U));
-        crc = ::crc32(crc, data.data() + off, n);
-        off += n;
-    }
-    return static_cast<std::uint32_t>(crc);
-}
-
 class Session {
   public:
     Session(Transport transport)
@@ -50,37 +38,36 @@ class Session {
           datagrams_(std::move(transport.datagrams)) {}
 
     // `nullopt` if the viewer left or its version was rejected.
-    asio::awaitable<Result<std::optional<Open>>> read_open() {
+    asio::awaitable<Result<std::optional<pb::Open>>> read_open() {
         for (;;) {
             auto msg = co_await reader_->next();
             if (!msg) co_return std::unexpected(std::move(msg).error());
-            if (!*msg) co_return std::optional<Open>{};
-            auto& body = (*msg)->body;
-            if (!body) continue;
-            if (auto* open = std::get_if<Open>(&*body)) {
-                if (open->version == 0) {
-                    auto reason = std::format("protocol version 0 is not supported, this server speaks {}", VERSION);
-                    if (auto r = co_await reject(RejectCode::Version, std::move(reason)); !r)
-                        co_return std::unexpected(std::move(r).error());
-                    co_return std::optional<Open>{};
-                }
-                co_return std::optional<Open>(std::move(*open));
+            if (!*msg) co_return std::optional<pb::Open>{};
+            if ((*msg)->body_case() == pb::StreamMessage::BODY_NOT_SET) continue;
+            if (!(*msg)->has_open()) co_return std::unexpected(co_await violation("expected Open"));
+            if ((*msg)->open().version() == 0) {
+                auto reason = std::format("protocol version 0 is not supported, this server speaks {}", VERSION);
+                if (auto r = co_await reject(RejectCode::Version, std::move(reason)); !r) co_return std::unexpected(std::move(r).error());
+                co_return std::optional<pb::Open>{};
             }
-            co_return std::unexpected(co_await violation("expected Open"));
+            co_return std::optional<pb::Open>(std::move(*(*msg)->mutable_open()));
         }
     }
 
     asio::awaitable<Result<void>> reject(RejectCode code, std::string reason) {
-        if (auto r = co_await writer_.send(Body(Reject{.code = static_cast<std::int32_t>(code), .reason = std::move(reason)})); !r)
-            co_return r;
+        auto msg = message([&](pb::StreamMessage& m) {
+            m.mutable_reject()->set_code(static_cast<std::int32_t>(code));
+            m.mutable_reject()->set_reason(std::move(reason));
+        });
+        if (auto r = co_await writer_.send(std::move(msg)); !r) co_return r;
         co_return co_await writer_.finish();
     }
 
-    asio::awaitable<Result<void>> run(std::shared_ptr<cs::Surface> surface, Open open) {
+    asio::awaitable<Result<void>> run(std::shared_ptr<cs::Surface> surface, pb::Open open) {
         const auto info = surface->info();
         const bool datagrams = info.mode == cs::SurfaceMode::Pixel && datagrams_->max_size().has_value();
         std::vector<cs::Encoding> encodings;
-        for (auto e : open.encodings)
+        for (auto e : open.encodings())
             if (auto enc = encoding_from_wire(e)) encodings.push_back(*enc);
         // Subscribe before accepting so no frame after the keyframe is missed.
         std::shared_ptr<cs::FrameReceiver> frames;
@@ -93,18 +80,21 @@ class Session {
             if (!negotiated) co_return std::unexpected(ProtoError(negotiated.error()));
             stream = std::move(*negotiated);
         }
-        Accept accept{.version = std::min(open.version, VERSION),
-                      .info = surface_info_to_wire(info),
-                      .datagrams = datagrams,
-                      .stream = stream ? std::optional(stream_info_to_wire(*stream)) : std::nullopt};
-        if (auto r = co_await writer_.send(Body(std::move(accept))); !r) co_return r;
+        auto accept = message([&](pb::StreamMessage& m) {
+            auto* a = m.mutable_accept();
+            a->set_version(std::min(open.version(), VERSION));
+            surface_info_to_wire(*a->mutable_info(), info);
+            a->set_datagrams(datagrams);
+            if (stream) stream_info_to_wire(*a->mutable_stream(), *stream);
+        });
+        if (auto r = co_await writer_.send(std::move(accept)); !r) co_return r;
         if (frames) co_return co_await pixel(std::move(surface), std::move(frames), std::move(encodings), datagrams, {info.width, info.height});
         co_return co_await document(std::move(surface));
     }
 
   private:
     asio::awaitable<Result<void>> close(std::string reason) {
-        co_return co_await writer_.send(Body(Close{.reason = std::move(reason)}));
+        co_return co_await writer_.send(close_message(std::move(reason)));
     }
 
     asio::awaitable<ProtoError> violation(std::string what) {
@@ -132,20 +122,20 @@ class Session {
             if (auto* next = std::get_if<detail::StreamEvent>(&*event)) {
                 if (!*next) co_return std::unexpected(std::move(*next).error());
                 if (!**next) co_return Result<void>{};
-                auto& body = (**next)->body;
-                if (!body) continue;
-                if (auto* input = std::get_if<InputMsg>(&*body)) {
-                    if (auto ev = input->into_event()) {
+                const auto& msg = **next;
+                switch (msg->body_case()) {
+                case pb::StreamMessage::BODY_NOT_SET: continue;
+                case pb::StreamMessage::kInput:
+                    if (auto ev = into_event(msg->input())) {
                         if (auto r = co_await surface->input(std::move(*ev)); !r) co_return std::unexpected(ProtoError(r.error()));
                     }
-                } else if (std::holds_alternative<KeyframeRequest>(*body)) {
+                    continue;
+                case pb::StreamMessage::kKeyframeRequest:
                     if (auto r = co_await surface->request_keyframe(); !r) co_return std::unexpected(ProtoError(r.error()));
-                } else if (std::holds_alternative<Close>(*body)) {
-                    co_return Result<void>{};
-                } else {
-                    co_return std::unexpected(co_await violation("unexpected message in pixel mode"));
+                    continue;
+                case pb::StreamMessage::kClose: co_return Result<void>{};
+                default: co_return std::unexpected(co_await violation("unexpected message in pixel mode"));
                 }
-                continue;
             }
             auto& got = std::get<FrameEvent>(*event);
             // Skipped frames: deltas can't be decoded until a keyframe.
@@ -164,10 +154,18 @@ class Session {
             }
             if (size != std::pair{frame.width, frame.height}) {
                 size = {frame.width, frame.height};
-                if (auto r = co_await writer_.send(Body(Resize{.width = size.first, .height = size.second})); !r) co_return r;
+                auto resize = message([&](pb::StreamMessage& m) {
+                    m.mutable_resize()->set_width(size.first);
+                    m.mutable_resize()->set_height(size.second);
+                });
+                if (auto r = co_await writer_.send(std::move(resize)); !r) co_return r;
             }
             if (!use_datagrams) {
-                if (auto r = co_await writer_.send(Body(FrameMsg{.header = FrameHeader::from(frame), .data = frame.data})); !r) co_return r;
+                auto msg = message([&](pb::StreamMessage& m) {
+                    frame_header(*m.mutable_frame()->mutable_header(), frame);
+                    m.mutable_frame()->set_data(frame.data.data(), frame.data.size());
+                });
+                if (auto r = co_await writer_.send(std::move(msg)); !r) co_return r;
             } else {
                 auto sent = send_datagrams(frame);
                 if (!sent) co_return std::unexpected(std::move(sent).error());
@@ -198,21 +196,28 @@ class Session {
         auto doc = co_await surface->document();
         if (!doc) co_return std::unexpected(ProtoError(doc.error()));
         const auto& data = doc->data;
-        DocumentHeader header{.name = doc->name, .mime = doc->mime, .length = data.size(), .crc32 = crc32_of(data)};
-        if (auto r = co_await writer_.send(Body(std::move(header))); !r) co_return r;
+        auto header = message([&](pb::StreamMessage& m) {
+            auto* h = m.mutable_document_header();
+            h->set_name(doc->name);
+            h->set_mime(doc->mime);
+            h->set_length(data.size());
+            h->set_crc32(crc32_of(data));
+        });
+        if (auto r = co_await writer_.send(std::move(header)); !r) co_return r;
         for (std::size_t offset = 0; offset < data.size(); offset += DOCUMENT_CHUNK) {
             const auto end = std::min(offset + DOCUMENT_CHUNK, data.size());
-            DocumentChunk chunk{.offset = offset,
-                                .data = Bytes(data.begin() + static_cast<std::ptrdiff_t>(offset), data.begin() + static_cast<std::ptrdiff_t>(end))};
-            if (auto r = co_await writer_.send(Body(std::move(chunk))); !r) co_return r;
+            auto chunk = message([&](pb::StreamMessage& m) {
+                m.mutable_document_chunk()->set_offset(offset);
+                m.mutable_document_chunk()->set_data(data.data() + offset, end - offset);
+            });
+            if (auto r = co_await writer_.send(std::move(chunk)); !r) co_return r;
         }
         for (;;) {
             auto msg = co_await reader_->next();
             if (!msg) co_return std::unexpected(std::move(msg).error());
             if (!*msg) co_return Result<void>{};
-            const auto& body = (*msg)->body;
-            if (!body) continue;
-            if (std::holds_alternative<Close>(*body)) co_return co_await writer_.finish();
+            if ((*msg)->body_case() == pb::StreamMessage::BODY_NOT_SET) continue;
+            if ((*msg)->has_close()) co_return co_await writer_.finish();
             co_return std::unexpected(co_await violation("unexpected message in document mode"));
         }
     }
@@ -230,7 +235,7 @@ Awaitable<Result<void>> serve(std::shared_ptr<cs::Surface> surface, Transport tr
     if (!open) co_return std::unexpected(std::move(open).error());
     if (!*open) co_return Result<void>{};
     const auto uri = surface->info().uri;
-    if ((*open)->uri != uri.as_str())
+    if ((*open)->uri() != uri.as_str())
         co_return co_await session.reject(RejectCode::NotFound, std::format("this connection serves {}", uri.as_str()));
     co_return co_await session.run(std::move(surface), std::move(**open));
 }

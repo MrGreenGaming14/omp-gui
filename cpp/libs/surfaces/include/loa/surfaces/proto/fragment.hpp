@@ -16,6 +16,10 @@
 #include "loa/surfaces/proto/error.hpp"
 #include "loa/surfaces/proto/wire.hpp"
 
+namespace loa::surfaces::pb {
+class Fragment;
+} // namespace loa::surfaces::pb
+
 namespace loa::surfaces::proto {
 
 // Most fragments one frame may have, about 75 MiB at a 1200 byte limit.
@@ -47,12 +51,13 @@ class Reassembler {
   private:
     struct Partial {
         std::uint64_t seq = 0;
-        std::optional<FrameHeader> header;
+        // Set by fragment 0: the frame without data, `nullopt` for an unknown encoding.
+        std::optional<std::optional<contracts::surface::Frame>> header;
         std::vector<std::optional<Bytes>> parts;
         std::uint32_t have = 0;
     };
 
-    Pushed push_fragment(Fragment fragment);
+    Pushed push_fragment(pb::Fragment& fragment);
     [[nodiscard]] bool is_stale(std::uint64_t seq) const noexcept { return last_ && seq <= *last_; }
 
     // Seq of the newest frame delivered or skipped.

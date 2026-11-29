@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
-#include "loa/runtime/proto.hpp"
+#include "codec.hpp"
 #include "mailbox.hpp"
 
 namespace loa::surfaces::proto {
@@ -159,22 +159,22 @@ std::pair<Transport, Transport> memory_pair(const asio::any_io_executor& executo
     return {std::move(a), std::move(b)};
 }
 
-Result<std::optional<StreamMessage>> MessageReader::buffered() {
+Result<std::optional<pb::StreamMessage>> MessageReader::buffered() {
     const std::span<const std::uint8_t> avail(buf_.data() + start_, end_ - start_);
     const auto prefix = length_prefix(avail);
     if (!prefix) {
         if (avail.size() >= 10) return std::unexpected(ProtoError::protocol("message length prefix is not a varint"));
-        return std::optional<StreamMessage>{};
+        return std::optional<pb::StreamMessage>{};
     }
     if (prefix->len > MAX_STREAM_MESSAGE) return std::unexpected(ProtoError::too_large(prefix->len, MAX_STREAM_MESSAGE));
-    if (avail.size() < prefix->size + prefix->len) return std::optional<StreamMessage>{};
-    auto msg = decode_stream_message(avail.subspan(prefix->size, prefix->len));
+    if (avail.size() < prefix->size + prefix->len) return std::optional<pb::StreamMessage>{};
+    auto msg = decode<pb::StreamMessage>(avail.subspan(prefix->size, prefix->len));
     start_ += prefix->size + prefix->len;
     if (!msg) return std::unexpected(ProtoError::decode(msg.error()));
-    return std::optional<StreamMessage>(std::move(*msg));
+    return std::optional<pb::StreamMessage>(std::move(*msg));
 }
 
-Awaitable<Result<std::optional<StreamMessage>>> MessageReader::next() {
+Awaitable<Result<std::optional<pb::StreamMessage>>> MessageReader::next() {
     for (;;) {
         auto ready = buffered();
         if (!ready || *ready) co_return ready;
@@ -191,14 +191,14 @@ Awaitable<Result<std::optional<StreamMessage>>> MessageReader::next() {
         auto n = co_await inner_->read_some({buf_.data() + end_, buf_.size() - end_});
         if (!n) co_return std::unexpected(std::move(n).error());
         if (*n == 0) {
-            if (end_ == start_) co_return std::optional<StreamMessage>{};
+            if (end_ == start_) co_return std::optional<pb::StreamMessage>{};
             co_return std::unexpected(ProtoError::io("unexpected end of file"));
         }
         end_ += *n;
     }
 }
 
-Awaitable<Result<void>> MessageWriter::send(StreamMessage msg) {
+Awaitable<Result<void>> MessageWriter::send(pb::StreamMessage msg) {
     buf_.clear();
     encode_length_delimited(buf_, msg);
     co_return co_await inner_->write_all(buf_);

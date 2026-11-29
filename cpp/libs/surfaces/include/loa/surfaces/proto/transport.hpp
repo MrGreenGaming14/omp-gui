@@ -69,9 +69,9 @@ class MessageReader {
     explicit MessageReader(std::unique_ptr<StreamReader> inner) : inner_(std::move(inner)) {}
 
     // `nullopt` at a clean end of stream.
-    [[nodiscard]] Awaitable<Result<std::optional<StreamMessage>>> next();
+    [[nodiscard]] Awaitable<Result<std::optional<pb::StreamMessage>>> next();
     // A message already buffered in full, without reading; `nullopt` if none.
-    [[nodiscard]] Result<std::optional<StreamMessage>> buffered();
+    [[nodiscard]] Result<std::optional<pb::StreamMessage>> buffered();
 
   private:
     std::unique_ptr<StreamReader> inner_;
@@ -85,7 +85,7 @@ class MessageWriter {
   public:
     explicit MessageWriter(std::unique_ptr<StreamWriter> inner) : inner_(std::move(inner)) {}
 
-    [[nodiscard]] Awaitable<Result<void>> send(StreamMessage msg);
+    [[nodiscard]] Awaitable<Result<void>> send(pb::StreamMessage msg);
     [[nodiscard]] Awaitable<Result<void>> finish();
 
   private:

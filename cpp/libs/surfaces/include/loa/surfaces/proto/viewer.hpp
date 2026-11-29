@@ -51,7 +51,7 @@ class InputSender {
     // Returns the seq frames echo in `Frame::input_seq`. Never blocks.
     Result<std::uint64_t> send(contracts::surface::Input input) const;
     // Queues one raw message for the server.
-    Result<void> send_message(Body body) const;
+    Result<void> send_message(pb::StreamMessage msg) const;
 
   private:
     std::shared_ptr<detail::InputState> state_;

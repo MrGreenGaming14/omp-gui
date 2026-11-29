@@ -63,6 +63,7 @@ add_library(loa_surfaces STATIC
   src/vnc/proto.cpp
   src/vnc/surface.cpp)
 add_library(loa::surfaces ALIAS loa_surfaces)
+loa_proto(loa_surfaces proto/surface.proto)
 target_include_directories(loa_surfaces PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(loa_surfaces PUBLIC loa::contracts loa::core loa::mcp loa::runtime pugixml::pugixml
@@ -109,7 +110,8 @@ loa_add_test(surfaces
     tests/hub_test.cpp
     tests/hub_format_golden_test.cpp
   LINK loa::surfaces_testkit loa::bus GIF::GIF JPEG::JPEG PkgConfig::WEBP PkgConfig::MINIZIP PkgConfig::XLSXWRITER)
-target_include_directories(loa_surfaces_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(loa_surfaces_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/proto")
+target_link_libraries(loa_surfaces_tests PRIVATE PkgConfig::LOA_PROTOBUF_LITE)
 target_compile_definitions(loa_surfaces_tests PRIVATE
   LOA_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
   LOA_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
