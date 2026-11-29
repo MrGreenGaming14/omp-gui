@@ -279,6 +279,9 @@ std::size_t Decisions::waiting() const {
 
 void Decisions::answer(const SessionId& session, core::NodeId decision, contracts::Answer a) {
     const auto key = std::pair{session.str(), decision};
+    if (const auto* s = wb_.runtime.get(session.as_str()))
+        for (const auto& route : routes)
+            if (route(*s, decision, a)) return;
     if (!sending_.insert(key).second) return;
     // The card stays locked until the DOM records the answer or the call fails.
     wb_.runtime.call(session, "Answer", [decision, a](contracts::HarnessSession& h) { return h.answer(decision, a); },

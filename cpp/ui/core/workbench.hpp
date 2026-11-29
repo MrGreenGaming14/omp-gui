@@ -12,6 +12,8 @@
 #include <QString>
 
 #include "loa/mcp/manager.hpp"
+#include "loa/models/service.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/runtime/error.hpp"
 #include "loa/session/library.hpp"
 #include "loa/settings/app/store.hpp"
@@ -48,6 +50,10 @@ struct Services {
     std::shared_ptr<trust::GrantStore> grants;
     std::shared_ptr<mcp::Manager> mcp;
     std::shared_ptr<session::Library> library;
+    // The model screens' backend over omp and the other harnesses' accounts.
+    std::shared_ptr<models::Backend> models;
+    // omp's one-shot small model for digests, compaction and the advisor; null without omp.
+    std::shared_ptr<const projects::Summarizers> small;
     // Shown once the window is up: a temporary key, unreadable sessions.
     std::vector<std::string> warnings;
 

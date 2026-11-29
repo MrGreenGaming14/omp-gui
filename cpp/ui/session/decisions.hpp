@@ -63,6 +63,9 @@ class Decisions : public QObject {
     bool dismiss();
     // Waiting decisions over every open session.
     [[nodiscard]] std::size_t waiting() const;
+    // Features that answer some decisions themselves (app plan reviews, remote host prompts); the
+    // first that returns true took the answer, the rest go to the harness.
+    std::vector<std::function<bool(const LiveSession&, core::NodeId, const contracts::Answer&)>> routes;
 
   private:
     void observe(const SessionId& session);
