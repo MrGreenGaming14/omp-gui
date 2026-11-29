@@ -98,15 +98,6 @@ Level Filter::level_for(std::string_view target) const noexcept {
     return level;
 }
 
-void init_from_env() { set_filter(env_filter()); }
-
-void set_filter(Filter filter) {
-    auto& g = global();
-    std::unique_lock lock(g.mu);
-    g.filter = std::move(filter);
-    g.loaded = true;
-}
-
 bool enabled(Level level, std::string_view target) {
     auto& g = global();
     {

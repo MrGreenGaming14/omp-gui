@@ -66,10 +66,6 @@ class Process {
     void close_in() noexcept;
     [[nodiscard]] Result<std::size_t> read_out(std::span<char> buf);
     [[nodiscard]] Result<std::size_t> read_err(std::span<char> buf);
-    // Native pipe handles (fd on POSIX, HANDLE on Windows) for event loops; -1 when not piped.
-    // Ownership stays with the Process.
-    [[nodiscard]] std::intptr_t out_handle() const noexcept { return out_; }
-    [[nodiscard]] std::intptr_t err_handle() const noexcept { return err_; }
 
     // Reaps the child. With a timeout that passes first: `Errc::timeout`, the child keeps running.
     [[nodiscard]] Result<Exit> wait(std::optional<std::chrono::milliseconds> timeout = {});

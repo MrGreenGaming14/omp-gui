@@ -30,9 +30,7 @@ struct Filter {
     }
 };
 
-// Reloads the global filter from `LOA_LOG` (invalid or unset -> default `error`).
-void init_from_env();
-void set_filter(Filter filter);
+// The global filter loads from `LOA_LOG` on first use (invalid or unset -> default `error`).
 [[nodiscard]] bool enabled(Level level, std::string_view target);
 // Writes "LEVEL target: message" to stderr if enabled.
 void write(Level level, std::string_view target, std::string_view message);
@@ -41,6 +39,5 @@ inline void error(std::string_view target, std::string_view m) { write(Level::er
 inline void warn(std::string_view target, std::string_view m) { write(Level::warn, target, m); }
 inline void info(std::string_view target, std::string_view m) { write(Level::info, target, m); }
 inline void debug(std::string_view target, std::string_view m) { write(Level::debug, target, m); }
-inline void trace(std::string_view target, std::string_view m) { write(Level::trace, target, m); }
 
 } // namespace loa::runtime::log
