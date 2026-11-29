@@ -118,6 +118,19 @@ Result<> create_dir(const std::filesystem::path& dir) {
     return {};
 }
 
+std::string_view trim(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    return text;
+}
+
+// Parses `peer` and calls `then` with the key, passing a parse failure through.
+template <class F> auto with_key(std::string_view peer, F then) -> decltype(then(std::declval<const NodeId&>())) {
+    auto key = Node::parse_key(peer);
+    if (!key) return std::unexpected(key.error());
+    return then(*key);
+}
+
 } // namespace
 
 // ---- events ----
@@ -411,8 +424,7 @@ void Node::stop() {
 }
 
 Result<NodeId> Node::parse_key(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    text = trim(text);
     auto bare = text.starts_with("ed25519/") ? text.substr(8) : text;
     auto key = trust::PublicKey::parse(bare);
     if (!key) return fail(NodeError::Kind::invalid_key, std::format("not a node key: \"{}\"", text));
@@ -424,9 +436,7 @@ Result<> Node::add_peer(std::string_view key_text, std::optional<std::string_vie
     if (!key) return std::unexpected(key.error());
     if (*key == key_) return fail(NodeError::Kind::invalid_key, "not a node key: \"this node's own key\"");
     std::vector<SocketAddr> addresses;
-    std::string_view trimmed = address.value_or("");
-    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) trimmed.remove_prefix(1);
-    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) trimmed.remove_suffix(1);
+    std::string_view trimmed = trim(address.value_or(""));
     if (!trimmed.empty()) {
         auto resolved = resolve(trimmed);
         if (!resolved) return std::unexpected(resolved.error());
@@ -463,9 +473,7 @@ Result<> Node::known(std::string_view key_text, const std::function<bool(const N
 }
 
 Result<> Node::rename_peer(std::string_view key, std::string_view name) {
-    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.remove_prefix(1);
-    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.remove_suffix(1);
-    return known(key, [&](const NodeId& id) { return peers_->rename(id, name); });
+    return known(key, [&, name = trim(name)](const NodeId& id) { return peers_->rename(id, name); });
 }
 
 Result<> Node::remove_peer(std::string_view key) {
@@ -744,22 +752,16 @@ std::vector<SharedFolder> Node::shared_folders() const {
 
 Result<std::vector<FolderEntry>> Node::list_folder(std::string_view peer, std::string_view folder,
                                                    std::string_view path) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder::list_remote(*this, *key, folder, path);
+    return with_key(peer, [&](const NodeId& key) { return folder::list_remote(*this, key, folder, path); });
 }
 
 Result<Bytes> Node::read_folder_file(std::string_view peer, std::string_view folder, std::string_view path) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder::read_remote(*this, *key, folder, path);
+    return with_key(peer, [&](const NodeId& key) { return folder::read_remote(*this, key, folder, path); });
 }
 
 Result<> Node::write_folder_file(std::string_view peer, std::string_view folder, std::string_view path,
                                  std::span<const std::uint8_t> bytes) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder::write_remote(*this, *key, folder, path, bytes);
+    return with_key(peer, [&](const NodeId& key) { return folder::write_remote(*this, key, folder, path, bytes); });
 }
 
 Result<std::vector<RemoteSession>> Node::list_remote(std::string_view peer) {
@@ -789,15 +791,11 @@ std::vector<RemoteSession> Node::remote_sessions() const {
 }
 
 Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer, std::string_view session_id) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return session::open(*this, *key, session_id);
+    return with_key(peer, [&](const NodeId& key) { return session::open(*this, key, session_id); });
 }
 
 Result<> Node::prompt_remote(std::string_view peer, std::string_view session_id, std::string_view text) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return session::prompt(*this, *key, session_id, text);
+    return with_key(peer, [&](const NodeId& key) { return session::prompt(*this, key, session_id, text); });
 }
 
 Result<std::string> Node::fork_remote(std::string_view peer, std::string_view session_id) {

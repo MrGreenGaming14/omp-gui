@@ -1,6 +1,7 @@
 #include "loa/p2p/wire.hpp"
 
 #include <format>
+#include <concepts>
 #include <utility>
 
 #include "loa/bus/proto.hpp"
@@ -96,30 +97,12 @@ Result<> read(pb::Tag tag, pb::Reader& r, Bytes& out) {
     out.assign(s.begin(), s.end());
     return {};
 }
-Result<> read_varint(pb::Tag tag, pb::Reader& r, std::uint64_t& out) {
+template <std::integral T>
+Result<> read(pb::Tag tag, pb::Reader& r, T& out) {
     if (tag.type != WireType::varint) return bad_wire(tag.field);
     auto v = r.varint();
     if (!v) return decode_error(v.error());
-    out = *v;
-    return {};
-}
-Result<> read(pb::Tag tag, pb::Reader& r, std::uint64_t& out) { return read_varint(tag, r, out); }
-Result<> read(pb::Tag tag, pb::Reader& r, std::uint32_t& out) {
-    std::uint64_t v = 0;
-    if (auto ok = read_varint(tag, r, v); !ok) return ok;
-    out = static_cast<std::uint32_t>(v);
-    return {};
-}
-Result<> read(pb::Tag tag, pb::Reader& r, std::int64_t& out) {
-    std::uint64_t v = 0;
-    if (auto ok = read_varint(tag, r, v); !ok) return ok;
-    out = static_cast<std::int64_t>(v);
-    return {};
-}
-Result<> read(pb::Tag tag, pb::Reader& r, bool& out) {
-    std::uint64_t v = 0;
-    if (auto ok = read_varint(tag, r, v); !ok) return ok;
-    out = v != 0;
+    out = static_cast<T>(*v);
     return {};
 }
 template <class T>
@@ -146,12 +129,6 @@ Result<> read(pb::Tag tag, pb::Reader& r, std::vector<T>& out) {
 }
 // A singular message field: prost merges repeats into the existing value; wire
 // patches are opaque, so the last occurrence wins (prost would merge them).
-template <class M>
-Result<> read_message(pb::Tag tag, pb::Reader& r, M& out) {
-    Span s;
-    if (auto ok = read_len(tag, r, s); !ok) return ok;
-    return decode(s, out);
-}
 
 // Field dispatch helper: `F(n, member)` arms in a switch.
 #define F(n, member)                                                                                                   \
@@ -292,14 +269,12 @@ void encode(const FolderReply& m, Bytes& out) {
     bytes(out, 4, m.data);
     boolean(out, 5, m.done);
 }
-void encode(const ControlFrame& m, Bytes& out) {
+template <class M> void encode_oneof(const M& m, Bytes& out) {
     if (m.body)
         std::visit([&](const auto& v) { message(out, static_cast<std::uint32_t>(m.body->index() + 1), v); }, *m.body);
 }
-void encode(const Frame& m, Bytes& out) {
-    if (m.body)
-        std::visit([&](const auto& v) { message(out, static_cast<std::uint32_t>(m.body->index() + 1), v); }, *m.body);
-}
+void encode(const ControlFrame& m, Bytes& out) { encode_oneof(m, out); }
+void encode(const Frame& m, Bytes& out) { encode_oneof(m, out); }
 
 // ---- decode ----
 
