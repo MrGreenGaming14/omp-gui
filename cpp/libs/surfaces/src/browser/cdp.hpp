@@ -1,7 +1,7 @@
 #pragma once
 
-// A minimal Chrome DevTools Protocol client over an RFC 6455 WebSocket on Asio
-// (local `ws://` only), replacing chromiumoxide. Private to the browser module.
+// A minimal Chrome DevTools Protocol client over libwebsockets (local `ws://`
+// only), replacing chromiumoxide. Private to the browser module.
 //
 // One `Connection` talks to the browser endpoint; pages are flat sessions on
 // it (`Target.attachToTarget` with `flatten`), addressed by `sessionId`.

@@ -1,33 +1,25 @@
 #include "browser/cdp.hpp"
 
 #include <asio/as_tuple.hpp>
-#include <asio/co_spawn.hpp>
-#include <asio/connect.hpp>
-#include <asio/detached.hpp>
 #include <asio/experimental/awaitable_operators.hpp>
 #include <asio/experimental/concurrent_channel.hpp>
-#include <asio/ip/tcp.hpp>
-#include <asio/post.hpp>
-#include <asio/read.hpp>
 #include <asio/steady_timer.hpp>
-#include <asio/strand.hpp>
 #include <asio/use_awaitable.hpp>
-#include <asio/write.hpp>
 
-#include <openssl/rand.h>
+#include <libwebsockets.h>
 
-#include <array>
 #include <atomic>
+#include <charconv>
+#include <deque>
 #include <map>
 #include <mutex>
+#include <thread>
 
-#include "loa/core/base64.hpp"
 #include "loa/runtime/log.hpp"
 
 namespace loa::surfaces::browser::cdp {
 
 namespace json = loa::runtime::json;
-using asio::ip::tcp;
 using namespace asio::experimental::awaitable_operators;
 
 namespace {
@@ -35,12 +27,16 @@ namespace {
 constexpr auto use_tuple = asio::as_tuple(asio::use_awaitable);
 
 // Largest message accepted from Chrome (screenshots of big pages run to tens of MB).
-constexpr std::uint64_t MAX_MESSAGE = 512ULL << 20;
+constexpr std::size_t MAX_MESSAGE = 512ULL << 20;
+constexpr std::size_t MAX_QUEUED = 4096;
+
+using Signal = asio::experimental::concurrent_channel<void(asio::error_code)>;
+using Opened = asio::experimental::concurrent_channel<void(asio::error_code, std::string)>;
 
 struct Reply {
     explicit Reply(const asio::any_io_executor& ex) : signal(ex, 1) {}
     std::optional<Result<Value>> result;
-    asio::experimental::concurrent_channel<void(asio::error_code)> signal;
+    Signal signal;
 };
 
 struct Subscription {
@@ -57,16 +53,22 @@ std::string error_text(const Value& error) {
     return text;
 }
 
+int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, std::size_t len);
+
+const lws_protocols PROTOCOLS[] = {{"cdp", callback, 0, 0, 0, nullptr, 0}, LWS_PROTOCOL_LIST_TERM};
+
 } // namespace
 
+// libwebsockets runs the socket on its own service thread; `mutex` guards
+// everything that thread shares with callers, including the context's lifetime.
 struct Connection::Impl : std::enable_shared_from_this<Connection::Impl> {
-    explicit Impl(const asio::any_io_executor& ex)
-        : strand(asio::make_strand(ex)), socket(strand), outgoing(ex, 4096) {}
+    explicit Impl(const asio::any_io_executor& ex) : opened(ex, 1) {}
 
-    asio::strand<asio::any_io_executor> strand;
-    tcp::socket socket;
-    std::string pending_bytes; // read past the HTTP response
-    asio::experimental::concurrent_channel<void(asio::error_code, std::string)> outgoing;
+    lws_context* ctx = nullptr;
+    lws* wsi = nullptr;
+    Opened opened;
+    std::string incoming;
+    std::deque<std::string> outgoing; // each prefixed by LWS_PRE spare bytes
 
     mutable std::mutex mutex;
     std::map<std::int64_t, std::shared_ptr<Reply>> pending;
@@ -75,108 +77,54 @@ struct Connection::Impl : std::enable_shared_from_this<Connection::Impl> {
     std::atomic<std::uint64_t> next_token{0};
     std::atomic<bool> closed{false};
 
-    // Reads exactly `n` bytes, first from what the handshake left over.
-    asio::awaitable<bool> read_exact(std::string& out, std::size_t n) {
-        out.clear();
-        const auto take = std::min(n, pending_bytes.size());
-        out.append(pending_bytes, 0, take);
-        pending_bytes.erase(0, take);
-        if (out.size() < n) {
-            const auto have = out.size();
-            out.resize(n);
-            auto [ec, got] = co_await asio::async_read(socket, asio::buffer(out.data() + have, n - have), use_tuple);
-            if (ec) co_return false;
-        }
-        co_return true;
+    // Services the socket until `shutdown`, then frees the context; owns a reference meanwhile.
+    void run() {
+        std::thread([self = shared_from_this()] {
+            while (!self->closed) lws_service(self->ctx, 0);
+            lws_context* ctx = nullptr;
+            {
+                std::lock_guard lock(self->mutex);
+                std::swap(ctx, self->ctx);
+            }
+            lws_context_destroy(ctx);
+        }).detach();
     }
 
-    void enqueue_frame(std::uint8_t opcode, std::string_view payload) {
-        std::string frame;
-        frame.push_back(char(0x80 | opcode));
-        const auto len = payload.size();
-        if (len < 126) {
-            frame.push_back(char(0x80 | len));
-        } else if (len <= 0xffff) {
-            frame.push_back(char(0x80 | 126));
-            frame.push_back(char(len >> 8));
-            frame.push_back(char(len & 0xff));
-        } else {
-            frame.push_back(char(0x80 | 127));
-            for (int shift = 56; shift >= 0; shift -= 8) frame.push_back(char((std::uint64_t(len) >> shift) & 0xff));
+    int on_event(lws_callback_reasons reason, void* in, std::size_t len) {
+        switch (reason) {
+        case LWS_CALLBACK_CLIENT_ESTABLISHED: opened.try_send(asio::error_code{}, std::string()); break;
+        case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
+            opened.try_send(asio::error::connection_refused, in ? std::string(static_cast<const char*>(in), len) : "connection failed");
+            shutdown();
+            break;
+        case LWS_CALLBACK_CLIENT_CLOSED: shutdown(); break;
+        case LWS_CALLBACK_CLIENT_RECEIVE:
+            incoming.append(static_cast<const char*>(in), len);
+            if (incoming.size() > MAX_MESSAGE) return -1;
+            if (lws_is_final_fragment(wsi)) dispatch(std::exchange(incoming, {}));
+            break;
+        case LWS_CALLBACK_EVENT_WAIT_CANCELLED: {
+            std::lock_guard lock(mutex);
+            if (wsi && !closed && !outgoing.empty()) lws_callback_on_writable(wsi);
+            break;
         }
-        std::array<unsigned char, 4> mask{};
-        RAND_bytes(mask.data(), int(mask.size()));
-        frame.append(reinterpret_cast<const char*>(mask.data()), mask.size());
-        const auto start = frame.size();
-        frame.append(payload);
-        for (std::size_t i = 0; i < len; ++i) frame[start + i] = char(frame[start + i] ^ char(mask[i % 4]));
-        if (!outgoing.try_send(asio::error_code{}, std::move(frame))) {
-            loa::runtime::log::warn("loa_surfaces::browser", "devtools send queue full or closed");
+        case LWS_CALLBACK_CLIENT_WRITEABLE: {
+            if (closed) return -1;
+            std::string frame;
+            {
+                std::lock_guard lock(mutex);
+                if (outgoing.empty()) break;
+                frame = std::move(outgoing.front());
+                outgoing.pop_front();
+                if (!outgoing.empty()) lws_callback_on_writable(wsi);
+            }
+            auto* body = reinterpret_cast<unsigned char*>(frame.data()) + LWS_PRE;
+            if (lws_write(wsi, body, frame.size() - LWS_PRE, LWS_WRITE_TEXT) < 0) return -1;
+            break;
         }
-    }
-
-    asio::awaitable<void> writer() {
-        auto self = shared_from_this();
-        for (;;) {
-            auto [ec, frame] = co_await outgoing.async_receive(use_tuple);
-            if (ec) break;
-            auto [wec, n] = co_await asio::async_write(socket, asio::buffer(frame), use_tuple);
-            if (wec) break;
+        default: break;
         }
-        shutdown();
-    }
-
-    asio::awaitable<void> reader() {
-        auto self = shared_from_this();
-        std::string header;
-        std::string chunk;
-        std::string message;
-        for (;;) {
-            if (!co_await read_exact(header, 2)) break;
-            const auto b0 = static_cast<std::uint8_t>(header[0]);
-            const auto b1 = static_cast<std::uint8_t>(header[1]);
-            const bool fin = (b0 & 0x80) != 0;
-            const std::uint8_t opcode = b0 & 0x0f;
-            const bool masked = (b1 & 0x80) != 0;
-            std::uint64_t len = b1 & 0x7f;
-            if (len == 126) {
-                if (!co_await read_exact(header, 2)) break;
-                len = std::uint64_t(std::uint8_t(header[0])) << 8 | std::uint8_t(header[1]);
-            } else if (len == 127) {
-                if (!co_await read_exact(header, 8)) break;
-                len = 0;
-                for (char c : header) len = len << 8 | std::uint8_t(c);
-            }
-            if (len > MAX_MESSAGE) break;
-            std::array<std::uint8_t, 4> mask{};
-            if (masked) {
-                if (!co_await read_exact(header, 4)) break;
-                std::memcpy(mask.data(), header.data(), 4);
-            }
-            if (!co_await read_exact(chunk, std::size_t(len))) break;
-            if (masked) {
-                for (std::size_t i = 0; i < chunk.size(); ++i) chunk[i] = char(chunk[i] ^ char(mask[i % 4]));
-            }
-            if (opcode == 0x8) break; // close
-            if (opcode == 0x9) {      // ping
-                enqueue_frame(0xA, chunk);
-                continue;
-            }
-            if (opcode == 0xA) continue; // pong
-            if (opcode == 0x1 || opcode == 0x2) {
-                message = std::move(chunk);
-            } else if (opcode == 0x0) {
-                message += chunk;
-            } else {
-                break;
-            }
-            if (message.size() > MAX_MESSAGE) break;
-            if (fin) {
-                dispatch(message);
-                message.clear();
-            }
-        }
-        shutdown();
+        return 0;
     }
 
     void dispatch(const std::string& text) {
@@ -212,28 +160,22 @@ struct Connection::Impl : std::enable_shared_from_this<Connection::Impl> {
         std::vector<std::shared_ptr<EventHandler>> handlers;
         {
             std::lock_guard lock(mutex);
-            for (const auto& s : subscriptions) {
+            for (const auto& s : subscriptions)
                 if (s.session == session_id && s.method == *method->as_string()) handlers.push_back(s.handler);
-            }
         }
-        if (handlers.empty()) return;
         static const Value empty = json::Object{};
         const auto* params = msg.find("params");
         for (const auto& h : handlers) (*h)(params ? *params : empty);
     }
 
-    // Fails every pending call and closes the socket. Idempotent.
+    // Fails every pending call and stops the service thread. Idempotent.
     void shutdown() {
-        if (closed.exchange(true)) return;
-        outgoing.close();
-        asio::post(strand, [self = shared_from_this()] {
-            asio::error_code ignored;
-            self->socket.shutdown(tcp::socket::shutdown_both, ignored);
-            self->socket.close(ignored);
-        });
+        if (closed) return; // destroying the context reports the close again
         std::map<std::int64_t, std::shared_ptr<Reply>> failed;
         {
             std::lock_guard lock(mutex);
+            if (closed.exchange(true)) return;
+            if (ctx) lws_cancel_service(ctx);
             failed.swap(pending);
             for (auto& [_, reply] : failed) reply->result = std::unexpected(BrowserError::cdp("connection closed"));
         }
@@ -248,19 +190,33 @@ struct Connection::Impl : std::enable_shared_from_this<Connection::Impl> {
         msg.set("method", method);
         msg.set("params", std::move(params));
         if (!session.empty()) msg.set("sessionId", session);
-        if (reply) {
-            std::lock_guard lock(mutex);
-            if (closed) {
+        std::lock_guard lock(mutex);
+        if (closed) {
+            if (reply) {
                 reply->result = std::unexpected(BrowserError::cdp("connection closed"));
                 reply->signal.try_send(asio::error_code{});
-                return id;
             }
-            pending.emplace(id, reply);
+            return id;
         }
-        enqueue_frame(0x1, json::dump(msg));
+        if (reply) pending.emplace(id, reply);
+        if (outgoing.size() >= MAX_QUEUED) {
+            loa::runtime::log::warn("loa_surfaces::browser", "devtools send queue full or closed");
+            return id;
+        }
+        outgoing.push_back(std::string(LWS_PRE, '\0') + json::dump(msg));
+        lws_cancel_service(ctx);
         return id;
     }
 };
+
+namespace {
+
+int callback(lws* wsi, lws_callback_reasons reason, void*, void* in, std::size_t len) {
+    auto* impl = wsi ? static_cast<Connection::Impl*>(lws_context_user(lws_get_context(wsi))) : nullptr;
+    return impl ? impl->on_event(reason, in, len) : 0;
+}
+
+} // namespace
 
 Connection::~Connection() { close(); }
 
@@ -269,46 +225,41 @@ asio::awaitable<Result<std::shared_ptr<Connection>>> Connection::connect(asio::a
     if (!url.starts_with(scheme)) co_return std::unexpected(BrowserError::cdp("not a ws:// url: " + url));
     const auto rest = std::string_view(url).substr(scheme.size());
     const auto slash = rest.find('/');
-    const auto authority = rest.substr(0, slash);
+    const std::string authority(rest.substr(0, slash));
     const std::string path = slash == std::string_view::npos ? "/" : std::string(rest.substr(slash));
     const auto colon = authority.rfind(':');
-    if (colon == std::string_view::npos) co_return std::unexpected(BrowserError::cdp("no port in " + url));
-    const std::string host(authority.substr(0, colon));
-    const std::string port(authority.substr(colon + 1));
+    int port = 0;
+    if (colon == std::string::npos ||
+        std::from_chars(authority.data() + colon + 1, authority.data() + authority.size(), port).ec != std::errc{})
+        co_return std::unexpected(BrowserError::cdp("no port in " + url));
+    const std::string host = authority.substr(0, colon);
 
+    static std::once_flag quiet;
+    std::call_once(quiet, [] { lws_set_log_level(LLL_ERR, nullptr); });
     auto impl = std::make_shared<Impl>(executor);
-    tcp::resolver resolver(executor);
-    auto [rec, endpoints] = co_await resolver.async_resolve(host, port, use_tuple);
-    if (rec) co_return std::unexpected(BrowserError::cdp("resolving " + host + ": " + rec.message()));
-    auto [cec, ep] = co_await asio::async_connect(impl->socket, endpoints, use_tuple);
-    if (cec) co_return std::unexpected(BrowserError::cdp("connecting to " + url + ": " + cec.message()));
-
-    std::array<std::uint8_t, 16> nonce{};
-    RAND_bytes(nonce.data(), int(nonce.size()));
-    const std::string request = "GET " + path + " HTTP/1.1\r\nHost: " + std::string(authority) +
-                                "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " +
-                                loa::core::base64::encode(nonce) + "\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    auto [wec, wn] = co_await asio::async_write(impl->socket, asio::buffer(request), use_tuple);
-    if (wec) co_return std::unexpected(BrowserError::cdp("websocket handshake: " + wec.message()));
-    std::string response;
-    std::array<char, 4096> buf{};
-    std::size_t end = std::string::npos;
-    while ((end = response.find("\r\n\r\n")) == std::string::npos) {
-        auto [ec, n] = co_await impl->socket.async_read_some(asio::buffer(buf), use_tuple);
-        if (ec) co_return std::unexpected(BrowserError::cdp("websocket handshake: " + ec.message()));
-        response.append(buf.data(), n);
-        if (response.size() > 64 * 1024) co_return std::unexpected(BrowserError::cdp("websocket handshake too long"));
+    lws_context_creation_info info{};
+    info.port = CONTEXT_PORT_NO_LISTEN;
+    info.protocols = PROTOCOLS;
+    info.user = impl.get();
+    impl->ctx = lws_create_context(&info);
+    if (!impl->ctx) co_return std::unexpected(BrowserError::cdp("connecting to " + url + ": no websocket context"));
+    lws_client_connect_info ci{};
+    ci.context = impl->ctx;
+    ci.address = host.c_str();
+    ci.port = port;
+    ci.path = path.c_str();
+    ci.host = authority.c_str();
+    ci.local_protocol_name = "cdp";
+    ci.pwsi = &impl->wsi;
+    if (!lws_client_connect_via_info(&ci)) {
+        lws_context_destroy(impl->ctx);
+        co_return std::unexpected(BrowserError::cdp("connecting to " + url + ": connection failed"));
     }
-    const auto status_end = response.find("\r\n");
-    const auto status = response.substr(0, status_end);
-    if (status.find(" 101") == std::string::npos) {
-        co_return std::unexpected(BrowserError::cdp("websocket handshake refused: " + status));
-    }
-    impl->pending_bytes = response.substr(end + 4);
-
-    asio::co_spawn(impl->strand, impl->reader(), asio::detached);
-    asio::co_spawn(impl->strand, impl->writer(), asio::detached);
-    co_return std::shared_ptr<Connection>(new Connection(std::move(impl)));
+    impl->run();
+    auto connection = std::shared_ptr<Connection>(new Connection(impl));
+    auto [ec, why] = co_await impl->opened.async_receive(use_tuple);
+    if (ec) co_return std::unexpected(BrowserError::cdp("connecting to " + url + ": " + (why.empty() ? ec.message() : why)));
+    co_return connection;
 }
 
 asio::awaitable<Result<Value>> Connection::call(std::string method, Value params, std::string session,
@@ -318,12 +269,11 @@ asio::awaitable<Result<Value>> Connection::call(std::string method, Value params
     const auto id = impl_->enqueue_call(method, std::move(params), session, reply);
     asio::steady_timer timer(executor, timeout);
     auto done = co_await (reply->signal.async_receive(use_tuple) || timer.async_wait(use_tuple));
+    std::lock_guard lock(impl_->mutex);
     if (done.index() == 1) {
-        std::lock_guard lock(impl_->mutex);
         impl_->pending.erase(id);
         if (!reply->result) co_return std::unexpected(BrowserError::cdp("request timed out: " + method));
     }
-    std::lock_guard lock(impl_->mutex);
     if (!reply->result) co_return std::unexpected(BrowserError::cdp("no reply to " + method));
     co_return std::move(*reply->result);
 }
@@ -350,23 +300,16 @@ bool Connection::closed() const { return impl_->closed.load(); }
 void Connection::close() { impl_->shutdown(); }
 
 std::optional<std::vector<std::uint8_t>> base64_decode(std::string_view text) {
-    auto value = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+') return 62;
-        if (c == '/') return 63;
-        return -1;
-    };
     while (!text.empty() && text.back() == '=') text.remove_suffix(1);
     if (text.size() % 4 == 1) return std::nullopt;
+    static constexpr std::string_view ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::vector<std::uint8_t> out;
     out.reserve(text.size() * 3 / 4);
     std::uint32_t acc = 0;
     int bits = 0;
     for (char c : text) {
-        const int v = value(c);
-        if (v < 0) return std::nullopt;
+        const auto v = ALPHABET.find(c);
+        if (v == std::string_view::npos) return std::nullopt;
         acc = (acc << 6) | std::uint32_t(v);
         bits += 6;
         if (bits >= 8) {
