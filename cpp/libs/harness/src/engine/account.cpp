@@ -15,7 +15,14 @@
 namespace loa::harness::account {
 
 namespace json = runtime::json;
-namespace toml = settings::app::toml;
+
+namespace {
+std::string toml_string(std::string_view s) {
+    std::ostringstream out;
+    out << ::toml::value<std::string>(std::string(s));
+    return out.str();
+}
+} // namespace
 using kit::jx::member;
 namespace login = contracts::login;
 
@@ -254,9 +261,17 @@ Result<> JsonDoc::set(KeyPath path, std::optional<std::string_view> value) {
 std::string JsonDoc::render() const { return json::dump_pretty(json::Value(root_)) + "\n"; }
 
 Result<TomlDoc> TomlDoc::parse(std::string_view text, std::string_view what) {
-    auto table = toml::parse(text);
-    if (!table) return fail(Errc::parse, std::string(what) + ": " + table.error());
-    return TomlDoc(std::string(text), std::string(what), std::move(*table));
+#if TOML_EXCEPTIONS
+    try {
+        return TomlDoc(std::string(text), std::string(what), ::toml::parse(text));
+    } catch (const ::toml::parse_error& e) {
+        return fail(Errc::parse, std::string(what) + ": " + std::string(e.description()));
+    }
+#else
+    auto r = ::toml::parse(text);
+    if (!r) return fail(Errc::parse, std::string(what) + ": " + std::string(r.error().description()));
+    return TomlDoc(std::string(text), std::string(what), std::move(r).table());
+#endif
 }
 
 namespace {
@@ -395,7 +410,7 @@ std::string encode_key(std::string_view key) {
     const bool bare = !key.empty() && std::ranges::all_of(key, [](char c) {
         return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-';
     });
-    return bare ? std::string(key) : toml::write_value(toml::Value(std::string(key)));
+    return bare ? std::string(key) : toml_string(key);
 }
 
 std::string dotted(std::span<const std::string_view> path) {
@@ -435,16 +450,15 @@ void insert_in_section(std::string& text, const std::vector<Item>& items, KeyPat
 
 std::optional<std::string> TomlDoc::get(KeyPath path) const {
     if (path.empty()) return std::nullopt;
-    const toml::Table* table = &table_;
-    const toml::Value* item = nullptr;
+    const ::toml::table* table = &table_;
+    const ::toml::node* item = nullptr;
     for (auto key : path) {
         if (!table) return std::nullopt;
-        auto it = table->find(key);
-        if (it == table->end()) return std::nullopt;
-        item = &it->second;
+        item = table->get(key);
+        if (!item) return std::nullopt;
         table = item->as_table();
     }
-    if (const auto* s = item->as_string()) return *s;
+    if (const auto* s = item->as_string()) return s->get();
     return std::nullopt;
 }
 
@@ -453,11 +467,11 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
     const KeyPath parents = path.first(path.size() - 1);
     // How many leading parents exist as tables.
     std::size_t existing = 0;
-    const toml::Table* table = &table_;
+    const ::toml::table* table = &table_;
     for (auto parent : parents) {
-        auto it = table->find(parent);
-        if (it == table->end()) break;
-        table = it->second.as_table();
+        const ::toml::node* node = table->get(parent);
+        if (!node) break;
+        table = node->as_table();
         if (!table) {
             if (!value) return {};
             return fail(Errc::unsupported, what_ + ": " + debug(parent) + " is not a table");
@@ -477,7 +491,7 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
         }
         text.erase(found->decor_start, found->end - found->decor_start);
     } else {
-        const std::string encoded = toml::write_value(toml::Value(std::string(*value)));
+        const std::string encoded = toml_string(*value);
         const std::string line = encode_key(path.back()) + " = " + encoded + "\n";
         if (found != items.end()) {
             text.replace(found->value_start, found->value_end - found->value_start, encoded);
@@ -492,9 +506,9 @@ Result<> TomlDoc::set(KeyPath path, std::optional<std::string_view> value) {
             text += line;
         }
     }
-    auto reparsed = toml::parse(text);
+    auto reparsed = parse(text, what_);
     if (!reparsed) return fail(Errc::internal, "the edit of " + what_ + " didn\'t check out");
-    TomlDoc next(std::move(text), what_, std::move(*reparsed));
+    TomlDoc next = std::move(*reparsed);
     if (next.get(path) != (value ? std::optional<std::string>(std::string(*value)) : std::nullopt))
         return fail(Errc::internal, "the edit of " + what_ + " didn\'t check out");
     *this = std::move(next);

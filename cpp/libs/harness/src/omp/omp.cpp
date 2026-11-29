@@ -11,8 +11,7 @@
 #include "loa/runtime/tempfile.hpp"
 #include "loa/runtime/text.hpp"
 #include "loa/runtime/text_utf8.hpp"
-#include "loa/settings/models/config.hpp"
-#include "loa/settings/models/selector.hpp"
+#include "loa/settings/models.hpp"
 #include "mapper.hpp"
 #include "native.hpp"
 #include "rpc/frames.hpp"
@@ -501,40 +500,31 @@ Result<fs::path> config_path(const fs::path& program) {
     return fs::path(dir) / "config.yml";
 }
 
-Error config_error(const settings::models::Error& e) { return Error(Errc::invalid_argument, e.to_string()); }
-
 Result<contracts::ModelSettings> read_model(const fs::path& program) {
-    namespace m = settings::models;
     LOA_BIND(path, config_path(program));
-    auto config = m::config::OmpConfig::load(*path);
-    if (!config) return std::unexpected(config_error(config.error()));
-    auto role = config->model_role("default");
-    if (!role) return std::unexpected(config_error(role.error()));
+    LOA_BIND(config, settings::omp::OmpConfig::load(*path));
+    LOA_BIND(role, config->model_role("default"));
     if (!*role || (*role)->candidates.empty()) return contracts::ModelSettings{};
     const auto& selector = (*role)->candidates.front();
-    return contracts::ModelSettings{selector.is_role() ? "@" + selector.name() : selector.name(), selector.thinking()};
+    return contracts::ModelSettings{selector.role ? "@" + selector.name : selector.name, selector.thinking};
 }
 
 Result<> write_model(const fs::path& program, const contracts::ModelSettings& settings) {
-    namespace m = settings::models;
+    namespace m = settings::omp;
     LOA_BIND(path, config_path(program));
-    auto config = m::config::OmpConfig::load(*path);
-    if (!config) return std::unexpected(config_error(config.error()));
-    auto check = [](auto r) -> Result<> { return r ? Result<>{} : std::unexpected(config_error(r.error())); };
+    LOA_BIND(config, m::OmpConfig::load(*path));
     if (settings.model) {
-        auto selector = m::selector::Selector::parse(*settings.model);
-        auto role = config->model_role("default");
-        if (!selector || !role) return std::unexpected(config_error(selector ? role.error() : selector.error()));
-        auto candidates = *role ? std::move((*role)->candidates) : std::vector<m::selector::Selector>{};
-        auto choice = selector->is_role() ? m::selector::Selector::role(selector->name(), settings.effort)
-                                          : m::selector::Selector::model(selector->name(), settings.effort);
+        LOA_BIND(selector, m::Selector::parse(*settings.model));
+        LOA_BIND(role, config->model_role("default"));
+        auto candidates = *role ? std::move((*role)->candidates) : std::vector<m::Selector>{};
+        m::Selector choice{selector->role, selector->name, settings.effort};
         if (candidates.empty()) candidates.push_back(std::move(choice));
         else candidates.front() = std::move(choice);
-        LOA_CHECK(check(config->set_model_role("default", candidates)));
+        LOA_CHECK(config->set_model_role("default", candidates));
     } else {
-        LOA_CHECK(check(config->clear_model_role("default")));
+        LOA_CHECK(config->clear_model_role("default"));
     }
-    return check(config->save());
+    return config->save();
 }
 
 contracts::AccountOps account_ops(std::optional<fs::path> exe) {
@@ -579,7 +569,7 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
         LOA_BIND(e, account_rpc(program, a));
         return omp::models(**e);
     };
-    ops.efforts = settings::models::selector::THINKING_LEVELS;
+    ops.efforts = settings::omp::THINKING_LEVELS;
     ops.config_path = [program] {
         auto p = config_path(program);
         return p ? std::optional(*p) : std::nullopt;

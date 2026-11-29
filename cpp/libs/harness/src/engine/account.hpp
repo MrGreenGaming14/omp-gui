@@ -15,7 +15,7 @@
 #include "loa/contracts/account.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/proc.hpp"
-#include "loa/settings/app/toml.hpp"
+#include <toml++/toml.hpp>
 
 namespace loa::harness::account {
 
@@ -98,11 +98,11 @@ class TomlDoc {
     [[nodiscard]] std::string render() const { return text_; }
 
   private:
-    TomlDoc(std::string text, std::string what, settings::app::toml::Table table)
+    TomlDoc(std::string text, std::string what, ::toml::table table)
         : text_(std::move(text)), what_(std::move(what)), table_(std::move(table)) {}
     std::string text_;
     std::string what_;
-    settings::app::toml::Table table_;
+    ::toml::table table_;
 };
 
 // The file's text, empty when missing; `write_text` replaces it atomically.

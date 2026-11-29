@@ -1,4 +1,5 @@
 find_package(CURL REQUIRED)
+find_package(tomlplusplus REQUIRED)
 
 add_library(loa_harness STATIC
   src/engine/account.cpp
@@ -34,7 +35,7 @@ add_library(loa_harness STATIC
   src/acp/mapper.cpp)
 add_library(loa::harness ALIAS loa_harness)
 target_include_directories(loa_harness PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(loa_harness PUBLIC loa::contracts loa::core loa::runtime PRIVATE loa::settings CURL::libcurl)
+target_link_libraries(loa_harness PUBLIC loa::contracts loa::core loa::runtime PRIVATE loa::settings CURL::libcurl tomlplusplus::tomlplusplus)
 
 # Shared test fixture (scripted dialect), also linked by other modules' tests.
 add_library(loa_harness_testing INTERFACE)
