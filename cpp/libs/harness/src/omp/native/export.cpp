@@ -1,11 +1,7 @@
 // DOM to omp JSONL session file.
 
-#include <algorithm>
 #include <format>
-#include <optional>
-#include <utility>
 #include <unordered_set>
-#include <vector>
 
 #include "internal.hpp"
 #include "loa/core/schema.hpp"
@@ -28,7 +24,6 @@ using loa::core::Role;
 namespace {
 
 std::string_view str_or_empty(const Node& node, std::string_view name) { return node.str_attr(name).value_or(""); }
-
 json::Array text_content(const std::string& text) { return json::Array{json::Object{{"type", "text"}, {"text", text}}}; }
 
 // Builds entries for DOM content that has no raw line.
@@ -37,14 +32,11 @@ class Writer {
     json::Value parent; // id of the last entry written, the parent of the next one
     std::unordered_set<std::string> used; // entry ids already in the file
     std::vector<json::Object> entries;
-
     void compaction(const Node& node) {
         const std::int64_t ts = node.int_attr(attr::CREATED).value_or(0);
-        emit(node.id, ts, "compaction",
-             {{"summary", node.text}, {"tokensBefore", node.int_attr(attr::TOKENS_BEFORE).value_or(0)}});
+        emit(node.id, ts, "compaction", {{"summary", node.text}, {"tokensBefore", node.int_attr(attr::TOKENS_BEFORE).value_or(0)}});
         first_kept_.push_back(entries.size() - 1);
     }
-
     // Writes a live turn: user messages, then each run of assistant messages and calls as one
     // assistant message followed by the calls' results.
     void turn(const Dom& dom, const Node& turn) {
@@ -66,7 +58,6 @@ class Writer {
 
   private:
     std::vector<std::size_t> first_kept_; // synthesized compactions waiting for the next entry's id
-
     // Appends an entry with the base fields and links it to the previous one.
     void emit(NodeId node, std::int64_t ts, std::string_view kind, json::Object fields) {
         const std::string base = std::format("{:08x}", node.value);
@@ -80,14 +71,12 @@ class Writer {
         for (auto& [name, value] : fields) set(entry, name, std::move(value));
         entries.push_back(std::move(entry));
     }
-
     // Inserts or replaces, keeping an existing key's position.
     static void set(json::Object& map, std::string_view key, json::Value value) {
         auto it = std::ranges::find_if(map, [&](const auto& member) { return member.first == key; });
         if (it != map.end()) it->second = std::move(value);
         else map.emplace_back(std::string(key), std::move(value));
     }
-
     // Writes the pending assistant messages and calls, then the call results.
     void assistant(const Dom& dom, NodeId turn, std::vector<const Node*>& group, std::int64_t ts) {
         if (group.empty()) return;
@@ -120,10 +109,7 @@ class Writer {
         const Node* usage = nullptr;
         for (const Node* item : group) {
             if (item->kind != ElementKind::Message) continue;
-            if (auto usages = dom.children_of_kind(item->id, ElementKind::Usage); !usages.empty()) {
-                usage = usages.front();
-                break;
-            }
+            if (auto usages = dom.children_of_kind(item->id, ElementKind::Usage); !usages.empty()) { usage = usages.front(); break; }
         }
         if (!usage)
             if (auto usages = dom.children_of_kind(turn, ElementKind::Usage); !usages.empty()) usage = usages.front();
@@ -133,9 +119,8 @@ class Writer {
         const loa::core::Value* cost_attr = usage ? usage->attr(attr::COST) : nullptr;
         const double cost = cost_attr ? cost_attr->as_float().value_or(0.0) : 0.0;
         std::string_view stop_reason = "stop";
-        if (has_call) {
-            stop_reason = "toolUse";
-        } else if (const Node* node = dom.get(turn)) {
+        if (has_call) stop_reason = "toolUse";
+        else if (const Node* node = dom.get(turn)) {
             const auto status = node->str_attr(attr::STATUS);
             if (status == "error") stop_reason = "error";
             else if (status == "cancelled") stop_reason = "aborted";
@@ -146,10 +131,8 @@ class Writer {
             {"totalTokens", count(attr::INPUT_TOKENS) + count(attr::OUTPUT_TOKENS)},
             {"cost", json::Object{{"input", 0}, {"output", 0}, {"cacheRead", 0}, {"cacheWrite", 0}, {"total", cost}}}};
         json::Object message{{"role", "assistant"}, {"content", std::move(content)}, {"api", "unknown"},
-                             {"provider", provider}, {"model", model_name}, {"usage", std::move(usage_json)},
-                             {"stopReason", stop_reason}, {"timestamp", ts}};
+                             {"provider", provider}, {"model", model_name}, {"usage", std::move(usage_json)}, {"stopReason", stop_reason}, {"timestamp", ts}};
         emit(first, ts, "message", {{"message", std::move(message)}});
-
         for (const Node* call : group) {
             if (call->kind != ElementKind::Call) continue;
             const auto results = dom.children_of_kind(call->id, ElementKind::Result);
@@ -169,25 +152,21 @@ class Writer {
 Result<std::string> export_string(const Dom& dom) {
     const Node* session = dom.root();
     if (!session || session->kind != ElementKind::Session)
-        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the DOM has no <session> root")));
-
+        return kit::format("the DOM has no <session> root");
     std::vector<std::pair<std::int64_t, std::string_view>> raws;
     for (const Node& node : dom.iter()) {
         const auto line = node.int_attr(X_LINE);
         if (!line) continue;
         std::string_view raw;
-        if (node.kind == ElementKind::Ext) {
-            raw = node.text;
-        } else if (auto entry = node.str_attr(X_ENTRY)) {
-            raw = *entry;
-        } else {
+        if (node.kind == ElementKind::Ext) raw = node.text;
+        else if (auto entry = node.str_attr(X_ENTRY)) raw = *entry;
+        else {
             return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::format("<{}> {} has {} but no {}", loa::core::as_str(node.kind),
                                                                     loa::core::to_string(node.id), X_LINE, X_ENTRY))));
         }
         raws.emplace_back(*line, raw);
     }
     std::ranges::stable_sort(raws, {}, &std::pair<std::int64_t, std::string_view>::first);
-
     std::string out;
     Writer writer;
     for (const auto& [_, raw] : raws) {
@@ -212,7 +191,6 @@ Result<std::string> export_string(const Dom& dom) {
         if (auto title = session->str_attr(attr::TITLE)) header.emplace_back("title", *title);
         out += to_line(json::Value(std::move(header))) + '\n';
     }
-
     for (const Node* child : dom.children(session->id)) {
         if (child->kind == ElementKind::Turn) {
             bool has_line = false;

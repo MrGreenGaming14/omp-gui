@@ -208,6 +208,10 @@ Result<std::string> encode(const Config& config) {
     return write(doc);
 }
 
+Result<json::Value> parse_toml_json(std::string_view text) {
+    return parse_toml(text).transform([](const toml::table& t) { return from_toml(t); });
+}
+
 // ---- validation ----
 
 namespace {

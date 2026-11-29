@@ -16,26 +16,18 @@ using kit::jx::str_at;
 namespace {
 
 constexpr std::string_view DEFAULT_URL = "http://127.0.0.1:4096";
-
 std::optional<Json> provider_model(std::string_view model) {
     auto split = kit::split_model(model);
     if (!split) return std::nullopt;
     return Json(Object{{"providerID", split->first}, {"modelID", split->second}});
 }
-
 std::string base_url(const contracts::SessionConfig& c) {
     std::string base = c.executable ? c.executable->string() : std::string(DEFAULT_URL);
     while (!base.empty() && base.back() == '/') base.pop_back();
     return base;
 }
-
-struct State {
-    std::optional<Mapper> mapper;
-    core::SessionMode mode = core::SessionMode::Normal;
-};
-
+struct State { std::optional<Mapper> mapper; core::SessionMode mode = core::SessionMode::Normal; };
 Result<Json> post(Engine& e, const std::string& path, Json body) { return e.http("POST", path, &body); }
-
 Json mcp_transport(const contracts::McpServerSpec& server) {
     if (auto* http = std::get_if<contracts::McpHttp>(&server.transport))
         return Object{{"type", "remote"}, {"url", http->url}, {"headers", Object(http->headers.begin(), http->headers.end())}};
@@ -44,7 +36,6 @@ Json mcp_transport(const contracts::McpServerSpec& server) {
     command.insert(command.end(), stdio.args.begin(), stdio.args.end());
     return Object{{"type", "local"}, {"command", std::move(command)}, {"environment", Object(stdio.env.begin(), stdio.env.end())}};
 }
-
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     s.mode = config.mode.value_or(core::SessionMode::Normal);
@@ -76,10 +67,8 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
         LOA_CHECK(e.http("GET", path));
     }
     LOA_CHECK(m->cancel_turn(w));
-    s.mapper.emplace(std::move(*m));
-    return {};
+    s.mapper.emplace(std::move(*m)); return {};
 }
-
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     const auto message_id = ids::ascending("msg", core::now_ms());
     Array parts{Object{{"type", "text"}, {"text", p.text}}};
@@ -98,23 +87,17 @@ Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
     if (s.mode == core::SessionMode::Plan) body.set("agent", "plan");
     LOA_BIND(turn, s.mapper->begin_turn(e.writer(), message_id, p.text, p.by));
     auto sent = post(e, "/session/" + s.mapper->native_id() + "/prompt_async", std::move(body));
-    if (!sent) {
-        LOA_CHECK(s.mapper->fail_turn(e.writer(), *turn, sent.error().msg));
-        return std::unexpected(sent.error());
-    }
+    if (!sent) { LOA_CHECK(s.mapper->fail_turn(e.writer(), *turn, sent.error().msg)); return std::unexpected(sent.error()); }
     return {};
 }
-
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
     const auto w = e.writer();
-    return std::visit(
-        [&](const auto& c) -> Result<> {
+    return std::visit([&](const auto& c) -> Result<> {
             using T = std::decay_t<decltype(c)>;
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
                 if (s.mapper->state() == contracts::SessionState::Idle) return {};
-                LOA_CHECK(post(e, "/session/" + s.mapper->native_id() + "/abort", Object{}));
-                return s.mapper->cancel_turn(w);
+                LOA_CHECK(post(e, "/session/" + s.mapper->native_id() + "/abort", Object{})); return s.mapper->cancel_turn(w);
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
                 LOA_BIND(reply, s.mapper->plan_reply(c.decision, c));
                 if (*reply && !(*reply)->path.empty())
@@ -137,10 +120,8 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else {
                 return kit::unsupported("opencode", "this command");
             }
-        },
-        cmd);
+        }, cmd);
 }
-
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(providers, e.http("GET", "/config/providers"));
     std::vector<contracts::HarnessModel> out;
@@ -156,7 +137,6 @@ Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     }
     return out;
 }
-
 Dialect dialect() {
     auto s = std::make_shared<State>();
     Dialect d;
@@ -166,8 +146,7 @@ Dialect dialect() {
         if (const char* password = std::getenv("OPENCODE_SERVER_PASSWORD"); password && *password) {
             const char* user = std::getenv("OPENCODE_SERVER_USERNAME");
             const std::string pair = std::string(user && *user ? user : "opencode") + ":" + password;
-            launch.headers.emplace_back("Authorization",
-                                        "Basic " + core::base64::encode({reinterpret_cast<const std::uint8_t*>(pair.data()), pair.size()}));
+            launch.headers.emplace_back("Authorization", "Basic " + core::base64::encode({reinterpret_cast<const std::uint8_t*>(pair.data()), pair.size()}));
         }
         return launch;
     };
@@ -175,13 +154,11 @@ Dialect dialect() {
     d.send = [s](Engine& e, const contracts::Command& c) { return send(e, *s, c); };
     d.decode = [s](Engine& e, Json frame) {
         if (!s->mapper) return;
-        if (auto event = parse_event(frame)) (void)s->mapper->apply_event(e.writer(), *event);
+        (void)s->mapper->apply_event(e.writer(), frame);
     };
     d.state = [s] { return s->mapper ? s->mapper->state() : contracts::SessionState::Idle; };
     d.models = [](Engine& e) { return models(e); };
-    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true,
-              .mcp_servers = true};
-    return d;
+    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true, .mcp_servers = true}; return d;
 }
 
 } // namespace
@@ -199,15 +176,13 @@ Harness opencode_row() {
             core::MemorySink sink;
             Harness probe{meta, [] {
                               Dialect d = dialect();
-                              d.open = [](Engine&, contracts::Mode, const core::Dom&) -> Result<> { return {}; };
-                              return d;
+                              d.open = [](Engine&, contracts::Mode, const core::Dom&) -> Result<> { return {}; }; return d;
                           }, {}, std::nullopt};
             auto e = Engine::start(probe, config, contracts::Mode::start, sink);
             auto health = e ? (*e)->http("GET", "/global/health") : Result<Json>(std::unexpected(e.error()));
             if (!health) health = e ? (*e)->http("GET", "/config/providers") : health;
             if (!health)
-                return {health.error().code == Errc::rejected ? contracts::AvailabilityStatus::Incompatible
-                                                              : contracts::AvailabilityStatus::Unreachable,
+                return {health.error().code == Errc::rejected ? contracts::AvailabilityStatus::Incompatible : contracts::AvailabilityStatus::Unreachable,
                         "no OpenCode server at " + base + "; start `opencode serve`", {}, {}};
             auto version = str_at(&*health, "version");
             return {contracts::AvailabilityStatus::Ready, std::string(version.value_or(base)), {},

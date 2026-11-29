@@ -1,12 +1,10 @@
 #pragma once
 
-#include <memory>
-#include <optional>
-#include <string_view>
-#include <vector>
+// omp2 (oh-my-pi `omp2` branch, commit 2f92f3b5) speaks RPC v1 frames (`type`) plus `patch@1`,
+// `stream@1` and `snapshot@1` DOM records (`kind`); `set_dom_subscription` is assumed: omp2's
+// public RPC stream carries no DOM yet.
 
 #include "../kit.hpp"
-#include "wire.hpp"
 
 namespace loa::harness::omp2 {
 
@@ -22,9 +20,11 @@ class Omp2Mapper {
     [[nodiscard]] static Omp2Mapper from_dom(const core::Dom& dom);
     [[nodiscard]] loa::Result<core::NodeId> begin(const core::DomWriter& w, const contracts::Prompt& prompt);
     [[nodiscard]] loa::Result<> finish(const core::DomWriter& w, core::TurnStatus status);
-    loa::Result<std::vector<wire::Reply>> apply(wire::Input input, const core::DomWriter& w);
-    loa::Result<std::optional<wire::Reply>> answer(core::NodeId decision, const contracts::Answer& answer,
-                                                         const core::DomWriter& w);
+    // One stdout line; `Errc::parse` when it is neither a DOM record nor a frame, `Errc::protocol`
+    // when it doesn't fit the replicated DOM.
+    loa::Result<> apply(const Json& msg, const core::DomWriter& w);
+    // The frame answering `decision`: `{"type":"approve",…}` or `{"type":"extension_ui_response",…}`.
+    loa::Result<std::optional<Json>> answer(core::NodeId decision, const contracts::Answer& answer, const core::DomWriter& w);
     [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const;
     kit::TurnLedger<std::string>& ledger_mut();
 

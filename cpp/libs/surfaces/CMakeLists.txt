@@ -1,8 +1,4 @@
-find_package(PNG REQUIRED)
-find_package(JPEG REQUIRED)
-find_package(GIF REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Pdf)
 find_package(ZLIB REQUIRED)
 pkg_check_modules(OPENH264 REQUIRED IMPORTED_TARGET openh264)
@@ -33,7 +29,7 @@ loa_proto(loa_surfaces proto/surface.proto)
 target_include_directories(loa_surfaces PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(loa_surfaces PUBLIC loa::contracts loa::core loa::mcp loa::runtime pugixml::pugixml
-  PRIVATE PNG::PNG JPEG::JPEG GIF::GIF PkgConfig::WEBP Qt6::Pdf Qt6::Gui ZLIB::ZLIB OpenSSL::Crypto PkgConfig::OPENH264 PkgConfig::MINIZIP
+  PRIVATE Qt6::Pdf Qt6::Gui ZLIB::ZLIB OpenSSL::Crypto PkgConfig::OPENH264 PkgConfig::MINIZIP
     PkgConfig::LWS)
 if(LOA_SURFACES_REMOTE_VIDEO)
   target_compile_definitions(loa_surfaces PUBLIC LOA_SURFACES_REMOTE_VIDEO)
@@ -41,7 +37,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(loa_surfaces PRIVATE PkgConfig::XCB)
 endif()
-# Only src/docs.cpp includes Qt; keep moc and friends off the rest.
+# No QObject subclasses here; keep moc and friends off.
 set_target_properties(loa_surfaces PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 
 loa_add_test(surfaces

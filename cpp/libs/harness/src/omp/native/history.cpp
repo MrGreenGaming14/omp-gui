@@ -2,9 +2,7 @@
 
 #include "../native.hpp"
 
-#include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <fstream>
 #include <system_error>
 #include <tuple>
@@ -24,32 +22,26 @@ namespace {
 // Maximum prefix bytes inspected per file so large transcripts stay bounded.
 constexpr std::size_t MAX_PREFIX_BYTES = 64 * 1024;
 
-template <typename T>
-using IoResult = std::expected<T, Error>;
-
+template <typename T> using IoResult = std::expected<T, Error>;
 Error io_error(const std::error_code& ec, std::string_view what = {}) {
-    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found
-                    : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
+    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
                     : ec == std::errc::permission_denied ? ErrorCode::permission_denied : ErrorCode::io;
     std::string message = ec.message() + " (os error " + std::to_string(ec.value()) + ")";
     if (!what.empty()) message = std::string(what) + ": " + message;
     return Error(code, std::move(message));
 }
-
 std::optional<std::string_view> str_field(const json::Value& map, std::string_view key) {
     const json::Value* field = map.find(key);
     const std::string* text = field ? field->as_string() : nullptr;
     if (!text) return std::nullopt;
     return *text;
 }
-
 std::optional<std::string_view> non_empty_str(const json::Value& map, std::string_view key) {
     auto text = str_field(map, key);
     if (!text || std::ranges::all_of(*text, [](unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }))
         return std::nullopt;
     return text;
 }
-
 using loa::runtime::text::valid_utf8;
 
 // The first title slot (if any), then the session header. Malformed JSON lines are skipped.
@@ -65,16 +57,12 @@ std::optional<std::pair<std::optional<json::Value>, json::Value>> read_header(st
         if (line.empty()) continue;
         auto parsed = json::parse(line);
         if (!parsed || !parsed->is_object()) continue;
-        if (!title_slot && str_field(*parsed, "type") == "title") {
-            title_slot = std::move(*parsed);
-            continue;
-        }
+        if (!title_slot && str_field(*parsed, "type") == "title") { title_slot = std::move(*parsed); continue; }
         if (str_field(*parsed, "type") != "session") return std::nullopt;
         return std::pair(std::move(title_slot), std::move(*parsed));
     }
     return std::nullopt;
 }
-
 IoResult<std::optional<ProjectSession>> inspect_session(const fs::path& path, const fs::path& canonical_folder) {
     errno = 0;
     std::ifstream file(path, std::ios::binary);
@@ -139,7 +127,6 @@ std::expected<std::vector<ProjectSession>, Error> matching_sessions(const fs::pa
     }
     return sessions;
 }
-
 std::expected<void, Error> remove_sessions(
     const std::vector<ProjectSession>& sessions, const std::function<std::expected<void, Error>(const fs::path&)>& remove_dir) {
     for (const ProjectSession& session : sessions) {
@@ -167,21 +154,16 @@ std::expected<std::vector<ProjectSession>, Error> project_history(const fs::path
         return std::tie(b.modified, a.path, a.id) < std::tie(a.modified, b.path, b.id);
     });
     std::unordered_set<std::string> seen;
-    std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; });
-    return sessions;
+    std::erase_if(*sessions, [&](const ProjectSession& session) { return !seen.insert(session.id).second; }); return sessions;
 }
-
 std::expected<std::optional<ProjectSession>, Error> project_session(const fs::path& path, const fs::path& folder) {
-    LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder));
-    return inspect_session(path, *canonical_folder);
+    LOA_BIND(canonical_folder, loa::runtime::fs::canonicalize(folder)); return inspect_session(path, *canonical_folder);
 }
-
 std::expected<void, Error> delete_project_session(const fs::path& agent_dir, const fs::path& folder, std::string_view id) {
     LOA_BIND(sessions, matching_sessions(agent_dir, folder));
     std::erase_if(*sessions, [&](const ProjectSession& session) { return session.id != id; });
     if (sessions->empty())
-        return std::unexpected(Error(Errc::not_found,
-                                     "no saved OMP session " + std::string(id) + " for " + folder.string()));
+        return std::unexpected(Error(Errc::not_found, "no saved OMP session " + std::string(id) + " for " + folder.string()));
     return remove_sessions(*sessions, [](const fs::path& path) -> std::expected<void, Error> {
         std::error_code ec;
         fs::remove_all(path, ec);

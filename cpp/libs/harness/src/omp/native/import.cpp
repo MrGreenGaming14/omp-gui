@@ -1,11 +1,7 @@
 // omp JSONL session file to DOM.
 
-#include <algorithm>
 #include <format>
-#include <optional>
-#include <unordered_map>
 #include <unordered_set>
-#include <vector>
 
 #include "internal.hpp"
 #include "loa/core/schema.hpp"
@@ -37,11 +33,9 @@ struct Line {
 
 // The member `key` (the last one, as serde_json keeps for duplicate keys).
 const json::Value* get(const json::Object& map, std::string_view key) {
-    auto it = std::ranges::find_if(map.rbegin(), map.rend(), [&](const auto& m) { return m.first == key; });
-    return it == map.rend() ? nullptr : &it->second;
+    auto it = std::ranges::find_if(map.rbegin(), map.rend(), [&](const auto& m) { return m.first == key; }); return it == map.rend() ? nullptr : &it->second;
 }
 json::Value* get_mut(json::Object& map, std::string_view key) { return const_cast<json::Value*>(get(map, key)); }
-
 std::optional<std::string_view> str_field(const json::Object& map, std::string_view key) {
     const json::Value* v = get(map, key);
     const std::string* s = v ? v->as_string() : nullptr;
@@ -107,10 +101,7 @@ void migrate(Line& header, std::vector<Line>& entries) {
     for (Line& entry : entries) {
         json::Value* message = str_field(entry.json, "type") == "message" ? get_mut(entry.json, "message") : nullptr;
         json::Object* fields = message ? message->as_object() : nullptr;
-        if (fields && str_field(*fields, "role") == "hookMessage") {
-            insert(*fields, "role", "custom");
-            entry.changed = true;
-        }
+        if (fields && str_field(*fields, "role") == "hookMessage") { insert(*fields, "role", "custom"); entry.changed = true; }
     }
     insert(header.json, "version", json::Value(VERSION));
     header.changed = true;
@@ -134,8 +125,7 @@ std::vector<std::size_t> active_path(const std::vector<Line>& entries) {
         if (auto parent = str_field(entry.json, "parentId"))
             if (auto it = by_id.find(*parent); it != by_id.end()) current = it->second;
     }
-    std::ranges::reverse(path);
-    return path;
+    std::ranges::reverse(path); return path;
 }
 
 // Attributes of an `<ext>` that keeps `line` as its text.
@@ -146,36 +136,24 @@ Attrs ext_attrs(std::string_view kind, const Line& line) {
 // Adds the entry's raw line and position to an element's attributes.
 Attrs marked(Attrs attrs, const Line& entry) {
     attrs.insert_or_assign(std::string(detail::X_ENTRY), entry.raw);
-    attrs.insert_or_assign(std::string(detail::X_LINE), entry.line);
-    return attrs;
+    attrs.insert_or_assign(std::string(detail::X_LINE), entry.line); return attrs;
 }
-
-bool flag(const json::Object& map, std::string_view key) {
-    const json::Value* v = get(map, key);
-    return v && v->as_bool() && *v->as_bool();
-}
-
+bool flag(const json::Object& map, std::string_view key) { const json::Value* v = get(map, key); return v && v->as_bool() && *v->as_bool(); }
 struct OpenTurn {
     NodeId node;
     std::int64_t last_ts; // of the last entry placed in the turn: its `ended`
     TurnStatus status; // from the last assistant `stopReason`
     std::unordered_map<std::string, NodeId> calls; // by tool call id
 };
-
 class Importer {
   public:
     Importer(PatchSink& sink, NodeId session) : sink_(sink), session_(session) {}
-
     Result<NodeId> insert(NodeId parent, ElementKind kind, Attrs attrs, std::string text, std::int64_t ts) {
-        LOA_COMMIT(patch, sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts));
-        return patch->node;
+        LOA_COMMIT(patch, sink_.commit_at(Draft::insert(parent, kind, std::move(attrs), std::move(text)), ts)); return patch->node;
     }
-
     Result<> set(NodeId node, std::string_view name, Value value, std::int64_t ts) {
-        LOA_COMMIT(patch, sink_.commit_at(Draft::set(node, std::string(name), std::move(value)), ts));
-        return {};
+        LOA_COMMIT(patch, sink_.commit_at(Draft::set(node, std::string(name), std::move(value)), ts)); return {};
     }
-
     // Maps one entry of the active path.
     Result<> entry(const Line& entry) {
         const json::Object& json = entry.json;
@@ -196,14 +174,11 @@ class Importer {
         if (update) LOA_CHECK(set(session_, update->first, std::move(update->second), entry.ts));
         return ext(entry, type);
     }
-
     // Keeps an entry as `<ext type>` under the open turn, or the session.
     Result<> ext(const Line& entry, std::string_view kind) {
         if (turn_) turn_->last_ts = entry.ts;
-        LOA_CHECK(insert(turn_ ? turn_->node : session_, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts));
-        return {};
+        LOA_CHECK(insert(turn_ ? turn_->node : session_, ElementKind::Ext, ext_attrs(kind, entry), entry.raw, entry.ts)); return {};
     }
-
     Result<> close_turn() {
         if (!turn_) return {};
         OpenTurn open = std::move(*turn_);
@@ -223,34 +198,24 @@ class Importer {
         if (role == "toolResult") return tool_result(entry, *message);
         return ext(entry, std::format("message:{}", role));
     }
-
     Result<> user(const Line& entry, const json::Object& message) {
         LOA_CHECK(close_turn());
         const auto id = str_field(entry.json, "id");
         Attrs turn_attrs{{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), entry.ts}};
         Attrs attrs{{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done}};
-        if (id) {
-            turn_attrs.emplace(attr::ID, *id);
-            attrs.emplace(attr::ID, *id);
-        }
+        if (id) { turn_attrs.emplace(attr::ID, *id); attrs.emplace(attr::ID, *id); }
         LOA_BIND(turn, start_turn(std::move(turn_attrs), entry.ts));
-        LOA_CHECK(insert(*turn, ElementKind::Message, marked(std::move(attrs), entry), content_text(get(message, "content")), entry.ts));
-        return {};
+        LOA_CHECK(insert(*turn, ElementKind::Message, marked(std::move(attrs), entry), content_text(get(message, "content")), entry.ts)); return {};
     }
-
     Result<> assistant(const Line& entry, const json::Object& message) {
         const std::int64_t ts = entry.ts;
         NodeId turn;
         if (turn_) turn = turn_->node;
-        else {
-            LOA_BIND(started, start_turn({{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), ts}}, ts));
-            turn = *started;
-        }
+        else { LOA_BIND(started, start_turn({{std::string(attr::STATUS), TurnStatus::Running}, {std::string(attr::STARTED), ts}}, ts)); turn = *started; }
         std::optional<std::string> model;
         const auto provider = str_field(message, "provider"), model_name = str_field(message, "model");
         if (provider && model_name) model = std::format("{}/{}", *provider, *model_name);
         else if (model_name || provider) model = std::string(model_name ? *model_name : *provider);
-
         bool marked_once = false;
         auto mark_first = [&](Attrs attrs) { return std::exchange(marked_once, true) ? attrs : marked(std::move(attrs), entry); };
         std::optional<NodeId> last_message;
@@ -302,7 +267,6 @@ class Importer {
         }
         return {};
     }
-
     Result<> tool_result(const Line& entry, const json::Object& message) {
         std::optional<NodeId> call;
         if (auto id = str_field(message, "toolCallId"); id && turn_)
@@ -310,30 +274,24 @@ class Importer {
         if (!call) return ext(entry, "message");
         const std::int64_t ts = entry.ts;
         const bool is_error = flag(message, "isError");
-        LOA_CHECK(insert(*call, ElementKind::Result, marked({{std::string(attr::IS_ERROR), is_error}}, entry),
-                         content_text(get(message, "content")), ts));
+        LOA_CHECK(insert(*call, ElementKind::Result, marked({{std::string(attr::IS_ERROR), is_error}}, entry), content_text(get(message, "content")), ts));
         LOA_CHECK(set(*call, attr::STATUS, is_error ? CallStatus::Error : CallStatus::Done, ts));
         LOA_CHECK(set(*call, attr::ENDED, ts, ts));
         if (turn_) turn_->last_ts = ts;
         return {};
     }
-
     Result<> compaction(const Line& entry) {
         Value::List covers(turns_.begin(), turns_.end());
         Attrs attrs{{std::string(attr::COVERS), std::move(covers)}, {std::string(attr::CREATED), entry.ts}};
         const json::Value* tokens_value = get(entry.json, "tokensBefore");
         if (auto tokens = tokens_value ? tokens_value->as_i64() : std::nullopt) attrs.emplace(attr::TOKENS_BEFORE, *tokens);
-        LOA_CHECK(insert(session_, ElementKind::Compaction, marked(std::move(attrs), entry), string_field(entry.json, "summary"), entry.ts));
-        return {};
+        LOA_CHECK(insert(session_, ElementKind::Compaction, marked(std::move(attrs), entry), string_field(entry.json, "summary"), entry.ts)); return {};
     }
-
     Result<NodeId> start_turn(Attrs attrs, std::int64_t ts) {
         LOA_BIND(turn, insert(session_, ElementKind::Turn, std::move(attrs), "", ts));
         turns_.push_back(*turn);
-        turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}};
-        return *turn;
+        turn_ = OpenTurn{*turn, ts, TurnStatus::Done, {}}; return *turn;
     }
-
     PatchSink& sink_;
     NodeId session_;
     std::optional<OpenTurn> turn_;
@@ -358,18 +316,16 @@ std::string content_text(const json::Value* content) {
     }
     return out;
 }
-
 Result<> import_str(std::string_view text, PatchSink& sink, std::string_view node) {
     std::vector<Line> lines = parse_lines(text);
     std::size_t next = !lines.empty() && str_field(lines[0].json, "type") == "title" ? 1 : 0;
-    if (next >= lines.size()) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the file has no session header")));
+    if (next >= lines.size()) return kit::format("the file has no session header");
     std::optional<Line> title_slot;
     if (next) title_slot = std::move(lines[0]);
     Line header = std::move(lines[next++]);
     if (str_field(header.json, "type") != "session" || !str_field(header.json, "id"))
-        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::format("line {} isn't a session header", header.line))));
+        return kit::format(std::format("line {} isn't a session header", header.line));
     std::vector<Line> entries(std::make_move_iterator(lines.begin() + static_cast<std::ptrdiff_t>(next)), std::make_move_iterator(lines.end()));
-
     migrate(header, entries);
     const auto timestamp = [](const Line& line) -> std::optional<std::int64_t> {
         auto stamp = str_field(line.json, "timestamp");
@@ -382,7 +338,6 @@ Result<> import_str(std::string_view text, PatchSink& sink, std::string_view nod
         if (entry.changed) entry.raw = to_line(entry.json);
         previous = entry.ts = timestamp(entry).value_or(previous);
     }
-
     std::optional<std::string_view> title;
     if (title_slot) title = str_field(title_slot->json, "title");
     if (!title) title = str_field(header.json, "title");
@@ -394,14 +349,10 @@ Result<> import_str(std::string_view text, PatchSink& sink, std::string_view nod
     if (title) attrs.emplace(attr::TITLE, *title);
     LOA_COMMIT(root, sink.commit_at(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, std::move(attrs), ""), header.ts));
     const NodeId session = root->node;
-
     Importer importer(sink, session);
     if (title_slot) LOA_CHECK(importer.insert(session, ElementKind::Ext, ext_attrs("title", *title_slot), title_slot->raw, header.ts));
     std::vector<bool> on_path(entries.size(), false);
-    for (std::size_t index : active_path(entries)) {
-        on_path[index] = true;
-        LOA_CHECK(importer.entry(entries[index]));
-    }
+    for (std::size_t index : active_path(entries)) { on_path[index] = true; LOA_CHECK(importer.entry(entries[index])); }
     LOA_CHECK(importer.close_turn());
     for (std::size_t index = 0; index < entries.size(); ++index)
         if (!on_path[index]) LOA_CHECK(importer.insert(session, ElementKind::Ext, ext_attrs("branch", entries[index]), entries[index].raw, entries[index].ts));

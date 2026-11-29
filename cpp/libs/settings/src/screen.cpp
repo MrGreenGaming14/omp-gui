@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <map>
 
-#include "loa/settings/models.hpp"
+#include "util.hpp"
 
 namespace loa::settings::omp {
 namespace {
@@ -31,23 +31,6 @@ std::vector<std::string> everywhere(const OmpConfig& config, ScopedList list) {
     return out;
 }
 
-Result<std::vector<Selector>> parse_all(std::span<const std::string> entries) {
-    std::vector<Selector> out;
-    for (const auto& entry : entries) {
-        std::string_view rest = entry;
-        for (auto comma = rest.find(','); true; comma = rest.find(',')) {
-            if (auto part = rest.substr(0, comma); part.find_first_not_of(" \t") != part.npos) {
-                auto s = Selector::parse(part);
-                if (!s) return std::unexpected(std::move(s.error()));
-                out.push_back(std::move(*s));
-            }
-            if (comma == rest.npos) break;
-            rest.remove_prefix(comma + 1);
-        }
-    }
-    return out;
-}
-
 void apply_roles(OmpConfig& config, const std::vector<RoleChain>& before, const std::vector<RoleChain>& after, std::vector<Step>& out) {
     for (const auto& old : before) {
         if (by(after, old.role, &RoleChain::role)) continue;
@@ -66,7 +49,7 @@ void apply_roles(OmpConfig& config, const std::vector<RoleChain>& before, const 
             continue;
         }
         if (!old || old->chain.empty() || old->chain.front() != next.chain.front()) {
-            auto candidates = parse_all(std::span(next.chain).first(1));
+            auto candidates = selectors(std::span(next.chain).first(1));
             out.push_back(candidates ? step(where, config.set_model_role(next.role, *candidates)) : error(where, candidates.error().msg));
         }
         const auto fallbacks = std::span(next.chain).subspan(1);
@@ -74,7 +57,7 @@ void apply_roles(OmpConfig& config, const std::vector<RoleChain>& before, const 
         if (fallbacks.empty()) {
             out.push_back(step(where, config.clear_fallback_chain(key)));
         } else {
-            auto chain = parse_all(fallbacks);
+            auto chain = selectors(fallbacks);
             out.push_back(chain ? step(where, config.set_fallback_chain(key, *chain)) : error(where, chain.error().msg));
         }
     }

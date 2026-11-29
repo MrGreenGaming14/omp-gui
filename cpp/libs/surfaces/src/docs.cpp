@@ -6,9 +6,6 @@
 #include <QPdfDocument>
 #include <QPdfSelection>
 
-#include <gif_lib.h>
-#include <webp/decode.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -21,11 +18,10 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #include <stb/stb_truetype.h>
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#define STBI_ONLY_BMP
-#define STBI_NO_STDIO
-#include <stb/stb_image.h>
+
+namespace loa::surfaces {
+Result<RgbaImage> decode_image(std::span<const std::uint8_t> data, const char* format); // src/pixels.cpp
+}
 
 namespace loa::surfaces::docs {
 
@@ -261,75 +257,12 @@ float Canvas::draw_text(const Fonts& fonts, float size, bool bold, Color color, 
 
 namespace {
 
-Result<Rgba> decode_gif(std::span<const std::uint8_t> bytes) {
-    const auto read = [](GifFileType* gif, GifByteType* out, int len) {
-        auto* rest = static_cast<std::span<const std::uint8_t>*>(gif->UserData);
-        const std::size_t n = std::min(std::size_t(len), rest->size());
-        std::memcpy(out, rest->data(), n);
-        *rest = rest->subspan(n);
-        return int(n);
-    };
-    int error = 0;
-    GifFileType* gif = DGifOpen(&bytes, read, &error);
-    if (!gif) return fail(Errc::parse, std::string("GIF: ") + GifErrorString(error));
-    const std::unique_ptr<GifFileType, void (*)(GifFileType*)> close(gif, [](GifFileType* g) { DGifCloseFile(g, nullptr); });
-    if (DGifSlurp(gif) != GIF_OK || gif->ImageCount < 1) return fail(Errc::parse, std::string("GIF: ") + GifErrorString(gif->Error));
-    const SavedImage& frame = gif->SavedImages[0];
-    const ColorMapObject* map = frame.ImageDesc.ColorMap ? frame.ImageDesc.ColorMap : gif->SColorMap;
-    if (!map) return fail(Errc::parse, "GIF: no color map");
-    GraphicsControlBlock gcb{};
-    gcb.TransparentColor = NO_TRANSPARENT_COLOR;
-    DGifSavedExtensionToGCB(gif, 0, &gcb);
-    Rgba out = Rgba::make(std::uint32_t(std::max(gif->SWidth, 0)), std::uint32_t(std::max(gif->SHeight, 0)));
-    const GifImageDesc& d = frame.ImageDesc;
-    for (int y = 0; y < d.Height; ++y)
-        for (int x = 0; x < d.Width; ++x) {
-            const int index = frame.RasterBits[std::size_t(y) * std::size_t(d.Width) + std::size_t(x)];
-            const int px = d.Left + x, py = d.Top + y;
-            if (px < 0 || py < 0 || px >= gif->SWidth || py >= gif->SHeight || index == gcb.TransparentColor || index >= map->ColorCount) continue;
-            const GifColorType c = map->Colors[index];
-            std::uint8_t* p = out.data.data() + (std::size_t(py) * out.width + std::size_t(px)) * 4;
-            p[0] = c.Red, p[1] = c.Green, p[2] = c.Blue, p[3] = 255;
-        }
-    return out;
-}
-
-template <typename Free>
-Rgba adopt(std::uint8_t* data, int w, int h, Free free) {
-    Rgba out{std::uint32_t(w), std::uint32_t(h), {data, data + std::size_t(w) * std::size_t(h) * 4}};
-    free(data);
-    return out;
-}
-
-// Separable triangle (bilinear) filter along one axis.
-std::vector<float> sample(const std::vector<float>& src, std::uint32_t width, std::uint32_t height, std::uint32_t new_len, bool horizontal) {
-    const std::uint32_t len = horizontal ? width : height, other = horizontal ? height : width, out_w = horizontal ? new_len : width;
-    const float ratio = float(len) / float(new_len), support = std::max(ratio, 1.0F);
-    std::vector<float> out(std::size_t(out_w) * (horizontal ? height : new_len) * 4), ws;
-    const auto at = [horizontal](std::size_t k, std::size_t s, std::size_t w) { return (horizontal ? k * w + s : s * w + k) * 4; };
-    for (std::uint32_t o = 0; o < new_len; ++o) {
-        const float center = (float(o) + 0.5F) * ratio;
-        const auto left = std::clamp<std::int64_t>(std::int64_t(std::floor(center - support)), 0, std::int64_t{len} - 1);
-        const auto right = std::clamp<std::int64_t>(std::int64_t(std::ceil(center + support)), left + 1, len);
-        ws.clear();
-        float sum = 0;
-        for (auto i = left; i < right; ++i) sum += ws.emplace_back(std::max(0.0F, 1.0F - std::abs((float(i) - (center - 0.5F)) / support)));
-        for (std::uint32_t k = 0; k < other; ++k)
-            for (int ch = 0; ch < 4; ++ch) {
-                float acc = 0;
-                for (std::size_t i = 0; i < ws.size(); ++i) acc += src[at(k, std::size_t(left) + i, width) + ch] * ws[i] / sum;
-                out[at(k, o, out_w) + ch] = acc;
-            }
-    }
-    return out;
-}
-
-Rgba resize(const Rgba& image, std::uint32_t width, std::uint32_t height) {
-    Rgba out = Rgba::make(width, height);
-    if (image.width == 0 || image.height == 0 || width == 0 || height == 0) return out;
-    const auto tall = sample(std::vector<float>(image.data.begin(), image.data.end()), image.width, image.height, height, false);
-    std::ranges::transform(sample(tall, image.width, height, width, true), out.data.begin(), [](float v) { return std::uint8_t(std::round(std::clamp(v, 0.0F, 255.0F))); });
-    return out;
+Rgba resize(const Rgba& image, std::uint32_t width, std::uint32_t height) { // bilinear
+    const QImage in(image.data.data(), int(image.width), int(image.height), int(image.width) * 4, QImage::Format_RGBA8888);
+    const QImage out = in.scaled(int(width), int(height), Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+    Rgba r = Rgba::make(width, height);
+    for (std::uint32_t y = 0; y < height && !out.isNull(); ++y) std::memcpy(r.data.data() + std::size_t(y) * width * 4, out.constScanLine(int(y)), std::size_t(width) * 4);
+    return r;
 }
 
 class ImageDoc final : public Paged {
@@ -354,23 +287,9 @@ class ImageDoc final : public Paged {
 } // namespace
 
 Result<Rgba> decode_image(std::span<const std::uint8_t> bytes) {
-    switch (sniff(bytes).value_or(Format::Pdf)) {
-    case Format::Png: return decode_png(bytes);
-    case Format::Jpeg: return decode_jpeg(bytes);
-    case Format::Gif: return decode_gif(bytes);
-    case Format::Webp: {
-        int w = 0, h = 0;
-        if (std::uint8_t* data = WebPDecodeRGBA(bytes.data(), bytes.size(), &w, &h)) return adopt(data, w, h, WebPFree);
-        return fail(Errc::parse, "invalid WebP data");
-    }
-    case Format::Bmp: {
-        int w = 0, h = 0, channels = 0;
-        if (bytes.size() > std::size_t(INT32_MAX)) return fail(Errc::invalid_argument, "BMP file too large");
-        if (stbi_uc* data = stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &channels, 4)) return adopt(data, w, h, stbi_image_free);
-        return fail(Errc::parse, std::string("BMP: ") + stbi_failure_reason());
-    }
-    default: return fail(Errc::unsupported, "not an image");
-    }
+    const auto format = sniff(bytes);
+    if (!format || *format < Format::Png) return fail(Errc::unsupported, "not an image");
+    return surfaces::decode_image(bytes, nullptr);
 }
 
 } // namespace detail

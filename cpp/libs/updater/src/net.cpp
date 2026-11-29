@@ -4,6 +4,7 @@
 #include <charconv>
 
 #include <curl/curl.h>
+#include <openssl/evp.h>
 
 #include "loa/runtime/time.hpp"
 #include "net.hpp"
@@ -212,21 +213,15 @@ std::optional<std::string> sha256_hex(std::string_view s) {
 }
 // The sha512 of an npm `integrity` string, as hex.
 std::optional<std::string> sha512_hex(std::string_view integrity) {
-    constexpr std::string_view B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for (auto at = integrity.find("sha512-"); at != integrity.npos; at = integrity.find("sha512-", at + 1)) {
         auto part = integrity.substr(at + 7);
-        part = part.substr(0, std::min(part.find_first_of(" \t\r\n?"), part.size()));
-        std::vector<std::uint8_t> bytes;
-        std::uint32_t acc = 0;
-        int bits = 0;
-        for (char c : part) {
-            if (c == '=') break;
-            auto v = B64.find(c);
-            if (v == B64.npos) return std::nullopt;
-            acc = acc << 6 | static_cast<std::uint32_t>(v), bits += 6;
-            if (bits >= 8) bytes.push_back(static_cast<std::uint8_t>(acc >> (bits -= 8)));
-        }
-        if (bytes.size() == 64) return to_hex(bytes);
+        std::string b64(part.substr(0, std::min(part.find_first_of(" \t\r\n?"), part.size())));
+        b64.append((4 - b64.size() % 4) % 4, '=');
+        std::uint8_t bytes[96];
+        if (b64.size() > 88) continue;
+        const int n = EVP_DecodeBlock(bytes, reinterpret_cast<const unsigned char*>(b64.data()), static_cast<int>(b64.size()));
+        if (n < 0) return std::nullopt;
+        if (b64.size() == 88) return to_hex(std::span(bytes, 64));
     }
     return std::nullopt;
 }

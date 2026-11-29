@@ -156,13 +156,9 @@ std::unexpected<Error> archive_fail(archive* a) {
 }
 
 Result<std::optional<Staged>> read_staged(const Path& dir) {
-    auto bytes = runtime::fs::read_optional(dir / std::string(MANIFEST_FILE));
-    if (!bytes) return std::unexpected(bytes.error());
-    if (!*bytes) return std::optional<Staged>();
-    auto value = json::parse(**bytes);
-    auto manifest = value ? settings::from_json<StagedManifest>(*value) : std::unexpected(value.error());
-    if (!manifest) return fail(Errc::corrupt, (dir / std::string(MANIFEST_FILE)).string() + " is not valid: " + manifest.error().msg);
-    return std::optional(Staged{dir, std::move(*manifest)});
+    auto manifest = read_json<StagedManifest>(dir / std::string(MANIFEST_FILE));
+    if (!manifest) return std::unexpected(manifest.error());
+    return *manifest ? std::optional(Staged{dir, std::move(**manifest)}) : std::nullopt;
 }
 
 struct Downloaded {
@@ -222,6 +218,14 @@ Result<> unpack(ArchiveFormat format, const Path& artifact, const Path& payload)
 
 Result<std::optional<Staged>> staged(const Path& root, std::string_view product, const Version& version) {
     return read_staged(root / "versions" / std::string(product) / version.to_string());
+}
+
+Result<Staged> staged_required(const Path& root, std::string_view product, const Version& v) {
+    auto found = staged(root, product, v);
+    if (!found) return std::unexpected(found.error());
+    if (!*found || (*found)->manifest.product != product || (*found)->manifest.version != v)
+        return fail(Errc::not_found, std::string(product) + " " + v.to_string() + " is not staged yet");
+    return std::move(**found);
 }
 
 Result<Staged> stage(const Path& root, const Release& release) {
@@ -355,14 +359,7 @@ Result<> verify_staged(const Staged& staged, std::span<const VerifyingKey> trust
 // ---- swapping ----
 
 Result<std::optional<Active>> active(const Path& root, std::string_view product) {
-    const auto path = root / "versions" / std::string(product) / "active.json";
-    auto bytes = runtime::fs::read_optional(path);
-    if (!bytes) return std::unexpected(bytes.error());
-    if (!*bytes) return std::optional<Active>();
-    auto value = json::parse(**bytes);
-    auto a = value ? settings::from_json<Active>(*value) : std::unexpected(value.error());
-    if (!a) return fail(Errc::corrupt, path.string() + " is not valid: " + a.error().msg);
-    return std::optional(*a);
+    return read_json<Active>(root / "versions" / std::string(product) / "active.json");
 }
 
 namespace {
@@ -370,11 +367,9 @@ Result<> write_active(const Path& root, std::string_view product, const Active& 
     return runtime::fs::write_json_atomic(root / "versions" / std::string(product) / "active.json", settings::to_json(a));
 }
 Result<> verified(const Path& root, std::string_view product, const Version& v, std::span<const VerifyingKey> trusted, bool require) {
-    auto found = staged(root, product, v);
+    auto found = staged_required(root, product, v);
     if (!found) return std::unexpected(found.error());
-    if (!*found || (*found)->manifest.product != product || (*found)->manifest.version != v)
-        return fail(Errc::not_found, std::string(product) + " " + v.to_string() + " is not staged yet");
-    return require || !trusted.empty() ? verify_staged(**found, trusted) : Result<>();
+    return require || !trusted.empty() ? verify_staged(*found, trusted) : Result<>();
 }
 } // namespace
 

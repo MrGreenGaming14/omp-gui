@@ -1,13 +1,6 @@
 #pragma once
 
 #include <expected>
-#include <memory>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <unordered_map>
-#include <variant>
-#include <vector>
 
 #include "../kit.hpp"
 
@@ -15,18 +8,10 @@ namespace loa::harness::claude {
 
 inline constexpr std::string_view UUID_ATTR = "x-claude-uuid";
 using Json = harness::Json;
-
 struct Write { Json value; friend bool operator==(const Write&, const Write&) = default; };
-struct Mcp {
-    std::string request_id;
-    std::string server;
-    Json message;
-    friend bool operator==(const Mcp&, const Mcp&) = default;
-};
+struct Mcp { std::string request_id; std::string server; Json message; friend bool operator==(const Mcp&, const Mcp&) = default; };
 using Output = std::variant<Write, Mcp>;
-
 [[nodiscard]] Json control_response(std::string_view request_id, std::expected<Json, std::string> outcome);
-
 class Mapper {
     template <typename T = void> using R = loa::Result<T>;
     using NodeId = loa::core::NodeId;
@@ -49,30 +34,15 @@ class Mapper {
   private:
     using Key = std::string;
     struct StreamBlock { std::string kind; NodeId node; NodeId target; bool streamed = false; };
-    struct Streaming {
-        std::string message_id;
-        std::optional<std::string> model;
-        std::vector<std::optional<StreamBlock>> blocks;
-        std::size_t finalized = 0;
-    };
+    struct Streaming { std::string message_id; std::optional<std::string> model; std::vector<std::optional<StreamBlock>> blocks;
+        std::size_t finalized = 0; };
     struct Call { NodeId node; std::optional<NodeId> job; };
-    struct Pending {
-        std::string request_id;
-        loa::core::DecisionKind kind;
-        std::string tool;
-        Json input;
-        std::optional<Json> suggestions;
-        std::vector<std::pair<NodeId, std::optional<loa::contracts::Answer>>> decisions;
-    };
-
-    Mapper(Sink sink, NodeId root, std::optional<std::string> native_id, std::optional<std::string> model,
-           std::optional<loa::core::SessionMode> mode)
+    struct Pending { std::string request_id; loa::core::DecisionKind kind; std::string tool; Json input; std::optional<Json> suggestions;
+        std::vector<std::pair<NodeId, std::optional<loa::contracts::Answer>>> decisions; };
+    Mapper(Sink sink, NodeId root, std::optional<std::string> native_id, std::optional<std::string> model, std::optional<loa::core::SessionMode> mode)
         : sink_(sink), ledger_(root), native_id_(std::move(native_id)), model_(std::move(model)), mode_(mode) {}
     [[nodiscard]] loa::core::DomWriter w() const { return loa::core::DomWriter(*sink_); }
-    [[nodiscard]] std::optional<NodeId> turn() const {
-        auto t = ledger_.turn();
-        return t ? std::optional(t->node) : std::nullopt;
-    }
+    [[nodiscard]] std::optional<NodeId> turn() const { auto t = ledger_.turn(); return t ? std::optional(t->node) : std::nullopt; }
     [[nodiscard]] R<NodeId> begin_turn(std::string_view id);
     [[nodiscard]] R<std::optional<NodeId>> current_turn();
     [[nodiscard]] R<> end_turn(loa::core::TurnStatus status);
@@ -80,8 +50,7 @@ class Mapper {
     [[nodiscard]] R<> on_task_started(std::string_view task, const Json& raw);
     [[nodiscard]] R<> end_task(const std::string* task, loa::core::JobStatus status, const std::string* summary);
     [[nodiscard]] R<> on_stream(const Json& event);
-    [[nodiscard]] R<StreamBlock> open_message(NodeId turn, std::string_view kind, const std::optional<std::string>& model,
-                                              std::string_view text);
+    [[nodiscard]] R<StreamBlock> open_message(NodeId turn, std::string_view kind, const std::optional<std::string>& model, std::string_view text);
     [[nodiscard]] R<> finish_message(NodeId node);
     [[nodiscard]] R<StreamBlock> open_call(NodeId turn, std::string_view id, std::string_view tool, std::string_view input);
     [[nodiscard]] R<> complete_call(NodeId call, const Json& block, const std::string* uuid);
@@ -96,7 +65,6 @@ class Mapper {
     [[nodiscard]] R<> resume_turn();
     [[nodiscard]] R<> ext(std::string_view kind, const Json& raw);
     [[nodiscard]] static Json permission_response(const Pending& pending);
-
     Sink sink_;
     kit::TurnLedger<Key> ledger_;
     std::optional<std::string> native_id_;

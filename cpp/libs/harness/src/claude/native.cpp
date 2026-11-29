@@ -1,14 +1,11 @@
 #include "claude.hpp"
 #include "mapper.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cctype>
 #include <fstream>
 #include <iterator>
-#include <map>
 #include <set>
-#include <unordered_map>
 #include <unordered_set>
 
 #include "loa/runtime/json.hpp"
@@ -31,7 +28,6 @@ constexpr std::string_view HARNESS = "claude-code";
 constexpr std::string_view X_ENVELOPE = "x-claude", X_BLOCK = "x-claude-block", X_LINE = "x-claude-line";
 constexpr std::string_view X_PART = "x-claude-part", X_CONTENT = "x-claude-content", X_SPLIT = "x-claude-split";
 constexpr std::string_view X_FILE = "x-claude-file", X_PATH = "x-path";
-
 const J* field(const J* value, std::string_view name) { return value ? value->find(name) : nullptr; }
 std::optional<std::string> string(const J* value) {
     if (value) if (auto* s = value->as_string()) return *s;
@@ -94,8 +90,7 @@ Encoding encode(const J* content, bool format) {
             }
             auto joined = kit::residual::join_parts(parts, "\n");
             out.text = std::move(joined.first);
-            out.attrs.emplace(X_CONTENT, "texts"); out.attrs.emplace(X_SPLIT, Value(std::move(joined.second)));
-            return out;
+            out.attrs.emplace(X_CONTENT, "texts"); out.attrs.emplace(X_SPLIT, Value(std::move(joined.second))); return out;
         } else { out.text = j::dump(*content); kind = "json"; }
     }
     out.attrs.emplace(X_CONTENT, kind);
@@ -136,8 +131,7 @@ std::optional<std::string> call_title(const J* input) {
             auto end = line.find('\n'); auto first = line.substr(0, end);
             auto begin = first.find_first_not_of(" \t\r\n");
             if (begin != first.npos) {
-                first.remove_prefix(begin); first = first.substr(0, first.find_last_not_of(" \t\r\n") + 1);
-                return std::string(first.substr(0, 120));
+                first.remove_prefix(begin); first = first.substr(0, first.find_last_not_of(" \t\r\n") + 1); return std::string(first.substr(0, 120));
             }
             if (end == line.npos) break;
             line.remove_prefix(end+1);
@@ -149,7 +143,6 @@ std::optional<std::string> call_title(const J* input) {
 struct Subagent { std::string id; std::optional<std::string> type, description; };
 struct CallState { NodeId node; std::int64_t started; bool answered = false; std::optional<NodeId> job; std::optional<J> input; };
 struct Line { std::string text; std::optional<J> json; };
-
 class Importer {
     PatchSink& sink;
     NodeId root;
@@ -282,8 +275,7 @@ class Importer {
             attrs.emplace(attr::STATUS, JobStatus::Running); attrs.emplace(attr::STARTED, ts);
             job = checked(w().insert(node, ElementKind::Job, std::move(attrs)));
         }
-        call_index[std::string(id)] = calls.size(); calls.push_back({node, ts, false, job, input ? std::optional<J>(*input) : std::nullopt});
-        return node;
+        call_index[std::string(id)] = calls.size(); calls.push_back({node, ts, false, job, input ? std::optional<J>(*input) : std::nullopt}); return node;
     }
     void assistant(std::int64_t i, std::string_view raw, const J& object) {
         auto message = field(&object, "message"); auto blocks = field(message, "content");
@@ -384,7 +376,6 @@ class Importer {
         else if (summary) checked(w().set(root, attr::TITLE, *summary));
     }
 };
-
 class Writer {
     const Dom& dom;
     const Node& root;
@@ -392,7 +383,6 @@ class Writer {
     std::optional<std::string> last_uuid;
     std::unordered_map<NodeId, std::string> call_lines, call_ids;
     std::optional<std::pair<NodeId, std::string>> assistant;
-
     std::optional<std::string> call_id(NodeId id) const {
         if (auto* node = dom.get(id)) if (auto own = node->str_attr(attr::CALL_ID)) return std::string(*own);
         if (auto it = call_ids.find(id); it != call_ids.end()) return it->second;
@@ -455,8 +445,7 @@ class Writer {
         if (node.kind == ElementKind::Message) {
             auto kind = node.str_attr(attr::KIND) == "thinking" ? "thinking" : "text";
             auto result = block_residual(node, kind);
-            object_set(result, kind, J(node.text));
-            return J(std::move(result));
+            object_set(result, kind, J(node.text)); return J(std::move(result));
         }
         if (node.kind == ElementKind::Call) return J(tool_use(node));
         if (node.kind == ElementKind::Result) return J(tool_result(node));
@@ -467,10 +456,7 @@ class Writer {
         if (auto id = str_field(&line, "uuid"); id && field(&line, "parentUuid")) last_uuid = *id;
         if (eq(field(&line, "type"), "user")) assistant.reset();
     }
-    void push(J line) {
-        track(line);
-        out += j::dump(line); out += '\n';
-    }
+    void push(J line) { track(line); out += j::dump(line); out += '\n'; }
     std::int64_t fresh_ts(const Node& node) const {
         if (node.kind == ElementKind::Result)
             if (auto* parent = dom.get(node.parent)) if (auto ended = parent->int_attr(attr::ENDED)) return *ended;
@@ -490,8 +476,7 @@ class Writer {
         O message{{"id", J(id)}, {"type", J("message")}, {"role", J("assistant")}};
         if (auto model = node.str_attr(attr::MODEL).or_else([&] { return root.str_attr(attr::MODEL); }))
             object_set(message, "model", J(*model));
-        object_set(message, "content", J(A{J(std::move(item))}));
-        return J(std::move(message));
+        object_set(message, "content", J(A{J(std::move(item))})); return J(std::move(message));
     }
     void fresh(const Node& node) {
         std::string id = uuid_v4();
@@ -499,10 +484,8 @@ class Writer {
         std::string_view type;
         J message;
         if (node.kind == ElementKind::Message) {
-            if (node.str_attr(attr::ROLE) == "assistant") {
-                type = "assistant";
-                message = assistant_message(node, *block(node).as_object());
-            } else {
+            if (node.str_attr(attr::ROLE) == "assistant") { type = "assistant"; message = assistant_message(node, *block(node).as_object()); }
+            else {
                 if (node.str_attr(attr::ROLE) == "system") object_set(extra, "isMeta", J(true));
                 type = "user"; message = J(O{{"role", J("user")}, {"content", J(node.text)}});
             }
@@ -520,8 +503,7 @@ class Writer {
         } else return;
         auto session = root.str_attr(attr::NATIVE_ID).value_or(root.str_attr(attr::ID).value_or(""));
         O line{{"parentUuid", last_uuid ? J(*last_uuid) : J{}}, {"isSidechain", J(false)},
-               {"userType", J("external")}, {"sessionId", J(session)}, {"type", J(type)},
-               {"message", std::move(message)}, {"uuid", J(id)},
+               {"userType", J("external")}, {"sessionId", J(session)}, {"type", J(type)}, {"message", std::move(message)}, {"uuid", J(id)},
                {"timestamp", J(loa::runtime::time::format_iso_ms(fresh_ts(node)))}};
         if (auto cwd = root.str_attr(attr::CWD)) object_set(line, "cwd", J(*cwd));
         for (auto& [key, value] : extra) object_set(line, key, std::move(value));
@@ -565,8 +547,7 @@ class Writer {
     }
   public:
     Writer(const Dom& dom, const Node& root) : dom(dom), root(root) {}
-    std::string run(std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>>& groups,
-                    const std::vector<const Node*>& fresh_nodes) {
+    std::string run(std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>>& groups, const std::vector<const Node*>& fresh_nodes) {
         for (auto& [_, entries] : groups) {
             std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             std::vector<const Node*> nodes; nodes.reserve(entries.size());
@@ -602,15 +583,14 @@ Result<> import(const fs::path& path, PatchSink& sink) {
         }
         Importer importer(sink, lines, path, files);
         for (std::size_t i = 0; i < lines.size(); ++i) importer.line(static_cast<std::int64_t>(i), lines[i]);
-        importer.finish(files);
-        return {};
+        importer.finish(files); return {};
     } catch (const loa::Error& e) { return std::unexpected(e); }
       catch (const fs::filesystem_error& e) { return std::unexpected(::loa::Error(::loa::Errc::io, e.what())); }
 }
 Result<> export_(const Dom& dom, const fs::path& out) {
     try {
         const Node* root = dom.root();
-        if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
+        if (!root) return kit::format("the session DOM is empty");
         std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>> lines;
         std::vector<const Node*> fresh;
         std::vector<std::pair<std::string, std::string>> files;
@@ -632,14 +612,14 @@ Result<> export_(const Dom& dom, const fs::path& out) {
         write_file(out, Writer(dom, *root).run(lines, fresh));
         if (!files.empty()) {
             auto side = side_dir(out);
-            if (!side) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (out.string() + " has no extension to strip for side files")));
+            if (!side) return kit::format(out.string() + " has no extension to strip for side files");
             for (const auto& [path, bytes] : files) {
                 fs::path relative(path);
                 if (path.empty() || relative.is_absolute())
-                    return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("side file path `" + path + "` leaves the side directory")));
+                    return kit::format("side file path `" + path + "` leaves the side directory");
                 for (const auto& part : relative)
                     if (part == "." || part == ".." || part.empty())
-                        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("side file path `" + path + "` leaves the side directory")));
+                        return kit::format("side file path `" + path + "` leaves the side directory");
                 write_file(*side / relative, bytes);
             }
         }
@@ -649,7 +629,5 @@ Result<> export_(const Dom& dom, const fs::path& out) {
         return std::unexpected(::loa::Error(::loa::Errc::io, error.what()));
     }
 }
-
-
 
 } // namespace loa::harness::claude::native
