@@ -1,5 +1,7 @@
 #include "loa/ui/kit/qt.hpp"
 
+#include "loa/ui/kit/icons.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -8,6 +10,9 @@
 #include <optional>
 
 #include <QColor>
+#include <QDir>
+#include <QFileInfo>
+#include <QImage>
 #include <QFont>
 #include <QFontDatabase>
 #include <QApplication>
@@ -23,6 +28,18 @@ using theme::ColorRole;
 using theme::TokenSet;
 
 int px(float v) { return static_cast<int>(std::lround(v)); }
+
+// A PNG of `icon` in `color` at `size` pixels, for stylesheet `image` properties (stylesheets
+// take files only). One file per icon, colour and size in the temp directory, written once.
+std::string icon_png(loa::view::theme::Icon icon, theme::Color color, int size) {
+    const auto stem = icon_file(icon);
+    const auto path = QDir::temp().filePath(QStringLiteral("loa-%1-%2-%3.png")
+                                                .arg(QString::fromUtf8(stem.data(), static_cast<qsizetype>(stem.size())))
+                                                .arg(qcolor(color).rgba(), 8, 16, QLatin1Char('0'))
+                                                .arg(size));
+    if (!QFileInfo::exists(path)) render_icon(icon, size, color).save(path);
+    return path.toStdString();
+}
 
 std::string rule(const std::string& sel, std::optional<theme::Color> bg, std::optional<theme::Color> fg,
                  const theme::Border& border, const std::string& extra = {}) {
@@ -135,7 +152,12 @@ std::string app_qss(const TokenSet& t) {
     q += std::format("QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:on {{ border-color: {}; }}\n", accent);
     q += std::format("QCheckBox::indicator {{ border: 1px solid {}; border-radius: {}px; background: transparent; }}\n", strong, chip);
     q += std::format("QCheckBox::indicator:hover {{ border-color: {}; }}\n", faint);
-    q += std::format("QCheckBox::indicator:checked {{ border-color: {0}; background: {0}; }}\n", accent);
+    const int mark = px(t.text_size(theme::TextRole::Caption));
+    q += std::format("QCheckBox::indicator:checked {{ border-color: {0}; background: {0}; image: url({1}); }}\n", accent,
+                     icon_png(loa::view::theme::Icon::Check, t.color(ColorRole::OnAccent), mark));
+    // Pick lists as Rust `style::pick`: no separate arrow box, a chevron in the text colour.
+    q += std::format("QComboBox::drop-down {{ border: none; width: {}px; }}\n", px(t.spacing(theme::SpaceRole::L)));
+    q += std::format("QComboBox::down-arrow {{ image: url({}); }}\n", icon_png(loa::view::theme::Icon::ChevronDown, t.color(ColorRole::Text), mark));
     q += std::format("QScrollBar {{ background: transparent; border: none; width: {0}px; height: {0}px; }}\n", px(t.spacing(theme::SpaceRole::S)));
     q += std::format("QScrollBar::handle {{ background: {}; border-radius: 4px; }}\n", strong);
     q += std::format("QScrollBar::handle:hover, QScrollBar::handle:pressed {{ background: {}; }}\n", faint);

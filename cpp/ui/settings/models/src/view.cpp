@@ -114,7 +114,9 @@ QWidget* labeled(std::string_view name, QWidget* content) {
     auto* l = kw::label(name, TextRole::Label, Tone::Muted);
     l->setFixedWidth(px(theme::width(LayoutRole::LabelColumn)));
     auto* r = hrow({l, content}, spi(SpaceRole::M));
-    static_cast<QBoxLayout*>(r->layout())->setStretch(1, 1);
+    // Inputs fill the row; a pick list shrinks to its options, as in iced.
+    if (qobject_cast<QComboBox*>(content)) stretch(r);
+    else static_cast<QBoxLayout*>(r->layout())->setStretch(1, 1);
     return r;
 }
 
@@ -369,7 +371,9 @@ void SettingsView::render(const settings::State& s) {
             [this, i](std::size_t from, std::size_t to) { emit message(Message::local(l::MoveChain{i, from, to})); }, input,
             [this, i](std::string v) { emit message(Message::local(l::ChainInput{i, std::move(v)})); },
             [this, i] { emit message(Message::local(l::AddChain{i, std::nullopt})); });
-        auto* add_model = pick(s.known(), std::nullopt, "Add model", [this, i](std::string sel) { emit message(Message::local(l::AddChain{i, std::move(sel)})); });
+        // iced `pick_list` shrinks to its longest option instead of filling the column.
+        auto* add_model = hrow({pick(s.known(), std::nullopt, "Add model", [this, i](std::string sel) { emit message(Message::local(l::AddChain{i, std::move(sel)})); })});
+        stretch(add_model);
         add(roles, card(vcol({name, hint, chain, add_model}, spi(SpaceRole::S)), std::format("role {}", role.role)));
     }
     add(roles, hrow({field("new-role", "New role name", s.new_role(), [this](std::string n) { emit message(Message::local(l::NewRole{std::move(n)})); },
@@ -434,9 +438,13 @@ void SettingsView::render(const settings::State& s) {
         auto* auth = labeled("Auth", pick(AUTH_MODES, loa::core::as_str(p.auth), "", [this, i](std::string a) {
                                  if (auto mode = loa::core::parse<vm::AuthMode>(a)) emit message(Message::local(l::ProviderAuth{i, *mode}));
                              }));
-        add(custom, card(vcol({form, auth, action("Remove provider", ButtonKind::danger(), send(l::RemoveProvider{i}))}, spi(SpaceRole::S)), std::format("custom provider {}", i + 1)));
+        auto* remove = hrow({action("Remove provider", ButtonKind::danger(), send(l::RemoveProvider{i}))});
+        stretch(remove);
+        add(custom, card(vcol({form, auth, remove}, spi(SpaceRole::S)), std::format("custom provider {}", i + 1)));
     }
-    add(custom, action("Add custom provider", ButtonKind::secondary(), send(l::AddProvider{})));
+    auto* add_provider = hrow({action("Add custom provider", ButtonKind::secondary(), send(l::AddProvider{}))});
+    stretch(add_provider);
+    add(custom, add_provider);
     add(root, section("Custom providers", custom));
 
     // Other harnesses.
