@@ -45,6 +45,12 @@ if(NOT LOA_HAS_CXX23_LIBRARY)
     "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} with its standard library lacks it.")
 endif()
 
+# Deleting an incomplete type skips its destructor (a silent use-after-free for a QWidget).
+# Trimmed headers forward-declare more, so make it a hard error.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Werror=delete-incomplete>)
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 enable_testing()
 include(LoaTest)
