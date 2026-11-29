@@ -99,6 +99,7 @@ std::optional<cs::Frame> into_frame(const pb::FrameHeader& h, std::string_view d
                      .data = Bytes(data.begin(), data.end())};
 }
 
+// `+ 0.0f` turns -0.0 into 0.0: prost skips both as the default, protobuf-lite would write -0.0.
 void input_msg(pb::InputMsg& out, const cs::InputEvent& event) {
     out.set_seq(event.seq);
     out.set_sent_us(event.sent_us);
@@ -107,21 +108,21 @@ void input_msg(pb::InputMsg& out, const cs::InputEvent& event) {
             using T = std::decay_t<decltype(in)>;
             if constexpr (std::is_same_v<T, cs::input::MouseMove>) {
                 auto* m = out.mutable_mouse_move();
-                m->set_x(in.x);
-                m->set_y(in.y);
+                m->set_x(in.x + 0.0f);
+                m->set_y(in.y + 0.0f);
             } else if constexpr (std::is_same_v<T, cs::input::MouseButton>) {
                 auto* m = out.mutable_mouse_button();
-                m->set_x(in.x);
-                m->set_y(in.y);
+                m->set_x(in.x + 0.0f);
+                m->set_y(in.y + 0.0f);
                 m->set_button(static_cast<std::int32_t>(in.button) + 1);
                 m->set_pressed(in.pressed);
                 m->set_modifiers(modifiers_to_wire(in.modifiers));
             } else if constexpr (std::is_same_v<T, cs::input::Scroll>) {
                 auto* m = out.mutable_scroll();
-                m->set_x(in.x);
-                m->set_y(in.y);
-                m->set_dx(in.dx);
-                m->set_dy(in.dy);
+                m->set_x(in.x + 0.0f);
+                m->set_y(in.y + 0.0f);
+                m->set_dx(in.dx + 0.0f);
+                m->set_dy(in.dy + 0.0f);
                 m->set_modifiers(modifiers_to_wire(in.modifiers));
             } else if constexpr (std::is_same_v<T, cs::input::Key>) {
                 auto* m = out.mutable_key();
