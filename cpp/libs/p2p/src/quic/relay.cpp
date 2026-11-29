@@ -12,8 +12,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <blake3.h>
+
 #include <algorithm>
-#include <bit>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -28,58 +29,6 @@ namespace loa::p2p::quic {
 namespace {
 
 using namespace std::chrono_literals;
-using Words = std::array<std::uint32_t, 8>;
-using Block = std::array<std::uint32_t, 16>;
-
-constexpr Words IV{0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19};
-constexpr std::uint32_t CHUNK_START = 1, CHUNK_END = 2, ROOT = 8, DERIVE_KEY_CONTEXT = 32, DERIVE_KEY_MATERIAL = 64;
-constexpr std::array<std::uint8_t, 16> PERMUTATION{2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8};
-// The (a, b, c, d) state indices of BLAKE3's eight G mixes per round.
-constexpr std::uint8_t MIX[8][4] = {{0, 4, 8, 12}, {1, 5, 9, 13}, {2, 6, 10, 14}, {3, 7, 11, 15},
-                                    {0, 5, 10, 15}, {1, 6, 11, 12}, {2, 7, 8, 13}, {3, 4, 9, 14}};
-
-Words compress(const Words& cv, Block m, std::uint32_t len, std::uint32_t flags) {
-    Block s{cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7], IV[0], IV[1], IV[2], IV[3], 0, 0, len, flags};
-    for (int round = 0; round < 7; ++round) {
-        for (int g = 0; g < 8; ++g) {
-            auto &a = s[MIX[g][0]], &b = s[MIX[g][1]], &c = s[MIX[g][2]], &d = s[MIX[g][3]];
-            a += b + m[2 * g];
-            d = std::rotr(d ^ a, 16);
-            c += d;
-            b = std::rotr(b ^ c, 12);
-            a += b + m[2 * g + 1];
-            d = std::rotr(d ^ a, 8);
-            c += d;
-            b = std::rotr(b ^ c, 7);
-        }
-        Block permuted;
-        for (std::size_t i = 0; i < 16; ++i) permuted[i] = m[PERMUTATION[i]];
-        m = permuted;
-    }
-    Words out;
-    for (std::size_t i = 0; i < 8; ++i) out[i] = s[i] ^ s[i + 8];
-    return out;
-}
-
-// One root chunk (at most 1024 bytes).
-Words chunk(const Words& key, std::span<const std::uint8_t> input, std::uint32_t flags) {
-    Words cv = key;
-    const std::size_t blocks = input.empty() ? 1 : (input.size() + 63) / 64;
-    for (std::size_t i = 0; i < blocks; ++i) {
-        const std::size_t len = std::min<std::size_t>(64, input.size() - i * 64);
-        Block block{};
-        for (std::size_t b = 0; b < len; ++b) block[b / 4] |= std::uint32_t{input[i * 64 + b]} << (8 * (b % 4));
-        const std::uint32_t f = flags | (i == 0 ? CHUNK_START : 0) | (i + 1 == blocks ? CHUNK_END | ROOT : 0);
-        cv = compress(cv, block, static_cast<std::uint32_t>(len), f);
-    }
-    return cv;
-}
-
-Key bytes_of(const Words& w) {
-    Key out;
-    for (std::size_t i = 0; i < 32; ++i) out[i] = static_cast<std::uint8_t>(w[i / 4] >> (8 * (i % 4)));
-    return out;
-}
 
 constexpr char DOMAIN_SEP_CHALLENGE[] = "iroh-relay handshake v1 challenge signature";
 constexpr char WS_GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -135,10 +84,22 @@ struct WsMessage {
 
 } // namespace
 
-Key blake3_hash(std::span<const std::uint8_t> input) { return bytes_of(chunk(IV, input, 0)); }
+Key blake3_hash(std::span<const std::uint8_t> input) {
+    blake3_hasher h;
+    blake3_hasher_init(&h);
+    blake3_hasher_update(&h, input.data(), input.size());
+    Key out;
+    blake3_hasher_finalize(&h, out.data(), out.size());
+    return out;
+}
 
 Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material) {
-    return bytes_of(chunk(chunk(IV, bytes(context), DERIVE_KEY_CONTEXT), material, DERIVE_KEY_MATERIAL));
+    blake3_hasher h;
+    blake3_hasher_init_derive_key_raw(&h, context.data(), context.size());
+    blake3_hasher_update(&h, material.data(), material.size());
+    Key out;
+    blake3_hasher_finalize(&h, out.data(), out.size());
+    return out;
 }
 
 Result<RelayUrl> RelayUrl::parse(std::string_view url) {

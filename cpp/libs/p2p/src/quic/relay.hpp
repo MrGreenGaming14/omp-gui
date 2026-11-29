@@ -19,9 +19,9 @@ namespace loa::p2p::quic {
 
 using Key = std::array<std::uint8_t, 32>;
 
-// `blake3::hash(input)`; `input` is at most 1024 bytes.
+// `blake3::hash(input)`.
 [[nodiscard]] Key blake3_hash(std::span<const std::uint8_t> input);
-// `blake3::derive_key(context, material)`; both at most 1024 bytes.
+// `blake3::derive_key(context, material)`.
 [[nodiscard]] Key blake3_derive_key(std::string_view context, std::span<const std::uint8_t> material);
 
 struct RelayUrl {
