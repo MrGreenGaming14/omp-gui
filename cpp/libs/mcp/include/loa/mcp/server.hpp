@@ -30,8 +30,6 @@ namespace loa::mcp {
 
 using loa::Result;
 
-// ---- HTTP/1.1 server (cpp-httplib) ----
-
 // ---- protocol versions ----
 
 namespace protocol {
@@ -53,6 +51,8 @@ inline constexpr std::string_view META_SERVER_INFO = "io.modelcontextprotocol/se
     return false;
 }
 } // namespace protocol
+
+// ---- HTTP/1.1 server (cpp-httplib) ----
 
 struct HttpRequest {
     std::string method, path;
