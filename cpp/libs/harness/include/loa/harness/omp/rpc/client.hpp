@@ -1,8 +1,7 @@
 #pragma once
 
-// The process side: `omp --mode rpc` on `kit::StdioRpc` with `OmpFrames`, the `ready`
-// handshake and protocol negotiation, host callbacks, and everything else delivered in order
-// as `Incoming`.
+// `omp --mode rpc` on `kit::StdioRpc` with `OmpFrames`: the `ready` handshake and protocol
+// negotiation, host callbacks, and everything else delivered in order as `Incoming`.
 
 #include <atomic>
 #include <chrono>
@@ -26,18 +25,12 @@ namespace loa::harness::omp::rpc {
 using loa::contracts::Awaitable;
 using loa::harness::kit::ExitStatus;
 
-// Lowest protocol version this client speaks.
+// Protocol versions this client speaks.
 inline constexpr std::uint32_t MIN_PROTOCOL = 1;
-// Highest protocol version this client speaks.
 inline constexpr std::uint32_t MAX_PROTOCOL = 2;
 
-// `--mode` of the child process.
-enum class Mode {
-    // `rpc`: extension UI, approvals and login prompts reach the host.
-    Rpc,
-    // `rpc-ui`: also enables the tool UI context, so the `ask` tool works.
-    RpcUi,
-};
+// `--mode` of the child: `rpc-ui` also enables the tool UI context, so the `ask` tool works.
+enum class Mode { Rpc, RpcUi };
 
 // Serves calls omp makes back into the host.
 class HostHandler {
@@ -47,26 +40,17 @@ class HostHandler {
     [[nodiscard]] virtual Awaitable<HostToolOutput> tool_call(HostToolCall call) = 0;
 };
 
-// How to start omp.
 struct SpawnOptions {
-    // The executable. A bare name is looked up on `PATH`.
-    std::filesystem::path executable = "omp";
+    std::filesystem::path executable = "omp"; // a bare name is looked up on `PATH`
     Mode mode = Mode::Rpc;
-    // Pass `--no-ui`: extensions run headless.
-    bool no_ui = false;
-    // Further CLI arguments, after `--mode`.
-    std::vector<std::string> args;
+    bool no_ui = false; // `--no-ui`: extensions run headless
+    std::vector<std::string> args; // after `--mode`
     std::optional<std::filesystem::path> cwd;
-    // Extra environment variables for the child.
     std::vector<std::pair<std::string, std::string>> env;
-    // Variables of this process the child must not inherit.
-    std::vector<std::string> env_remove;
-    // How long to wait for the `ready` frame.
+    std::vector<std::string> env_remove; // variables of this process the child must not inherit
     std::chrono::milliseconds ready_timeout = std::chrono::seconds(60);
-    // Negotiate protocol v2 when omp offers it.
-    bool negotiate = true;
-    // Frames buffered for the `Events` reader before omp is backpressured.
-    std::size_t event_capacity = 1024;
+    bool negotiate = true; // negotiate protocol v2 when omp offers it
+    std::size_t event_capacity = 1024; // frames buffered for `Events` before omp is backpressured
     std::shared_ptr<HostHandler> host;
 
     SpawnOptions() = default;
@@ -77,16 +61,14 @@ struct SpawnOptions {
         return *this;
     }
 
-    // The command line `spawn` runs.
     [[nodiscard]] loa::runtime::exec::Command command() const;
 };
 
-// Everything omp sends that isn't the response to a command of this client.
+// Everything omp sends that isn't the response to a command of this client. `Ui` dialogs
+// need `RpcClient::respond_ui`; `Exited` is always the last item.
 namespace incoming {
-struct Event { rpc::Event event; friend bool operator==(const Event&, const Event&) = default; };
-// A UI request. Dialogs need `RpcClient::respond_ui`.
-struct Ui { UiRequest request; friend bool operator==(const Ui&, const Ui&) = default; };
-// omp is gone. Always the last item.
+struct Event { rpc::Event event; LOA_OMP_EQ(Event); };
+struct Ui { UiRequest request; LOA_OMP_EQ(Ui); };
 struct Exited {
     std::optional<ExitStatus> status;
     std::string stderr;
@@ -104,8 +86,8 @@ struct EventQueue;
 struct Inner;
 } // namespace detail
 
-// The stream of `Incoming` frames, in the order omp wrote them; it ends after
-// `incoming::Exited`. Dropping it only means nobody listens: responses still flow.
+// The `Incoming` frames in the order omp wrote them, ending after `incoming::Exited`.
+// Dropping it only means nobody listens: responses still flow.
 class Events {
   public:
     Events() = default;
@@ -124,8 +106,7 @@ class Events {
     std::shared_ptr<detail::EventQueue> queue_;
 };
 
-// Answers UI requests for an `RpcClient` without keeping omp running; see
-// `RpcClient::ui_responder`.
+// Answers UI requests without keeping omp running.
 class UiResponder {
   public:
     [[nodiscard]] RpcResult<void> respond(const UiResponse& response) const;
@@ -138,11 +119,10 @@ class UiResponder {
 
 class RpcClient;
 
-// An `RpcClient` that doesn't keep omp running; see `RpcClient::downgrade`.
+// An `RpcClient` that doesn't keep omp running.
 class WeakRpcClient {
   public:
     WeakRpcClient() = default;
-    // The client, while any `RpcClient` copy is alive.
     [[nodiscard]] std::optional<RpcClient> upgrade() const;
 
   private:
@@ -153,49 +133,35 @@ class WeakRpcClient {
 
 struct Spawned;
 
-// A running `omp --mode rpc` process. Cheap to copy; every copy talks to the same process,
-// which is killed when the last copy is destroyed.
+// A running `omp --mode rpc`. Copies talk to the same process, killed with the last copy.
 class RpcClient {
   public:
-    // An empty client; only a moved-from or default value, never returned by `spawn`.
     RpcClient() = default;
 
-    // Starts omp, waits for its `ready` frame and negotiates the protocol version. Fails with
-    // `RpcError::Version` when omp offers no version in `MIN_PROTOCOL..=MAX_PROTOCOL`.
+    // Starts omp, waits for `ready` and negotiates the protocol version; `RpcError::Version`
+    // when omp offers none in `MIN_PROTOCOL..=MAX_PROTOCOL`.
     [[nodiscard]] static Awaitable<RpcResult<Spawned>> spawn(SpawnOptions opts);
 
-    // The `ready` frame omp sent at startup.
     [[nodiscard]] const Ready& ready() const;
-    // The protocol version in use after negotiation.
     [[nodiscard]] std::uint32_t protocol_version() const;
     [[nodiscard]] bool has_exited() const;
 
-    // A fresh command id (`c<n>`); ids are never reused. Reserve one when frames that will
-    // refer to the command (such as a prompt's `prompt_result`) must be expected before it is
-    // sent, then send it with `request_as`.
+    // A fresh, never reused command id (`c<n>`), for frames that refer to a command (such as
+    // a prompt's `prompt_result`) before it is sent with `request_as`.
     [[nodiscard]] std::string reserve_id() const;
     // Sends `command` under `id` and returns the response `data`; missing `data` is `{}`.
     [[nodiscard]] Awaitable<RpcResult<Json>> request_as(std::string id, Command command) const;
-    // `request_as` under a fresh id.
     [[nodiscard]] Awaitable<RpcResult<Json>> request(Command command) const;
-    // Typed overloads: definitions in `typed.hpp`, which includes Asio only for callers
-    // that actually use coroutines to decode a response.
+    // Typed overloads, defined in `typed.hpp` so only their users include Asio.
     template <typename T> [[nodiscard]] Awaitable<RpcResult<T>> request_as(std::string id, Command command) const;
     template <typename T> [[nodiscard]] Awaitable<RpcResult<T>> request(Command command) const;
 
-    // Answers a dialog UI request.
     [[nodiscard]] RpcResult<void> respond_ui(const UiResponse& response) const;
-    // Answers UI requests like `respond_ui` without keeping omp running: once every
-    // `RpcClient` copy is gone, the writes fail.
     [[nodiscard]] UiResponder ui_responder() const;
-    // A handle that sends commands while the session holds the client, but doesn't keep omp
-    // running once every `RpcClient` copy is gone.
     [[nodiscard]] WeakRpcClient downgrade() const;
 
-    // Kills omp without waiting.
     void kill() const;
-    // Closes omp's stdin so it finishes queued work and exits, waits up to `grace`, then
-    // kills it. Returns the exit status when known.
+    // Closes omp's stdin so it finishes queued work, waits up to `grace`, then kills it.
     [[nodiscard]] Awaitable<RpcResult<std::optional<ExitStatus>>> shutdown(std::chrono::milliseconds grace) const;
 
   private:
@@ -204,13 +170,12 @@ class RpcClient {
     std::shared_ptr<detail::Inner> inner_;
 };
 
-// What `RpcClient::spawn` returns.
 struct Spawned {
     RpcClient client;
     Events events;
 };
 
-// Runs `<executable> --version` and returns what it printed, trimmed.
+// `<executable> --version`, trimmed.
 [[nodiscard]] RpcResult<std::string> omp_version(const std::filesystem::path& executable);
 
 } // namespace loa::harness::omp::rpc

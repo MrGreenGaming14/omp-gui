@@ -1,11 +1,10 @@
 #pragma once
 
 // omp2's wire shapes (oh-my-pi `omp2` branch, commit 2f92f3b5): `patch@1` DOM records and the RPC v1
-// frames the mapper reads (port of `omp2/wire.rs`). `set_dom_subscription` is assumed: omp2's public
-// RPC stream carries no DOM yet.
+// frames the mapper reads. `set_dom_subscription` is assumed: omp2's public RPC stream carries no DOM yet.
 
-#include <cstdint>
 #include <compare>
+#include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
@@ -33,17 +32,13 @@ inline constexpr Handle BODY{3};
 struct Tag {
     std::string name;
     bool custom = false;
-
-    // Parses a wire tag.
     [[nodiscard]] static Tag from_wire(std::string_view wire);
-    // True for the structural element `name`.
     [[nodiscard]] bool is(std::string_view n) const { return !custom && name == n; }
 };
 
 // A property name without the wire `custom:` prefix.
 [[nodiscard]] std::string prop_from_wire(std::string_view wire);
 
-// A node to insert or a snapshot node; props are ordered `[name, value]` pairs.
 struct NodeSpec {
     Tag tag;
     std::vector<std::pair<std::string, Json>> props;
@@ -51,8 +46,7 @@ struct NodeSpec {
     std::optional<std::string> content;
 };
 
-// `["ins", parent, after, node]`, `["rm", h]`, `["set", h, prop, value]` or `["mv", h, parent, after]`;
-// `after: null` is first.
+// `["ins", parent, after, node]`, `["rm", h]`, `["set", h, prop, value]` or `["mv", h, parent, after]`.
 namespace op {
 struct Ins { Handle parent; std::optional<Handle> after; NodeSpec node; };
 struct Rm { Handle node; };
@@ -61,9 +55,7 @@ struct Mv { Handle node; Handle parent; std::optional<Handle> after; };
 } // namespace op
 using Op = std::variant<op::Ins, op::Rm, op::Set, op::Mv>;
 
-struct Patch {
-    std::vector<Op> ops;
-};
+struct Patch { std::vector<Op> ops; };
 
 enum class StreamOp { Open, Append, Close };
 
@@ -73,7 +65,6 @@ struct SnapshotNode {
     NodeSpec node;
 };
 
-// A stream open at the snapshot; `text` is what it appended so far.
 struct SnapshotStream {
     std::uint32_t sid = 0;
     Handle node;
@@ -87,11 +78,9 @@ struct Snapshot {
     std::vector<SnapshotStream> streams;
 };
 
-// One replicated DOM record; a snapshot replaces the replica (first on subscription, after branch navigation).
+// `patch@1`, `stream@1` and `snapshot@1` records.
 namespace dom_event {
-// `patch@1`
 struct Patch { wire::Patch data; };
-// `stream@1`
 struct Stream {
     std::uint32_t sid = 0;
     StreamOp op = StreamOp::Open;
@@ -99,12 +88,10 @@ struct Stream {
     std::optional<std::string> prop;
     std::optional<std::string> text;
 };
-// `snapshot@1`
 struct Snapshot { wire::Snapshot data; };
 } // namespace dom_event
 using DomEvent = std::variant<dom_event::Patch, dom_event::Stream, dom_event::Snapshot>;
 
-// The RPC frames the mapper reads; DOM projections are `Other`.
 namespace frame {
 struct AgentEnd {
     bool cancelled = false;
@@ -112,9 +99,7 @@ struct AgentEnd {
 };
 struct ToolApprovalRequest {
     std::string prompt_id;
-    std::optional<std::string> tool_call_id;
-    std::optional<std::string> title;
-    std::optional<std::string> body;
+    std::optional<std::string> tool_call_id, title, body;
     std::optional<std::vector<std::string>> scopes;
     std::optional<std::int64_t> timeout_ms;
 };
@@ -131,13 +116,8 @@ using Frame = std::variant<frame::AgentEnd, frame::ToolApprovalRequest, frame::E
 
 // One stdout line: DOM records carry `kind`, RPC frames `type`.
 using Input = std::variant<DomEvent, Frame>;
-
-// Decodes one stdout line as serde decodes `Input`; the error is the decoder's message.
 [[nodiscard]] std::expected<Input, std::string> decode_input(const Json& msg);
-[[nodiscard]] std::expected<DomEvent, std::string> decode_dom_event(const Json& msg);
-[[nodiscard]] std::expected<Frame, std::string> decode_frame(const Json& msg);
 
-// A mapper reply: `approve` goes out as a request, `extension_ui_response` as a bare frame.
 namespace reply {
 // Scope is `once`, `call`, `turn`, `session` or `persist`.
 struct Approve {
@@ -157,10 +137,8 @@ struct ExtensionUiResponse {
 } // namespace reply
 using Reply = std::variant<reply::Approve, reply::ExtensionUiResponse>;
 
-// The reply as serde serializes it (`{"type": "approve", "promptId", …}`).
 [[nodiscard]] Json to_json(const Reply& reply);
 
-// One `get_available_models` entry.
 struct ModelEntry {
     std::string id;
     std::string name;
@@ -168,7 +146,7 @@ struct ModelEntry {
     bool reasoning = false;
 };
 
-// Decodes the `models` array of `get_available_models`.
+// Decodes the `models` array of `get_available_models`; errors are serde's messages.
 [[nodiscard]] std::expected<std::vector<ModelEntry>, std::string> decode_models(const Json& models);
 
 } // namespace loa::harness::omp2::wire

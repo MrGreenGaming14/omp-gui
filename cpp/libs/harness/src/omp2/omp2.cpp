@@ -114,6 +114,11 @@ AdapterError rpc_error(RpcError error) {
     return error.to_adapter_error();
 }
 
+Result<> discard(Result<Value> r) {
+    if (!r) return std::unexpected(std::move(r).error());
+    return {};
+}
+
 } // namespace
 
 struct Omp2Session::Impl {
@@ -156,20 +161,15 @@ Awaitable<Result<>> Omp2Session::send(Prompt prompt) const {
     auto begun = impl_->shared->with<NodeId>([&](Omp2Mapper& m, const DomWriter& w) { return m.begin(w, prompt); });
     if (!begun) co_return std::unexpected(std::move(begun).error());
     auto reply = co_await call("prompt", std::move(params));
-    if (!reply) {
-        auto finished = impl_->shared->with<void>([](Omp2Mapper& m, const DomWriter& w) { return m.finish(w, TurnStatus::Error); });
-        if (!finished) co_return std::unexpected(std::move(finished).error());
-        co_return std::unexpected(std::move(reply).error());
-    }
-    co_return Result<>{};
+    if (reply) co_return Result<>{};
+    auto finished = impl_->shared->with<void>([](Omp2Mapper& m, const DomWriter& w) { return m.finish(w, TurnStatus::Error); });
+    if (!finished) co_return std::unexpected(std::move(finished).error());
+    co_return std::unexpected(std::move(reply).error());
 }
 
 Awaitable<Result<>> Omp2Session::interrupt() const {
-    if (state() == SessionState::Running || state() == SessionState::Waiting) {
-        auto result = co_await call("abort", Object{});
-        if (!result) co_return std::unexpected(std::move(result).error());
-    }
-    co_return Result<>{};
+    if (state() != SessionState::Running && state() != SessionState::Waiting) co_return Result<>{};
+    co_return discard(co_await call("abort", Object{}));
 }
 
 Awaitable<Result<>> Omp2Session::answer(NodeId decision, Answer answer) const {
@@ -179,13 +179,9 @@ Awaitable<Result<>> Omp2Session::answer(NodeId decision, Answer answer) const {
     if (!reply) co_return std::unexpected(std::move(reply).error());
     if (!*reply) co_return Result<>{};
     auto frame = wire::to_json(**reply);
-    if (std::holds_alternative<wire::reply::Approve>(**reply)) {
-        auto sent = co_await call("approve", std::move(frame));
-        if (!sent) co_return std::unexpected(std::move(sent).error());
-    } else {
-        auto sent = impl_->rpc.send(frame);
-        if (!sent) co_return std::unexpected(sent.error().to_adapter_error());
-    }
+    if (std::holds_alternative<wire::reply::Approve>(**reply)) co_return discard(co_await call("approve", std::move(frame)));
+    auto sent = impl_->rpc.send(frame);
+    if (!sent) co_return std::unexpected(sent.error().to_adapter_error());
     co_return Result<>{};
 }
 
@@ -196,13 +192,9 @@ Awaitable<Result<>> Omp2Session::set_model(ModelSelection selection) const {
     if (!split)
         co_return std::unexpected(AdapterError(AdapterError::Protocol{
             std::format("omp2 models are `provider/model`, got `{}`", selection.model)}));
-    Object params;
-    params.emplace_back("provider", std::move(split->first));
-    params.emplace_back("modelId", std::move(split->second));
-    auto result = co_await call("set_model", Value(std::move(params)));
+    auto result = co_await call("set_model", Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}});
     if (!result) co_return std::unexpected(std::move(result).error());
-    auto updated = set_root(attr::MODEL, selection.model);
-    co_return updated;
+    co_return set_root(attr::MODEL, selection.model);
 }
 
 Awaitable<Result<std::vector<HarnessModel>>> Omp2Session::models() const {
@@ -213,31 +205,25 @@ Awaitable<Result<std::vector<HarnessModel>>> Omp2Session::models() const {
     if (!models) co_return std::unexpected(AdapterError(AdapterError::Protocol{"get_available_models: " + models.error()}));
     std::vector<HarnessModel> out;
     for (auto& m : *models) {
-        HarnessModel entry;
+        auto& entry = out.emplace_back();
         entry.id = m.provider + "/" + m.id;
         entry.name = m.name.empty() ? m.id : m.name;
         entry.provider = std::move(m.provider);
-        if (m.reasoning) for (auto level : THINKING_LEVELS) entry.efforts.emplace_back(level);
-        out.push_back(std::move(entry));
+        if (m.reasoning) entry.efforts.assign(THINKING_LEVELS.begin(), THINKING_LEVELS.end());
     }
     co_return out;
 }
 
 Awaitable<Result<>> Omp2Session::set_effort(std::string effort) const {
-    Object params;
-    params.emplace_back("level", effort);
-    auto result = co_await call("set_thinking_level", Value(std::move(params)));
+    auto result = co_await call("set_thinking_level", Object{{"level", effort}});
     if (!result) co_return std::unexpected(std::move(result).error());
-    auto updated = set_root(attr::EFFORT, effort);
-    co_return updated;
+    co_return set_root(attr::EFFORT, effort);
 }
 
 Awaitable<Result<>> Omp2Session::compact(std::optional<std::string> instructions) const {
     Object params;
     if (instructions) params.emplace_back("customInstructions", std::move(*instructions));
-    auto result = co_await call("compact", std::move(params));
-    if (!result) co_return std::unexpected(std::move(result).error());
-    co_return Result<>{};
+    co_return discard(co_await call("compact", std::move(params)));
 }
 
 SessionState Omp2Session::state() const { return impl_->shared->state.get(); }
@@ -287,21 +273,17 @@ Awaitable<Result<std::pair<std::unique_ptr<Omp2Session>, std::optional<std::stri
     auto rpc = kit::StdioRpc<Frames>::spawn(executor, *cmd, Frames{}, shared);
     if (!rpc) co_return std::unexpected(rpc_error(std::move(rpc).error()));
     auto session = std::unique_ptr<Omp2Session>(new Omp2Session(std::make_unique<Omp2Session::Impl>(shared, std::move(*rpc))));
-    Value subscription_params(Object{{"enabled", true}});
-    auto subscribed = co_await session->impl_->rpc.request_as(
-        Value(session->impl_->rpc.next_id()), "set_dom_subscription", std::move(subscription_params));
+    auto subscribed = co_await session->impl_->rpc.request_as(Value(session->impl_->rpc.next_id()), "set_dom_subscription",
+                                                              Object{{"enabled", true}});
     if (!subscribed) {
-        AdapterError error = [&] {
-            if (const auto* refused = subscribed.error().get<RpcError::Command>())
-                return AdapterError(AdapterError::Version{HARNESS,
-                    refused->message.empty() ? "`set_dom_subscription` was refused" : refused->message});
-            return rpc_error(std::move(subscribed).error());
-        }();
+        const auto* refused = subscribed.error().get<RpcError::Command>();
+        AdapterError error = refused ? AdapterError(AdapterError::Version{
+                                           HARNESS, refused->message.empty() ? "`set_dom_subscription` was refused" : refused->message})
+                                     : rpc_error(std::move(subscribed).error());
         (void)co_await session->shutdown();
         co_return std::unexpected(std::move(error));
     }
-    Value empty_state_params(Object{});
-    auto state = co_await session->call("get_state", std::move(empty_state_params));
+    auto state = co_await session->call("get_state", Object{});
     if (!state) {
         auto error = std::move(state).error();
         (void)co_await session->shutdown();
@@ -309,8 +291,7 @@ Awaitable<Result<std::pair<std::unique_ptr<Omp2Session>, std::optional<std::stri
     }
     std::optional<std::string> native;
     if (const Value* id = state->find("sessionId"); id && id->as_string()) native = *id->as_string();
-    std::pair<std::unique_ptr<Omp2Session>, std::optional<std::string>> launched{std::move(session), std::move(native)};
-    co_return std::move(launched);
+    co_return std::pair{std::move(session), std::move(native)};
 }
 
 Awaitable<Availability> Omp2Adapter::availability() const {

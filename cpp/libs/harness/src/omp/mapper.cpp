@@ -110,14 +110,12 @@ struct Approval {
 };
 constexpr std::string_view OTHER = "Other (type your own)";
 JobStatus job_status(rpc::SubagentStatus s) {
-    switch (s) { case rpc::SubagentStatus::Started: return JobStatus::Running; case rpc::SubagentStatus::Completed: return JobStatus::Done;
-        case rpc::SubagentStatus::Failed: return JobStatus::Error; case rpc::SubagentStatus::Aborted: return JobStatus::Cancelled; }
-    return JobStatus::Error;
+    constexpr JobStatus map[] = {JobStatus::Running, JobStatus::Done, JobStatus::Error, JobStatus::Cancelled};
+    return map[static_cast<int>(s)];
 }
 TodoState todo_state(rpc::TodoStatus s) {
-    switch (s) { case rpc::TodoStatus::Pending: return TodoState::Pending; case rpc::TodoStatus::InProgress: return TodoState::InProgress;
-        case rpc::TodoStatus::Completed: return TodoState::Done; case rpc::TodoStatus::Abandoned: return TodoState::Cancelled; }
-    return TodoState::Cancelled;
+    constexpr TodoState map[] = {TodoState::Pending, TodoState::InProgress, TodoState::Done, TodoState::Cancelled};
+    return map[static_cast<int>(s)];
 }
 } // namespace
 
@@ -551,8 +549,6 @@ Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
     }
     return replies;
 }
-#undef COMMIT
-#undef ADAPT
 Input input_from_json(rpc::Json raw) {
     auto text = [&](std::string_view key) -> std::optional<std::string> {
         const auto* value = raw.find(key);
