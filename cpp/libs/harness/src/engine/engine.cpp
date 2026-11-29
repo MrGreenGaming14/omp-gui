@@ -174,6 +174,8 @@ Result<> Engine::respond(const Json& id, Result<Json> result) {
     return write(frame);
 }
 
+std::string Engine::next_request_id() const { return transport_->next_id(); }
+
 Result<> Engine::write(const Json& frame) { return transport_->write(frame); }
 
 Result<Json> Engine::http(std::string_view method, std::string_view path, const Json* body) {

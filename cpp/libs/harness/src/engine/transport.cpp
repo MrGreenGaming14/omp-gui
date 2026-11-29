@@ -126,12 +126,16 @@ void Transport::line(std::string_view text) {
     if (framing_.unwrap) frame = framing_.unwrap(std::move(*frame));
     if (!frame) return;
     auto response = framing_.response ? framing_.response(*frame) : jsonrpc_response(*frame);
-    if (!response) return inbound_(std::move(frame), nullptr);
-    std::scoped_lock lock(pending_mutex_);
-    if (auto it = pending_.find(response->first); it != pending_.end()) {
-        it->second.set_value(std::move(response->second));
-        pending_.erase(it);
+    if (response) {
+        std::scoped_lock lock(pending_mutex_);
+        if (auto it = pending_.find(response->first); it != pending_.end()) {
+            it->second.set_value(std::move(response->second));
+            pending_.erase(it);
+            if (!framing_.forward_responses) return;
+        }
     }
+    // Notifications, server requests and responses to frames the dialect wrote itself.
+    inbound_(std::move(frame), nullptr);
 }
 
 void Transport::closed(Error error) {
@@ -150,6 +154,11 @@ Result<> Transport::write(const Json& frame) {
     auto n = proc_->write(json::dump(frame) + "\n");
     if (!n) return fail(Errc::closed, "writing to the harness: " + n.error().msg);
     return {};
+}
+
+std::string Transport::next_id() {
+    std::scoped_lock lock(pending_mutex_);
+    return kit::id_key(Json(static_cast<std::uint64_t>(next_id_)));
 }
 
 Result<Json> Transport::request(std::string_view method, Json params, ms timeout) {

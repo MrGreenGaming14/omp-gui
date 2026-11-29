@@ -11,9 +11,8 @@
 #include <string_view>
 #include <vector>
 
-#include "loa/contracts/harness.hpp"
-#include "loa/core/writer.hpp"
-#include "loa/harness/opencode/event.hpp"
+#include "../kit.hpp"
+#include "event.hpp"
 #include "loa/runtime/json.hpp"
 
 namespace loa::harness::opencode {
@@ -39,13 +38,13 @@ struct Reply {
 class Mapper {
   public:
     using NodeId = loa::core::NodeId;
-    using Result = loa::contracts::Result<>;
+    using Result = loa::Result<>;
     using Reply = opencode::Reply;
     struct Impl;
 
-    [[nodiscard]] static loa::contracts::Result<Mapper> start(const loa::core::DomWriter& w, RootInfo info);
+    [[nodiscard]] static loa::Result<Mapper> start(const loa::core::DomWriter& w, RootInfo info);
     // Rebuilds the mapper's view of a session from its DOM (resume, fork).
-    [[nodiscard]] static loa::contracts::Result<Mapper> from_dom(const loa::core::Dom& dom);
+    [[nodiscard]] static loa::Result<Mapper> from_dom(const loa::core::Dom& dom);
     Mapper(Mapper&&) noexcept;
     Mapper& operator=(Mapper&&) noexcept;
     ~Mapper();
@@ -60,7 +59,7 @@ class Mapper {
     [[nodiscard]] loa::contracts::SessionState state() const;
 
     // The `<turn>` and user `<message>` of a prompt sent as native message `message_id`.
-    [[nodiscard]] loa::contracts::Result<NodeId> begin_turn(const loa::core::DomWriter& w, std::string_view message_id,
+    [[nodiscard]] loa::Result<NodeId> begin_turn(const loa::core::DomWriter& w, std::string_view message_id,
                                                             std::string_view text, std::string_view by);
     [[nodiscard]] Result fail_turn(const loa::core::DomWriter& w, NodeId turn, std::string_view message);
     [[nodiscard]] Result cancel_turn(const loa::core::DomWriter& w);
@@ -70,11 +69,11 @@ class Mapper {
     [[nodiscard]] Result message_updated(const loa::core::DomWriter& w, const json::Value& info);
     [[nodiscard]] Result part_updated(const loa::core::DomWriter& w, const json::Value& part);
     // The request answering `decision`; `nullopt` while other questions of the request still wait.
-    [[nodiscard]] loa::contracts::Result<std::optional<Reply>> plan_reply(NodeId decision,
+    [[nodiscard]] loa::Result<std::optional<Reply>> plan_reply(NodeId decision,
                                                                           const loa::contracts::Answer& answer) const;
     [[nodiscard]] Result record_answer(const loa::core::DomWriter& w, NodeId decision, const loa::contracts::Answer& answer);
     // `apply_event`, for fixture replays.
-    loa::contracts::Result<std::vector<Reply>> apply(Event ev, const loa::core::DomWriter& w);
+    loa::Result<std::vector<Reply>> apply(Event ev, const loa::core::DomWriter& w);
 
   private:
     explicit Mapper(std::unique_ptr<Impl> impl);

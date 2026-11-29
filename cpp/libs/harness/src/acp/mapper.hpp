@@ -11,7 +11,7 @@
 #include <variant>
 #include <vector>
 
-#include "loa/harness/kit/mapper.hpp"
+#include "../kit.hpp"
 #include "loa/runtime/json.hpp"
 
 namespace loa::harness::acp {
@@ -53,28 +53,28 @@ struct Cancel { friend bool operator==(const Cancel&, const Cancel&) = default; 
 } // namespace reply
 using Reply = std::variant<reply::Respond, reply::Reject, reply::Cancel>;
 
-class AcpMapper final : public kit::EventMapper<Input, Reply> {
+class AcpMapper {
   public:
     // Writes under the `<session>` `root`; assistant messages carry `model`.
     AcpMapper(core::NodeId root, std::optional<std::string> model);
     AcpMapper(AcpMapper&&) noexcept;
-    ~AcpMapper() override;
+    ~AcpMapper();
 
-    contracts::Result<std::vector<Reply>> apply(Input input, const core::DomWriter& w) override;
-    contracts::Result<std::optional<Reply>> answer(core::NodeId decision, const contracts::Answer& answer,
-                                                   const core::DomWriter& w) override;
-    [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const override;
-    kit::TurnLedger<std::string>& ledger_mut() override;
+    loa::Result<std::vector<Reply>> apply(Input input, const core::DomWriter& w);
+    loa::Result<std::optional<Reply>> answer(core::NodeId decision, const contracts::Answer& answer,
+                                                   const core::DomWriter& w);
+    [[nodiscard]] const kit::TurnLedger<std::string>& ledger() const;
+    kit::TurnLedger<std::string>& ledger_mut();
 
     // Takes over the todos and mode a resumed session already has.
     void adopt(const core::Dom& dom);
     [[nodiscard]] core::NodeId root() const { return ledger().session; }
-    std::expected<void, core::CommitError> set_native(const core::DomWriter& w, std::string_view id);
+    loa::Result<> set_native(const core::DomWriter& w, std::string_view id);
     // Names the agent session updates are matched against.
     void adopt_native(std::string_view id);
-    std::expected<void, core::CommitError> model_changed(const core::DomWriter& w, std::string_view model);
+    loa::Result<> model_changed(const core::DomWriter& w, std::string_view model);
     [[nodiscard]] std::optional<std::string_view> mode_id() const;
-    std::expected<void, core::CommitError> mode_changed(const core::DomWriter& w, std::string_view mode_id);
+    loa::Result<> mode_changed(const core::DomWriter& w, std::string_view mode_id);
 
     struct Impl;
 

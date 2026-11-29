@@ -1,376 +1,221 @@
-#include "loa/harness/opencode/opencode.hpp"
+// opencode: a running `opencode serve` (HTTP + server-sent events) at a URL; the harness's
+// program setting is that URL.
 
-#include <asio.hpp>
-#include <chrono>
-#include <condition_variable>
-#include <mutex>
-#include <thread>
-#include <utility>
-
-#include "../kit/session_util.hpp"
-#include "loa/core/writer.hpp"
-#include "loa/harness/opencode/ids.hpp"
-#include "loa/harness/opencode/mapper.hpp"
-#include "loa/harness/opencode/native.hpp"
-#include "loa/harness/registry/registry.hpp"
-#include "../kit/try.hpp"
+#include "ids.hpp"
+#include "loa/core/base64.hpp"
+#include "mapper.hpp"
+#include "native.hpp"
 
 namespace loa::harness::opencode {
-using loa::contracts::Result;
+
+namespace json = runtime::json;
+using json::Array;
+using json::Object;
+using kit::jx::str_at;
+
 namespace {
-using namespace loa::contracts;
-using loa::runtime::json::Value;
-using loa::runtime::json::Object;
-using loa::runtime::json::Array;
-using loa::core::DomWriter;
-using loa::core::PatchSink;
 
-std::string string_at(const Value& v, std::string_view key, std::string fallback = {}) {
-    if (auto* p = v.find(key); p && p->as_string()) return *p->as_string();
-    return fallback;
-}
+constexpr std::string_view DEFAULT_URL = "http://127.0.0.1:4096";
 
-Value object(std::initializer_list<std::pair<std::string, Value>> fields) { return Value(Object(fields)); }
-// `{providerID, modelID}` for a `provider/model` selector.
-std::optional<Value> provider_model(std::string_view model) {
+std::optional<Json> provider_model(std::string_view model) {
     auto split = kit::split_model(model);
     if (!split) return std::nullopt;
-    return object({{"providerID", std::move(split->first)}, {"modelID", std::move(split->second)}});
+    return Json(Object{{"providerID", split->first}, {"modelID", split->second}});
 }
-Result<> check_supported(const SessionConfig& config) {
-    if (!config.host_tools.empty() || !config.disabled_tools.empty())
-        return std::unexpected(AdapterError::Unsupported{"opencode", "host tools or disabled tools"});
+
+std::string base_url(const contracts::SessionConfig& c) {
+    std::string base = c.executable ? c.executable->string() : std::string(DEFAULT_URL);
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    return base;
+}
+
+struct State {
+    std::optional<Mapper> mapper;
+    core::SessionMode mode = core::SessionMode::Normal;
+};
+
+Result<Json> post(Engine& e, const std::string& path, Json body) { return e.http("POST", path, &body); }
+
+Json mcp_transport(const contracts::McpServerSpec& server) {
+    if (auto* http = std::get_if<contracts::McpHttp>(&server.transport))
+        return Object{{"type", "remote"}, {"url", http->url}, {"headers", Object(http->headers.begin(), http->headers.end())}};
+    const auto& stdio = std::get<contracts::McpStdio>(server.transport);
+    Array command{Json(stdio.command)};
+    command.insert(command.end(), stdio.args.begin(), stdio.args.end());
+    return Object{{"type", "local"}, {"command", std::move(command)}, {"environment", Object(stdio.env.begin(), stdio.env.end())}};
+}
+
+Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
+    const auto& config = e.config();
+    s.mode = config.mode.value_or(core::SessionMode::Normal);
+    e.listen("/event");
+    const auto w = e.writer();
+    if (mode == contracts::Mode::start) {
+        LOA_BIND(native, post(e, "/session", Object{}));
+        for (const auto& server : config.mcp_servers)
+            LOA_CHECK(post(e, "/mcp", Object{{"name", server.name}, {"config", mcp_transport(server)}}));
+        RootInfo root{config.session_id, config.node, config.cwd.string(), config.project, config.model, config.model_role,
+                      config.effort, config.mode, std::move(*native)};
+        LOA_BIND(m, Mapper::start(w, std::move(root)));
+        s.mapper.emplace(std::move(*m));
+        if (config.parent_session) {
+            LOA_CHECK(w.set(s.mapper->root(), core::attr::PARENT_SESSION, *config.parent_session));
+            LOA_CHECK(w.set(s.mapper->root(), core::attr::FORKED_AT, static_cast<std::int64_t>(config.forked_at)));
+        }
+        return {};
+    }
+    LOA_BIND(m, Mapper::from_dom(dom));
+    if (m->native_id().empty()) return kit::format("session has no OpenCode native_id");
+    const std::string path = "/session/" + m->native_id();
+    if (mode == contracts::Mode::fork) {
+        LOA_BIND(forked, post(e, path + "/fork", Object{}));
+        auto id = str_at(&*forked, "id");
+        if (!id) return kit::protocol("fork response has no id");
+        LOA_CHECK(m->set_native_id(w, *id));
+    } else {
+        LOA_CHECK(e.http("GET", path));
+    }
+    LOA_CHECK(m->cancel_turn(w));
+    s.mapper.emplace(std::move(*m));
     return {};
 }
 
-} // namespace
+Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
+    const auto message_id = ids::ascending("msg", core::now_ms());
+    Array parts{Object{{"type", "text"}, {"text", p.text}}};
+    for (const auto& a : p.attachments) {
+        if (!a.path.is_absolute()) return kit::format("attachment requires an absolute file path");
+        parts.push_back(Object{{"type", "file"}, {"url", "file://" + a.path.generic_string()}, {"filename", a.path.filename().string()},
+                               {"mime", a.mime.value_or("application/octet-stream")}});
+    }
+    Json body = Object{{"messageID", message_id}, {"parts", std::move(parts)}};
+    if (auto model = s.mapper->model()) {
+        auto selector = provider_model(*model);
+        if (!selector) return kit::format("model must be provider/model");
+        body.set("model", std::move(*selector));
+    }
+    if (e.config().context) body.set("system", *e.config().context);
+    if (s.mode == core::SessionMode::Plan) body.set("agent", "plan");
+    LOA_BIND(turn, s.mapper->begin_turn(e.writer(), message_id, p.text, p.by));
+    auto sent = post(e, "/session/" + s.mapper->native_id() + "/prompt_async", std::move(body));
+    if (!sent) {
+        LOA_CHECK(s.mapper->fail_turn(e.writer(), *turn, sent.error().msg));
+        return std::unexpected(sent.error());
+    }
+    return {};
+}
 
-std::vector<HarnessModel> provider_models(const Value& providers) {
-    std::vector<HarnessModel> out;
-    auto* list = providers.find("providers");
-    if (!list || !list->as_array()) return out;
-    for (const auto& provider : *list->as_array()) {
-        const auto* id = provider.find("id");
-        const auto* models = provider.find("models");
-        if (!id || !id->as_string() || !models || !models->as_object()) continue;
+Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
+    const auto w = e.writer();
+    return std::visit(
+        [&](const auto& c) -> Result<> {
+            using T = std::decay_t<decltype(c)>;
+            if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
+            else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
+                if (s.mapper->state() == contracts::SessionState::Idle) return {};
+                LOA_CHECK(post(e, "/session/" + s.mapper->native_id() + "/abort", Object{}));
+                return s.mapper->cancel_turn(w);
+            } else if constexpr (std::is_same_v<T, contracts::Answer>) {
+                LOA_BIND(reply, s.mapper->plan_reply(c.decision, c));
+                if (*reply && !(*reply)->path.empty())
+                    LOA_CHECK(e.http("POST", (*reply)->path, (*reply)->body ? &*(*reply)->body : nullptr));
+                return s.mapper->record_answer(w, c.decision, c);
+            } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
+                if (c.role) return kit::unsupported("opencode", "model roles");
+                if (!kit::split_model(c.model)) return kit::format("model must be provider/model");
+                if (s.mapper->state() != contracts::SessionState::Idle) return kit::busy();
+                return s.mapper->set_model(w, c.model);
+            } else if constexpr (std::is_same_v<T, contracts::SetMode>) {
+                if (s.mapper->state() != contracts::SessionState::Idle) return kit::busy();
+                s.mode = c.mode;
+                return w.set(s.mapper->root(), core::attr::MODE, c.mode);
+            } else if constexpr (std::is_same_v<T, contracts::Compact>) {
+                if (c.instructions) return kit::unsupported("opencode", "custom compaction instructions");
+                auto selector = provider_model(s.mapper->model().value_or(""));
+                if (!selector) return kit::format("no provider/model is selected");
+                return post(e, "/session/" + s.mapper->native_id() + "/summarize", std::move(*selector)).transform([](auto&&) {});
+            } else {
+                return kit::unsupported("opencode", "this command");
+            }
+        },
+        cmd);
+}
+
+Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
+    LOA_BIND(providers, e.http("GET", "/config/providers"));
+    std::vector<contracts::HarnessModel> out;
+    const Json* list = providers->find("providers");
+    for (const auto& provider : list && list->as_array() ? *list->as_array() : Array{}) {
+        auto id = str_at(&provider, "id");
+        const Json* models = provider.find("models");
+        if (!id || !models || !models->as_object()) continue;
         for (const auto& [key, model] : *models->as_object()) {
-            auto model_id = string_at(model, "id", key);
-            out.push_back(HarnessModel{*id->as_string() + "/" + model_id,
-                                       string_at(model, "name", model_id), *id->as_string(), {}});
+            const std::string model_id(str_at(&model, "id").value_or(key));
+            out.push_back({std::string(*id) + "/" + model_id, std::string(str_at(&model, "name").value_or(model_id)), std::string(*id), {}});
         }
     }
     return out;
 }
 
-class OpenCodeSession final : public HarnessSession {
-  public:
-    Client client;
-    std::shared_ptr<PatchSink> sink;
-    mutable std::mutex mutex;
-    mutable std::condition_variable changed;
-    mutable Mapper mapper;
-    std::optional<std::string> context;
-    mutable loa::core::SessionMode mode;
-    mutable bool closed = false;
-    mutable std::shared_ptr<EventStream> events;
-    mutable std::thread worker;
-
-    OpenCodeSession(Client c, std::shared_ptr<PatchSink> s, Mapper m, std::optional<std::string> ctx,
-                    loa::core::SessionMode md, EventStream e)
-        : client(std::move(c)), sink(std::move(s)), mapper(std::move(m)), context(std::move(ctx)), mode(md),
-          events(std::make_shared<EventStream>(std::move(e))) {
-        worker = std::thread([this] {
-            while (true) {
-                auto next = events->next();
-                if (!next || !*next) break;
-                std::lock_guard lock(mutex);
-                if (closed) break;
-                DomWriter writer(*sink);
-                (void)mapper.apply_event(writer, std::move(**next));
-                changed.notify_all();
-            }
-            std::lock_guard lock(mutex);
-            closed = true;
-            changed.notify_all();
-        });
-    }
-    ~OpenCodeSession() override { stop(); }
-    OpenCodeSession(const OpenCodeSession&) = delete;
-    OpenCodeSession& operator=(const OpenCodeSession&) = delete;
-    std::string_view harness() const override { return "opencode"; }
-    // Runs `f(mapper, writer)` under the lock and wakes waiters.
-    template <typename F>
-    auto edit(F&& f) const {
-        std::lock_guard lock(mutex);
-        auto result = f(mapper, DomWriter(*sink));
-        changed.notify_all();
-        return result;
-    }
-    void stop() const {
-        {
-            std::lock_guard lock(mutex);
-            closed = true;
-            changed.notify_all();
+Dialect dialect() {
+    auto s = std::make_shared<State>();
+    Dialect d;
+    d.launch = [](const contracts::SessionConfig& c, contracts::Mode, const core::Dom&) -> Result<contracts::Launch> {
+        if (!c.host_tools.empty() || !c.disabled_tools.empty()) return kit::unsupported("opencode", "host tools or disabled tools");
+        contracts::Launch launch{{}, contracts::Wire::http_sse, base_url(c), {{"x-opencode-directory", c.cwd.string()}}};
+        if (const char* password = std::getenv("OPENCODE_SERVER_PASSWORD"); password && *password) {
+            const char* user = std::getenv("OPENCODE_SERVER_USERNAME");
+            const std::string pair = std::string(user && *user ? user : "opencode") + ":" + password;
+            launch.headers.emplace_back("Authorization",
+                                        "Basic " + core::base64::encode({reinterpret_cast<const std::uint8_t*>(pair.data()), pair.size()}));
         }
-        if (events) events->stop();
-        if (worker.joinable()) worker.join();
-        // Dropping the transfer closes the connection; the server keeps running.
-        events.reset();
-    }
-
-    Awaitable<Result<>> send(Prompt prompt) const override {
-        const auto message_id = ids::ascending("msg", loa::core::now_ms());
-        Array parts{object({{"type", "text"}, {"text", prompt.text}})};
-        for (const auto& attachment : prompt.attachments) {
-            if (!attachment.path.is_absolute()) co_return std::unexpected(AdapterError::Format{"attachment requires an absolute file path"});
-            // curl's URL escaping is used by the HTTP client; file paths use RFC 8089 slash-delimited URLs.
-            std::string url = "file://" + attachment.path.generic_string();
-            parts.push_back(object({{"type", "file"}, {"url", url},
-                {"filename", attachment.path.filename().string()},
-                {"mime", attachment.mime.value_or("application/octet-stream")}}));
-        }
-        Value body = object({{"messageID", message_id}, {"parts", std::move(parts)}});
-        loa::core::NodeId turn;
-        std::string native_id;
-        {
-            std::lock_guard lock(mutex);
-            if (auto refused = kit::admit(closed, mapper.state() == SessionState::Idle))
-                co_return std::unexpected(std::move(*refused));
-            if (auto model = mapper.model()) {
-                auto selector = provider_model(*model);
-                if (!selector) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
-                body.set("model", std::move(*selector));
-            }
-            if (context) body.set("system", *context);
-            if (mode == loa::core::SessionMode::Plan) body.set("agent", "plan");
-            DomWriter writer(*sink);
-            auto started = mapper.begin_turn(writer, message_id, prompt.text, prompt.by);
-            if (!started) co_return std::unexpected(started.error());
-            turn = *started;
-            native_id = mapper.native_id();
-            changed.notify_all();
-        }
-        auto response = client.request("POST", "/session/" + native_id + "/prompt_async", std::move(body));
-        if (!response) {
-            auto failed = edit([&](Mapper& m, const DomWriter& w) { return m.fail_turn(w, turn, response.error().message()); });
-            co_return std::unexpected(failed ? response.error() : failed.error());
-        }
-        co_return Result<>{};
-    }
-
-    Awaitable<Result<>> interrupt() const override {
-        std::string id;
-        {
-            std::lock_guard lock(mutex);
-            if (closed) co_return std::unexpected(AdapterError::Closed{});
-            if (mapper.state() == SessionState::Idle) co_return Result<>{};
-            id = mapper.native_id();
-        }
-        auto response = client.request("POST", "/session/" + id + "/abort");
-        if (!response) co_return std::unexpected(response.error());
-        co_return edit([](Mapper& m, const DomWriter& w) { return m.cancel_turn(w); });
-    }
-
-    Awaitable<Result<>> answer(loa::core::NodeId decision, Answer answer) const override {
-        Reply reply;
-        {
-            std::lock_guard lock(mutex);
-            if (closed) co_return std::unexpected(AdapterError::Closed{});
-            auto planned = mapper.plan_reply(decision, answer);
-            if (!planned) co_return std::unexpected(planned.error());
-            if (*planned) reply = std::move(**planned);
-        }
-        if (!reply.path.empty()) {
-            auto response = client.request("POST", reply.path, reply.body);
-            if (!response) co_return std::unexpected(response.error());
-        }
-        co_return edit([&](Mapper& m, const DomWriter& w) { return m.record_answer(w, decision, answer); });
-    }
-
-    Awaitable<Result<>> set_model(ModelSelection selection) const override {
-        if (selection.role) co_return std::unexpected(AdapterError::Unsupported{"opencode", "model roles"});
-        if (!kit::split_model(selection.model)) co_return std::unexpected(AdapterError::Format{"model must be provider/model"});
-        std::lock_guard lock(mutex);
-        if (auto refused = kit::admit(closed, mapper.state() == SessionState::Idle))
-            co_return std::unexpected(std::move(*refused));
-        DomWriter writer(*sink);
-        co_return mapper.set_model(writer, selection.model);
-    }
-
-    Awaitable<Result<std::vector<HarnessModel>>> models() const override {
-        auto response = client.request("GET", "/config/providers");
-        if (!response) co_return std::unexpected(response.error());
-        co_return provider_models(*response);
-    }
-
-    Awaitable<Result<>> set_mode(loa::core::SessionMode mode) const override {
-        std::lock_guard lock(mutex);
-        if (auto refused = kit::admit(closed, mapper.state() == SessionState::Idle))
-            co_return std::unexpected(std::move(*refused));
-        this->mode = mode;
-        DomWriter writer(*sink);
-        auto set = writer.set(mapper.root(), loa::core::attr::MODE, loa::core::Value(mode));
-        if (!set) co_return std::unexpected(AdapterError::Commit{set.error()});
-        co_return Result<>{};
-    }
-
-    Awaitable<Result<>> compact(std::optional<std::string> instructions) const override {
-        if (instructions) co_return std::unexpected(AdapterError::Unsupported{"opencode", "custom compaction instructions"});
-        std::string id, model;
-        {
-            std::lock_guard lock(mutex);
-            if (closed) co_return std::unexpected(AdapterError::Closed{});
-            id = mapper.native_id();
-            model = mapper.model().value_or("");
-        }
-        auto selector = provider_model(model);
-        if (!selector) co_return std::unexpected(AdapterError::Format{"no provider/model is selected"});
-        auto response = client.request("POST", "/session/" + id + "/summarize", std::move(*selector));
-        if (!response) co_return std::unexpected(response.error());
-        co_return Result<>{};
-    }
-
-    SessionState state() const override {
-        std::lock_guard lock(mutex);
-        return closed ? SessionState::Closed : mapper.state();
-    }
-    Awaitable<Result<>> wait_idle() const override {
-        // Wait off the event worker's lock; the notification follows every mapped event.
-        auto executor = co_await asio::this_coro::executor;
-        asio::steady_timer timer(executor);
-        for (;;) {
-            {
-                std::lock_guard lock(mutex);
-                if (closed) co_return std::unexpected(AdapterError::Closed{});
-                if (mapper.state() == SessionState::Idle) co_return Result<>{};
-            }
-            timer.expires_after(std::chrono::milliseconds(20));
-            co_await timer.async_wait(asio::use_awaitable);
-        }
-    }
-    Awaitable<Result<>> shutdown() const override {
-        stop();
-        co_return Result<>{};
-    }
-};
-
-static SessionPtr open_session(Client client, std::shared_ptr<PatchSink> sink, Mapper mapper, const SessionConfig& config, EventStream events) {
-    return SessionPtr(new OpenCodeSession(
-        std::move(client), std::move(sink), std::move(mapper), config.context,
-        config.mode.value_or(loa::core::SessionMode::Normal), std::move(events)));
+        return launch;
+    };
+    d.open = [s](Engine& e, contracts::Mode mode, const core::Dom& dom) { return open(e, *s, mode, dom); };
+    d.send = [s](Engine& e, const contracts::Command& c) { return send(e, *s, c); };
+    d.decode = [s](Engine& e, Json frame) {
+        if (!s->mapper) return;
+        if (auto event = parse_event(frame)) (void)s->mapper->apply_event(e.writer(), *event);
+    };
+    d.state = [s] { return s->mapper ? s->mapper->state() : contracts::SessionState::Idle; };
+    d.models = [](Engine& e) { return models(e); };
+    d.caps = {.set_model = true, .set_mode = true, .compact = true, .list_models = true, .fork = true, .plan_mode = true,
+              .mcp_servers = true};
+    return d;
 }
 
-OpenCodeAdapter::OpenCodeAdapter(std::string base, std::optional<ServerAuth> auth)
-    : base_(std::move(base)), auth_(std::move(auth)) {}
+} // namespace
 
-Awaitable<Availability> OpenCodeAdapter::availability() const {
-    std::error_code ec;
-    auto cwd = std::filesystem::current_path(ec);
-    Client client(base_, ec ? std::string{} : cwd.string(), auth_);
-    auto probe = client.probe("/global/health", PROBE_TIMEOUT);
-    if (!probe) co_return Availability::unavailable(AvailabilityStatus::Unreachable,
-        "no OpenCode server at " + base_ + "; start `opencode serve`");
-    if (probe->first < 200 || probe->first >= 300) {
-        probe = client.probe("/config/providers", PROBE_TIMEOUT);
-        if (!probe) co_return Availability::unavailable(AvailabilityStatus::Unreachable,
-            "no OpenCode server at " + base_ + "; start `opencode serve`");
-        if (probe->first < 200 || probe->first >= 300)
-            co_return Availability::unavailable(AvailabilityStatus::Incompatible,
-                "the server at " + base_ + " answered HTTP " + std::to_string(probe->first));
-    }
-    auto version = string_at(probe->second, "version");
-    auto ready = Availability::ready(std::nullopt, version.empty() ? std::nullopt : std::optional(version));
-    ready.detail = version.empty() ? base_ : version;
-    co_return ready;
-}
-
-Capabilities OpenCodeAdapter::capabilities() const {
-    constexpr Feature features[]{Feature::Fork, Feature::Rewind, Feature::Compaction, Feature::Subagents, Feature::PlanMode};
-    constexpr loa::core::DecisionKind decisions[]{loa::core::DecisionKind::Approval, loa::core::DecisionKind::Question};
-    constexpr ContextDelivery context[]{ContextDelivery::SystemPrompt};
-    return Capabilities::builder().schema(loa::core::SCHEMA_VERSION).features(features)
-        .model_switch(ModelSwitch::PerTurn).decisions(decisions).context(context)
-        .mcp_servers().import().export_().build();
-}
-
-Awaitable<Result<SessionPtr>> OpenCodeAdapter::start(SessionConfig config, std::shared_ptr<PatchSink> sink) const {
-    if (auto ok = check_supported(config); !ok) co_return std::unexpected(ok.error());
-    Client client(base_, config.cwd.string(), auth_);
-    auto events = client.events();
-    if (!events) co_return std::unexpected(events.error());
-    auto native = client.request("POST", "/session", object({}));
-    if (!native) co_return std::unexpected(native.error());
-    for (const auto& server : config.mcp_servers) {
-        Value transport;
-        if (auto* http = std::get_if<McpHttp>(&server.transport)) {
-            Object headers;
-            for (const auto& [k, v] : http->headers) headers.emplace_back(k, v);
-            transport = object({{"type", "remote"}, {"url", http->url}, {"headers", std::move(headers)}});
-        } else {
-            const auto& stdio = std::get<McpStdio>(server.transport);
-            Array command{Value(stdio.command)};
-            for (const auto& arg : stdio.args) command.emplace_back(arg);
-            Object environment;
-            for (const auto& [k, v] : stdio.env) environment.emplace_back(k, v);
-            transport = object({{"type", "local"}, {"command", std::move(command)}, {"environment", std::move(environment)}});
-        }
-        auto attached = client.request("POST", "/mcp", object({{"name", server.name}, {"config", std::move(transport)}}));
-        if (!attached) co_return std::unexpected(attached.error());
-    }
-    DomWriter writer(*sink);
-    RootInfo root;
-    root.session_id = config.session_id; root.node = config.node; root.cwd = config.cwd.string();
-    root.project = config.project; root.model = config.model; root.model_role = config.model_role;
-    root.effort = config.effort; root.mode = config.mode; root.native = std::move(*native);
-    auto mapper = Mapper::start(writer, std::move(root));
-    if (!mapper) co_return std::unexpected(mapper.error());
-    co_return open_session(std::move(client), std::move(sink), std::move(*mapper), config, std::move(*events));
-}
-
-// Resume (`fork` false) or fork the native session behind `dom`.
-static Awaitable<Result<SessionPtr>> reopen(const std::string& base, const std::optional<ServerAuth>& auth, SessionConfig config,
-                                     const loa::core::Dom& dom, std::shared_ptr<PatchSink> sink, bool fork) {
-    auto mapper = Mapper::from_dom(dom);
-    if (!mapper) co_return std::unexpected(mapper.error());
-    if (mapper->native_id().empty()) co_return std::unexpected(AdapterError::Format{"session has no OpenCode native_id"});
-    Client client(base, config.cwd.string(), auth);
-    auto events = client.events();
-    if (!events) co_return std::unexpected(events.error());
-    const std::string path = "/session/" + mapper->native_id();
-    auto response = fork ? client.request("POST", path + "/fork", object({})) : client.request("GET", path);
-    if (!response) co_return std::unexpected(response.error());
-    DomWriter writer(*sink);
-    if (fork) {
-        const auto* id = response->find("id");
-        if (!id || !id->as_string()) co_return std::unexpected(AdapterError::Protocol{"fork response has no id"});
-        if (auto changed = mapper->set_native_id(writer, *id->as_string()); !changed) co_return std::unexpected(changed.error());
-    }
-    if (auto cancelled = mapper->cancel_turn(writer); !cancelled) co_return std::unexpected(cancelled.error());
-    co_return open_session(std::move(client), std::move(sink), std::move(*mapper), config, std::move(*events));
-}
-
-Awaitable<Result<SessionPtr>> OpenCodeAdapter::resume(SessionConfig config, const loa::core::Dom& dom,
-                                                       std::shared_ptr<PatchSink> sink) const {
-    co_return co_await reopen(base_, auth_, std::move(config), dom, std::move(sink), false);
-}
-
-Awaitable<Result<SessionPtr>> OpenCodeAdapter::fork(SessionConfig config, const loa::core::Dom& dom,
-                                                     std::shared_ptr<PatchSink> sink) const {
-    co_return co_await reopen(base_, auth_, std::move(config), dom, std::move(sink), true);
-}
-
-Result<> OpenCodeAdapter::import(const std::filesystem::path& path, PatchSink& sink) const {
-    return OpenCodeNative{}.import(path, sink);
-}
-Result<> OpenCodeAdapter::export_(const loa::core::Dom& dom, const std::filesystem::path& path) const {
-    return OpenCodeNative{}.export_(dom, path);
-}
-
-void register_factory() {
-    registry::register_build("opencode", registry::HarnessBuild{
-        [](const registry::HarnessEnv&, std::optional<std::filesystem::path> exe) -> std::shared_ptr<Adapter> {
-            return std::make_shared<OpenCodeAdapter>(exe ? exe->string() : std::string(DEFAULT_URL));
-        }, {}});
+Harness opencode_row() {
+    static constexpr contracts::HarnessMeta meta{"opencode", "OpenCode", "harness.opencode", DEFAULT_URL, {{}, false, true}};
+    auto account = [](std::optional<std::filesystem::path> exe) {
+        contracts::AccountOps ops;
+        const std::string base = exe ? exe->string() : std::string(DEFAULT_URL);
+        ops.availability = [base]() -> contracts::Availability {
+            contracts::SessionConfig config;
+            config.executable = base;
+            std::error_code ec;
+            config.cwd = std::filesystem::current_path(ec);
+            core::MemorySink sink;
+            Harness probe{meta, [] {
+                              Dialect d = dialect();
+                              d.open = [](Engine&, contracts::Mode, const core::Dom&) -> Result<> { return {}; };
+                              return d;
+                          }, {}, std::nullopt};
+            auto e = Engine::start(probe, config, contracts::Mode::start, sink);
+            auto health = e ? (*e)->http("GET", "/global/health") : Result<Json>(std::unexpected(e.error()));
+            if (!health) health = e ? (*e)->http("GET", "/config/providers") : health;
+            if (!health)
+                return {health.error().code == Errc::rejected ? contracts::AvailabilityStatus::Incompatible
+                                                              : contracts::AvailabilityStatus::Unreachable,
+                        "no OpenCode server at " + base + "; start `opencode serve`", {}, {}};
+            auto version = str_at(&*health, "version");
+            return {contracts::AvailabilityStatus::Ready, std::string(version.value_or(base)), {},
+                    version ? std::optional(std::string(*version)) : std::nullopt};
+        };
+        return ops;
+    };
+    return {meta, dialect, account, contracts::NativeOps{{}, import, export_}};
 }
 
 } // namespace loa::harness::opencode

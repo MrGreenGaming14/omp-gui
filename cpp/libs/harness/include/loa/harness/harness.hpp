@@ -42,6 +42,8 @@ struct Framing {
     std::function<std::optional<Json>(Json)> unwrap;
     // JSON-RPC: write the `"jsonrpc":"2.0"` member (codex omits it).
     bool jsonrpc_header = true;
+    // Also decode responses, in read order (ACP's mapper tracks its requests).
+    bool forward_responses = false;
 };
 
 // Per-session behaviour of one harness; a fresh one per session (lambdas share its state).
@@ -152,6 +154,8 @@ class Engine {
     // A request; waits for its response (frames that arrive meanwhile are decoded after).
     Result<Json> request(std::string_view method, Json params, ms timeout = ms(120'000));
     Result<> notify(std::string_view method, Json params);
+    // The id the next `request` will use.
+    [[nodiscard]] std::string next_request_id() const;
     // Answers a JSON-RPC server request.
     Result<> respond(const Json& id, Result<Json> result);
     Result<> write(const Json& frame);

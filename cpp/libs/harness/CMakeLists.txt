@@ -21,7 +21,17 @@ add_library(loa_harness STATIC
   src/omp/rpc/command.cpp
   src/omp/rpc/event.cpp
   src/omp/rpc/frames.cpp
-  src/omp/rpc/inbound.cpp)
+  src/omp/rpc/inbound.cpp
+  src/omp2/mapper.cpp
+  src/omp2/omp2.cpp
+  src/omp2/wire.cpp
+  src/opencode/event.cpp
+  src/opencode/mapper.cpp
+  src/opencode/native.cpp
+  src/opencode/opencode.cpp
+  src/acp/acp.cpp
+  src/acp/host.cpp
+  src/acp/mapper.cpp)
 add_library(loa::harness ALIAS loa_harness)
 target_include_directories(loa_harness PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_harness PUBLIC loa::contracts loa::core loa::runtime PRIVATE loa::settings CURL::libcurl)

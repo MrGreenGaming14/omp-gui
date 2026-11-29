@@ -1,4 +1,4 @@
-#include "loa/harness/opencode/mapper.hpp"
+#include "mapper.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -8,18 +8,16 @@
 #include <variant>
 
 #include "loa/core/schema.hpp"
-#include "loa/core/writer.hpp"
-#include "loa/harness/kit/ledger.hpp"
-#include "loa/harness/opencode/json.hpp"
-#include "../kit/try.hpp"
+#include "../kit.hpp"
+#include "json.hpp"
 
 namespace loa::harness::opencode {
 namespace {
 namespace attr = loa::core::attr;
-using loa::contracts::AdapterError;
+using loa::Error;
 using loa::contracts::Answer;
 using loa::core::CallStatus;
-using loa::core::CommitError;
+using loa::Error;
 using loa::core::DecisionKind;
 using loa::core::DecisionStatus;
 using loa::core::Dom;
@@ -77,7 +75,7 @@ std::optional<std::string> model_at(const Value& v, std::string_view provider, s
 }
 
 // Brings a node's text from `current` to `full`: appends when `full` extends it, else replaces it.
-std::expected<void, CommitError> sync_text(const DomWriter& w, NodeId node, std::string& current, std::string_view full) {
+loa::Result<> sync_text(const DomWriter& w, NodeId node, std::string& current, std::string_view full) {
     if (full.starts_with(current)) {
         auto tail = full.substr(current.size());
         if (tail.empty()) return {};
@@ -92,14 +90,14 @@ std::expected<void, CommitError> sync_text(const DomWriter& w, NodeId node, std:
 
 // Sets `key` to `value` when it differs from `current` (an absent optional `value` is left alone).
 template <typename T>
-std::expected<void, CommitError> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
+loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
     if (current == value) return {};
     if (auto r = w.set(node, key, CValue(value)); !r) return r;
     current = value;
     return {};
 }
 template <typename T>
-std::expected<void, CommitError> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
+loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
                                            const std::optional<T>& value) {
     if (!value || current == value) return {};
     if (auto r = w.set(node, key, CValue(*value)); !r) return r;
@@ -112,7 +110,7 @@ std::optional<TodoState> todo_state(std::string_view status) {
     return loa::core::parse<TodoState>(status);
 }
 
-std::expected<NodeId, CommitError> insert_result(const DomWriter& w, NodeId call, std::string_view text, bool is_error) {
+loa::Result<NodeId> insert_result(const DomWriter& w, NodeId call, std::string_view text, bool is_error) {
     Attrs attrs;
     if (is_error) attrs.emplace(std::string(attr::IS_ERROR), CValue(true));
     return w.insert(call, K::Result, std::move(attrs), std::string(text));
@@ -274,9 +272,9 @@ struct Mapper::Impl {
         return turn ? std::optional(turn->node) : std::nullopt;
     }
 
-    loa::contracts::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
+    loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
                                                       std::string_view by) {
-        if (active()) return std::unexpected(AdapterError::Busy{});
+        if (active()) return std::unexpected(::loa::Error(::loa::Errc::busy, "a turn is already running"));
         const auto ts = w.now();
         LOA_COMMIT(turn, w.insert(root_, K::Turn,
                              attrs_of({{attr::ID, CValue(message_id)}, {attr::STATUS, CValue(TurnStatus::Running)},
@@ -401,7 +399,7 @@ struct Mapper::Impl {
 
     Result message_updated(const DomWriter& w, const Value& info) {
         auto id = str_at(info, "/id");
-        if (!id) return std::unexpected(AdapterError::Protocol{"message without id"});
+        if (!id) return std::unexpected(::loa::Error(::loa::Errc::protocol, "message without id"));
         const std::string key(*id);
         if (str_at(info, "/role") == std::optional<std::string_view>("user")) return user_message(w, key, info);
         return assistant_message(w, key, info);
@@ -560,13 +558,13 @@ struct Mapper::Impl {
 
     Result part_updated(const DomWriter& w, const Value& part) {
         auto id = str_at(part, "/id");
-        if (!id) return std::unexpected(AdapterError::Protocol{"part without id"});
+        if (!id) return std::unexpected(::loa::Error(::loa::Errc::protocol, "part without id"));
         auto message = str_at(part, "/messageID");
-        if (!message) return std::unexpected(AdapterError::Protocol{"part " + std::string(*id) + " has no message"});
+        if (!message) return std::unexpected(::loa::Error(::loa::Errc::protocol, "part " + std::string(*id) + " has no message"));
         const std::string key(*id), owner_id(*message);
         auto it = messages_.find(owner_id);
         if (it == messages_.end())
-            return std::unexpected(AdapterError::Protocol{"part " + key + " of unknown message " + owner_id});
+            return std::unexpected(::loa::Error(::loa::Errc::protocol, "part " + key + " of unknown message " + owner_id));
         const Owner owner{it->second.turn, it->second.user, it->second.model};
         const auto type = str_at(part, "/type");
         if (type == "text" && !is_true(part, "/synthetic")) return text_part(w, key, owner_id, part, owner, false);
@@ -598,7 +596,7 @@ struct Mapper::Impl {
         return {};
     }
 
-    loa::contracts::Result<NodeId> new_text(const DomWriter& w, const std::string& message, const Value& part,
+    loa::Result<NodeId> new_text(const DomWriter& w, const std::string& message, const Value& part,
                                                     const std::string& oc, const Owner& owner, bool thinking,
                                                     MessageStatus status) {
         const std::string full = str_or(part, "/text");
@@ -659,7 +657,7 @@ struct Mapper::Impl {
             Call call{*node, *input, tool.input, std::nullopt, tool.status, tool.title, at, tool.ended, std::nullopt};
             if (tool.output) {
                 auto r = insert_result(wa.at(tool.ended.value_or(at)), *node, tool.output->first, tool.output->second);
-                if (!r) return std::unexpected(kit::commit_error(std::move(r).error()));
+                if (!r) return std::unexpected(std::move(r).error());
                 call.result = std::pair{*r, tool.output->first};
             }
             calls_.insert_or_assign(tool.call_id, std::pair{*node, turn});
@@ -926,9 +924,9 @@ struct Mapper::Impl {
         return {};
     }
 
-    loa::contracts::Result<std::optional<Reply>> plan_reply(NodeId decision, const Answer& answer) const {
+    loa::Result<std::optional<Reply>> plan_reply(NodeId decision, const Answer& answer) const {
         auto it = decisions_.find(decision);
-        if (it == decisions_.end() || !it->second.waiting) return std::unexpected(AdapterError::UnknownDecision{decision});
+        if (it == decisions_.end() || !it->second.waiting) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
         const Pending& pending = it->second;
         const std::string& id = pending.request_id;
         if (!pending.question) {
@@ -939,9 +937,8 @@ struct Mapper::Impl {
             else if (first == loa::core::answer::ALLOW_SESSION) reply = "always";
             else if (first == loa::core::answer::DENY) reply = "reject";
             else
-                return std::unexpected(AdapterError::Protocol{
-                    "an approval takes allow_once, allow_session or deny, not " +
-                    (first ? "Some(\"" + std::string(*first) + "\")" : std::string("None"))});
+                return std::unexpected(::loa::Error(::loa::Errc::protocol, "an approval takes allow_once, allow_session or deny, not " +
+                    (first ? "Some(\"" + std::string(*first) + "\")" : std::string("None"))));
             Value body(json::Object{{"reply", reply}});
             if (answer.reason && reply == "reject") body.set("message", *answer.reason);
             return Reply{"/permission/" + id + "/reply", std::move(body)};
@@ -961,7 +958,7 @@ struct Mapper::Impl {
 
     Result record_answer(const DomWriter& w, NodeId decision, const Answer& answer) {
         auto it = decisions_.find(decision);
-        if (it == decisions_.end() || !it->second.waiting) return std::unexpected(AdapterError::UnknownDecision{decision});
+        if (it == decisions_.end() || !it->second.waiting) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
         Pending& pending = it->second;
         const bool rejected = answer.values.empty() && pending.question;
         pending.waiting = false;
@@ -1153,7 +1150,7 @@ const std::optional<std::string>& Mapper::model() const { return impl_->model_; 
 loa::contracts::SessionState Mapper::state() const { return impl_->ledger_.state(); }
 Mapper::Result Mapper::set_native_id(const DomWriter& w, std::string_view id) { return impl_->set_native_id(w, id); }
 Mapper::Result Mapper::set_model(const DomWriter& w, std::string_view model) { return impl_->set_model(w, model); }
-loa::contracts::Result<NodeId> Mapper::begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
+loa::Result<NodeId> Mapper::begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
                                                   std::string_view by) {
     return impl_->begin_turn(w, message_id, text, by);
 }
@@ -1163,19 +1160,19 @@ Mapper::Result Mapper::finish(const DomWriter& w) { return impl_->finish(w); }
 Mapper::Result Mapper::apply_event(const DomWriter& w, const Event& event) { return impl_->apply_event(w, event); }
 Mapper::Result Mapper::message_updated(const DomWriter& w, const Value& info) { return impl_->message_updated(w, info); }
 Mapper::Result Mapper::part_updated(const DomWriter& w, const Value& part) { return impl_->part_updated(w, part); }
-loa::contracts::Result<std::optional<Reply>> Mapper::plan_reply(NodeId decision, const Answer& answer) const {
+loa::Result<std::optional<Reply>> Mapper::plan_reply(NodeId decision, const Answer& answer) const {
     return impl_->plan_reply(decision, answer);
 }
 Mapper::Result Mapper::record_answer(const DomWriter& w, NodeId decision, const Answer& answer) {
     return impl_->record_answer(w, decision, answer);
 }
 
-loa::contracts::Result<std::vector<Reply>> Mapper::apply(Event ev, const DomWriter& w) {
+loa::Result<std::vector<Reply>> Mapper::apply(Event ev, const DomWriter& w) {
     if (auto r = impl_->apply_event(w, ev); !r) return std::unexpected(std::move(r).error());
     return std::vector<Reply>{};
 }
 
-loa::contracts::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
+loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     const Value& native = info.native;
     std::string native_id = str_or(native, "/id");
     const std::int64_t created = int_at(native, "/time/created").value_or(w.now());
@@ -1217,9 +1214,9 @@ loa::contracts::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) 
     return out;
 }
 
-loa::contracts::Result<Mapper> Mapper::from_dom(const Dom& dom) {
+loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {
     const Node* root = dom.root();
-    if (!root) return std::unexpected(AdapterError::Format{"the session DOM is empty"});
+    if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
     const auto s = [&](std::string_view a) -> std::optional<std::string> {
         auto v = root->str_attr(a);
         return v ? std::optional(std::string(*v)) : std::nullopt;

@@ -22,6 +22,7 @@ class Transport {
     Result<> start();
     Result<Json> request(std::string_view method, Json params, ms timeout);
     Result<> write(const Json& frame);
+    std::string next_id();
     Result<Json> http(std::string_view method, std::string_view path, const Json* body);
     void listen(std::string path);
     void stop(ms grace);

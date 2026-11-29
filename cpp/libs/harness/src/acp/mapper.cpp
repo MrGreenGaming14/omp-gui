@@ -1,4 +1,4 @@
-#include "loa/harness/acp/mapper.hpp"
+#include "mapper.hpp"
 
 #include <algorithm>
 #include <format>
@@ -7,8 +7,6 @@
 #include <utility>
 
 #include "loa/core/schema.hpp"
-#include "../kit/json_util.hpp"
-#include "../kit/try.hpp"
 #include "wire.hpp"
 
 namespace loa::harness::acp {
@@ -16,12 +14,12 @@ namespace loa::harness::acp {
 namespace {
 
 using namespace loa::core;
-using loa::contracts::AdapterError;
+using loa::Error;
 using loa::runtime::json::Object;
 using kit::attrs_of;
 namespace json = loa::runtime::json;
-using Out = std::expected<void, CommitError>;
-using Replies = std::expected<std::vector<Reply>, CommitError>;
+using Out = loa::Result<>;
+using Replies = loa::Result<std::vector<Reply>>;
 
 constexpr std::string_view HARNESS = "acp";
 constexpr std::string_view X_OPTION_IDS = "x-acp-option-ids", X_OPTION_KINDS = "x-acp-option-kinds",
@@ -122,7 +120,7 @@ Input decode_fixture(Json raw) {
         if (const Json* list = raw.find("values"); list && list->as_array())
             for (const auto& v : *list->as_array())
                 if (v.as_string()) values.push_back(*v.as_string());
-        return input::Answer{take("request"), contracts::Answer{std::move(values), text("reason"), text("by").value_or("owner")}};
+        return input::Answer{take("request"), contracts::Answer{{}, std::move(values), text("reason"), text("by").value_or("owner")}};
     }
     if (is_str(raw.find("method"), "session/update")) return input::Update{take("params")};
     return input::Permission{take("id"), take("params")};
@@ -286,7 +284,7 @@ struct AcpMapper::Impl {
         return {};
     }
 
-    std::expected<std::optional<NodeId>, CommitError> tool_call(const DomWriter& w, wire::ToolCallFields fields) {
+    loa::Result<std::optional<NodeId>> tool_call(const DomWriter& w, wire::ToolCallFields fields) {
         auto t = turn_node();
         if (!t) return std::nullopt;
         const std::string id = fields.tool_call_id;
@@ -392,7 +390,7 @@ struct AcpMapper::Impl {
         return {};
     }
 
-    contracts::Result<std::vector<Reply>> apply(Input& in, const DomWriter& w);
+    loa::Result<std::vector<Reply>> apply(Input& in, const DomWriter& w);
 };
 
 AcpMapper::AcpMapper(NodeId root, std::optional<std::string> model)
@@ -409,7 +407,7 @@ std::optional<std::string_view> AcpMapper::mode_id() const {
     return std::nullopt;
 }
 
-contracts::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) {
+loa::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) {
     auto* answered = std::get_if<input::Answer>(&in);
     if (!answered) return impl_->apply(in, w);
     std::optional<NodeId> node;
@@ -418,16 +416,16 @@ contracts::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter
             node = id;
             break;
         }
-    if (!node) return std::unexpected(AdapterError::Protocol{"no permission request " + json::dump(answered->request)});
+    if (!node) return std::unexpected(::loa::Error(::loa::Errc::protocol, "no permission request " + json::dump(answered->request)));
     LOA_BIND(reply, answer(*node, answered->answer, w));
     std::vector<Reply> out;
     if (*reply) out.push_back(std::move(**reply));
     return out;
 }
 
-contracts::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWriter& w) {
-    auto lift = [](auto r) -> contracts::Result<std::vector<Reply>> {
-        if (!r) return std::unexpected(kit::commit_error(std::move(r).error()));
+loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWriter& w) {
+    auto lift = [](auto r) -> loa::Result<std::vector<Reply>> {
+        if (!r) return std::unexpected(std::move(r).error());
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(*r)>, std::vector<Reply>>) return std::move(*r);
         else return std::vector<Reply>{};
     };
@@ -475,14 +473,14 @@ contracts::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const Do
     return lift(permission(w, std::move(p.id), std::move(*request)));
 }
 
-contracts::Result<std::optional<Reply>> AcpMapper::answer(NodeId decision, const contracts::Answer& answer, const DomWriter& w) {
+loa::Result<std::optional<Reply>> AcpMapper::answer(NodeId decision, const contracts::Answer& answer, const DomWriter& w) {
     Impl& m = *impl_;
     auto it = m.decisions.find(decision);
-    if (it == m.decisions.end()) return std::unexpected(AdapterError::UnknownDecision{decision});
-    if (answer.values.empty()) return std::unexpected(AdapterError::Protocol{"the answer is empty"});
+    if (it == m.decisions.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+    if (answer.values.empty()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "the answer is empty"));
     const std::string& value = answer.values.front();
     const auto* picked = pick_option(it->second.options, value);
-    if (!picked) return std::unexpected(AdapterError::Protocol{std::format("`{}` matches none of the offered options", value)});
+    if (!picked) return std::unexpected(::loa::Error(::loa::Errc::protocol, std::format("`{}` matches none of the offered options", value)));
     const wire::PermissionOption option = *picked;
     Json rpc_id = std::move(it->second.rpc_id);
     m.decisions.erase(it);
@@ -515,17 +513,17 @@ void AcpMapper::adopt(const Dom& dom) {
     impl_->mode_id = mode ? std::optional<std::string>(*mode) : std::nullopt;
 }
 
-std::expected<void, CommitError> AcpMapper::set_native(const DomWriter& w, std::string_view id) {
+loa::Result<> AcpMapper::set_native(const DomWriter& w, std::string_view id) {
     impl_->native = std::string(id);
     return w.set(root(), attr::NATIVE_ID, Value(id));
 }
 
-std::expected<void, CommitError> AcpMapper::model_changed(const DomWriter& w, std::string_view model) {
+loa::Result<> AcpMapper::model_changed(const DomWriter& w, std::string_view model) {
     if (impl_->model == model) return {};
     impl_->model = std::string(model);
     return w.set(root(), attr::MODEL, Value(model));
 }
 
-std::expected<void, CommitError> AcpMapper::mode_changed(const DomWriter& w, std::string_view id) { return impl_->mode_changed(w, id); }
+loa::Result<> AcpMapper::mode_changed(const DomWriter& w, std::string_view id) { return impl_->mode_changed(w, id); }
 
 } // namespace loa::harness::acp
