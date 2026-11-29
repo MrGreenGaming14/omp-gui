@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <limits>
+#include <cstdio>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include <asio.hpp>
@@ -48,6 +50,13 @@ namespace loa::app {
 namespace {
 
 namespace kit = ui::kit;
+
+// What a flush redraws (`AppHost::dirty_`).
+constexpr unsigned DIRTY_TERMINAL = 1U << 0U;
+constexpr unsigned DIRTY_COMPOSER = 1U << 1U;
+constexpr unsigned DIRTY_FULL = 1U << 2U;
+// The posted event that runs the queued redraw.
+const auto FLUSH_EVENT = static_cast<QEvent::Type>(QEvent::registerEventType());
 namespace theme = ui::kit::theme;
 namespace widgets = ui::kit::widgets;
 
@@ -406,10 +415,10 @@ void AppView::render_start(const App& app) {
     start_layout_->addStretch(1);
     start_layout_->addWidget(lane);
     start_layout_->addStretch(1);
-    if (focused && start_page_->isVisible()) {
-        lane->show();
-        focused->setFocus();
-    }
+    // Shown now rather than by Qt's deferred show of new layout children, which a render run from
+    // a posted event sometimes left pending: the start page came up without its composer.
+    lane->show();
+    if (focused && start_page_->isVisible()) focused->setFocus();
 }
 
 void AppView::render_panel(const App& app) {
@@ -432,10 +441,19 @@ void AppView::render_panel(const App& app) {
         }
     } else {
         auto* layout = static_cast<QVBoxLayout*>(area_tab_->layout());
+        // The tab drawn last time, redrawn in place when its area keeps it (the remote shell).
+        if (area_body_ && area_body_id_ == *tab)
+            for (const auto& area : app.areas.iter())
+                if (area->redraw_tab(*tab, *area_body_, app.ctx)) {
+                    panel_->setCurrentWidget(area_tab_);
+                    return;
+                }
         clear(layout);
         QWidget* body = nullptr;
         for (const auto& area : app.areas.iter())
             if ((body = area->view_tab(*tab, app.ctx, emit_))) break;
+        area_body_ = body;
+        area_body_id_ = *tab;
         layout->addWidget(body ? body : widgets::label("Unknown tab", theme::TextRole::Body, kit::Tone::Muted));
         panel_->setCurrentWidget(area_tab_);
     }
@@ -636,7 +654,7 @@ AppHost::AppHost(std::unique_ptr<App> app, ui::app::AsioBridge& bridge) : app_(s
             }
             if (!alive.lock()) return;
             for (auto& m : batch) run(app_->update(msg::Terminal{std::move(m)}));
-            if (view_) view_->render_terminal(*app_);
+            mark(DIRTY_TERMINAL);
         });
     };
     runner_ = std::make_unique<ui::terminal::Runner>(bridge_.executor().context().get_executor(), std::move(post));
@@ -666,9 +684,22 @@ void AppHost::start(Task task) {
     run(std::move(task));
     render();
     resubscribe();
+    if (qEnvironmentVariableIsSet("LOA_HOST_STATS")) {
+        // Once a second: what the host did since the last line.
+        auto* timer = new QTimer(this);
+        connect(timer, &QTimer::timeout, this, [this, last = Stats{}]() mutable {
+            std::fprintf(stderr, "loa-host: %llu dispatches, %llu renders, %llu partial\n",
+                         static_cast<unsigned long long>(stats_.dispatches - last.dispatches),
+                         static_cast<unsigned long long>(stats_.renders - last.renders),
+                         static_cast<unsigned long long>(stats_.partial_renders - last.partial_renders));
+            last = stats_;
+        });
+        timer->start(1000);
+    }
 }
 
 void AppHost::dispatch(Message message) {
+    ++stats_.dispatches;
     // Terminal messages (every key and PTY read) touch only the terminal pane; a full render per key rebuilt the
     // start page and fell behind typing.
     const bool terminal = std::holds_alternative<msg::Terminal>(message);
@@ -677,7 +708,7 @@ void AppHost::dispatch(Message message) {
     auto task = app_->update(std::move(message));
     if (terminal) {
         run(std::move(task));
-        if (view_) view_->render_terminal(*app_);
+        mark(DIRTY_TERMINAL);
         return;
     }
     // A keystroke that only changed the editor redraws the composer alone, like iced redrawing
@@ -685,9 +716,39 @@ void AppHost::dispatch(Message message) {
     const bool composer_only = edit && task.messages.empty() && task.jobs.empty() &&
                                std::ranges::all_of(task.ops, [](const UiOp& op) { return std::holds_alternative<ui_op::Composer>(op); });
     run(std::move(task));
-    if (composer_only && view_) view_->composer()->render(app_->ctx.composer);
-    else render();
-    resubscribe();
+    mark(composer_only ? DIRTY_COMPOSER : DIRTY_FULL);
+}
+
+// The flush is a low-priority posted event, so the messages already queued for this turn (bridge
+// completions, emitted messages, timer ticks) all run before the one redraw.
+void AppHost::mark(unsigned dirty) {
+    dirty_ |= dirty;
+    if (flush_posted_) return;
+    flush_posted_ = true;
+    QCoreApplication::postEvent(this, new QEvent(FLUSH_EVENT), Qt::LowEventPriority);
+}
+
+bool AppHost::event(QEvent* event) {
+    if (event->type() != FLUSH_EVENT) return QObject::event(event);
+    flush_posted_ = false;
+    flush();
+    return true;
+}
+
+void AppHost::flush() {
+    const unsigned dirty = std::exchange(dirty_, 0U);
+    if (dirty & DIRTY_FULL) {
+        render();
+        resubscribe();
+        return;
+    }
+    if (!view_ || !dirty) return;
+    ++stats_.partial_renders;
+    if (dirty & DIRTY_TERMINAL) view_->render_terminal(*app_);
+    if (dirty & DIRTY_COMPOSER) {
+        view_->composer()->render(app_->ctx.composer);
+        resubscribe();
+    }
 }
 
 void AppHost::run(Task task) {
@@ -823,6 +884,7 @@ void AppHost::render_detached() {
 
 void AppHost::render() {
     if (!view_) return;
+    ++stats_.renders;
     // A new token set (theme pick, appearance edit, desktop switch): the app palette and stylesheet
     // follow it, and the views are rebuilt because every widget's stylesheet is built from the
     // tokens it was styled with. Iced reads the theme every frame; this is the Qt equivalent.

@@ -196,7 +196,15 @@ TEST_CASE("dragging the panel edge wide never pushes the panel past the window")
     send(QEvent::MouseButtonRelease, at - QPoint(edge->mapTo(&view, QPoint()).x(), 0), Qt::NoButton);
     QApplication::processEvents();
 
-    CHECK(state.shown_panel_width() == doctest::Approx(state.max_panel_width()));
+    // The drag hit the clamp: the centre keeps MIN_CENTER_WIDTH.
+    CHECK(state.shown_panel_width() >= 1200.0F - state.sidebar_width() - layout::MIN_CENTER_WIDTH - 20.0F);
+    QWidget* center_box = nullptr;
+    for (auto* w : view.findChildren<QWidget*>())
+        if (w->accessibleName() == QStringLiteral("center") && w->isVisibleTo(&view)) center_box = w;
+    REQUIRE(center_box != nullptr);
+    // A centre asking for more grows the window itself past the screen.
+    CHECK(view.width() == 1200);
+    CHECK(center_box->width() >= static_cast<int>(layout::MIN_CENTER_WIDTH));
     QWidget* panel = nullptr;
     for (auto* w : view.findChildren<QWidget*>())
         if (w->objectName() == QStringLiteral("panel") && w->isVisibleTo(&view)) panel = w;
