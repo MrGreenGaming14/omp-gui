@@ -45,7 +45,5 @@ endif()
 set_target_properties(loa_surfaces PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 
 loa_add_test(surfaces
-  SOURCES
-    tests/proto_test.cpp
-  LINK loa::surfaces PkgConfig::LOA_PROTOBUF_LITE)
-target_compile_definitions(loa_surfaces_tests PRIVATE LOA_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
+  SOURCES tests/browser_test.cpp tests/docs_test.cpp tests/hub_test.cpp tests/pixels_test.cpp tests/proto_test.cpp tests/vnc_test.cpp
+  LINK loa::surfaces PkgConfig::MINIZIP)
