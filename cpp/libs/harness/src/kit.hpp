@@ -179,8 +179,7 @@ template <typename K> class TurnLedger {
         if (!node) return node;
         if (prompt) {
             Attrs by{{std::string(attr::ROLE), Role::User}, {std::string(attr::STATUS), MessageStatus::Done}, {std::string(attr::BY), prompt->by}};
-            if (auto m = w.insert(*node, ElementKind::Message, std::move(by), prompt->text); !m)
-                return std::unexpected(std::move(m).error());
+            LOA_CHECK(w.insert(*node, ElementKind::Message, std::move(by), prompt->text));
         }
         turn_ = OpenTurn<K>{*node, {}, {}}; return node;
     }

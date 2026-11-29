@@ -220,23 +220,20 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
     }
     if (method == "terminal/create") return create_terminal(request);
     if (method == "terminal/output") {
-        auto terminal = this->terminal(request);
-        if (!terminal) return std::unexpected(std::move(terminal).error());
+        LOA_BIND(terminal, this->terminal(request));
         std::scoped_lock lock((*terminal)->mutex);
         const auto& t = **terminal;
         return Json(Object{{"output", t.output.text()}, {"truncated", t.output.truncated()}, {"exitStatus", t.exit.value_or(Json())}});
     }
     if (method == "terminal/wait_for_exit") {
-        auto terminal = this->terminal(request);
-        if (!terminal) return std::unexpected(std::move(terminal).error());
+        LOA_BIND(terminal, this->terminal(request));
         auto t = std::move(*terminal);
         std::unique_lock lock(t->mutex);
         t->waiters.wait(lock, [&] { return t->exit.has_value(); }); return *t->exit;
     }
     // `kill` keeps the terminal so its output stays readable; `release` forgets it.
     if (method == "terminal/kill" || method == "terminal/release") {
-        auto terminal = this->terminal(request, method == "terminal/release");
-        if (!terminal) return std::unexpected(std::move(terminal).error());
+        LOA_BIND(terminal, this->terminal(request, method == "terminal/release"));
         (*terminal)->kill(); return Json(Object{});
     }
     return std::unexpected(fail(METHOD_NOT_FOUND, std::format("method not found: {}", method)));

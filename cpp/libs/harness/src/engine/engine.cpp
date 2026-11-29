@@ -42,11 +42,10 @@ Result<std::unique_ptr<Engine>> Engine::start(const Harness& harness, contracts:
                                               contracts::Mode mode, core::PatchSink& sink, const core::Dom& dom) {
     std::unique_ptr<Engine> engine(new Engine(harness, std::move(config), sink));
     Engine& e = *engine;
-    auto launch = e.dialect_.launch(e.config_, mode, dom);
-    if (!launch) return std::unexpected(launch.error());
+    LOA_BIND(launch, e.dialect_.launch(e.config_, mode, dom));
     e.transport_ = std::make_unique<Transport>(std::move(*launch), e.dialect_.framing,
                                                [&e](std::optional<Json> frame, const Error* closed) { e.inbound(std::move(frame), closed); });
-    if (auto ok = e.transport_->start(); !ok) return std::unexpected(ok.error());
+    LOA_CHECK(e.transport_->start());
     e.decoder_ = std::jthread([&e] { e.run_decoder(); });
     std::scoped_lock lock(e.dialect_mutex_);
     if (auto ok = e.dialect_.open(e, mode, dom); !ok) { e.shutdown(); return std::unexpected(ok.error()); }

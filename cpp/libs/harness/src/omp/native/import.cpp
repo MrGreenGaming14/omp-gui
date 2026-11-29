@@ -342,12 +342,12 @@ std::string content_text(const json::Value* content) {
 Result<> import_str(std::string_view text, PatchSink& sink, std::string_view node) {
     std::vector<Line> lines = parse_lines(text);
     std::size_t next = !lines.empty() && str_field(lines[0].json, "type") == "title" ? 1 : 0;
-    if (next >= lines.size()) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the file has no session header")));
+    if (next >= lines.size()) return kit::format("the file has no session header");
     std::optional<Line> title_slot;
     if (next) title_slot = std::move(lines[0]);
     Line header = std::move(lines[next++]);
     if (str_field(header.json, "type") != "session" || !str_field(header.json, "id"))
-        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::format("line {} isn't a session header", header.line))));
+        return kit::format(std::format("line {} isn't a session header", header.line));
     std::vector<Line> entries(std::make_move_iterator(lines.begin() + static_cast<std::ptrdiff_t>(next)), std::make_move_iterator(lines.end()));
 
     migrate(header, entries);

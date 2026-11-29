@@ -26,7 +26,7 @@ inline loa::Error io_error(int err) { return loa::Error(loa::Errc::io, std::stre
 
 Result<Value> object(std::string_view text, const Node& node, std::string_view name) {
     auto value = kit::jx::parse_object(text);
-    if (!value) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message())));
+    if (!value) return kit::format(std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message());
     return std::move(*value);
 }
 
@@ -69,7 +69,7 @@ class Context {
         for (const Node* node : dom.children(turn.id)) {
             const auto owner_id = node->str_attr("x-message");
             if (node->kind == ElementKind::Ext && node->str_attr(attr::TYPE) == "message") {
-                if (!owner_id) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message ext " + std::to_string(node->id.value) + " has no x-message")));
+                if (!owner_id) return kit::format("message ext " + std::to_string(node->id.value) + " has no x-message");
                 LOA_BIND(info, object(node->text, *node, "ext"));
                 put(*info, "/id", *owner_id);
                 put(*info, "/sessionID", session_id);
@@ -178,7 +178,7 @@ class Context {
 
 Result<Value> export_value(const Dom& dom) {
     const Node* root = dom.root();
-    if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
+    if (!root) return kit::format("the session DOM is empty");
     const auto created = root->int_attr(attr::CREATED).value_or(0);
     const std::string session_id = root->str_attr(attr::NATIVE_ID).transform([](std::string_view s) { return std::string(s); })
                                        .value_or(ids::ascending("ses", created));
@@ -197,9 +197,7 @@ Result<Value> export_value(const Dom& dom) {
     }
     Context context{session_id, str(*root, attr::MODEL), str(*root, attr::CWD)};
     json::Array messages;
-    for (const Node* turn : dom.children_of_kind(root->id, ElementKind::Turn)) {
-        if (auto result = context.turn(dom, *turn, messages); !result) return std::unexpected(std::move(result.error()));
-    }
+    for (const Node* turn : dom.children_of_kind(root->id, ElementKind::Turn)) LOA_CHECK(context.turn(dom, *turn, messages));
     return Value(json::Object{{"info", std::move(*info)}, {"messages", std::move(messages)}});
 }
 
@@ -210,15 +208,15 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (in.bad()) return std::unexpected(io_error(errno ? errno : EIO));
     auto file = json::parse(text);
-    if (!file) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + file.error().message()));
+    if (!file) return kit::format(file.error().message());
     const auto* info = file->find("info");
     const auto* messages = file->find("messages");
     if (!info || !messages || !messages->is_array())
-        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("invalid OpenCode export")));
+        return kit::format("invalid OpenCode export");
     const auto* id = kit::jx::str(*info, "/id");
-    if (!id) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("session has no id")));
+    if (!id) return kit::format("session has no id");
     const auto created = kit::jx::int_at(*info, "/time/created");
-    if (!created) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("session has no time.created")));
+    if (!created) return kit::format("session has no time.created");
     loa::core::DomWriter writer(sink);
     RootInfo root;
     root.session_id = *id;
@@ -227,16 +225,14 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     auto last = *created;
     for (const auto& message : *messages->as_array()) {
         const auto* message_info = message.find("info");
-        if (!message_info) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message has no info")));
+        if (!message_info) return kit::format("message has no info");
         const auto* parts = message.find("parts");
-        if (parts && !parts->is_array()) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message parts is not an array")));
+        if (parts && !parts->is_array()) return kit::format("message parts is not an array");
         const auto at = kit::jx::int_at(*message_info, "/time/created").value_or(last);
-        if (auto result = mapper->message_updated(writer.at(at), *message_info); !result)
-            return std::unexpected(std::move(result.error()));
+        LOA_CHECK(mapper->message_updated(writer.at(at), *message_info));
         if (parts) for (const auto& part : *parts->as_array()) {
             const auto part_at = kit::jx::int_at(part, "/time/start") .value_or(kit::jx::int_at(part, "/state/time/start").value_or(at));
-            if (auto result = mapper->part_updated(writer.at(part_at), part); !result)
-                return std::unexpected(std::move(result.error()));
+            LOA_CHECK(mapper->part_updated(writer.at(part_at), part));
         }
         last = std::max(last, kit::jx::int_at(*message_info, "/time/completed").value_or(at));
     }

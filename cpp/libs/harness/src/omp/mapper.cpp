@@ -481,7 +481,7 @@ Mapper::Result Mapper::ui(const Writer& w, const J& r) {
 
 Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
     auto it = open_.requests.find(decision);
-    if (it == open_.requests.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+    if (it == open_.requests.end()) return kit::unknown_decision(decision);
     const J& req = it->second;
     const auto method = opt(req, "method").value_or("");
     const auto id = opt(req, "id").value_or("");
@@ -494,7 +494,7 @@ Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
             approval = true;
             if (first) {
                 auto label = a->label(*first);
-                if (!label) return std::unexpected(::loa::Error(::loa::Errc::protocol, "`" + *first + "` isn't an answer to this decision"));
+                if (!label) return kit::protocol("`" + *first + "` isn't an answer to this decision");
                 response = ui_response(id, "value", *label);
             }
         } else if (first) {

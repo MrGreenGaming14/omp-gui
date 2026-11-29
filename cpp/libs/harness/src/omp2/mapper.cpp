@@ -693,7 +693,7 @@ struct Omp2Mapper::Impl {
             streams_.insert_or_assign(sid, std::move(*result)); return {};
         }
         auto it = streams_.find(sid);
-        if (it == streams_.end()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "omp2 used stream " + std::to_string(sid) + ", which isn't open"));
+        if (it == streams_.end()) return kit::protocol("omp2 used stream " + std::to_string(sid) + ", which isn't open");
         if (operation == "append") {
             if (!text) return std::unexpected(bad("stream append without text"));
             if (auto* s = std::get_if<TextStream>(&it->second)) LOA_CHECK(w.append(s->id, std::move(*text)));
@@ -798,7 +798,7 @@ struct Omp2Mapper::Impl {
 
     loa::Result<std::optional<Json>> answer(Id decision, const contracts::Answer& answer, const DomWriter& w) {
         auto it = decisions_.find(decision);
-        if (it == decisions_.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+        if (it == decisions_.end()) return kit::unknown_decision(decision);
         Pending pending = std::move(it->second);
         decisions_.erase(it);
         Object reply;

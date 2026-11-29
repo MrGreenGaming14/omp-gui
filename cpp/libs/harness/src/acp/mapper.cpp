@@ -415,11 +415,11 @@ loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWrite
 loa::Result<std::optional<Reply>> AcpMapper::answer(NodeId decision, const contracts::Answer& answer, const DomWriter& w) {
     Impl& m = *impl_;
     auto it = m.decisions.find(decision);
-    if (it == m.decisions.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
-    if (answer.values.empty()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "the answer is empty"));
+    if (it == m.decisions.end()) return kit::unknown_decision(decision);
+    if (answer.values.empty()) return kit::protocol("the answer is empty");
     const std::string& value = answer.values.front();
     const auto* picked = pick_option(it->second.options, value);
-    if (!picked) return std::unexpected(::loa::Error(::loa::Errc::protocol, std::format("`{}` matches none of the offered options", value)));
+    if (!picked) return kit::protocol(std::format("`{}` matches none of the offered options", value));
     const PermissionOption option = *picked;
     Json rpc_id = std::move(it->second.rpc_id);
     m.decisions.erase(it);

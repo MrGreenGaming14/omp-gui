@@ -67,7 +67,7 @@ Result<Mapper> Mapper::create(PatchSink* sink, const loa::contracts::SessionConf
     return Mapper(std::move(sink),*root,{},config.model,config.mode);
 }
 Result<Mapper> Mapper::attach(PatchSink* sink, const Dom& dom) {
-    auto root=dom.root(); if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM has no root")));
+    auto root=dom.root(); if (!root) return kit::format("the session DOM has no root");
     auto optional_str=[&](std::string_view name)->std::optional<std::string>{ auto x=root->str_attr(name); return x ? std::optional(std::string(*x)) : std::nullopt; };
     auto mode=root->str_attr(attr::MODE);
     Mapper mapper(std::move(sink),root->id,optional_str(attr::NATIVE_ID),optional_str(attr::MODEL),mode ? parse<SessionMode>(*mode) : std::nullopt);
@@ -96,7 +96,7 @@ Result<NodeId> Mapper::begin_turn(std::string_view id) {
     uncompacted_.push_back(node); return node;
 }
 Result<NodeId> Mapper::open_turn(std::string_view text, std::string_view by, std::string_view uuid) {
-    if(turn_open()) return std::unexpected(::loa::Error(::loa::Errc::busy, "a turn is already running"));
+    if(turn_open()) return kit::busy();
     LOA_BIND(begun, begin_turn(uuid));
     LOA_CHECK_COMMIT(w().insert(*begun,ElementKind::Message,Attrs{{std::string(attr::ROLE),Role::User},{std::string(attr::STATUS),MessageStatus::Done},{std::string(attr::ID),std::string(uuid)},{std::string(attr::BY),std::string(by)}},std::string(text)));
     return *begun;
@@ -508,7 +508,7 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
     for(;at<pending_.size() && !found;++at)
         for(slot=0;slot<pending_[at].decisions.size();++slot)
             if(pending_[at].decisions[slot].first==decision && !pending_[at].decisions[slot].second) {found=true;break;}
-    if(!found) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+    if(!found) return kit::unknown_decision(decision);
     --at;
     auto kind=pending_[at].kind;
     if(kind==DecisionKind::Approval || kind==DecisionKind::Plan) {
@@ -532,7 +532,7 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
                 }
                 return out+"]";
             };
-            return std::unexpected(::loa::Error(::loa::Errc::protocol, "the answer must be one of "+debug(allowed)+", got "+debug(response.values)));
+            return kit::protocol("the answer must be one of "+debug(allowed)+", got "+debug(response.values));
         }
     }
     LOA_CHECK_COMMIT(w().set(decision,attr::ANSWER,Value(response.values)));

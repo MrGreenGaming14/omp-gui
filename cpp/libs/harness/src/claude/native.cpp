@@ -597,7 +597,7 @@ Result<> import(const fs::path& path, PatchSink& sink) {
 Result<> export_(const Dom& dom, const fs::path& out) {
     try {
         const Node* root = dom.root();
-        if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
+        if (!root) return kit::format("the session DOM is empty");
         std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>> lines;
         std::vector<const Node*> fresh;
         std::vector<std::pair<std::string, std::string>> files;
@@ -619,14 +619,14 @@ Result<> export_(const Dom& dom, const fs::path& out) {
         write_file(out, Writer(dom, *root).run(lines, fresh));
         if (!files.empty()) {
             auto side = side_dir(out);
-            if (!side) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (out.string() + " has no extension to strip for side files")));
+            if (!side) return kit::format(out.string() + " has no extension to strip for side files");
             for (const auto& [path, bytes] : files) {
                 fs::path relative(path);
                 if (path.empty() || relative.is_absolute())
-                    return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("side file path `" + path + "` leaves the side directory")));
+                    return kit::format("side file path `" + path + "` leaves the side directory");
                 for (const auto& part : relative)
                     if (part == "." || part == ".." || part.empty())
-                        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("side file path `" + path + "` leaves the side directory")));
+                        return kit::format("side file path `" + path + "` leaves the side directory");
                 write_file(*side / relative, bytes);
             }
         }

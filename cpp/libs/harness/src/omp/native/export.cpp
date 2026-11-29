@@ -161,7 +161,7 @@ class Writer {
 Result<std::string> export_string(const Dom& dom) {
     const Node* session = dom.root();
     if (!session || session->kind != ElementKind::Session)
-        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the DOM has no <session> root")));
+        return kit::format("the DOM has no <session> root");
 
     std::vector<std::pair<std::int64_t, std::string_view>> raws;
     for (const Node& node : dom.iter()) {
