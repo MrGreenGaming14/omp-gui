@@ -191,13 +191,9 @@ std::string replay_omp2(const fs::path& fixture) {
                     decision = node.id;
             auto reply = mapper.answer(decision, contracts::Answer{decision, std::move(values), std::nullopt, "owner"}, w);
             REQUIRE_MESSAGE(reply.has_value(), line << (reply ? std::string() : reply.error().msg));
-            if (*reply) replies += json::dump(m::wire::to_json(**reply)) + "\n";
+            if (*reply) replies += json::dump(**reply) + "\n";
         } else {
-            auto decoded = m::wire::decode_input(frame);
-            REQUIRE_MESSAGE(decoded, line);
-            auto out = mapper.apply(std::move(*decoded), w);
-            REQUIRE_MESSAGE(out, line);
-            for (const auto& r : *out) replies += json::dump(m::wire::to_json(r)) + "\n";
+            REQUIRE_MESSAGE(mapper.apply(frame, w), line);
         }
     }
     return render(sink.dom(), true) + "\n--- replies\n" + replies;

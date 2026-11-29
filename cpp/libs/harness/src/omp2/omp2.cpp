@@ -51,10 +51,9 @@ void keep(Engine& e, State& s, const Json& msg, std::string_view kind, std::stri
 
 void decode(Engine& e, State& s, Json msg) {
     if (!s.mapper) return;
-    auto input = wire::decode_input(msg);
-    if (!input) return keep(e, s, msg, "unparsed", input.error());
-    auto r = s.mapper->apply(std::move(*input), e.writer());
-    if (!r && r.error().code == Errc::protocol) keep(e, s, msg, "untranslated", r.error().msg);
+    auto r = s.mapper->apply(msg, e.writer());
+    if (!r && r.error().code == Errc::parse) keep(e, s, msg, "unparsed", r.error().msg);
+    else if (!r && r.error().code == Errc::protocol) keep(e, s, msg, "untranslated", r.error().msg);
     else if (!r) runtime::log::error("loa::harness::omp2", r.error().msg);
 }
 
@@ -92,9 +91,8 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
                 LOA_BIND(reply, s.mapper->answer(c.decision, c, e.writer()));
                 if (!*reply) return {};
-                auto frame = wire::to_json(**reply);
-                if (std::holds_alternative<wire::reply::Approve>(**reply)) return done(e.request("approve", std::move(frame)));
-                return e.write(frame);
+                if (str_at(&**reply, "type") == "approve") return done(e.request("approve", std::move(**reply)));
+                return e.write(**reply);
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "setting a model role over RPC");
                 auto split = kit::split_model(c.model);
@@ -117,13 +115,15 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
 
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
     LOA_BIND(data, e.request("get_available_models", Object{}));
-    const Json* raw = data->find("models");
-    auto list = wire::decode_models(raw ? *raw : Json());
-    if (!list) return kit::protocol("get_available_models: " + list.error());
+    const Json* list = data->find("models");
+    if (!list || !list->as_array()) return kit::protocol("get_available_models: models isn't a list");
     std::vector<contracts::HarnessModel> out;
-    for (auto& m : *list) {
-        contracts::HarnessModel entry{m.provider + "/" + m.id, m.name.empty() ? m.id : m.name, m.provider, {}};
-        if (m.reasoning) entry.efforts.assign(std::begin(THINKING_LEVELS), std::end(THINKING_LEVELS));
+    for (const Json& m : *list->as_array()) {
+        auto id = kit::jx::opt(m, "/id");
+        if (!id) return kit::protocol("get_available_models: a model without an id");
+        auto name = kit::jx::str_or(m, "/name"), provider = kit::jx::str_or(m, "/provider");
+        contracts::HarnessModel entry{provider + "/" + *id, name.empty() ? *id : name, provider, {}};
+        if (kit::jx::flag(m, "/reasoning")) entry.efforts.assign(std::begin(THINKING_LEVELS), std::end(THINKING_LEVELS));
         out.push_back(std::move(entry));
     }
     return out;
