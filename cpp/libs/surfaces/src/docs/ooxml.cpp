@@ -6,6 +6,7 @@
 #include <format>
 
 #include <minizip/unzip.h>
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::surfaces::docs::ooxml {
 
@@ -49,35 +50,6 @@ long ZCALLBACK mem_seek(voidpf, voidpf stream, ZPOS64_T offset, int origin) {
 
 int ZCALLBACK mem_close(voidpf, voidpf) { return 0; }
 int ZCALLBACK mem_error(voidpf, voidpf) { return 0; }
-
-// Whether `s` is valid UTF-8 (Rust `String::from_utf8`).
-bool valid_utf8(std::string_view s) {
-    std::size_t i = 0;
-    const auto* p = reinterpret_cast<const unsigned char*>(s.data());
-    while (i < s.size()) {
-        const unsigned c = p[i];
-        std::size_t len = 0;
-        std::uint32_t cp = 0;
-        if (c < 0x80) {
-            ++i;
-            continue;
-        }
-        if ((c & 0xE0) == 0xC0) len = 2, cp = c & 0x1F;
-        else if ((c & 0xF0) == 0xE0) len = 3, cp = c & 0x0F;
-        else if ((c & 0xF8) == 0xF0) len = 4, cp = c & 0x07;
-        else return false;
-        if (i + len > s.size()) return false;
-        for (std::size_t k = 1; k < len; ++k) {
-            if ((p[i + k] & 0xC0) != 0x80) return false;
-            cp = (cp << 6) | (p[i + k] & 0x3F);
-        }
-        if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
-            (cp >= 0xD800 && cp <= 0xDFFF))
-            return false;
-        i += len;
-    }
-    return true;
-}
 
 std::string_view after_colon(const char* name) {
     std::string_view n(name);
@@ -151,7 +123,7 @@ Result<std::optional<std::string>> Package::read_xml(std::string_view name) {
     if (!bytes) return std::unexpected(std::move(bytes.error()));
     if (!*bytes) return std::optional<std::string>{};
     std::string xml((*bytes)->begin(), (*bytes)->end());
-    if (!valid_utf8(xml)) return std::unexpected(invalid(std::format("{} is not UTF-8 XML", name)));
+    if (!loa::runtime::text::valid_utf8(xml)) return std::unexpected(invalid(std::format("{} is not UTF-8 XML", name)));
     return std::optional<std::string>(std::move(xml));
 }
 

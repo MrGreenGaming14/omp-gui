@@ -10,6 +10,7 @@
 
 #include "loa/core/schema.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::projects {
 
@@ -26,33 +27,6 @@ Error at(const fs::path& path, std::string_view e) { return Error::port(path.str
 
 // How Rust's `io::Error` displays an OS error.
 std::string os_error(int code) { return std::string(std::strerror(code)) + " (os error " + std::to_string(code) + ")"; }
-
-bool valid_utf8(std::string_view s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const auto b = static_cast<unsigned char>(s[i]);
-        std::size_t n = 0;
-        char32_t min = 0;
-        if (b < 0x80) {
-            ++i;
-            continue;
-        }
-        if ((b >> 5) == 0x6) n = 1, min = 0x80;
-        else if ((b >> 4) == 0xe) n = 2, min = 0x800;
-        else if ((b >> 3) == 0x1e) n = 3, min = 0x10000;
-        else return false;
-        if (i + n >= s.size()) return false;
-        char32_t c = b & (0x3f >> n);
-        for (std::size_t k = 1; k <= n; ++k) {
-            const auto cb = static_cast<unsigned char>(s[i + k]);
-            if ((cb & 0xc0) != 0x80) return false;
-            c = (c << 6) | (cb & 0x3f);
-        }
-        if (c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) return false;
-        i += n + 1;
-    }
-    return true;
-}
 
 // Deletes `path`; a missing file is fine. A directory is an error, as with `remove_file`.
 Result<> remove_file(const fs::path& path) {
@@ -114,7 +88,7 @@ std::optional<std::string> decode_name(std::string_view stem) {
         out.push_back(static_cast<char>(hi * 16 + lo));
         i += 2;
     }
-    if (!valid_utf8(out)) return std::nullopt;
+    if (!loa::runtime::text::valid_utf8(out)) return std::nullopt;
     return out;
 }
 
@@ -226,7 +200,7 @@ Result<Ideas> FileSettingsStore::load_ideas(std::string_view project) const {
     auto snapshot = runtime::fs::Snapshot::load(file);
     if (!snapshot) return std::unexpected(at(file, snapshot.error().to_string()));
     std::string text = snapshot->contents().value_or("");
-    if (!valid_utf8(text)) return std::unexpected(at(file, "invalid utf-8 sequence"));
+    if (!loa::runtime::text::valid_utf8(text)) return std::unexpected(at(file, "invalid utf-8 sequence"));
     return Ideas{std::move(text), std::move(*snapshot)};
 }
 

@@ -13,7 +13,7 @@ add_library(loa_trust STATIC
   src/token.cpp)
 add_library(loa::trust ALIAS loa_trust)
 target_include_directories(loa_trust PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(loa_trust PUBLIC loa::runtime loa::core PRIVATE loa::bus loa::biscuit_ffi OpenSSL::Crypto SQLite::SQLite3)
+target_link_libraries(loa_trust PUBLIC loa::runtime loa::core PRIVATE loa::runtime_sqlite loa::bus loa::biscuit_ffi OpenSSL::Crypto SQLite::SQLite3)
 if(APPLE)
   target_link_libraries(loa_trust PRIVATE "-framework Security" "-framework CoreFoundation")
 elseif(WIN32)

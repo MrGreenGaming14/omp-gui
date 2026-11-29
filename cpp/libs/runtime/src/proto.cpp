@@ -1,5 +1,7 @@
 #include "loa/runtime/proto.hpp"
 
+#include <bit>
+
 namespace loa::runtime::proto {
 namespace {
 
@@ -37,6 +39,42 @@ void put_len(Bytes& out, std::span<const std::uint8_t> bytes) {
 void put_len(Bytes& out, std::string_view bytes) {
     put_varint(out, bytes.size());
     out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+void put_u64(Bytes& out, std::uint32_t field, std::uint64_t v) {
+    if (v == 0) return;
+    put_tag(out, field, WireType::varint);
+    put_varint(out, v);
+}
+
+void put_i32(Bytes& out, std::uint32_t field, std::int32_t v) {
+    if (v == 0) return;
+    put_tag(out, field, WireType::varint);
+    put_varint(out, static_cast<std::uint64_t>(static_cast<std::int64_t>(v)));
+}
+
+void put_bool(Bytes& out, std::uint32_t field, bool v) {
+    if (!v) return;
+    put_tag(out, field, WireType::varint);
+    put_varint(out, 1);
+}
+
+void put_float(Bytes& out, std::uint32_t field, float v) {
+    if (v == 0.0F) return;
+    put_tag(out, field, WireType::fixed32);
+    put_fixed32(out, std::bit_cast<std::uint32_t>(v));
+}
+
+void put_str(Bytes& out, std::uint32_t field, std::string_view v, bool always) {
+    if (v.empty() && !always) return;
+    put_tag(out, field, WireType::len);
+    put_len(out, v);
+}
+
+void put_bytes(Bytes& out, std::uint32_t field, std::span<const std::uint8_t> v) {
+    if (v.empty()) return;
+    put_tag(out, field, WireType::len);
+    put_len(out, v);
 }
 
 std::size_t varint_size(std::uint64_t v) noexcept {

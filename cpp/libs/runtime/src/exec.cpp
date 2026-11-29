@@ -16,6 +16,7 @@
 #include <mutex>
 #include <ranges>
 
+#include "loa/runtime/fd.hpp"
 #include "sys_error.hpp"
 
 extern char** environ;
@@ -59,19 +60,6 @@ std::optional<Path> first_executable(const Path& base, [[maybe_unused]] std::opt
 #endif
 }
 
-// Closes a descriptor on scope exit.
-struct Fd {
-    int fd = -1;
-    Fd() = default;
-    explicit Fd(int f) : fd(f) {}
-    Fd(const Fd&) = delete;
-    Fd& operator=(const Fd&) = delete;
-    ~Fd() {
-        if (fd >= 0) ::close(fd);
-    }
-    int release() { return std::exchange(fd, -1); }
-};
-
 struct Spawned {
     pid_t pid = -1;
     int stdin_w = -1;
@@ -104,22 +92,14 @@ std::expected<Spawned, std::error_code> spawn_raw(const Command& cmd, bool pipe_
     std::vector<std::string> args;
     args.push_back(cmd.program.string());
     args.insert(args.end(), cmd.args.begin(), cmd.args.end());
-    std::vector<char*> argv;
-    for (auto& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-
-    std::vector<std::string> env;
-    for (char** e = environ; *e != nullptr; ++e) {
-        std::string_view entry(*e);
-        const auto key = entry.substr(0, entry.find('='));
-        const bool overridden = std::ranges::any_of(cmd.env, [&](const auto& kv) { return kv.first == key; });
-        const bool removed = std::ranges::find(cmd.env_remove, key) != cmd.env_remove.end();
-        if (!overridden && !removed) env.emplace_back(entry);
-    }
-    for (const auto& [k, v] : cmd.env) env.push_back(k + "=" + v);
-    std::vector<char*> envp;
-    for (auto& e : env) envp.push_back(e.data());
-    envp.push_back(nullptr);
+    auto argv = c_strings(args);
+    auto env = child_env(
+        [&](std::string_view key) {
+            return std::ranges::any_of(cmd.env, [&](const auto& kv) { return kv.first == key; }) ||
+                   std::ranges::find(cmd.env_remove, key) != cmd.env_remove.end();
+        },
+        cmd.env);
+    auto envp = c_strings(env);
 
     // A child's own PATH decides where a bare name is searched, as Rust's Command does.
     pid_t pid = -1;
@@ -268,6 +248,16 @@ std::optional<Path> which_in(const Path& program, std::optional<std::string_view
 std::optional<Path> which(const Path& program) { return which_in(program, env_view("PATH"), env_view("PATHEXT")); }
 
 Path resolve(const Path& program) { return resolve_in(program, std::nullopt); }
+
+char* const* process_env() noexcept { return environ; }
+
+std::vector<char*> c_strings(std::vector<std::string>& items) {
+    std::vector<char*> out;
+    out.reserve(items.size() + 1);
+    for (auto& s : items) out.push_back(s.data());
+    out.push_back(nullptr);
+    return out;
+}
 
 Path resolve_in(const Path& program, std::optional<std::string_view> path_var) {
     auto found = which_in(program, path_var ? path_var : env_view("PATH"), env_view("PATHEXT"));

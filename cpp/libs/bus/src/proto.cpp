@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "loa/runtime/proto.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::bus::proto {
 
@@ -36,26 +37,9 @@ loa::Error to_error(const ProtoError& e) { return loa::Error(ErrorCode::parse, t
 
 namespace {
 
-void put_str(Bytes& out, std::uint32_t field, std::string_view s) {
-    if (s.empty()) return;
-    wire::put_tag(out, field, WireType::len);
-    wire::put_len(out, s);
-}
-
-void put_u64(Bytes& out, std::uint32_t field, std::uint64_t v) {
-    if (v == 0) return;
-    wire::put_tag(out, field, WireType::varint);
-    wire::put_varint(out, v);
-}
-
-// A length-delimited sub-message written by `body`.
-template <class F>
-void put_msg(Bytes& out, std::uint32_t field, F&& body) {
-    Bytes inner;
-    std::forward<F>(body)(inner);
-    wire::put_tag(out, field, WireType::len);
-    wire::put_len(out, std::span<const std::uint8_t>(inner));
-}
+using wire::put_msg;
+using wire::put_str;
+using wire::put_u64;
 
 void encode_attrs(const core::Attrs& attrs, std::uint32_t field, Bytes& out) {
     for (const auto& [name, value] : attrs) {
@@ -179,39 +163,6 @@ std::unexpected<ProtoError> decode_error(std::string description) {
 
 std::unexpected<ProtoError> decode_error(const loa::Error& e) { return decode_error(e.message()); }
 
-bool valid_utf8(std::span<const std::uint8_t> s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const std::uint8_t c = s[i];
-        std::size_t n = 0;
-        std::uint32_t cp = 0;
-        if (c < 0x80) {
-            ++i;
-            continue;
-        } else if ((c & 0xE0) == 0xC0) {
-            n = 1;
-            cp = c & 0x1F;
-        } else if ((c & 0xF0) == 0xE0) {
-            n = 2;
-            cp = c & 0x0F;
-        } else if ((c & 0xF8) == 0xF0) {
-            n = 3;
-            cp = c & 0x07;
-        } else {
-            return false;
-        }
-        for (std::size_t k = 1; k <= n; ++k) {
-            if (i + k >= s.size() || (s[i + k] & 0xC0) != 0x80) return false;
-            cp = (cp << 6) | (s[i + k] & 0x3F);
-        }
-        if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) || cp > 0x10FFFF ||
-            (cp >= 0xD800 && cp <= 0xDFFF))
-            return false;
-        i += n + 1;
-    }
-    return true;
-}
-
 Result<void> expect(wire::Tag tag, WireType type) {
     if (tag.type != type)
         return decode_error(std::format("invalid wire type: {} (expected {})", static_cast<int>(tag.type),
@@ -236,7 +187,7 @@ Result<std::span<const std::uint8_t>> read_len(wire::Reader& r, wire::Tag tag) {
 Result<std::string> read_string(wire::Reader& r, wire::Tag tag) {
     auto b = read_len(r, tag);
     if (!b) return std::unexpected(b.error());
-    if (!valid_utf8(*b)) return decode_error("invalid string value: data is not UTF-8 encoded");
+    if (!loa::runtime::text::valid_utf8(*b)) return decode_error("invalid string value: data is not UTF-8 encoded");
     return std::string(b->begin(), b->end());
 }
 

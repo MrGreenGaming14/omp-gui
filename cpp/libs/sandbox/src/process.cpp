@@ -5,6 +5,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <condition_variable>
 #include <mutex>
@@ -14,8 +15,7 @@
 #include <thread>
 
 #include "loa/runtime/exec.hpp"
-
-extern char** environ;
+#include "loa/runtime/fd.hpp"
 
 namespace loa::sandbox {
 
@@ -94,9 +94,7 @@ namespace loa::sandbox::detail {
 
 namespace {
 
-void close_fd(int& fd) noexcept {
-    if (fd >= 0) ::close(std::exchange(fd, -1));
-}
+using loa::runtime::close_fd;
 
 struct Pipe {
     int read = -1;
@@ -126,22 +124,11 @@ Result<Process> Process::spawn(const Spawn& spec) {
     const auto resolved = loa::runtime::exec::resolve_in(spec.program, path_var.value_or("/bin:/usr/bin")).string();
     std::vector<std::string> args{spec.program.string()};
     args.insert(args.end(), spec.args.begin(), spec.args.end());
-    std::vector<std::string> env;
-    if (!spec.clear_env) {
-        for (char** e = environ; e && *e; ++e) {
-            std::string_view entry(*e);
-            const auto name = entry.substr(0, entry.find('='));
-            bool replaced = false;
-            for (const auto& [key, _] : spec.env) replaced |= key == name;
-            if (!replaced) env.emplace_back(entry);
-        }
-    }
-    for (const auto& [key, value] : spec.env) env.push_back(key + "=" + value);
-    std::vector<char*> argv, envp;
-    for (auto& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    for (auto& e : env) envp.push_back(e.data());
-    envp.push_back(nullptr);
+    auto env = loa::runtime::exec::child_env(
+        [&](std::string_view name) { return std::ranges::any_of(spec.env, [&](const auto& kv) { return kv.first == name; }); },
+        spec.env, !spec.clear_env);
+    auto argv = loa::runtime::exec::c_strings(args);
+    auto envp = loa::runtime::exec::c_strings(env);
     const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
     auto child = loa::runtime::exec::retry_busy([&] { return spawn_once(spec, resolved, argv, envp, null_fd); });
     if (null_fd >= 0) ::close(null_fd);
@@ -366,8 +353,6 @@ std::string lossy(std::string_view s) {
     }
     return out;
 }
-
-bool valid_utf8(std::string_view s) { return lossy(s) == s; }
 
 std::string lossy_trim(std::string_view s) {
     auto out = lossy(s);

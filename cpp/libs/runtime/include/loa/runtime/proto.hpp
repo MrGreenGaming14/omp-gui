@@ -39,6 +39,24 @@ void put_len(Bytes& out, std::span<const std::uint8_t> bytes);
 void put_len(Bytes& out, std::string_view bytes);
 [[nodiscard]] std::size_t varint_size(std::uint64_t v) noexcept;
 
+// Proto3 field writers, as prost: a scalar at its default value is omitted.
+void put_u64(Bytes& out, std::uint32_t field, std::uint64_t v);
+void put_i32(Bytes& out, std::uint32_t field, std::int32_t v);
+void put_bool(Bytes& out, std::uint32_t field, bool v);
+void put_float(Bytes& out, std::uint32_t field, float v);
+// `always` writes an empty string too (a set `optional string`).
+void put_str(Bytes& out, std::uint32_t field, std::string_view v, bool always = false);
+void put_bytes(Bytes& out, std::uint32_t field, std::span<const std::uint8_t> v);
+
+// A length-delimited sub-message written by `body(Bytes&)`; written even when empty.
+template <class F>
+void put_msg(Bytes& out, std::uint32_t field, F&& body) {
+    Bytes inner;
+    static_cast<F&&>(body)(inner);
+    put_tag(out, field, WireType::len);
+    put_len(out, std::span<const std::uint8_t>(inner));
+}
+
 struct Tag {
     std::uint32_t field;
     WireType type;

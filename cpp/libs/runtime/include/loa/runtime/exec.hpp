@@ -58,6 +58,27 @@ auto retry_busy(F&& spawn) -> decltype(spawn()) {
 // Whether the environment variable `name` is `PATH`: case-insensitive on Windows, exact elsewhere.
 [[nodiscard]] bool is_path_var(std::string_view name) noexcept;
 
+// The process environment (`environ`).
+[[nodiscard]] char* const* process_env() noexcept;
+
+// A child's environment: when `inherit`, the `environ` entries in order except those whose name
+// `drop(name)` accepts; then each `extra` pair as `key=value`.
+template <typename Drop, typename Extra>
+[[nodiscard]] std::vector<std::string> child_env(Drop&& drop, const Extra& extra, bool inherit = true) {
+    std::vector<std::string> out;
+    if (inherit) {
+        for (auto e = process_env(); e && *e; ++e) {
+            const std::string_view entry(*e);
+            if (!drop(entry.substr(0, entry.find('=')))) out.emplace_back(entry);
+        }
+    }
+    for (const auto& [key, value] : extra) out.push_back(key + "=" + value);
+    return out;
+}
+
+// A null-terminated pointer array over `items`, for argv and envp; `items` must outlive it.
+[[nodiscard]] std::vector<char*> c_strings(std::vector<std::string>& items);
+
 // A program to run: `env` goes on top of the app's environment.
 struct Command {
     Path program;

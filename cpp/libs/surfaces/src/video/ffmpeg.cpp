@@ -20,6 +20,7 @@
 #include <variant>
 
 #include "loa/runtime/exec.hpp"
+#include "loa/runtime/fd.hpp"
 
 extern char** environ;
 
@@ -46,10 +47,7 @@ struct Output {
     bool disconnected = false;
 };
 
-void close_fd(int& fd) {
-    if (fd >= 0) ::close(fd);
-    fd = -1;
-}
+using loa::runtime::close_fd;
 
 // Writes all of `data` without dying of SIGPIPE when the child has exited.
 std::optional<int> write_all(int fd, std::span<const std::uint8_t> data) {

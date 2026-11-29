@@ -7,6 +7,7 @@
 
 #include "loa/core/dom.hpp"
 #include "loa/core/schema.hpp"
+#include "loa/runtime/enum_names.hpp"
 
 namespace loa::trust {
 namespace {
@@ -27,11 +28,7 @@ constexpr Action FOLDER_ACTIONS[] = {Action::read, Action::write};
 
 std::string_view as_str(Action action) noexcept { return ACTION_NAMES[static_cast<std::size_t>(action)]; }
 
-std::optional<Action> parse_action(std::string_view text) noexcept {
-    for (std::size_t i = 0; i < ACTION_NAMES.size(); ++i)
-        if (ACTION_NAMES[i] == text) return static_cast<Action>(i);
-    return std::nullopt;
-}
+std::optional<Action> parse_action(std::string_view text) noexcept { return loa::runtime::parse_name<Action>(ACTION_NAMES, text); }
 
 std::span<const Action> implied(Action action) noexcept {
     switch (action) {

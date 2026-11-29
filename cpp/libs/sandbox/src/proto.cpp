@@ -3,6 +3,7 @@
 #include <format>
 
 #include "loa/sandbox/channel.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::sandbox::proto {
 
@@ -82,7 +83,7 @@ struct Reader {
     }
     Result<std::string> string() {
         auto s = bytes();
-        if (s && !valid_utf8(*s)) return std::unexpected(invalid("Found invalid UTF-8"));
+        if (s && !loa::runtime::text::valid_utf8(*s)) return std::unexpected(invalid("Found invalid UTF-8"));
         return s;
     }
     template <typename T, typename F>
@@ -95,37 +96,6 @@ struct Reader {
         return std::optional<T>(std::move(*v));
     }
 
-    static bool valid_utf8(std::string_view s) {
-        std::size_t i = 0;
-        while (i < s.size()) {
-            const auto c = static_cast<std::uint8_t>(s[i]);
-            std::size_t n = 0;
-            std::uint32_t cp = 0;
-            if (c < 0x80) {
-                ++i;
-                continue;
-            } else if ((c & 0xe0) == 0xc0) {
-                n = 1, cp = c & 0x1f;
-            } else if ((c & 0xf0) == 0xe0) {
-                n = 2, cp = c & 0x0f;
-            } else if ((c & 0xf8) == 0xf0) {
-                n = 3, cp = c & 0x07;
-            } else {
-                return false;
-            }
-            if (i + n >= s.size()) return false;
-            for (std::size_t k = 1; k <= n; ++k) {
-                const auto cc = static_cast<std::uint8_t>(s[i + k]);
-                if ((cc & 0xc0) != 0x80) return false;
-                cp = (cp << 6) | (cc & 0x3f);
-            }
-            if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) || cp > 0x10ffff ||
-                (cp >= 0xd800 && cp <= 0xdfff))
-                return false;
-            i += n + 1;
-        }
-        return true;
-    }
 };
 
 #define LOA_TRY(var, expr)                                         \

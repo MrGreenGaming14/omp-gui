@@ -15,6 +15,7 @@
 #include "loa/sandbox/client.hpp"
 #include "loa/sandbox/isolation.hpp"
 #include "process.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::sandbox::sync {
 
@@ -140,7 +141,7 @@ Result<> check_collisions(const std::vector<std::string>& names, std::string_vie
 }
 
 Result<std::vector<std::string>> member_names(std::string_view path) {
-    if (!loa::sandbox::detail::valid_utf8(path)) {
+    if (!loa::runtime::text::valid_utf8(path)) {
         return std::unexpected(invalid("non-UTF8 workspace path: " + loa::sandbox::detail::lossy(path)));
     }
     while (path.ends_with('/')) path.remove_suffix(1);

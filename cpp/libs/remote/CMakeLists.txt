@@ -30,7 +30,7 @@ add_library(loa::remote ALIAS loa_remote)
 target_include_directories(loa_remote PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_remote
   PUBLIC loa::contracts loa::settings loa::runtime
-  PRIVATE loa::core loa::mcp PkgConfig::LOA_REMOTE_LIBSSH OpenSSL::Crypto SQLite::SQLite3)
+  PRIVATE loa::core loa::mcp loa::runtime_sqlite PkgConfig::LOA_REMOTE_LIBSSH OpenSSL::Crypto SQLite::SQLite3)
 
 # The tests run OpenSSH `sshd` and `ssh-agent` on loopback (see tests/sshd.hpp) and talk to the
 # HTTP endpoint with cpp-httplib.

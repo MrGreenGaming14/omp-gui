@@ -8,6 +8,7 @@
 
 #include "connect.hpp"
 #include "loa/runtime/exec.hpp"
+#include "loa/runtime/fd.hpp"
 #include "loa/runtime/log.hpp"
 
 #ifdef _WIN32
@@ -18,12 +19,12 @@
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
-extern char** environ;
 #endif
 
 namespace loa::mcp::detail {
 
 namespace exec = loa::runtime::exec;
+using loa::runtime::close_pair;
 
 #ifdef _WIN32
 
@@ -128,11 +129,6 @@ class StdioTransport final : public Transport {
     std::thread reader_;
 };
 
-void close_pair(int fds[2]) {
-    if (fds[0] >= 0) ::close(fds[0]);
-    if (fds[1] >= 0) ::close(fds[1]);
-}
-
 } // namespace
 
 std::expected<std::unique_ptr<Transport>, std::string> spawn_stdio(const StdioSpec& spec, Sink sink) {
@@ -149,20 +145,9 @@ std::expected<std::unique_ptr<Transport>, std::string> spawn_stdio(const StdioSp
 
     std::vector<std::string> argv_store{program};
     argv_store.insert(argv_store.end(), spec.args.begin(), spec.args.end());
-    std::vector<char*> argv;
-    for (auto& arg : argv_store) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-
-    std::vector<std::string> env_store;
-    for (char** e = environ; *e != nullptr; ++e) {
-        std::string_view entry(*e);
-        const auto key = entry.substr(0, entry.find('='));
-        if (!spec.env.contains(std::string(key))) env_store.emplace_back(entry);
-    }
-    for (const auto& [key, value] : spec.env) env_store.push_back(key + "=" + value);
-    std::vector<char*> envp;
-    for (auto& entry : env_store) envp.push_back(entry.data());
-    envp.push_back(nullptr);
+    auto argv = exec::c_strings(argv_store);
+    auto env_store = exec::child_env([&](std::string_view key) { return spec.env.contains(std::string(key)); }, spec.env);
+    auto envp = exec::c_strings(env_store);
     const std::string cwd = spec.cwd ? spec.cwd->string() : std::string();
 
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1}, status[2] = {-1, -1}, wake[2] = {-1, -1};

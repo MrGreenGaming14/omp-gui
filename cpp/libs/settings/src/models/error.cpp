@@ -1,6 +1,7 @@
 #include "loa/settings/models/error.hpp"
 
 #include <utility>
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::settings::models {
 
@@ -160,53 +161,11 @@ loa::Error Error::to_error() const {
 
 namespace {
 
-// UTF-8 validity, as Rust's `String::from_utf8`.
-bool valid_utf8(std::string_view s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        std::size_t n = 0;
-        std::uint32_t cp = 0;
-        if (c < 0x80) {
-            ++i;
-            continue;
-        }
-        if ((c & 0xE0) == 0xC0) {
-            n = 1;
-            cp = c & 0x1F;
-        } else if ((c & 0xF0) == 0xE0) {
-            n = 2;
-            cp = c & 0x0F;
-        } else if ((c & 0xF8) == 0xF0) {
-            n = 3;
-            cp = c & 0x07;
-        } else {
-            return false;
-        }
-        if (i + n >= s.size()) {
-            return false;
-        }
-        for (std::size_t k = 1; k <= n; ++k) {
-            const auto cc = static_cast<unsigned char>(s[i + k]);
-            if ((cc & 0xC0) != 0x80) {
-                return false;
-            }
-            cp = (cp << 6) | (cc & 0x3F);
-        }
-        if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && (cp < 0x10000 || cp > 0x10FFFF)) ||
-            (cp >= 0xD800 && cp <= 0xDFFF)) {
-            return false;
-        }
-        i += n + 1;
-    }
-    return true;
-}
-
 Result<std::optional<std::string>> text(const std::filesystem::path& path, const std::optional<std::string>& bytes) {
     if (!bytes) {
         return std::optional<std::string>{};
     }
-    if (!valid_utf8(*bytes)) {
+    if (!loa::runtime::text::valid_utf8(*bytes)) {
         return std::unexpected(Error::io(path, loa::Error(ErrorCode::io, "stream did not contain valid UTF-8")));
     }
     return std::optional<std::string>{*bytes};
