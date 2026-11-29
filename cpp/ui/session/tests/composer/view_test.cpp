@@ -95,7 +95,12 @@ TEST_CASE("the slash popup opens, filters and dismisses") {
     h.state.set_commands({Command{"review", "review it"}, Command{"rewind", "go back"}, Command{"compact", "squash"}});
     h.render();
     h.view.show();
+    QApplication::processEvents();
+    const auto bar_at = find<QWidget>(h.view, "composer bar")->mapTo(&h.view, QPoint());
     h.type("/re");
+    QApplication::processEvents();
+    CHECK_MESSAGE(find<QWidget>(h.view, "composer bar")->mapTo(&h.view, QPoint()) == bar_at,
+                  "the popup floats over the page instead of pushing the bar down");
     auto* popup = find<QWidget>(h.view, "composer popup");
     REQUIRE(popup);
     CHECK(shows_text(*popup, "/review"));

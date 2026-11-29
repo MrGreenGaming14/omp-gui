@@ -427,12 +427,17 @@ void ComposerView::changeEvent(QEvent* event) {
 }
 
 void ComposerView::render(const State& state) {
-    // Above the frame: the queue, the `/` and `@` popup, and the bar.
+    // Above the frame: the queue and the bar. The `/` and `@` popup floats above them over the
+    // page, as wide as the composer (Rust's `popover`), so opening it never moves the page.
     auto* top = new QWidget;
     auto* top_layout = vbox(top, SpaceRole::S);
     if (!state.queue().empty()) top_layout->addWidget(build_queue(state));
-    if (state.popup_kind() && !state.open_picker()) top_layout->addWidget(build_popup(state));
     top_layout->addWidget(build_bar(state));
+    if (state.popup_kind() && !state.open_picker()) {
+        auto* pop = new kit::widgets::Popover(top, build_popup(state));
+        pop->setObjectName(QStringLiteral("composer popover"));
+        top = pop;
+    }
     swap_in(root_, dynamic_top_, top, 0);
 
     auto* head = new QWidget;
@@ -491,7 +496,11 @@ QWidget* ComposerView::build_popup(const State& state) {
     const auto kind = *state.popup_kind();
     const auto title = kind == PopupKind::Command ? "Commands" : "Files";
     box->setAccessibleName(QString::fromLatin1(title));
-    l->addWidget(kit::widgets::label(title, TextRole::Caption, Tone::Muted));
+    // Rust: the header padded [Xs, S]; each row padded S.
+    auto* header = kit::widgets::label(title, TextRole::Caption, Tone::Muted);
+    const auto s = px(theme::sp(SpaceRole::S));
+    header->setContentsMargins(s, xs, s, xs);
+    l->addWidget(header);
     const auto [items, selected] = state.popup_items();
     const auto details = state.popup_details();
     const auto first = selected >= VISIBLE_POPUP_ROWS ? selected - (VISIBLE_POPUP_ROWS - 1) : 0;
@@ -507,6 +516,7 @@ QWidget* ComposerView::build_popup(const State& state) {
         }
         row->addStretch(1);
         auto* b = button(content, ButtonKind::row(n == selected), items[n]);
+        b->layout()->setContentsMargins(s, s, s, s);
         connect(b, &QPushButton::clicked, this, [this, n] { send(msg::PopupAccept{n}); });
         l->addWidget(b);
     }
