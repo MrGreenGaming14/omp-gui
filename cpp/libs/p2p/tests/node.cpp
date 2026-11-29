@@ -130,7 +130,7 @@ TEST_CASE("net_peers schema and rows match the Rust golden files") {
     const auto key = key_of(7);
     const std::vector<SocketAddr> addresses{"192.168.1.2:4433", "[fe80::1]:4433"};
     REQUIRE((*peers)->save(key, "desk", addresses, DiscoverySource::mdns).has_value());
-    const SqlValue values[] = {std::int64_t{1'800'000'000'000}, std::string("0.1.0")};
+    const SqlValue values[] = {std::int64_t{1'800'000'000'000}, std::string_view("0.1.0")};
     CHECK((*peers)->update(key, "online = 1, last_seen_ms = ?2, app_version = ?3", values));
     auto listed = (*peers)->list();
     REQUIRE(listed.size() == 1);

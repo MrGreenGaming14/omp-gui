@@ -15,6 +15,7 @@
 #include "loa/p2p/discovery.hpp"
 #include "loa/p2p/transport.hpp"
 #include "loa/p2p/wire.hpp"
+#include "loa/runtime/sqlite.hpp"
 
 struct sqlite3;
 
@@ -45,8 +46,8 @@ struct PeerInfo {
     friend bool operator==(const PeerInfo&, const PeerInfo&) = default;
 };
 
-// A bound SQL value for `PeerDirectory::update`.
-using SqlValue = std::variant<std::monostate, std::int64_t, std::string>;
+// A bound SQL value for `PeerDirectory::update`; it borrows text.
+using SqlValue = runtime::sqlite::Bind;
 
 // The `fmt_short` form of a key: its first 5 bytes as lowercase hex.
 [[nodiscard]] std::string short_key(const NodeId& key);

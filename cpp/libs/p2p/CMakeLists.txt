@@ -46,7 +46,7 @@ add_library(loa_p2p STATIC
 add_library(loa::p2p ALIAS loa_p2p)
 target_include_directories(loa_p2p PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_source_files_properties(src/discovery/mdns.cpp PROPERTIES INCLUDE_DIRECTORIES "${loa_mdns_SOURCE_DIR}")
-target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus loa::settings PRIVATE loa::ngtcp2 BLAKE3::blake3 OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
+target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus loa::settings PRIVATE loa::runtime_sqlite loa::ngtcp2 BLAKE3::blake3 OpenSSL::SSL OpenSSL::Crypto SQLite::SQLite3)
 
 loa_add_test(p2p SOURCES tests/discovery.cpp tests/mdns_format_golden.cpp tests/node.cpp tests/protocols.cpp tests/projection.cpp
   tests/quic.cpp tests/tcp.cpp tests/transport.cpp tests/two_nodes.cpp
