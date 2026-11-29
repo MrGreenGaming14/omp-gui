@@ -156,8 +156,10 @@ Json to_json(const Installed& v) {
 Json to_json(const Gates& v) {
     static constexpr const char* NAMES[] = {"none", "changelog", "omp"};
     Object out{{"type", NAMES[static_cast<int>(v.type)]}};
-    if (v.type == Gates::Type::Omp)
-        for (const auto& entry : *to_json(v.omp).as_object()) out.push_back(entry);
+    if (v.type == Gates::Type::Omp) {
+        const Json omp = to_json(v.omp);
+        for (const auto& entry : *omp.as_object()) out.push_back(entry);
+    }
     return out;
 }
 

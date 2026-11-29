@@ -54,6 +54,7 @@ struct HostKeyStatus {
     Kind kind = Kind::unknown;
     std::optional<KnownKey> entry;
     std::vector<KnownKey> previous;
+    friend bool operator==(const HostKeyStatus&, const HostKeyStatus&) = default;
 };
 
 // The `known_hosts` files (read in order) a connection is checked against; accepted keys are
