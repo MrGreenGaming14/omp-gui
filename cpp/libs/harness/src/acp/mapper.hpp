@@ -29,14 +29,10 @@ struct Closed { bool shutdown = false; };
 // The params of a `session/update`.
 struct Update { Json params; };
 struct Permission { Json id; Json params; };
-struct Answer { Json request; loa::contracts::Answer answer; };
 } // namespace input
 using Input = std::variant<input::Prompt, input::Response, input::Load, input::Interrupt, input::Closed, input::Update,
-                           input::Permission, input::Answer>;
+                           input::Permission>;
 
-// A fixture line: `{"$":"send"|"result"|"interrupt"|"closed"|"load"|"loaded"|"answer",…}` or
-// a JSON-RPC message from the agent. The prompt is request `1`, the load `99`.
-[[nodiscard]] Input decode_fixture(Json raw);
 
 namespace reply {
 struct Respond { Json id; Json result; friend bool operator==(const Respond&, const Respond&) = default; };

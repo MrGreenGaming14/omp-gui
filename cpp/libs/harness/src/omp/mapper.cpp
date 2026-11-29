@@ -580,12 +580,7 @@ Mapper::Result Mapper::prompt_result(const Writer& w, const J& result) {
 Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
     std::vector<Reply> replies;
     if (auto* sent = std::get_if<Sent>(&input)) queued_.emplace_back(std::move(sent->id), std::move(sent->prompt));
-    else if (auto* answered_input = std::get_if<Answered>(&input)) {
-        auto it = open_.decisions.find(answered_input->request);
-        if (it == open_.decisions.end()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "no dialog `" + answered_input->request + "`"));
-        auto r = answer(it->second, answered_input->answer, w); if (!r) return std::unexpected(r.error());
-        if (*r) replies.push_back(std::move(**r));
-    } else if (auto* frame = std::get_if<InputFrame>(&input)) {
+    else if (auto* frame = std::get_if<InputFrame>(&input)) {
         const J& f = frame->frame;
         if (opt(f, "type") != "extension_ui_request") LOA_CHECK(event(w, f));
         else if (!str(field(f, "id")) || !str(field(f, "method"))) LOA_CHECK(unknown(w, f));
@@ -594,12 +589,4 @@ Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
     }
     return replies;
 }
-Input input_from_json(J raw) {
-    const auto tag = opt(raw, "$");
-    if (tag == "send") return Sent{opt(raw, "id").value_or(""), loa::contracts::Prompt{opt(raw, "text").value_or(""), {}, "owner"}};
-    if (tag == "answer")
-        return Answered{opt(raw, "request").value_or(""), loa::contracts::Answer{{}, strings(raw, "values"), opt(raw, "reason"), opt(raw, "by").value_or("owner")}};
-    return InputFrame{std::move(raw)};
-}
-
 } // namespace loa::harness::omp

@@ -11,14 +11,10 @@ inline constexpr std::string_view COMMANDS = "available_commands_update";
 inline constexpr std::string_view RENAME = "/rename";
 
 struct Sent { std::string id; loa::contracts::Prompt prompt; };
-struct Answered { std::string request; loa::contracts::Answer answer; };
 using Json = loa::runtime::json::Value;
 struct InputFrame { Json frame; };
-using Input = std::variant<Sent, Answered, InputFrame>;
+using Input = std::variant<Sent, InputFrame>;
 
-// Fixture lines: `{"$":"send","id","text"}`, `{"$":"answer","request","values","reason"?,"by"?}`
-// or an omp frame.
-[[nodiscard]] Input input_from_json(Json raw);
 
 struct Reply {
     Json response; // the `extension_ui_response` frame

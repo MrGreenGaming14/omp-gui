@@ -97,36 +97,6 @@ const PermissionOption* pick_option(const std::vector<PermissionOption>& options
 
 } // namespace
 
-Input decode_fixture(Json raw) {
-    auto text = [&](std::string_view key) -> std::optional<std::string> {
-        if (const std::string* s = str_of(raw, key)) return *s;
-        return std::nullopt;
-    };
-    auto take = [&](std::string_view key) -> Json {
-        const Json* item = raw.find(key);
-        return item ? *item : Json();
-    };
-    const std::string kind = text("$").value_or("");
-    if (kind == "send") return input::Prompt{"1", contracts::Prompt{text("text").value_or(""), {}, "owner"}};
-    if (kind == "result") {
-        if (auto error = text("error")) return input::Response{"1", std::unexpected(std::move(*error))};
-        return input::Response{"1", take("result")};
-    }
-    if (kind == "interrupt") return input::Interrupt{};
-    if (kind == "closed") return input::Closed{false};
-    if (kind == "load") return input::Load{"99"};
-    if (kind == "loaded") return input::Response{"99", Json()};
-    if (kind == "answer") {
-        std::vector<std::string> values;
-        if (const Json* list = raw.find("values"); list && list->as_array())
-            for (const auto& v : *list->as_array())
-                if (v.as_string()) values.push_back(*v.as_string());
-        return input::Answer{take("request"), contracts::Answer{{}, std::move(values), text("reason"), text("by").value_or("owner")}};
-    }
-    if (is_str(raw.find("method"), "session/update")) return input::Update{take("params")};
-    return input::Permission{take("id"), take("params")};
-}
-
 struct AcpMapper::Impl {
     struct Stop { std::string reason; };
     struct Failed { std::string message; };
@@ -394,18 +364,7 @@ std::optional<std::string_view> AcpMapper::mode_id() const {
     return std::nullopt;
 }
 
-loa::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) {
-    auto* answered = std::get_if<input::Answer>(&in);
-    if (!answered) return impl_->apply(in, w);
-    std::optional<NodeId> node;
-    for (const auto& [id, pending] : impl_->decisions)
-        if (pending.rpc_id == answered->request) { node = id; break; }
-    if (!node) return std::unexpected(::loa::Error(::loa::Errc::protocol, "no permission request " + json::dump(answered->request)));
-    LOA_BIND(reply, answer(*node, answered->answer, w));
-    std::vector<Reply> out;
-    if (*reply) out.push_back(std::move(**reply));
-    return out;
-}
+loa::Result<std::vector<Reply>> AcpMapper::apply(Input in, const DomWriter& w) { return impl_->apply(in, w); }
 
 loa::Result<std::vector<Reply>> AcpMapper::Impl::apply(Input& in, const DomWriter& w) {
     auto lift = [](auto r) -> loa::Result<std::vector<Reply>> {
