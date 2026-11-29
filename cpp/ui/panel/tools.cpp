@@ -37,6 +37,13 @@ namespace loa::ui {
 
 namespace {
 
+// A column without margins.
+QVBoxLayout* flush(QWidget* w, Size spacing) {
+    auto* box = column(w, Size::s, spacing);
+    box->setContentsMargins(0, 0, 0, 0);
+    return box;
+}
+
 namespace fs = std::filesystem;
 namespace bridge = mcp::bridge;
 namespace central = mcp::central;
@@ -195,7 +202,7 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
         tabs.push_back(button(QString::fromLatin1(name), "ghost", [this, id = QString::fromLatin1(id)] { open(id); }));
     box->addWidget(row(std::move(tabs)));
     auto* content = new QWidget;
-    body_ = column(content, Size::none, Size::m);
+    body_ = flush(content, Size::m);
     box->addWidget(scroller(content), 1);
 
     reload_hosts();
@@ -329,7 +336,7 @@ void Tools::rebuild() {
 
 QWidget* Tools::builtin_page() {
     auto* w = new QWidget;
-    auto* box = column(w, Size::none, Size::s);
+    auto* box = flush(w, Size::s);
     const auto* active = wb_.runtime.active();
     const std::string harness = active && active->harness_id() ? std::string(*active->harness_id())
                                                                  : wb_.runtime.next_harness().value_or("");
@@ -354,7 +361,7 @@ QWidget* Tools::builtin_page() {
 
 QWidget* Tools::servers_page() {
     auto* w = new QWidget;
-    auto* box = column(w, Size::none, Size::s);
+    auto* box = flush(w, Size::s);
     box->addWidget(section_header(QStringLiteral("MCP servers"),
                                   {button(QStringLiteral("Import…"), "ghost", [this] { open(QStringLiteral("import")); })}));
     // Add form: a name and a command (stdio) or URL (http).
@@ -445,7 +452,7 @@ QWidget* Tools::servers_page() {
 
 QWidget* Tools::hosts_page() {
     auto* w = new QWidget;
-    auto* box = column(w, Size::none, Size::s);
+    auto* box = flush(w, Size::s);
     box->addWidget(section_header(QStringLiteral("Remote hosts")));
     for (const auto& prompt : queue_->pending()) {
         auto* c = new QWidget;
@@ -479,7 +486,7 @@ QWidget* Tools::hosts_page() {
     }
     box->addWidget(row({(*edits)[0], (*edits)[1], (*edits)[2], (*edits)[3], button(QStringLiteral("Add"), "primary", [this, edits] {
                             settings::app::RemoteHost host;
-                            host.hostname = (*edits)[1]->text().trimmed().toStdString();
+                            host.host = (*edits)[1]->text().trimmed().toStdString();
                             if (auto u = (*edits)[2]->text().trimmed(); !u.isEmpty()) host.user = u.toStdString();
                             if (auto p = (*edits)[3]->text().trimmed(); !p.isEmpty()) {
                                 bool ok = false;
@@ -523,7 +530,7 @@ QWidget* Tools::hosts_page() {
                                               });
                                               async(this, [service = service_, alias] { service->disconnect(alias); }, [] {});
                                           })}));
-        cb->addWidget(label(q(entry.user ? *entry.user + "@" : std::string()) + q(entry.hostname) +
+        cb->addWidget(label(q(entry.user ? *entry.user + "@" : std::string()) + q(entry.host) +
                                 (entry.port ? QStringLiteral(":%1").arg(*entry.port) : QString()),
                             "small", "muted"));
         auto* read_only = new QCheckBox(QStringLiteral("Read only"));
@@ -534,10 +541,8 @@ QWidget* Tools::hosts_page() {
         QStringList list;
         for (const auto& p : entry.allowed_paths) list << q(p);
         paths->set_items(list);
-        auto* commands = new ListEditor(QStringLiteral("Allowed command"));
-        list.clear();
-        for (const auto& p : entry.commands) list << q(p);
-        commands->set_items(list);
+        auto* commands = new QCheckBox(QStringLiteral("Allow commands"));
+        commands->setChecked(entry.commands);
         auto save = [this, alias, read_only, auto_approve, paths, commands] {
             edit_hosts([&](auto& entries) -> std::optional<std::string> {
                 auto it = entries.find(alias);
@@ -546,14 +551,12 @@ QWidget* Tools::hosts_page() {
                 it->second.auto_approve = auto_approve->isChecked();
                 it->second.allowed_paths.clear();
                 for (const auto& p : paths->items()) it->second.allowed_paths.push_back(p.toStdString());
-                it->second.commands.clear();
-                for (const auto& p : commands->items()) it->second.commands.push_back(p.toStdString());
+                it->second.commands = commands->isChecked();
                 return std::nullopt;
             });
         };
-        cb->addWidget(row({read_only, auto_approve}));
+        cb->addWidget(row({read_only, auto_approve, commands}));
         cb->addWidget(paths);
-        cb->addWidget(commands);
         cb->addWidget(row({button(QStringLiteral("Save limits"), "ghost", save)}));
         if (audit_host_ == std::vector{alias})
             for (const auto& r : audit_)
@@ -570,7 +573,7 @@ QWidget* Tools::hosts_page() {
 // `remote_bash`, read otherwise); `surface_*` tools need view (screenshot) or drive on a surface of their server.
 QWidget* Tools::peers_page() {
     auto* w = new QWidget;
-    auto* box = column(w, Size::none, Size::s);
+    auto* box = flush(w, Size::s);
     box->addWidget(section_header(QStringLiteral("What each peer may use")));
     auto issued = wb_.services.grants->issued();
     if (!issued) {
@@ -632,7 +635,7 @@ QWidget* Tools::peers_page() {
 
 QWidget* Tools::projects_page() {
     auto* w = new QWidget;
-    auto* box = column(w, Size::none, Size::s);
+    auto* box = flush(w, Size::s);
     const auto config = wb_.services.read_config();
     auto* pick = new QComboBox;
     std::set<std::string> ids{project_};
