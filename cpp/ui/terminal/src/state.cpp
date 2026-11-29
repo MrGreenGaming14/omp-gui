@@ -277,3 +277,4 @@ Task State::update(Message message) {
 } // namespace loa::ui::terminal
 
 LOA_THIN_INSTANTIATE(loa::ui::terminal::Message);
+LOA_THIN_INSTANTIATE_DEFAULT(loa::ui::terminal::Message);

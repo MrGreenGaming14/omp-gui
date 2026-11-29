@@ -1,4 +1,4 @@
-version = 4.1.0
+version = 5.0.0
 class loa::view::panel::port::FileSystem
   virtual ~FileSystem() = default
   [[nodiscard]] virtual std::expected<std::vector<Entry>, std::string> list(const std::filesystem::path& dir) const = 0
@@ -211,7 +211,7 @@ enum class loa::view::theme::Icon : std::uint8_t
   TriangleAlert
   Wrench
   X
-loa::view: inline constexpr std::string_view VERSION = "4.1.0"
+loa::view: inline constexpr std::string_view VERSION = "5.0.0"
 loa::view::panel: [[nodiscard]] std::string_view label(AuditAction action) noexcept
 loa::view::panel: [[nodiscard]] std::string_view label(ImportSource source) noexcept
 loa::view::panel: using AgentsIntent = std::variant<agents_intent::OpenSubagent, agents_intent::DetachTranscript, agents_intent::Cancel>
@@ -229,7 +229,7 @@ loa::view::session: using loa::contracts::Answer
 loa::view::session: using loa::contracts::Attachment
 loa::view::session: using loa::contracts::Prompt
 loa::view::session: using loa::core::SessionMode
-loa::view::session::composer: using Intent = std::variant<intent::Submit, intent::Stop, intent::QueueChanged, intent::FilesRequested, intent::ModelChanged, intent::EffortChanged, intent::ModeChanged, intent::AccessChanged, intent::HarnessChanged, intent::ModelAction, intent::OpenWorkspace, intent::FolderPicked, intent::BrowseFolders, intent::PasteImage, intent::ProjectPicked, intent::WorkflowPicked, intent::OpenRules>
+loa::view::session::composer: using Intent = loa::runtime::Thin<intent::Submit, intent::Stop, intent::QueueChanged, intent::FilesRequested, intent::ModelChanged, intent::EffortChanged, intent::ModeChanged, intent::AccessChanged, intent::HarnessChanged, intent::ModelAction, intent::OpenWorkspace, intent::FolderPicked, intent::BrowseFolders, intent::PasteImage, intent::ProjectPicked, intent::WorkflowPicked, intent::OpenRules>
 loa::view::session::decisions: using DeskIntent = std::variant<desk_intent::Answer, desk_intent::OpenLink, desk_intent::PolicyChanged, desk_intent::NotifyFailed>
 loa::view::session::decisions: using Intent = std::variant<intent::Answer, intent::OpenLink>
 loa::view::session::port: using NotifyFuture = loa::contracts::Awaitable<std::expected<void, NotifyError>>
@@ -260,8 +260,8 @@ loa::view::settings::updates: using Standing = std::variant<standing::Current, s
 loa::view::settings::workflows: using Error = std::variant<error::ChangedOnDisk, error::Message>
 loa::view::settings::workflows: using Intent = std::variant<intent::Open, intent::New, intent::Save, intent::Delete, intent::Reload, intent::Close>
 loa::view::settings::workflows: using Rules = std::variant<rules::None, rules::Managed, rules::External, rules::HandWritten>
-loa::view::shell: using Intent = std::variant<intent::Sidebar, intent::CloseProjectTab, intent::DetachTab, intent::ShowDetached, intent::ReattachTab, intent::SetTheme, intent::ThemeChanged>
-loa::view::shell: using SidebarIntent = std::variant<sidebar_intent::NewSession, sidebar_intent::OpenSession, sidebar_intent::OpenProject, sidebar_intent::OpenPeers, sidebar_intent::OpenTools, sidebar_intent::OpenUpdates, sidebar_intent::OpenUsage, sidebar_intent::OpenConfigs, sidebar_intent::OpenSettings, sidebar_intent::SetPinned, sidebar_intent::SetProjectPinned, sidebar_intent::DeleteSession, sidebar_intent::NewProject, sidebar_intent::NewSessionIn, sidebar_intent::DeleteProject, sidebar_intent::MoveSession>
+loa::view::shell: using Intent = loa::runtime::Thin<intent::Sidebar, intent::CloseProjectTab, intent::DetachTab, intent::ShowDetached, intent::ReattachTab, intent::SetTheme, intent::ThemeChanged>
+loa::view::shell: using SidebarIntent = loa::runtime::Thin<sidebar_intent::NewSession, sidebar_intent::OpenSession, sidebar_intent::OpenProject, sidebar_intent::OpenPeers, sidebar_intent::OpenTools, sidebar_intent::OpenUpdates, sidebar_intent::OpenUsage, sidebar_intent::OpenConfigs, sidebar_intent::OpenSettings, sidebar_intent::SetPinned, sidebar_intent::SetProjectPinned, sidebar_intent::DeleteSession, sidebar_intent::NewProject, sidebar_intent::NewSessionIn, sidebar_intent::DeleteProject, sidebar_intent::MoveSession>
 loa::view::shell: using loa::contracts::SessionSummary
 loa::view::surface: inline constexpr std::string_view DOCUMENT_SERVER = "docs"
 loa::view::surface: namespace input = loa::contracts::surface::input

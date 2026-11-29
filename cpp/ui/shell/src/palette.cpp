@@ -185,3 +185,4 @@ void State::refilter() {
 
 LOA_THIN_INSTANTIATE(loa::ui::shell::palette::Message);
 LOA_THIN_INSTANTIATE_EQ(loa::ui::shell::palette::Message);
+LOA_THIN_INSTANTIATE_DEFAULT(loa::ui::shell::palette::Message);

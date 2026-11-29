@@ -785,3 +785,4 @@ std::string capitalized(std::string_view label) {
 
 LOA_THIN_INSTANTIATE(loa::ui::session::composer::Message);
 LOA_THIN_INSTANTIATE_EQ(loa::ui::session::composer::Message);
+LOA_THIN_INSTANTIATE_DEFAULT(loa::ui::session::composer::Message);

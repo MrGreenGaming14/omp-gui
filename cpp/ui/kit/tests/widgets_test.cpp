@@ -11,7 +11,6 @@
 #include <QImage>
 
 #include "loa/ui/kit/testkit.hpp"
-#include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
 
@@ -263,7 +262,7 @@ TEST_CASE("app stylesheet: checked boxes draw a tinted check mark per theme") {
 // iced draws a text selection under the text, which keeps its colour (Qt's default HighlightedText
 // was dark on the accent tint), and a tab pill spaces its icon Xs from the label as Rust's row does.
 TEST_CASE("inputs keep the text colour when selected; tab icons sit Xs from the label") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     using namespace loa::ui::kit::theme;
     const auto t = tokens();
     const auto qss = qt::app_qss(*t);

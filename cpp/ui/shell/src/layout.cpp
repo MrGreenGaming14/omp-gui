@@ -152,3 +152,4 @@ Task wheel_tabs(std::string_view id, ScrollDelta delta) {
 
 LOA_THIN_INSTANTIATE(loa::ui::shell::layout::Message);
 LOA_THIN_INSTANTIATE_EQ(loa::ui::shell::layout::Message);
+LOA_THIN_INSTANTIATE_DEFAULT(loa::ui::shell::layout::Message);

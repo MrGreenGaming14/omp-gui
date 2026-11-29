@@ -309,3 +309,4 @@ float State::estimate(const core::Dom& dom, const Item& row) const {
 
 LOA_THIN_INSTANTIATE(loa::ui::session::transcript::Message);
 LOA_THIN_INSTANTIATE_EQ(loa::ui::session::transcript::Message);
+LOA_THIN_INSTANTIATE_DEFAULT(loa::ui::session::transcript::Message);

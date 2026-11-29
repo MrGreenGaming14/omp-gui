@@ -52,6 +52,8 @@
 namespace loa::app {
 
 namespace {
+// A 1px divider, as the shell and panel draw theirs.
+constexpr int RULE_WIDTH = 1;
 
 namespace kit = ui::kit;
 
@@ -922,7 +924,7 @@ void AppHost::render_detached() {
         layout->addWidget(header);
         auto* rule = new QFrame;
         rule->setObjectName(QStringLiteral("detached-rule"));
-        rule->setFixedHeight(1);
+        rule->setFixedHeight(RULE_WIDTH);
         rule->setStyleSheet(QStringLiteral("#detached-rule { background: %1; border: none; }")
                                 .arg(q(kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
         layout->addWidget(rule);
