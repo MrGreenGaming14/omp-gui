@@ -99,6 +99,36 @@ inline std::optional<std::string_view> str_of(const J* v) {
     return std::nullopt;
 }
 inline std::optional<std::string_view> str_at(const J* v, std::string_view key) { return v ? str_of(v->find(key)) : std::nullopt; }
+// JSON pointer (`/a/0/b`) access; a lookup that misses or crosses a non-container yields null.
+const J* at(const J& value, std::string_view pointer);
+inline const std::string* str(const J& v, std::string_view ptr) { auto* f = at(v, ptr); return f ? f->as_string() : nullptr; }
+inline std::optional<std::string_view> sv(const J& v, std::string_view ptr) { auto* s = str(v, ptr); return s ? std::optional<std::string_view>(*s) : std::nullopt; }
+inline std::optional<std::string> opt(const J& v, std::string_view ptr) { auto* s = str(v, ptr); return s ? std::optional(*s) : std::nullopt; }
+inline std::string str_or(const J& v, std::string_view ptr) { auto* s = str(v, ptr); return s ? *s : std::string(); }
+// An integer, or a float holding one.
+std::optional<std::int64_t> int_at(const J& value, std::string_view pointer);
+inline bool flag(const J& v, std::string_view ptr) { auto* f = at(v, ptr); return f && f->as_bool() && *f->as_bool(); }
+inline const J& or_null(const J* v) { static const J null; return v ? *v : null; }
+inline J get(const J& v, std::string_view ptr) { return or_null(at(v, ptr)); }
+inline const runtime::json::Array& items(const J& v, std::string_view ptr) {
+    static const runtime::json::Array none;
+    auto* f = at(v, ptr);
+    return f && f->as_array() ? *f->as_array() : none;
+}
+inline std::vector<std::string> strings(const J& v, std::string_view ptr) {
+    std::vector<std::string> out;
+    for (const auto& i : items(v, ptr)) if (auto* s = i.as_string()) out.push_back(*s);
+    return out;
+}
+// A copy of `value` without the leaves at `pointers`; emptied objects stay. Removal swaps the
+// last member into the removed slot, as serde_json's `preserve_order` map does.
+J without(const J& value, std::span<const std::string_view> pointers);
+// `without` as JSON text; empty when nothing is left.
+std::string rest(const J& value, std::span<const std::string_view> pointers);
+// Sets the leaf at `pointer`, creating objects on the way.
+void put(J& value, std::string_view pointer, J leaf);
+// An empty text as `{}`.
+inline Result<J> parse_object(std::string_view text) { return text.empty() ? Result<J>(J(Obj{})) : runtime::json::parse(text); }
 } // namespace jx
 
 // Runs host tool `name` of the session with JSON text `args`.

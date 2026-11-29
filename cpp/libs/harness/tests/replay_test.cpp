@@ -163,11 +163,8 @@ std::string replay_opencode(const fs::path& fixture) {
     auto mapper = m::Mapper::start(DomWriter(sink).at(0), std::move(info));
     REQUIRE(mapper);
     for (const auto& line : lines(fixture)) {
-        auto event = m::parse_event(json::parse(line).value());
-        REQUIRE_MESSAGE(event, line);
-        auto out = mapper->apply(std::move(*event), DomWriter(sink).at(0));
+        auto out = mapper->apply_event(DomWriter(sink).at(0), json::parse(line).value());
         REQUIRE_MESSAGE(out, line);
-        CHECK(out->empty());
     }
     return render(sink.dom(), false);
 }

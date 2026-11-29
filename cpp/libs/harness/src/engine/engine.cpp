@@ -1,4 +1,6 @@
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <iterator>
 
 #include "../kit.hpp"
@@ -224,6 +226,87 @@ void jx::sort_json(J& value) {
         std::ranges::sort(*object, {}, [](const auto& p) -> const std::string& { return p.first; });
     } else if (auto* array = value.as_array()) {
         for (auto& child : *array) sort_json(child);
+    }
+}
+
+namespace {
+std::string unescape(std::string_view token) {
+    std::string out;
+    for (std::size_t i = 0; i < token.size(); ++i) {
+        if (token[i] == '~' && i + 1 < token.size() && (token[i + 1] == '0' || token[i + 1] == '1')) out += token[++i] == '0' ? '~' : '/';
+        else out += token[i];
+    }
+    return out;
+}
+} // namespace
+
+const jx::J* jx::at(const J& value, std::string_view pointer) {
+    if (pointer.empty()) return &value;
+    if (pointer.front() != '/') return nullptr;
+    const J* current = &value;
+    for (std::size_t pos = 1;;) {
+        const auto end = pointer.find('/', pos);
+        const auto key = unescape(pointer.substr(pos, end == std::string_view::npos ? end : end - pos));
+        if (current->as_object()) current = current->find(key);
+        else if (auto* array = current->as_array()) {
+            if (key.empty() || (key.size() > 1 && key.front() == '0')) return nullptr;
+            std::size_t index = 0;
+            for (char c : key) {
+                if (c < '0' || c > '9' || index > (std::numeric_limits<std::size_t>::max() - (c - '0')) / 10) return nullptr;
+                index = index * 10 + (c - '0');
+            }
+            current = index < array->size() ? &(*array)[index] : nullptr;
+        } else return nullptr;
+        if (!current || end == std::string_view::npos) return current;
+        pos = end + 1;
+    }
+}
+
+std::optional<std::int64_t> jx::int_at(const J& value, std::string_view pointer) {
+    auto* found = at(value, pointer);
+    if (!found) return std::nullopt;
+    if (auto i = found->as_i64()) return i;
+    auto f = found->as_f64();
+    if (f && std::isfinite(*f) && std::trunc(*f) == *f && *f >= -0x1p63 && *f < 0x1p63) return static_cast<std::int64_t>(*f);
+    return std::nullopt;
+}
+
+jx::J jx::without(const J& value, std::span<const std::string_view> pointers) {
+    J copy = value;
+    for (auto pointer : pointers) {
+        const auto slash = pointer.rfind('/');
+        if (slash == std::string_view::npos) continue;
+        auto* parent = const_cast<J*>(at(copy, pointer.substr(0, slash)));
+        auto* object = parent ? parent->as_object() : nullptr;
+        if (!object) continue;
+        const auto key = pointer.substr(slash + 1);
+        for (std::size_t i = 0; i < object->size(); ++i) {
+            if ((*object)[i].first != key) continue;
+            if (i + 1 != object->size()) (*object)[i] = std::move(object->back());
+            object->pop_back();
+            break;
+        }
+    }
+    return copy;
+}
+
+std::string jx::rest(const J& value, std::span<const std::string_view> pointers) {
+    J copy = without(value, pointers);
+    if (auto* object = copy.as_object(); object && object->empty()) return {};
+    return runtime::json::dump(copy);
+}
+
+void jx::put(J& value, std::string_view pointer, J leaf) {
+    if (pointer.empty() || pointer.front() != '/') return;
+    J* current = &value;
+    for (std::size_t pos = 1;;) {
+        auto end = pointer.find('/', pos);
+        auto key = std::string(pointer.substr(pos, end == std::string_view::npos ? end : end - pos));
+        if (!current->is_object()) *current = Obj{};
+        if (end == std::string_view::npos) { current->set(key, std::move(leaf)); return; }
+        auto* next = current->find(key);
+        current = &current->set(key, next ? *next : J(Obj{}));
+        pos = end + 1;
     }
 }
 

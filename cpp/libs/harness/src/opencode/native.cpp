@@ -12,7 +12,6 @@
 
 #include "loa/core/schema.hpp"
 #include "ids.hpp"
-#include "json.hpp"
 #include "mapper.hpp"
 
 namespace loa::harness::opencode {
@@ -31,14 +30,14 @@ using json::Value;
 inline loa::Error io_error(int err) { return loa::Error(loa::Errc::io, std::strerror(err)); }
 
 Result<Value> object(std::string_view text, const Node& node, std::string_view name) {
-    auto value = json_util::parse_object(text);
+    auto value = kit::jx::parse_object(text);
     if (!value) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message())));
     return std::move(*value);
 }
 
 Result<Value> oc(const Node& node) { return object(node.str_attr("x-oc").value_or(""), node, "x-oc of node"); }
 
-void put(Value& value, std::string_view ptr, Value leaf) { json_util::put(value, ptr, std::move(leaf)); }
+using kit::jx::put;
 
 std::string_view str(const Node& node, std::string_view name) { return node.str_attr(name).value_or(""); }
 
@@ -152,7 +151,7 @@ class Context {
         const std::string id = node.str_attr("x-part").transform([](std::string_view s) { return std::string(s); })
                                    .value_or(ids::ascending("prt", started.value_or(0)));
         std::string status;
-        if (const auto* native = json_util::str_at(part, "/state/status")) status = *native;
+        if (const auto* native = kit::jx::str(part, "/state/status")) status = *native;
         else if (const auto current = node.str_attr(attr::STATUS)) {
             status = *current == "pending" ? "pending" : *current == "running" ? "running"
                      : *current == "error" || *current == "cancelled" ? "error" : "completed";
@@ -169,7 +168,7 @@ class Context {
         const auto input = text(ElementKind::Input);
         if (status == "pending") put(part, "/state/raw", input);
         else {
-            auto decoded = json_util::parse_object(input);
+            auto decoded = kit::jx::parse_object(input);
             put(part, "/state/input", decoded ? std::move(*decoded) : Value(json::Object{{"raw", input}}));
         }
         if (auto title = node.str_attr(attr::TITLE)) put(part, "/state/title", *title);
@@ -232,9 +231,9 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     const auto* messages = file->find("messages");
     if (!info || !messages || !messages->is_array())
         return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("invalid OpenCode export")));
-    const auto* id = json_util::str_at(*info, "/id");
+    const auto* id = kit::jx::str(*info, "/id");
     if (!id) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("session has no id")));
-    const auto created = json_util::int_at(*info, "/time/created");
+    const auto created = kit::jx::int_at(*info, "/time/created");
     if (!created) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("session has no time.created")));
     loa::core::DomWriter writer(sink);
     RootInfo root;
@@ -247,16 +246,16 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
         if (!message_info) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message has no info")));
         const auto* parts = message.find("parts");
         if (parts && !parts->is_array()) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message parts is not an array")));
-        const auto at = json_util::int_at(*message_info, "/time/created").value_or(last);
+        const auto at = kit::jx::int_at(*message_info, "/time/created").value_or(last);
         if (auto result = mapper->message_updated(writer.at(at), *message_info); !result)
             return std::unexpected(std::move(result.error()));
         if (parts) for (const auto& part : *parts->as_array()) {
-            const auto part_at = json_util::int_at(part, "/time/start")
-                                     .value_or(json_util::int_at(part, "/state/time/start").value_or(at));
+            const auto part_at = kit::jx::int_at(part, "/time/start")
+                                     .value_or(kit::jx::int_at(part, "/state/time/start").value_or(at));
             if (auto result = mapper->part_updated(writer.at(part_at), part); !result)
                 return std::unexpected(std::move(result.error()));
         }
-        last = std::max(last, json_util::int_at(*message_info, "/time/completed").value_or(at));
+        last = std::max(last, kit::jx::int_at(*message_info, "/time/completed").value_or(at));
     }
     return mapper->finish(writer.at(last));
 }

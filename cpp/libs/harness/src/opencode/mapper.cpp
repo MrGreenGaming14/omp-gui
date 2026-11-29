@@ -8,36 +8,20 @@
 #include <variant>
 
 #include "loa/core/schema.hpp"
-#include "../kit.hpp"
-#include "json.hpp"
 
 namespace loa::harness::opencode {
 namespace {
 namespace attr = loa::core::attr;
-using loa::Error;
+using namespace loa::core;
 using loa::contracts::Answer;
-using loa::core::CallStatus;
-using loa::Error;
-using loa::core::DecisionKind;
-using loa::core::DecisionStatus;
-using loa::core::Dom;
-using loa::core::DomWriter;
-using loa::core::JobKind;
-using loa::core::JobStatus;
-using loa::core::MessageKind;
-using loa::core::MessageStatus;
-using loa::core::Node;
-using loa::core::NodeId;
-using loa::core::Role;
-using loa::core::TodoState;
-using loa::core::TurnStatus;
-using K = loa::core::ElementKind;
+using K = ElementKind;
 using CValue = loa::core::Value;
-using loa::core::Attrs;
 using json::Value;
-using json_util::int_at;
-using json_util::is_true;
 using kit::attrs_of;
+using kit::jx::int_at;
+using kit::jx::sv;
+using kit::jx::str_or;
+using kit::jx::flag;
 
 // `x-oc` holds the native object's fields no other attribute does; `x-revert` the pending revert.
 namespace xattr {
@@ -51,7 +35,6 @@ constexpr std::string_view MESSAGE = "message", PART = "part", ERROR = "error";
 
 // Session fields the root's own attributes hold.
 constexpr std::string_view SESSION_FIELDS[] = {"/id", "/title", "/directory", "/time/created"};
-
 constexpr std::string_view TEXT_FIELDS[] = {"/id", "/sessionID", "/messageID", "/type", "/text"};
 constexpr std::string_view EXT_FIELDS[] = {"/id", "/sessionID", "/messageID"};
 constexpr std::string_view TOOL_FIELDS[] = {"/id",   "/sessionID", "/messageID",   "/type",        "/callID",
@@ -59,17 +42,61 @@ constexpr std::string_view TOOL_FIELDS[] = {"/id",   "/sessionID", "/messageID",
 constexpr std::string_view USER_FIELDS[] = {"/id", "/sessionID", "/role", "/time/created"};
 constexpr std::string_view ASSISTANT_FIELDS[] = {"/id", "/sessionID"};
 
-std::optional<std::string_view> str_at(const Value& v, std::string_view ptr) {
-    const auto* s = json_util::str_at(v, ptr);
-    return s ? std::optional<std::string_view>(*s) : std::nullopt;
+struct Todo {
+    std::string content, status, priority;
+};
+
+// A todo list (`[{content, status, priority?}]`); `nullopt` when malformed.
+std::optional<std::vector<Todo>> parse_todos(const Value* value) {
+    if (!value || !value->as_array()) return std::nullopt;
+    std::vector<Todo> out;
+    for (const auto& todo : *value->as_array()) {
+        auto content = kit::jx::opt(todo, "/content"), status = kit::jx::opt(todo, "/status");
+        if (!content || !status) return std::nullopt;
+        out.push_back({std::move(*content), std::move(*status), str_or(todo, "/priority")});
+    }
+    return out;
 }
 
-std::string str_or(const Value& v, std::string_view ptr) { return std::string(str_at(v, ptr).value_or("")); }
+// Whether `type` is an event the mapper models and `p` carries what it needs.
+bool known(std::string_view t, const Value& p) {
+    if (!p.is_object()) return false;
+    const auto has = [&](std::string_view ptr) { return kit::jx::str(p, ptr) != nullptr; };
+    if (t == "session.created" || t == "session.updated" || t == "message.updated") return p.find("info");
+    if (t == "session.status") return p.find("status");
+    if (t == "message.part.updated") return p.find("part");
+    if (t == "message.part.delta") return has("/field") && has("/delta");
+    if (t == "todo.updated") return parse_todos(p.find("todos")).has_value();
+    if (t == "permission.asked") return has("/id") && has("/sessionID") && has("/permission");
+    if (t == "permission.replied") return has("/reply");
+    if (t == "question.asked") {
+        const Value* qs = p.find("questions");
+        if (!has("/id") || !has("/sessionID") || !qs || !qs->as_array()) return false;
+        for (const auto& q : *qs->as_array()) {
+            if (!kit::jx::str(q, "/question")) return false;
+            for (const auto& o : kit::jx::items(q, "/options"))
+                if (!kit::jx::str(o, "/label")) return false;
+        }
+        return true;
+    }
+    if (t == "question.replied") {
+        const Value* answers = p.find("answers");
+        if (!answers || !answers->as_array()) return false;
+        for (const auto& row : *answers->as_array()) {
+            if (!row.as_array()) return false;
+            for (const auto& item : *row.as_array())
+                if (!item.as_string()) return false;
+        }
+        return true;
+    }
+    return t == "session.idle" || t == "session.error" || t == "message.removed" || t == "message.part.removed" ||
+           t == "question.rejected";
+}
 
 // `provider/model` of the provider and model ids at `provider` and `model` in `v`.
 std::optional<std::string> model_at(const Value& v, std::string_view provider, std::string_view model) {
-    auto p = str_at(v, provider);
-    auto m = str_at(v, model);
+    auto p = sv(v, provider);
+    auto m = sv(v, model);
     if (!p || !m) return std::nullopt;
     return std::string(*p) + "/" + std::string(*m);
 }
@@ -79,11 +106,11 @@ loa::Result<> sync_text(const DomWriter& w, NodeId node, std::string& current, s
     if (full.starts_with(current)) {
         auto tail = full.substr(current.size());
         if (tail.empty()) return {};
-        if (auto r = w.append(node, std::string(tail)); !r) return r;
+        LOA_CHECK(w.append(node, std::string(tail)));
         current.append(tail);
         return {};
     }
-    if (auto r = w.set_text(node, std::string(full)); !r) return r;
+    LOA_CHECK(w.set_text(node, std::string(full)));
     current = full;
     return {};
 }
@@ -92,15 +119,15 @@ loa::Result<> sync_text(const DomWriter& w, NodeId node, std::string& current, s
 template <typename T>
 loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, T& current, const T& value) {
     if (current == value) return {};
-    if (auto r = w.set(node, key, CValue(value)); !r) return r;
+    LOA_CHECK(w.set(node, key, CValue(value)));
     current = value;
     return {};
 }
 template <typename T>
 loa::Result<> sync_attr(const DomWriter& w, NodeId node, std::string_view key, std::optional<T>& current,
-                                           const std::optional<T>& value) {
+                        const std::optional<T>& value) {
     if (!value || current == value) return {};
-    if (auto r = w.set(node, key, CValue(*value)); !r) return r;
+    LOA_CHECK(w.set(node, key, CValue(*value)));
     current = value;
     return {};
 }
@@ -126,33 +153,30 @@ struct ToolState {
     std::optional<std::pair<std::string, bool>> output;
 
     static ToolState of(const Value& part) {
-        static const Value null;
-        const Value* found = part.find("state");
-        const Value& state = found ? *found : null;
-        const std::string native(str_at(state, "/status").value_or("pending"));
+        const std::string native = kit::jx::opt(part, "/state/status").value_or("pending");
         ToolState t;
         t.status = native == "pending" ? CallStatus::Pending
                    : native == "running" ? CallStatus::Running
                    : native == "error"   ? CallStatus::Error
                                          : CallStatus::Done;
         // Pending tools stream raw arguments; afterwards `input` holds them, so `x-oc` drops it.
-        Value rest = json_util::without(part, TOOL_FIELDS);
+        Value rest = kit::jx::without(part, TOOL_FIELDS);
         if (native == "pending") {
-            t.input = str_or(state, "/raw");
+            t.input = str_or(part, "/state/raw");
         } else {
             constexpr std::string_view input_ptr[] = {"/state/input"};
-            rest = json_util::without(rest, input_ptr);
-            const Value* input = state.find("input");
+            rest = kit::jx::without(rest, input_ptr);
+            const Value* input = kit::jx::at(part, "/state/input");
             t.input = input ? json::dump(*input) : std::string("{}");
         }
-        if (native == "completed") t.output = std::pair{str_or(state, "/output"), false};
-        else if (native == "error") t.output = std::pair{str_or(state, "/error"), true};
+        if (native == "completed") t.output = std::pair{str_or(part, "/state/output"), false};
+        else if (native == "error") t.output = std::pair{str_or(part, "/state/error"), true};
         t.tool = str_or(part, "/tool");
         t.call_id = str_or(part, "/callID");
-        if (auto title = str_at(state, "/title")) t.title = std::string(*title);
-        t.started = int_at(state, "/time/start");
-        t.ended = int_at(state, "/time/end");
-        t.oc = json_util::rest(rest, {});
+        t.title = kit::jx::opt(part, "/state/title");
+        t.started = int_at(part, "/state/time/start");
+        t.ended = int_at(part, "/state/time/end");
+        t.oc = kit::jx::rest(rest, {});
         return t;
     }
 };
@@ -255,35 +279,22 @@ struct Mapper::Impl {
 
     Impl(NodeId root, std::optional<std::string> model) : root_(root), ledger_(root), model_(std::move(model)) {}
 
-    Result set_native_id(const DomWriter& w, std::string_view id) {
-        native_id_ = std::string(id);
-        LOA_CHECK_COMMIT(w.set(root_, attr::NATIVE_ID, CValue(id)));
-        return {};
-    }
-
-    Result set_model(const DomWriter& w, std::string_view model) {
-        model_ = std::string(model);
-        LOA_CHECK_COMMIT(w.set(root_, attr::MODEL, CValue(model)));
-        return {};
-    }
-
     std::optional<NodeId> active() const {
         const auto* turn = ledger_.turn();
         return turn ? std::optional(turn->node) : std::nullopt;
     }
 
-    loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
-                                                      std::string_view by) {
-        if (active()) return std::unexpected(::loa::Error(::loa::Errc::busy, "a turn is already running"));
+    loa::Result<NodeId> begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by) {
+        if (active()) return kit::busy();
         const auto ts = w.now();
-        LOA_COMMIT(turn, w.insert(root_, K::Turn,
-                             attrs_of({{attr::ID, CValue(message_id)}, {attr::STATUS, CValue(TurnStatus::Running)},
-                                       {attr::STARTED, CValue(ts)}}),
-                             ""));
+        LOA_BIND(turn, w.insert(root_, K::Turn,
+                                attrs_of({{attr::ID, CValue(message_id)}, {attr::STATUS, CValue(TurnStatus::Running)},
+                                          {attr::STARTED, CValue(ts)}}),
+                                ""));
         Attrs attrs = attrs_of({{attr::ROLE, CValue(Role::User)}, {attr::STATUS, CValue(MessageStatus::Done)},
                                 {xattr::MESSAGE, CValue(message_id)}});
         if (!by.empty()) attrs.insert_or_assign(std::string(attr::BY), CValue(by));
-        LOA_COMMIT(message, w.insert(*turn, K::Message, std::move(attrs), std::string(text)));
+        LOA_BIND(message, w.insert(*turn, K::Message, std::move(attrs), std::string(text)));
         open_turn(message_id, *turn, ts);
         bind_ = Binding{std::string(message_id), *message, std::string(text)};
         return *turn;
@@ -302,133 +313,137 @@ struct Mapper::Impl {
         ledger_.adopt(turn);
     }
 
-    Result fail_turn(const DomWriter& w, NodeId turn, std::string_view message) {
-        LOA_CHECK_COMMIT(w.ext(turn, HARNESS, ext::ERROR, std::string(message)));
-        return close_active(w, TurnStatus::Error);
-    }
-
-    Result cancel_turn(const DomWriter& w) { return close_active(w, TurnStatus::Cancelled); }
-
-    Result finish(const DomWriter& w) {
-        return close_active(w.at(std::max(current_.last_ts, w.now())), std::nullopt);
-    }
-
-    Result apply_event(const DomWriter& w, const Event& event) {
-        const auto sid = event.session_id();
-        if (!sid) return {};
+    Result apply_event(const DomWriter& w, const Value& event) {
+        const auto type = sv(event, "/type");
+        if (!type) return {};
+        const Value& p = kit::jx::or_null(event.find("properties"));
+        const bool ok = known(*type, p);
+        const auto sid = sv(p, ok && (*type == "session.created" || *type == "session.updated") ? "/info/id" : "/sessionID");
+        if (!sid || sid->empty()) return {};
         if (*sid != native_id_) {
-            if (event.known && event.known->kind == Known::Kind::SessionCreated &&
-                str_at(event.known->info, "/parentID") == std::optional<std::string_view>(native_id_)) {
-                if (auto id = str_at(event.known->info, "/id")) children_.try_emplace(std::string(*id));
+            if (ok && *type == "session.created" && sv(p, "/info/parentID") == std::optional<std::string_view>(native_id_)) {
+                children_.try_emplace(std::string(*sid));
                 return {};
             }
-            if (auto it = children_.find(std::string(*sid)); it != children_.end()) {
+            if (auto it = children_.find(std::string(*sid)); ok && it != children_.end()) {
                 const std::string child = it->first;
-                return child_event(w, child, event);
+                if (*type == "permission.asked") return permission_asked(w, p, child);
+                if (*type == "question.asked") return question_asked(w, p, child);
+                return replied(w, *type, p);
             }
             return {};
         }
-        if (!event.known) {
+        if (!ok) {
             // `session.next.*` repeat the classic events; the others derive from messages the DOM holds.
-            const auto& kind = event.type;
-            if (kind.starts_with("session.next.") || kind == "session.diff" || kind == "command.executed" ||
-                kind == "session.compacted")
+            if (type->starts_with("session.next.") || *type == "session.diff" || *type == "command.executed" ||
+                *type == "session.compacted")
                 return {};
-            LOA_CHECK_COMMIT(w.ext(root_, HARNESS, kind, json::dump(event.properties)));
+            return w.ext(root_, HARNESS, *type, json::dump(p)).transform([](auto&&) {});
+        }
+        const std::string_view t = *type;
+        if (t == "session.updated") return session_updated(w, *p.find("info"));
+        if (t == "session.status") {
+            const Value& status = *p.find("status");
+            const auto st = sv(status, "/type");
+            if (st == "idle") return close_active(w, std::nullopt);
+            if (st == "retry") LOA_CHECK(w.ext(active().value_or(root_), HARNESS, "session.status", json::dump(status)));
             return {};
         }
-        const Known& k = *event.known;
-        using KK = Known::Kind;
-        switch (k.kind) {
-        case KK::SessionCreated: return {};
-        case KK::SessionUpdated: return session_updated(w, k.info);
-        case KK::SessionStatus: {
-            const auto type = str_at(k.status, "/type");
-            if (type == "idle") return close_active(w, std::nullopt);
-            if (type == "retry") LOA_CHECK_COMMIT(w.ext(active().value_or(root_), HARNESS, "session.status", json::dump(k.status)));
-            return {};
-        }
-        case KK::SessionIdle: return close_active(w, std::nullopt);
-        case KK::SessionError: return session_error(w, k.error);
-        case KK::MessageUpdated: return message_updated(w, k.info);
-        case KK::MessageRemoved: return message_removed(w, k.at.message);
-        case KK::PartUpdated: return part_updated(w, k.part);
-        case KK::PartDelta: return part_delta(w, k.at.part, k.field, k.delta);
-        case KK::PartRemoved: {
-            auto it = parts_.find(k.at.part);
+        if (t == "session.idle") return close_active(w, std::nullopt);
+        if (t == "session.error") return session_error(w, kit::jx::or_null(p.find("error")));
+        if (t == "message.updated") return message_updated(w, *p.find("info"));
+        if (t == "message.removed") return message_removed(w, str_or(p, "/messageID"));
+        if (t == "message.part.updated") return part_updated(w, *p.find("part"));
+        if (t == "message.part.delta") return part_delta(w, str_or(p, "/partID"), str_or(p, "/field"), str_or(p, "/delta"));
+        if (t == "message.part.removed") {
+            auto it = parts_.find(str_or(p, "/partID"));
             if (it == parts_.end()) return {};
             const NodeId node = it->second.node();
             parts_.erase(it);
-            LOA_CHECK_COMMIT(w.remove(node));
-            return {};
+            return w.remove(node);
         }
-        case KK::TodoUpdated: return sync_todos(w, k.todos);
-        case KK::PermissionAsked: return permission_asked(w, *k.permission, std::nullopt);
-        case KK::PermissionReplied: return permission_replied(w, k.at.request, k.reply);
-        case KK::QuestionAsked: return question_asked(w, *k.question, std::nullopt);
-        case KK::QuestionReplied: return question_replied(w, k.at.request, k.answers);
-        case KK::QuestionRejected: return request_closed(w, k.at.request);
+        if (t == "todo.updated") return sync_todos(w, *parse_todos(p.find("todos")));
+        if (t == "permission.asked") return permission_asked(w, p, std::nullopt);
+        if (t == "question.asked") return question_asked(w, p, std::nullopt);
+        return replied(w, t, p);
+    }
+
+    // `permission.replied`, `question.replied` and `question.rejected`.
+    Result replied(const DomWriter& w, std::string_view type, const Value& p) {
+        const std::string request = str_or(p, "/requestID");
+        if (type == "permission.replied") {
+            const std::string reply = str_or(p, "/reply");
+            const std::string_view value = reply == "once"     ? loa::core::answer::ALLOW_ONCE
+                                           : reply == "always" ? loa::core::answer::ALLOW_SESSION
+                                                               : loa::core::answer::DENY;
+            for (NodeId node : waiting_on(request)) LOA_CHECK(record_answer(w, node, Answer{.values = {std::string(value)}}));
+        } else if (type == "question.replied") {
+            const auto& answers = kit::jx::items(p, "/answers");
+            for (NodeId node : waiting_on(request)) {
+                const Pending& d = decisions_.at(node);
+                if (!d.question || d.index >= answers.size()) continue;
+                std::vector<std::string> values;
+                for (const auto& v : *answers[d.index].as_array()) values.push_back(*v.as_string());
+                if (values.empty()) continue;
+                LOA_CHECK(record_answer(w, node, Answer{.values = std::move(values)}));
+            }
+        } else if (type == "question.rejected") {
+            return request_closed(w, request);
         }
         return {};
     }
 
     Result session_updated(const DomWriter& w, const Value& info) {
-        if (auto title = str_at(info, "/title"); title && (!title_ || *title_ != *title)) {
-            LOA_CHECK_COMMIT(w.set(root_, attr::TITLE, CValue(*title)));
+        if (auto title = sv(info, "/title"); title && (!title_ || *title_ != *title)) {
+            LOA_CHECK(w.set(root_, attr::TITLE, CValue(*title)));
             title_ = std::string(*title);
         }
         std::optional<std::string> revert;
         if (const Value* r = info.find("revert"); r && !r->is_null()) revert = json::dump(*r);
         if (revert != revert_) {
-            if (revert) LOA_CHECK_COMMIT(w.set(root_, xattr::REVERT, CValue(*revert)));
-            else LOA_CHECK_COMMIT(w.clear(root_, xattr::REVERT));
+            if (revert) LOA_CHECK(w.set(root_, xattr::REVERT, CValue(*revert)));
+            else LOA_CHECK(w.clear(root_, xattr::REVERT));
             revert_ = std::move(revert);
         }
-        LOA_CHECK_COMMIT(sync_attr(w, root_, xattr::OC, session_oc_, json_util::rest(info, SESSION_FIELDS)));
-        return {};
+        return sync_attr(w, root_, xattr::OC, session_oc_, kit::jx::rest(info, SESSION_FIELDS));
     }
 
     Result session_error(const DomWriter& w, const Value& error) {
         if (error.is_null()) return {};
-        const bool aborted = str_at(error, "/name") == std::optional<std::string_view>("MessageAbortedError");
+        const bool aborted = sv(error, "/name") == std::optional<std::string_view>("MessageAbortedError");
         if (active()) (aborted ? current_.aborted : current_.error) = true;
         if (aborted) return {};
-        LOA_CHECK_COMMIT(w.ext(active().value_or(root_), HARNESS, "session.error", json::dump(error)));
-        return {};
+        return w.ext(active().value_or(root_), HARNESS, "session.error", json::dump(error)).transform([](auto&&) {});
     }
 
     Result message_updated(const DomWriter& w, const Value& info) {
-        auto id = str_at(info, "/id");
-        if (!id) return std::unexpected(::loa::Error(::loa::Errc::protocol, "message without id"));
-        const std::string key(*id);
-        if (str_at(info, "/role") == std::optional<std::string_view>("user")) return user_message(w, key, info);
-        return assistant_message(w, key, info);
+        auto id = sv(info, "/id");
+        if (!id) return kit::protocol("message without id");
+        if (sv(info, "/role") == std::optional<std::string_view>("user")) return user_message(w, std::string(*id), info);
+        return assistant_message(w, std::string(*id), info);
     }
 
     Result user_message(const DomWriter& w, const std::string& id, const Value& info) {
-        auto oc = json_util::rest(info, USER_FIELDS);
-        if (auto it = messages_.find(id); it != messages_.end()) {
-            LOA_CHECK_COMMIT(sync_attr(w, it->second.turn, xattr::OC, it->second.oc, oc));
-            return {};
-        }
+        auto oc = kit::jx::rest(info, USER_FIELDS);
+        if (auto it = messages_.find(id); it != messages_.end()) return sync_attr(w, it->second.turn, xattr::OC, it->second.oc, oc);
         const auto created = int_at(info, "/time/created");
         NodeId turn;
         if (auto it = turns_.find(id); it != turns_.end()) {
             turn = it->second;
             // The harness's own time wins over the app's, so exports match the native file.
-            if (created) LOA_CHECK_COMMIT(w.set(turn, attr::STARTED, CValue(*created)));
+            if (created) LOA_CHECK(w.set(turn, attr::STARTED, CValue(*created)));
         } else {
             // A prompt the app didn't send: the TUI, a command, compaction.
             LOA_CHECK(close_active(w.at(current_.last_ts), std::nullopt));
             const auto started = created.value_or(w.now());
-            LOA_COMMIT(inserted, w.at(started).insert(root_, K::Turn,
-                                                 attrs_of({{attr::ID, CValue(id)}, {attr::STATUS, CValue(TurnStatus::Running)},
-                                                           {attr::STARTED, CValue(started)}}),
-                                                 ""));
+            LOA_BIND(inserted, w.at(started).insert(root_, K::Turn,
+                                                    attrs_of({{attr::ID, CValue(id)}, {attr::STATUS, CValue(TurnStatus::Running)},
+                                                              {attr::STARTED, CValue(started)}}),
+                                                    ""));
             turn = *inserted;
             open_turn(id, turn, started);
         }
-        if (!oc.empty()) LOA_CHECK_COMMIT(w.set(turn, xattr::OC, CValue(oc)));
+        if (!oc.empty()) LOA_CHECK(w.set(turn, xattr::OC, CValue(oc)));
         if (auto model = model_at(info, "/model/providerID", "/model/modelID"); model && active() == turn)
             current_.model = std::move(model);
         messages_.insert_or_assign(id, Msg{turn, true, std::nullopt, std::move(oc), std::nullopt, false, false});
@@ -438,13 +453,13 @@ struct Mapper::Impl {
     Result assistant_message(const DomWriter& w, const std::string& id, const Value& info) {
         auto model = model_at(info, "/providerID", "/modelID");
         if (model) model_ = model;
-        auto text = json_util::rest(info, ASSISTANT_FIELDS);
-        const bool summary = is_true(info, "/summary");
+        auto text = kit::jx::rest(info, ASSISTANT_FIELDS);
+        const bool summary = flag(info, "/summary");
         NodeId turn;
         if (auto it = messages_.find(id); it != messages_.end()) {
             Msg& msg = it->second;
             if (msg.oc != text && msg.ext) {
-                LOA_CHECK_COMMIT(w.set_text(*msg.ext, text));
+                LOA_CHECK(w.set_text(*msg.ext, text));
                 msg.oc = text;
             }
             msg.summary = summary;
@@ -452,34 +467,30 @@ struct Mapper::Impl {
             turn = msg.turn;
         } else {
             std::optional<NodeId> parent;
-            if (auto p = str_at(info, "/parentID"))
+            if (auto p = sv(info, "/parentID"))
                 if (auto t = turns_.find(std::string(*p)); t != turns_.end()) parent = t->second;
             if (!parent) parent = active();
             if (parent) {
                 turn = *parent;
             } else {
                 // No prompt in view: the user message was removed or predates a fork.
-                LOA_COMMIT(inserted, w.insert(root_, K::Turn,
-                                         attrs_of({{attr::STATUS, CValue(TurnStatus::Running)}, {attr::STARTED, CValue(w.now())}}),
-                                         ""));
+                LOA_BIND(inserted, w.insert(root_, K::Turn,
+                                            attrs_of({{attr::STATUS, CValue(TurnStatus::Running)}, {attr::STARTED, CValue(w.now())}}), ""));
                 turn = *inserted;
                 adopt(turn, w.now(), std::nullopt);
             }
-            LOA_COMMIT(ext_node, w.at(int_at(info, "/time/created").value_or(w.now()))
-                                .insert(turn, K::Ext,
-                                        attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::MESSAGE)},
-                                                  {xattr::MESSAGE, CValue(id)}}),
-                                        text));
+            LOA_BIND(ext_node, w.at(int_at(info, "/time/created").value_or(w.now()))
+                                   .insert(turn, K::Ext,
+                                           attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::MESSAGE)},
+                                                     {xattr::MESSAGE, CValue(id)}}),
+                                           text));
             messages_.insert_or_assign(id, Msg{turn, false, *ext_node, text, model, summary, false});
         }
         const auto completed = int_at(info, "/time/completed");
         if (active() == turn) {
             if (auto it = messages_.find(id); it != messages_.end() && it->second.model) current_.model = it->second.model;
             current_.last_ts = std::max(current_.last_ts, completed.value_or(std::numeric_limits<std::int64_t>::min()));
-            if (auto name = str_at(info, "/error/name")) {
-                if (*name == "MessageAbortedError") current_.aborted = true;
-                else current_.error = true;
-            }
+            if (auto name = sv(info, "/error/name")) (*name == "MessageAbortedError" ? current_.aborted : current_.error) = true;
         }
         if (summary && completed) return record_compaction(w, id, turn);
         return {};
@@ -489,27 +500,19 @@ struct Mapper::Impl {
         auto it = messages_.find(message_id);
         if (it == messages_.end() || it->second.compacted) return {};
         it->second.compacted = true;
-        auto model = it->second.model;
         std::vector<std::pair<NodeId, std::string_view>> texts;
-        for (const auto& [_, p] : parts_) {
-            if (p.message != message_id) continue;
-            if (const auto* t = std::get_if<TextPart>(&p.kind)) texts.emplace_back(t->node, t->text);
-        }
+        for (const auto& [_, p] : parts_)
+            if (const auto* t = std::get_if<TextPart>(&p.kind); t && p.message == message_id) texts.emplace_back(t->node, t->text);
         std::ranges::sort(texts, {}, &std::pair<NodeId, std::string_view>::first);
         std::string summary;
-        for (std::size_t i = 0; i < texts.size(); ++i) {
-            if (i) summary += "\n\n";
-            summary += texts[i].second;
-        }
-        const auto found = std::ranges::find(turn_seq_, turn);
-        const std::size_t at = static_cast<std::size_t>(found - turn_seq_.begin());
+        for (std::size_t i = 0; i < texts.size(); ++i) summary.append(i ? "\n\n" : "").append(texts[i].second);
+        const std::size_t at = static_cast<std::size_t>(std::ranges::find(turn_seq_, turn) - turn_seq_.begin());
         CValue::List covers;
         for (std::size_t i = std::min(covered_, at); i < at; ++i) covers.emplace_back(turn_seq_[i]);
         covered_ = at;
         Attrs attrs = attrs_of({{attr::COVERS, CValue(std::move(covers))}, {attr::CREATED, CValue(w.now())}});
-        if (model) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*model));
-        LOA_CHECK_COMMIT(w.insert(root_, K::Compaction, std::move(attrs), std::move(summary)));
-        return {};
+        if (it->second.model) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*it->second.model));
+        return w.insert(root_, K::Compaction, std::move(attrs), std::move(summary)).transform([](auto&&) {});
     }
 
     Result message_removed(const DomWriter& w, const std::string& message_id) {
@@ -519,7 +522,7 @@ struct Mapper::Impl {
         messages_.erase(it);
         if (msg.user) {
             // Reverting drops the whole exchange: the turn and all it holds.
-            LOA_CHECK_COMMIT(w.remove(msg.turn));
+            LOA_CHECK(w.remove(msg.turn));
             turns_.erase(message_id);
             std::erase(turn_seq_, msg.turn);
             covered_ = std::min(covered_, turn_seq_.size());
@@ -532,116 +535,98 @@ struct Mapper::Impl {
         }
         std::vector<NodeId> doomed;
         if (msg.ext) doomed.push_back(*msg.ext);
-        for (auto p = parts_.begin(); p != parts_.end();) {
-            if (p->second.message == message_id) {
-                doomed.push_back(p->second.node());
-                p = parts_.erase(p);
-            } else {
-                ++p;
-            }
-        }
+        std::erase_if(parts_, [&](const auto& e) {
+            if (e.second.message != message_id) return false;
+            doomed.push_back(e.second.node());
+            return true;
+        });
         std::ranges::sort(doomed);
-        for (NodeId node : doomed) LOA_CHECK_COMMIT(w.remove(node));
+        for (NodeId node : doomed) LOA_CHECK(w.remove(node));
         return {};
     }
 
     Result part_delta(const DomWriter& w, const std::string& part, std::string_view field, std::string_view delta) {
-        if (field != "text") return {};
         auto it = parts_.find(part);
-        if (it == parts_.end()) return {};
-        auto* text = std::get_if<TextPart>(&it->second.kind);
+        auto* text = field == "text" && it != parts_.end() ? std::get_if<TextPart>(&it->second.kind) : nullptr;
         if (!text) return {};
-        LOA_CHECK_COMMIT(w.append(text->node, std::string(delta)));
+        LOA_CHECK(w.append(text->node, std::string(delta)));
         text->text.append(delta);
         return {};
     }
 
     Result part_updated(const DomWriter& w, const Value& part) {
-        auto id = str_at(part, "/id");
-        if (!id) return std::unexpected(::loa::Error(::loa::Errc::protocol, "part without id"));
-        auto message = str_at(part, "/messageID");
-        if (!message) return std::unexpected(::loa::Error(::loa::Errc::protocol, "part " + std::string(*id) + " has no message"));
+        auto id = sv(part, "/id");
+        if (!id) return kit::protocol("part without id");
+        auto message = sv(part, "/messageID");
+        if (!message) return kit::protocol("part " + std::string(*id) + " has no message");
         const std::string key(*id), owner_id(*message);
         auto it = messages_.find(owner_id);
-        if (it == messages_.end())
-            return std::unexpected(::loa::Error(::loa::Errc::protocol, "part " + key + " of unknown message " + owner_id));
+        if (it == messages_.end()) return kit::protocol("part " + key + " of unknown message " + owner_id);
         const Owner owner{it->second.turn, it->second.user, it->second.model};
-        const auto type = str_at(part, "/type");
-        if (type == "text" && !is_true(part, "/synthetic")) return text_part(w, key, owner_id, part, owner, false);
+        const auto type = sv(part, "/type");
+        if (type == "text" && !flag(part, "/synthetic")) return text_part(w, key, owner_id, part, owner, false);
         if (type == "reasoning") return text_part(w, key, owner_id, part, owner, true);
         if (type == "tool") return tool_part(w, key, owner_id, part, owner.turn);
         return ext_part(w, key, owner_id, part, owner.turn);
     }
 
-    Result text_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part,
-                                     const Owner& owner, bool thinking) {
+    Result text_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, const Owner& owner,
+                     bool thinking) {
         const std::string full = str_or(part, "/text");
-        auto oc = json_util::rest(part, TEXT_FIELDS);
-        const auto status =
-            owner.user || int_at(part, "/time/end") ? MessageStatus::Done : MessageStatus::Streaming;
+        auto oc = kit::jx::rest(part, TEXT_FIELDS);
+        const auto status = owner.user || int_at(part, "/time/end") ? MessageStatus::Done : MessageStatus::Streaming;
         if (auto it = parts_.find(id); it != parts_.end()) {
             Part& entry = it->second;
             auto* text = std::get_if<TextPart>(&entry.kind);
             if (!text) return {};
-            LOA_CHECK_COMMIT(sync_text(w, text->node, text->text, full));
-            LOA_CHECK_COMMIT(sync_attr(w, text->node, xattr::OC, entry.oc, oc));
+            LOA_CHECK(sync_text(w, text->node, text->text, full));
+            LOA_CHECK(sync_attr(w, text->node, xattr::OC, entry.oc, oc));
             if (text->status == MessageStatus::Streaming && status == MessageStatus::Done) {
-                LOA_CHECK_COMMIT(w.set(text->node, attr::STATUS, CValue(status)));
+                LOA_CHECK(w.set(text->node, attr::STATUS, CValue(status)));
                 text->status = status;
             }
             return {};
         }
-        LOA_BIND(node, new_text(w, message, part, oc, owner, thinking, status));
-        parts_.insert_or_assign(id, Part{owner.turn, message, std::move(oc), TextPart{*node, full, status}});
+        NodeId node;
+        if (owner.user && !thinking && bind_ && bind_->message == message) {
+            Binding bound = std::move(*std::exchange(bind_, std::nullopt));
+            LOA_CHECK(w.set(bound.node, attr::ID, CValue(id)));
+            if (!oc.empty()) LOA_CHECK(w.set(bound.node, xattr::OC, CValue(oc)));
+            LOA_CHECK(sync_text(w, bound.node, bound.text, full));
+            node = bound.node;
+        } else {
+            Attrs attrs = attrs_of({{attr::ROLE, CValue(owner.user ? Role::User : Role::Assistant)}, {attr::ID, CValue(id)},
+                                    {attr::STATUS, CValue(status)}, {xattr::MESSAGE, CValue(message)}});
+            if (thinking) attrs.insert_or_assign(std::string(attr::KIND), CValue(MessageKind::Thinking));
+            if (owner.model && !owner.user) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*owner.model));
+            if (!oc.empty()) attrs.insert_or_assign(std::string(xattr::OC), CValue(oc));
+            LOA_BIND(inserted, w.at(int_at(part, "/time/start").value_or(w.now())).insert(owner.turn, K::Message, std::move(attrs), full));
+            node = *inserted;
+        }
+        parts_.insert_or_assign(id, Part{owner.turn, message, std::move(oc), TextPart{node, full, status}});
         return {};
     }
 
-    loa::Result<NodeId> new_text(const DomWriter& w, const std::string& message, const Value& part,
-                                                    const std::string& oc, const Owner& owner, bool thinking,
-                                                    MessageStatus status) {
-        const std::string full = str_or(part, "/text");
-        if (owner.user && !thinking && bind_ && bind_->message == message) {
-            Binding bound = std::move(*bind_);
-            bind_.reset();
-            LOA_CHECK_COMMIT(w.set(bound.node, attr::ID, CValue(str_or(part, "/id"))));
-            if (!oc.empty()) LOA_CHECK_COMMIT(w.set(bound.node, xattr::OC, CValue(oc)));
-            LOA_CHECK_COMMIT(sync_text(w, bound.node, bound.text, full));
-            return bound.node;
-        }
-        Attrs attrs = attrs_of({{attr::ROLE, CValue(owner.user ? Role::User : Role::Assistant)},
-                                {attr::ID, CValue(str_or(part, "/id"))}, {attr::STATUS, CValue(status)},
-                                {xattr::MESSAGE, CValue(message)}});
-        if (thinking) attrs.insert_or_assign(std::string(attr::KIND), CValue(MessageKind::Thinking));
-        if (owner.model && !owner.user) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*owner.model));
-        if (!oc.empty()) attrs.insert_or_assign(std::string(xattr::OC), CValue(oc));
-        LOA_COMMIT(node, w.at(int_at(part, "/time/start").value_or(w.now())).insert(owner.turn, K::Message, std::move(attrs), full));
-        return *node;
-    }
-
-    Result tool_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part,
-                                     NodeId turn) {
+    Result tool_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, NodeId turn) {
         const ToolState tool = ToolState::of(part);
         if (auto it = parts_.find(id); it != parts_.end()) {
             if (auto* call = std::get_if<Call>(&it->second.kind)) {
-                std::string& oc = it->second.oc;
-                LOA_CHECK_COMMIT(sync_text(w, call->input, call->input_text, tool.input));
-                LOA_CHECK_COMMIT(sync_attr(w, call->node, attr::TITLE, call->title, tool.title));
-                LOA_CHECK_COMMIT(sync_attr(w, call->node, attr::STARTED, call->started, tool.started));
-                if (tool.output) {
-                    if (call->result) {
-                        LOA_CHECK_COMMIT(sync_text(w, call->result->first, call->result->second, tool.output->first));
-                    } else {
-                        LOA_COMMIT(r, insert_result(w.at(tool.ended.value_or(w.now())), call->node, tool.output->first, tool.output->second));
-                        call->result = std::pair{*r, tool.output->first};
-                    }
+                LOA_CHECK(sync_text(w, call->input, call->input_text, tool.input));
+                LOA_CHECK(sync_attr(w, call->node, attr::TITLE, call->title, tool.title));
+                LOA_CHECK(sync_attr(w, call->node, attr::STARTED, call->started, tool.started));
+                if (tool.output && call->result) {
+                    LOA_CHECK(sync_text(w, call->result->first, call->result->second, tool.output->first));
+                } else if (tool.output) {
+                    LOA_BIND(r, insert_result(w.at(tool.ended.value_or(w.now())), call->node, tool.output->first, tool.output->second));
+                    call->result = std::pair{*r, tool.output->first};
                 }
-                LOA_CHECK_COMMIT(sync_attr(w, call->node, attr::ENDED, call->ended, tool.ended));
+                LOA_CHECK(sync_attr(w, call->node, attr::ENDED, call->ended, tool.ended));
                 // A cancelled call stays cancelled: the interrupt decided it.
                 if (tool.status != call->status && call->status != CallStatus::Cancelled) {
-                    LOA_CHECK_COMMIT(w.set(call->node, attr::STATUS, CValue(tool.status)));
+                    LOA_CHECK(w.set(call->node, attr::STATUS, CValue(tool.status)));
                     call->status = tool.status;
                 }
-                LOA_CHECK_COMMIT(sync_attr(w, call->node, xattr::OC, oc, tool.oc));
+                LOA_CHECK(sync_attr(w, call->node, xattr::OC, it->second.oc, tool.oc));
             }
         } else {
             const auto at = tool.started.value_or(w.now());
@@ -652,95 +637,83 @@ struct Mapper::Impl {
             if (tool.ended) attrs.insert_or_assign(std::string(attr::ENDED), CValue(*tool.ended));
             if (!tool.oc.empty()) attrs.insert_or_assign(std::string(xattr::OC), CValue(tool.oc));
             const DomWriter wa = w.at(at);
-            LOA_COMMIT(node, wa.insert(turn, K::Call, std::move(attrs), ""));
-            LOA_COMMIT(input, wa.insert(*node, K::Input, {}, tool.input));
+            LOA_BIND(node, wa.insert(turn, K::Call, std::move(attrs), ""));
+            LOA_BIND(input, wa.insert(*node, K::Input, {}, tool.input));
             Call call{*node, *input, tool.input, std::nullopt, tool.status, tool.title, at, tool.ended, std::nullopt};
             if (tool.output) {
-                auto r = insert_result(wa.at(tool.ended.value_or(at)), *node, tool.output->first, tool.output->second);
-                if (!r) return std::unexpected(std::move(r).error());
+                LOA_BIND(r, insert_result(wa.at(tool.ended.value_or(at)), *node, tool.output->first, tool.output->second));
                 call.result = std::pair{*r, tool.output->first};
             }
             calls_.insert_or_assign(tool.call_id, std::pair{*node, turn});
             parts_.insert_or_assign(id, Part{turn, message, tool.oc, std::move(call)});
         }
-        static const Value null;
-        const Value* found = part.find("state");
-        const Value& state = found ? *found : null;
+        const Value& state = kit::jx::or_null(part.find("state"));
         if (tool.tool == "task") return task_job(w, id, turn, state);
-        if (tool.tool == "todowrite" && tool.status == CallStatus::Done && tool.output && !tool.output->second) {
-            if (const Value* todos = json_util::at(state, "/input/todos"))
-                if (auto parsed = parse_todos(*todos)) return sync_todos(w.at(tool.ended.value_or(w.now())), *parsed);
+        if (tool.tool == "todowrite" && tool.status == CallStatus::Done && tool.output && !tool.output->second)
+            if (auto parsed = parse_todos(kit::jx::at(state, "/input/todos"))) return sync_todos(w.at(tool.ended.value_or(w.now())), *parsed);
+        return {};
+    }
+
+    // Marks the child session's job `status` once it stops running.
+    Result end_job(const DomWriter& w, NodeId job, JobStatus status, std::optional<std::int64_t> ended) {
+        for (auto& [_, child] : children_) {
+            if (child.job != job || !child.turn) continue;
+            child.turn.reset();
+            LOA_CHECK(w.set(job, attr::STATUS, CValue(status)));
+            return w.set(job, attr::ENDED, CValue(ended.value_or(w.now())));
         }
         return {};
     }
 
     Result task_job(const DomWriter& w, const std::string& part, NodeId turn, const Value& state) {
         auto it = parts_.find(part);
-        if (it == parts_.end()) return {};
-        auto* call = std::get_if<Call>(&it->second.kind);
+        auto* call = it == parts_.end() ? nullptr : std::get_if<Call>(&it->second.kind);
         if (!call) return {};
-        NodeId job;
-        if (call->job) {
-            job = *call->job;
-        } else {
-            auto child = str_at(state, "/metadata/sessionId");
+        if (!call->job) {
+            auto child = sv(state, "/metadata/sessionId");
             if (!child) return {};
             const auto started = call->started.value_or(w.now());
             Attrs attrs = attrs_of({{attr::KIND, CValue(JobKind::Subagent)}, {attr::STATUS, CValue(JobStatus::Running)},
                                     {attr::CALL, CValue(call->node)}, {attr::STARTED, CValue(started)},
                                     {xattr::NATIVE_SESSION, CValue(*child)}});
-            auto title = str_at(state, "/title");
-            if (!title) title = str_at(state, "/input/description");
+            auto title = sv(state, "/title");
+            if (!title) title = sv(state, "/input/description");
             if (title) attrs.insert_or_assign(std::string(attr::TITLE), CValue(*title));
-            if (auto agent = str_at(state, "/input/subagent_type")) attrs.insert_or_assign(std::string(attr::AGENT), CValue(*agent));
+            if (auto agent = sv(state, "/input/subagent_type")) attrs.insert_or_assign(std::string(attr::AGENT), CValue(*agent));
             Child& entry = children_[std::string(*child)];
-            LOA_COMMIT(inserted, w.at(started).insert(call->node, K::Job, std::move(attrs), ""));
-            job = *inserted;
-            entry.job = job;
-            entry.call = call->node;
-            entry.turn = turn;
-            call->job = job;
+            LOA_BIND(inserted, w.at(started).insert(call->node, K::Job, std::move(attrs), ""));
+            entry = Child{*inserted, call->node, turn};
+            call->job = *inserted;
         }
-        JobStatus status;
         switch (call->status) {
-        case CallStatus::Done: status = JobStatus::Done; break;
-        case CallStatus::Error: status = JobStatus::Error; break;
-        case CallStatus::Cancelled: status = JobStatus::Cancelled; break;
+        case CallStatus::Done: return end_job(w, *call->job, JobStatus::Done, call->ended);
+        case CallStatus::Error: return end_job(w, *call->job, JobStatus::Error, call->ended);
+        case CallStatus::Cancelled: return end_job(w, *call->job, JobStatus::Cancelled, call->ended);
         default: return {};
         }
-        const auto ended = call->ended;
-        for (auto& [_, child] : children_) {
-            if (child.job != job || !child.turn) continue;
-            child.turn.reset();
-            LOA_CHECK_COMMIT(w.set(job, attr::STATUS, CValue(status)));
-            LOA_CHECK_COMMIT(w.set(job, attr::ENDED, CValue(ended.value_or(w.now()))));
-            break;
-        }
-        return {};
     }
 
-    Result ext_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part,
-                                    NodeId turn) {
-        auto text = json::dump(json_util::without(part, EXT_FIELDS));
-        if (str_at(part, "/type") == std::optional<std::string_view>("step-finish") && active() == turn) {
+    Result ext_part(const DomWriter& w, const std::string& id, const std::string& message, const Value& part, NodeId turn) {
+        auto text = json::dump(kit::jx::without(part, EXT_FIELDS));
+        if (sv(part, "/type") == std::optional<std::string_view>("step-finish") && active() == turn) {
             const auto n = [&](std::string_view ptr) { return int_at(part, ptr).value_or(0); };
             Usage usage{n("/tokens/input"), n("/tokens/output"), n("/tokens/reasoning"), n("/tokens/cache/read"),
                         n("/tokens/cache/write"), 0};
-            if (const Value* cost = json_util::at(part, "/cost"))
+            if (const Value* cost = part.find("cost"))
                 if (auto f = cost->as_f64()) usage.cost = *f;
             current_.steps.insert_or_assign(id, usage);
         }
         if (auto it = parts_.find(id); it != parts_.end()) {
             if (auto* e = std::get_if<ExtPart>(&it->second.kind); e && e->text != text) {
-                LOA_CHECK_COMMIT(w.set_text(e->node, text));
+                LOA_CHECK(w.set_text(e->node, text));
                 e->text = std::move(text);
             }
             return {};
         }
-        LOA_COMMIT(node, w.insert(turn, K::Ext,
-                             attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::PART)},
-                                       {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}),
-                             text));
+        LOA_BIND(node, w.insert(turn, K::Ext,
+                                attrs_of({{attr::HARNESS, CValue(HARNESS)}, {attr::TYPE, CValue(ext::PART)},
+                                          {xattr::PART, CValue(id)}, {xattr::MESSAGE, CValue(message)}}),
+                                text));
         parts_.insert_or_assign(id, Part{turn, message, std::string(), ExtPart{*node, std::move(text)}});
         return {};
     }
@@ -749,8 +722,8 @@ struct Mapper::Impl {
         const auto turn = active();
         if (!turn) return {};
         TurnState st = std::exchange(current_, TurnState{});
-        const TurnStatus derived = st.error ? TurnStatus::Error : st.aborted ? TurnStatus::Cancelled : TurnStatus::Done;
-        const TurnStatus status = forced.value_or(derived);
+        const TurnStatus status =
+            forced.value_or(st.error ? TurnStatus::Error : st.aborted ? TurnStatus::Cancelled : TurnStatus::Done);
         std::vector<Part*> parts;
         for (auto& [_, p] : parts_)
             if (p.turn == *turn) parts.push_back(&p);
@@ -758,49 +731,42 @@ struct Mapper::Impl {
         for (Part* p : parts) {
             if (auto* text = std::get_if<TextPart>(&p->kind); text && text->status == MessageStatus::Streaming) {
                 text->status = status == TurnStatus::Cancelled ? MessageStatus::Cancelled : MessageStatus::Done;
-                LOA_CHECK_COMMIT(w.set(text->node, attr::STATUS, CValue(text->status)));
+                LOA_CHECK(w.set(text->node, attr::STATUS, CValue(text->status)));
             } else if (auto* call = std::get_if<Call>(&p->kind);
                        call && (call->status == CallStatus::Pending || call->status == CallStatus::Running)) {
                 call->status = CallStatus::Cancelled;
-                LOA_CHECK_COMMIT(w.set(call->node, attr::STATUS, CValue(CallStatus::Cancelled)));
+                LOA_CHECK(w.set(call->node, attr::STATUS, CValue(CallStatus::Cancelled)));
                 if (!call->ended) {
-                    LOA_CHECK_COMMIT(w.set(call->node, attr::ENDED, CValue(w.now())));
+                    LOA_CHECK(w.set(call->node, attr::ENDED, CValue(w.now())));
                     call->ended = w.now();
                 }
-                if (call->job) {
-                    for (auto& [_, child] : children_) {
-                        if (child.job != call->job || !child.turn) continue;
-                        child.turn.reset();
-                        LOA_CHECK_COMMIT(w.close(*call->job, CValue(JobStatus::Cancelled)));
-                        break;
-                    }
+                for (auto& [_, child] : children_) {
+                    if (!call->job || child.job != call->job || !child.turn) continue;
+                    child.turn.reset();
+                    LOA_CHECK(w.close(*call->job, CValue(JobStatus::Cancelled)));
+                    break;
                 }
             }
         }
-        LOA_CHECK_COMMIT(ledger_.end_turn(w, status, [&](const kit::EndEvent<std::string>& event) {
+        LOA_CHECK(ledger_.end_turn(w, status, [&](const kit::EndEvent<std::string>& event) {
             if (const auto* d = std::get_if<kit::end_event::Decision>(&event))
                 if (auto it = decisions_.find(d->node); it != decisions_.end()) it->second.waiting = false;
         }));
         if (!st.steps.empty()) {
             Usage u;
             for (const auto& [_, s] : st.steps) {
-                u.input += s.input;
-                u.output += s.output;
-                u.reasoning += s.reasoning;
-                u.cache_read += s.cache_read;
-                u.cache_write += s.cache_write;
-                u.cost += s.cost;
+                u.input += s.input, u.output += s.output, u.reasoning += s.reasoning;
+                u.cache_read += s.cache_read, u.cache_write += s.cache_write, u.cost += s.cost;
             }
             Attrs attrs = attrs_of({{attr::INPUT_TOKENS, CValue(u.input)}, {attr::OUTPUT_TOKENS, CValue(u.output)},
                                     {attr::CACHE_READ_TOKENS, CValue(u.cache_read)},
                                     {attr::CACHE_WRITE_TOKENS, CValue(u.cache_write)}, {attr::COST, CValue(u.cost)},
                                     {xattr::REASONING_TOKENS, CValue(u.reasoning)}});
             if (st.model) attrs.insert_or_assign(std::string(attr::MODEL), CValue(*st.model));
-            LOA_CHECK_COMMIT(w.insert(*turn, K::Usage, std::move(attrs), ""));
+            LOA_CHECK(w.insert(*turn, K::Usage, std::move(attrs), ""));
         }
-        if (bind_) {
+        if (bind_)
             if (auto it = turns_.find(bind_->message); it != turns_.end() && it->second == *turn) bind_.reset();
-        }
         return {};
     }
 
@@ -812,42 +778,40 @@ struct Mapper::Impl {
                 Attrs attrs = attrs_of({{attr::STATE, CValue(state.value_or(TodoState::Pending))}});
                 if (!state) attrs.insert_or_assign(std::string(xattr::STATUS), CValue(todo.status));
                 if (!todo.priority.empty()) attrs.insert_or_assign(std::string(xattr::PRIORITY), CValue(todo.priority));
-                LOA_COMMIT(node, w.insert(root_, K::Todo, std::move(attrs), todo.content));
+                LOA_BIND(node, w.insert(root_, K::Todo, std::move(attrs), todo.content));
                 todos_.emplace_back(*node, todo);
                 continue;
             }
             auto& [node, current] = todos_[i];
-            if (current.content != todo.content) LOA_CHECK_COMMIT(w.set_text(node, todo.content));
+            if (current.content != todo.content) LOA_CHECK(w.set_text(node, todo.content));
             if (current.status != todo.status) {
-                LOA_CHECK_COMMIT(w.set(node, attr::STATE, CValue(state.value_or(TodoState::Pending))));
-                if (state) {
-                    if (!todo_state(current.status)) LOA_CHECK_COMMIT(w.clear(node, xattr::STATUS));
-                } else {
-                    LOA_CHECK_COMMIT(w.set(node, xattr::STATUS, CValue(todo.status)));
-                }
+                LOA_CHECK(w.set(node, attr::STATE, CValue(state.value_or(TodoState::Pending))));
+                if (!state) LOA_CHECK(w.set(node, xattr::STATUS, CValue(todo.status)));
+                else if (!todo_state(current.status)) LOA_CHECK(w.clear(node, xattr::STATUS));
             }
-            if (current.priority != todo.priority) LOA_CHECK_COMMIT(w.set(node, xattr::PRIORITY, CValue(todo.priority)));
+            if (current.priority != todo.priority) LOA_CHECK(w.set(node, xattr::PRIORITY, CValue(todo.priority)));
             current = todo;
         }
         while (todos_.size() > todos.size()) {
             const NodeId node = todos_[todos.size()].first;
             todos_.erase(todos_.begin() + static_cast<std::ptrdiff_t>(todos.size()));
-            LOA_CHECK_COMMIT(w.remove(node));
+            LOA_CHECK(w.remove(node));
         }
         return {};
     }
 
-    Place request_place(const std::optional<ToolRef>& tool, std::optional<std::string_view> child) const {
-        if (child) {
+    Place request_place(const Value& request, std::optional<std::string_view> child) const {
+        if (child)
             if (auto it = children_.find(std::string(*child)); it != children_.end() && it->second.call && it->second.turn)
                 return {*it->second.call, it->second.call, it->second.turn};
-        }
-        if (tool) {
-            if (auto it = calls_.find(tool->call_id); it != calls_.end())
-                return {it->second.first, it->second.first, it->second.second};
-        }
+        if (auto call_id = kit::jx::opt(request, "/tool/callID"))
+            if (auto it = calls_.find(*call_id); it != calls_.end()) return {it->second.first, it->second.first, it->second.second};
         if (auto turn = active()) return {*turn, std::nullopt, turn};
         return {root_, std::nullopt, std::nullopt};
+    }
+
+    bool seen(std::string_view request_id) const {
+        return std::ranges::any_of(decisions_, [&](const auto& d) { return d.second.request_id == request_id; });
     }
 
     Result waiting(const DomWriter& w, NodeId node, const std::string& request_id, Pending pending) {
@@ -855,90 +819,82 @@ struct Mapper::Impl {
         pending.waiting = true;
         const auto turn = pending.turn;
         decisions_.insert_or_assign(node, std::move(pending));
-        if (turn && turn == active()) {
-            ledger_.wait(node);
-            LOA_CHECK_COMMIT(w.set(ledger_.turn()->node, attr::STATUS, CValue(TurnStatus::Waiting)));
-        }
-        return {};
+        if (!turn || turn != active()) return {};
+        ledger_.wait(node);
+        return w.set(ledger_.turn()->node, attr::STATUS, CValue(TurnStatus::Waiting));
     }
 
-    Result permission_asked(const DomWriter& w, const PermissionRequest& request,
-                                            std::optional<std::string_view> child) {
-        for (const auto& [_, d] : decisions_)
-            if (d.request_id == request.id) return {};
-        const Place place = request_place(request.tool, child);
-        std::string patterns, lines;
-        for (std::size_t i = 0; i < request.patterns.size(); ++i) {
-            if (i) {
-                patterns += ", ";
-                lines += "\n";
-            }
-            patterns += request.patterns[i];
-            lines += request.patterns[i];
+    Result permission_asked(const DomWriter& w, const Value& request, std::optional<std::string_view> child) {
+        const std::string id = str_or(request, "/id"), permission = str_or(request, "/permission");
+        if (seen(id)) return {};
+        const Place place = request_place(request, child);
+        const auto patterns = kit::jx::strings(request, "/patterns");
+        std::string joined, lines;
+        for (std::size_t i = 0; i < patterns.size(); ++i) {
+            joined.append(i ? ", " : "").append(patterns[i]);
+            lines.append(i ? "\n" : "").append(patterns[i]);
         }
-        const std::string title = request.patterns.empty() ? request.permission : request.permission + ": " + patterns;
+        const std::string title = patterns.empty() ? permission : permission + ": " + joined;
+        const Value metadata = kit::jx::get(request, "/metadata");
         std::string body = lines;
-        for (std::string_view p : {"/command", "/diff", "/filepath"}) {
-            if (auto s = str_at(request.metadata, p)) {
+        for (std::string_view p : {"/command", "/diff", "/filepath"})
+            if (auto s = sv(metadata, p)) {
                 body = std::string(*s);
                 break;
             }
-        }
-        json::Array pats(request.patterns.begin(), request.patterns.end());
-        json::Array always(request.always.begin(), request.always.end());
-        const Value oc(json::Object{{"permission", request.permission},
-                                    {"patterns", std::move(pats)},
-                                    {"always", std::move(always)},
-                                    {"metadata", request.metadata}});
+        const auto always = kit::jx::strings(request, "/always");
+        const Value oc(json::Object{{"permission", permission},
+                                    {"patterns", json::Array(patterns.begin(), patterns.end())},
+                                    {"always", json::Array(always.begin(), always.end())},
+                                    {"metadata", metadata}});
         Attrs attrs = attrs_of({{attr::KIND, CValue(DecisionKind::Approval)}, {attr::STATUS, CValue(DecisionStatus::Waiting)},
-                                {attr::REQUEST_ID, CValue(request.id)}, {attr::TITLE, CValue(title)},
-                                {attr::OPTIONS, CValue(CValue::List{CValue(loa::core::answer::ALLOW_ONCE),
-                                                                 CValue(loa::core::answer::ALLOW_SESSION), CValue(loa::core::answer::DENY)})},
+                                {attr::REQUEST_ID, CValue(id)}, {attr::TITLE, CValue(title)},
+                                {attr::OPTIONS, CValue(CValue::List{CValue(answer::ALLOW_ONCE), CValue(answer::ALLOW_SESSION),
+                                                                    CValue(answer::DENY)})},
                                 {attr::CREATED, CValue(w.now())}, {xattr::OC, CValue(json::dump(oc))}});
         if (place.call) attrs.insert_or_assign(std::string(attr::CALL), CValue(*place.call));
-        LOA_COMMIT(node, w.insert(place.parent, K::Decision, std::move(attrs), std::move(body)));
-        return waiting(w, *node, request.id, Pending{.turn = place.turn});
+        LOA_BIND(node, w.insert(place.parent, K::Decision, std::move(attrs), std::move(body)));
+        return waiting(w, *node, id, Pending{.turn = place.turn});
     }
 
-    Result question_asked(const DomWriter& w, const QuestionRequest& request,
-                                          std::optional<std::string_view> child) {
-        for (const auto& [_, d] : decisions_)
-            if (d.request_id == request.id) return {};
-        const Place place = request_place(request.tool, child);
-        const std::size_t count = request.questions.size();
-        for (std::size_t index = 0; index < count; ++index) {
-            const QuestionInfo& q = request.questions[index];
+    Result question_asked(const DomWriter& w, const Value& request, std::optional<std::string_view> child) {
+        const std::string id = str_or(request, "/id");
+        if (seen(id)) return {};
+        const Place place = request_place(request, child);
+        const auto& questions = kit::jx::items(request, "/questions");
+        for (std::size_t index = 0; index < questions.size(); ++index) {
+            const Value& q = questions[index];
             CValue::List options;
-            for (const auto& o : q.options) options.emplace_back(o.label);
+            for (const auto& o : kit::jx::items(q, "/options")) options.emplace_back(str_or(o, "/label"));
             Attrs attrs = attrs_of({{attr::KIND, CValue(DecisionKind::Question)}, {attr::STATUS, CValue(DecisionStatus::Waiting)},
-                                    {attr::REQUEST_ID, CValue(request.id)}, {attr::OPTIONS, CValue(std::move(options))},
-                                    {attr::MULTI, CValue(q.multiple.value_or(false))}, {attr::CREATED, CValue(w.now())},
+                                    {attr::REQUEST_ID, CValue(id)}, {attr::OPTIONS, CValue(std::move(options))},
+                                    {attr::MULTI, CValue(flag(q, "/multiple"))}, {attr::CREATED, CValue(w.now())},
                                     {xattr::INDEX, CValue(static_cast<std::int64_t>(index))}});
-            if (!q.header.empty()) attrs.insert_or_assign(std::string(attr::TITLE), CValue(q.header));
-            if (q.custom) attrs.insert_or_assign(std::string(xattr::CUSTOM), CValue(*q.custom));
+            if (auto header = str_or(q, "/header"); !header.empty()) attrs.insert_or_assign(std::string(attr::TITLE), CValue(header));
+            if (const Value* custom = q.find("custom"); custom && custom->as_bool())
+                attrs.insert_or_assign(std::string(xattr::CUSTOM), CValue(*custom->as_bool()));
             if (place.call) attrs.insert_or_assign(std::string(attr::CALL), CValue(*place.call));
-            LOA_COMMIT(node, w.insert(place.parent, K::Decision, std::move(attrs), q.question));
-            LOA_CHECK(waiting(w, *node, request.id,
-                              Pending{.question = true, .index = index, .count = count, .turn = place.turn}));
+            LOA_BIND(node, w.insert(place.parent, K::Decision, std::move(attrs), str_or(q, "/question")));
+            LOA_CHECK(waiting(w, *node, id, Pending{.question = true, .index = index, .count = questions.size(), .turn = place.turn}));
         }
         return {};
     }
 
     loa::Result<std::optional<Reply>> plan_reply(NodeId decision, const Answer& answer) const {
         auto it = decisions_.find(decision);
-        if (it == decisions_.end() || !it->second.waiting) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+        if (it == decisions_.end() || !it->second.waiting) return kit::unknown_decision(decision);
         const Pending& pending = it->second;
         const std::string& id = pending.request_id;
         if (!pending.question) {
-            std::string_view reply;
             const std::optional<std::string_view> first =
                 answer.values.empty() ? std::nullopt : std::optional<std::string_view>(answer.values.front());
-            if (first == loa::core::answer::ALLOW_ONCE) reply = "once";
-            else if (first == loa::core::answer::ALLOW_SESSION) reply = "always";
-            else if (first == loa::core::answer::DENY) reply = "reject";
+            std::string_view reply;
+            if (first == answer::ALLOW_ONCE) reply = "once";
+            else if (first == answer::ALLOW_SESSION) reply = "always";
+            else if (first == answer::DENY) reply = "reject";
             else
-                return std::unexpected(::loa::Error(::loa::Errc::protocol, "an approval takes allow_once, allow_session or deny, not " +
-                    (first ? "Some(\"" + std::string(*first) + "\")" : std::string("None"))));
+                return kit::protocol("an approval takes allow_once, allow_session or deny, not " +
+                                     (first ? "Some(\"" + std::string(*first) + "\")" : std::string("None")));
             Value body(json::Object{{"reply", reply}});
             if (answer.reason && reply == "reject") body.set("message", *answer.reason);
             return Reply{"/permission/" + id + "/reply", std::move(body)};
@@ -958,7 +914,7 @@ struct Mapper::Impl {
 
     Result record_answer(const DomWriter& w, NodeId decision, const Answer& answer) {
         auto it = decisions_.find(decision);
-        if (it == decisions_.end() || !it->second.waiting) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
+        if (it == decisions_.end() || !it->second.waiting) return kit::unknown_decision(decision);
         Pending& pending = it->second;
         const bool rejected = answer.values.empty() && pending.question;
         pending.waiting = false;
@@ -966,15 +922,15 @@ struct Mapper::Impl {
         const auto turn = pending.turn;
         const std::string request_id = pending.request_id;
         ledger_.answered(decision);
-        if (!rejected) LOA_CHECK_COMMIT(w.set(decision, attr::ANSWER, CValue(answer.values)));
-        if (!answer.by.empty()) LOA_CHECK_COMMIT(w.set(decision, attr::BY, CValue(answer.by)));
+        if (!rejected) LOA_CHECK(w.set(decision, attr::ANSWER, CValue(answer.values)));
+        if (!answer.by.empty()) LOA_CHECK(w.set(decision, attr::BY, CValue(answer.by)));
         if (rejected) {
             // Dismissing one question rejects the whole request.
-            LOA_CHECK_COMMIT(w.close(decision, CValue(DecisionStatus::Cancelled)));
+            LOA_CHECK(w.close(decision, CValue(DecisionStatus::Cancelled)));
             return request_closed(w, request_id);
         }
-        if (answer.reason) LOA_CHECK_COMMIT(w.set(decision, attr::REASON, CValue(*answer.reason)));
-        LOA_CHECK_COMMIT(w.close(decision, CValue(DecisionStatus::Answered)));
+        if (answer.reason) LOA_CHECK(w.set(decision, attr::REASON, CValue(*answer.reason)));
+        LOA_CHECK(w.close(decision, CValue(DecisionStatus::Answered)));
         return resume_turn(w, turn);
     }
 
@@ -982,8 +938,7 @@ struct Mapper::Impl {
         if (!turn || turn != active()) return {};
         for (const auto& [_, d] : decisions_)
             if (d.waiting && d.turn == turn) return {};
-        LOA_CHECK_COMMIT(w.set(*turn, attr::STATUS, CValue(TurnStatus::Running)));
-        return {};
+        return w.set(*turn, attr::STATUS, CValue(TurnStatus::Running));
     }
 
     std::vector<NodeId> waiting_on(std::string_view request_id) const {
@@ -993,32 +948,10 @@ struct Mapper::Impl {
         return out;
     }
 
-    Result permission_replied(const DomWriter& w, const std::string& request_id, std::string_view reply) {
-        const std::string_view value = reply == "once"     ? loa::core::answer::ALLOW_ONCE
-                                       : reply == "always" ? loa::core::answer::ALLOW_SESSION
-                                                           : loa::core::answer::DENY;
-        for (NodeId node : waiting_on(request_id)) {
-            LOA_CHECK(record_answer(w, node, Answer{.values = {std::string(value)}}));
-        }
-        return {};
-    }
-
-    Result question_replied(const DomWriter& w, const std::string& request_id,
-                                            const std::vector<std::vector<std::string>>& answers) {
-        for (NodeId node : waiting_on(request_id)) {
-            const Pending& d = decisions_.at(node);
-            if (!d.question) continue;
-            auto values = d.index < answers.size() ? answers[d.index] : std::vector<std::string>{};
-            if (values.empty()) continue;
-            LOA_CHECK(record_answer(w, node, Answer{.values = std::move(values)}));
-        }
-        return {};
-    }
-
     Result request_closed(const DomWriter& w, const std::string& request_id) {
         std::vector<std::optional<NodeId>> turns;
         for (NodeId node : waiting_on(request_id)) {
-            LOA_CHECK_COMMIT(w.close(node, CValue(DecisionStatus::Cancelled)));
+            LOA_CHECK(w.close(node, CValue(DecisionStatus::Cancelled)));
             Pending& pending = decisions_.at(node);
             pending.waiting = false;
             turns.push_back(pending.turn);
@@ -1028,26 +961,12 @@ struct Mapper::Impl {
         return {};
     }
 
-    Result child_event(const DomWriter& w, const std::string& child, const Event& event) {
-        if (!event.known) return {};
-        const Known& k = *event.known;
-        switch (k.kind) {
-        case Known::Kind::PermissionAsked: return permission_asked(w, *k.permission, child);
-        case Known::Kind::QuestionAsked: return question_asked(w, *k.question, child);
-        case Known::Kind::PermissionReplied: return permission_replied(w, k.at.request, k.reply);
-        case Known::Kind::QuestionReplied: return question_replied(w, k.at.request, k.answers);
-        case Known::Kind::QuestionRejected: return request_closed(w, k.at.request);
-        default: return {};
-        }
-    }
-
     void index_turn(const Dom& dom, const Node& turn) {
         turn_seq_.push_back(turn.id);
         if (auto id = turn.str_attr(attr::ID)) {
             turns_.insert_or_assign(std::string(*id), turn.id);
             messages_.insert_or_assign(std::string(*id), Msg{turn.id, true, std::nullopt,
-                                                             std::string(turn.str_attr(xattr::OC).value_or("")), std::nullopt,
-                                                             false, true});
+                                                             std::string(turn.str_attr(xattr::OC).value_or("")), std::nullopt, false, true});
         }
         for (const Node* node : dom.children(turn.id)) {
             std::string message(node->str_attr(xattr::MESSAGE).value_or(""));
@@ -1055,11 +974,10 @@ struct Mapper::Impl {
             std::optional<std::string_view> id;
             std::optional<std::variant<TextPart, Call, ExtPart>> kind;
             if (node->kind == K::Ext && node->str_attr(attr::TYPE) == ext::MESSAGE) {
-                auto info = json_util::parse_object(node->text);
+                auto info = kit::jx::parse_object(node->text);
                 const Value parsed = info ? std::move(*info) : Value();
-                messages_.insert_or_assign(message, Msg{turn.id, false, node->id, node->text,
-                                                        model_at(parsed, "/providerID", "/modelID"),
-                                                        is_true(parsed, "/summary"), true});
+                messages_.insert_or_assign(message, Msg{turn.id, false, node->id, node->text, model_at(parsed, "/providerID", "/modelID"),
+                                                        flag(parsed, "/summary"), true});
                 continue;
             }
             if (node->kind == K::Ext && node->str_attr(attr::TYPE) == ext::PART) {
@@ -1076,37 +994,26 @@ struct Mapper::Impl {
                 if (inputs.empty()) continue;
                 auto jobs = dom.children_of_kind(node->id, K::Job);
                 const Node* job = jobs.empty() ? nullptr : jobs.front();
-                if (auto call_id = node->str_attr(attr::CALL_ID))
-                    calls_.insert_or_assign(std::string(*call_id), std::pair{node->id, turn.id});
-                if (job) {
-                    if (auto child = job->str_attr(xattr::NATIVE_SESSION)) {
-                        const bool running = job->str_attr(attr::STATUS) == "running";
-                        Child& entry = children_[std::string(*child)];
-                        entry.job = job->id;
-                        entry.call = node->id;
-                        entry.turn = running ? std::optional(turn.id) : std::nullopt;
-                    }
-                }
+                if (auto call_id = node->str_attr(attr::CALL_ID)) calls_.insert_or_assign(std::string(*call_id), std::pair{node->id, turn.id});
+                if (auto child = job ? job->str_attr(xattr::NATIVE_SESSION) : std::nullopt)
+                    children_[std::string(*child)] =
+                        Child{job->id, node->id, job->str_attr(attr::STATUS) == "running" ? std::optional(turn.id) : std::nullopt};
                 for (const Node* decision : dom.children_of_kind(node->id, K::Decision)) index_decision(*decision, turn.id);
                 auto results = dom.children_of_kind(node->id, K::Result);
                 auto st = node->str_attr(attr::STATUS);
                 auto status = st ? loa::core::parse<CallStatus>(*st) : std::nullopt;
-                Call call{node->id,
-                          inputs.front()->id,
-                          inputs.front()->text,
-                          results.empty() ? std::nullopt
-                                          : std::optional(std::pair{results.front()->id, results.front()->text}),
-                          status.value_or(CallStatus::Done),
-                          node->str_attr(attr::TITLE).transform([](std::string_view v) { return std::string(v); }),
-                          node->int_attr(attr::STARTED),
-                          node->int_attr(attr::ENDED),
-                          job ? std::optional(job->id) : std::nullopt};
+                kind = Call{node->id,
+                            inputs.front()->id,
+                            inputs.front()->text,
+                            results.empty() ? std::nullopt : std::optional(std::pair{results.front()->id, results.front()->text}),
+                            status.value_or(CallStatus::Done),
+                            node->str_attr(attr::TITLE).transform([](std::string_view v) { return std::string(v); }),
+                            node->int_attr(attr::STARTED),
+                            node->int_attr(attr::ENDED),
+                            job ? std::optional(job->id) : std::nullopt};
                 id = node->str_attr(xattr::PART);
-                kind = std::move(call);
-            } else if (node->kind == K::Decision) {
-                index_decision(*node, turn.id);
-                continue;
             } else {
+                if (node->kind == K::Decision) index_decision(*node, turn.id);
                 continue;
             }
             if (id) parts_.insert_or_assign(std::string(*id), Part{turn.id, std::move(message), std::move(oc), std::move(*kind)});
@@ -1131,9 +1038,7 @@ struct Mapper::Impl {
         pending.turn = turn;
         pending.waiting = node.str_attr(attr::STATUS) == "waiting";
         decisions_.insert_or_assign(node.id, std::move(pending));
-        std::size_t count = 0;
-        for (const auto& [_, d] : decisions_)
-            if (d.request_id == *request_id) ++count;
+        const auto count = static_cast<std::size_t>(std::ranges::count_if(decisions_, [&](const auto& d) { return d.second.request_id == *request_id; }));
         for (auto& [_, d] : decisions_)
             if (d.request_id == *request_id && d.question) d.count = count;
     }
@@ -1148,39 +1053,38 @@ NodeId Mapper::root() const { return impl_->root_; }
 const std::string& Mapper::native_id() const { return impl_->native_id_; }
 const std::optional<std::string>& Mapper::model() const { return impl_->model_; }
 loa::contracts::SessionState Mapper::state() const { return impl_->ledger_.state(); }
-Mapper::Result Mapper::set_native_id(const DomWriter& w, std::string_view id) { return impl_->set_native_id(w, id); }
-Mapper::Result Mapper::set_model(const DomWriter& w, std::string_view model) { return impl_->set_model(w, model); }
-loa::Result<NodeId> Mapper::begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text,
-                                                  std::string_view by) {
+Mapper::Result Mapper::set_native_id(const DomWriter& w, std::string_view id) {
+    impl_->native_id_ = std::string(id);
+    return w.set(impl_->root_, attr::NATIVE_ID, CValue(id));
+}
+Mapper::Result Mapper::set_model(const DomWriter& w, std::string_view model) {
+    impl_->model_ = std::string(model);
+    return w.set(impl_->root_, attr::MODEL, CValue(model));
+}
+loa::Result<NodeId> Mapper::begin_turn(const DomWriter& w, std::string_view message_id, std::string_view text, std::string_view by) {
     return impl_->begin_turn(w, message_id, text, by);
 }
-Mapper::Result Mapper::fail_turn(const DomWriter& w, NodeId turn, std::string_view message) { return impl_->fail_turn(w, turn, message); }
-Mapper::Result Mapper::cancel_turn(const DomWriter& w) { return impl_->cancel_turn(w); }
-Mapper::Result Mapper::finish(const DomWriter& w) { return impl_->finish(w); }
-Mapper::Result Mapper::apply_event(const DomWriter& w, const Event& event) { return impl_->apply_event(w, event); }
+Mapper::Result Mapper::fail_turn(const DomWriter& w, NodeId turn, std::string_view message) {
+    LOA_CHECK(w.ext(turn, HARNESS, ext::ERROR, std::string(message)));
+    return impl_->close_active(w, TurnStatus::Error);
+}
+Mapper::Result Mapper::cancel_turn(const DomWriter& w) { return impl_->close_active(w, TurnStatus::Cancelled); }
+Mapper::Result Mapper::finish(const DomWriter& w) { return impl_->close_active(w.at(std::max(impl_->current_.last_ts, w.now())), std::nullopt); }
+Mapper::Result Mapper::apply_event(const DomWriter& w, const Value& event) { return impl_->apply_event(w, event); }
 Mapper::Result Mapper::message_updated(const DomWriter& w, const Value& info) { return impl_->message_updated(w, info); }
 Mapper::Result Mapper::part_updated(const DomWriter& w, const Value& part) { return impl_->part_updated(w, part); }
-loa::Result<std::optional<Reply>> Mapper::plan_reply(NodeId decision, const Answer& answer) const {
-    return impl_->plan_reply(decision, answer);
-}
+loa::Result<std::optional<Reply>> Mapper::plan_reply(NodeId decision, const Answer& answer) const { return impl_->plan_reply(decision, answer); }
 Mapper::Result Mapper::record_answer(const DomWriter& w, NodeId decision, const Answer& answer) {
     return impl_->record_answer(w, decision, answer);
-}
-
-loa::Result<std::vector<Reply>> Mapper::apply(Event ev, const DomWriter& w) {
-    if (auto r = impl_->apply_event(w, ev); !r) return std::unexpected(std::move(r).error());
-    return std::vector<Reply>{};
 }
 
 loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     const Value& native = info.native;
     std::string native_id = str_or(native, "/id");
     const std::int64_t created = int_at(native, "/time/created").value_or(w.now());
-    std::optional<std::string> title;
-    if (auto t = str_at(native, "/title")) title = std::string(*t);
-    std::optional<std::string> cwd = info.cwd;
-    if (!cwd) if (auto d = str_at(native, "/directory")) cwd = std::string(*d);
-    std::string session_oc = json_util::rest(native, SESSION_FIELDS);
+    auto title = kit::jx::opt(native, "/title");
+    std::optional<std::string> cwd = info.cwd ? info.cwd : kit::jx::opt(native, "/directory");
+    std::string session_oc = kit::jx::rest(native, SESSION_FIELDS);
     std::optional<std::string> revert;
     if (const Value* r = native.find("revert"); r && !r->is_null()) revert = json::dump(*r);
     Attrs attrs{
@@ -1204,23 +1108,20 @@ loa::Result<Mapper> Mapper::start(const DomWriter& w, RootInfo info) {
     for (const auto& [k, v] : optional)
         if (v) attrs.insert_or_assign(std::string(k), CValue(*v));
     if (info.mode) attrs.insert_or_assign(std::string(attr::MODE), CValue(*info.mode));
-    LOA_COMMIT(root, w.at(created).insert(NodeId::DOCUMENT, K::Session, std::move(attrs), ""));
+    LOA_BIND(root, w.at(created).insert(NodeId::DOCUMENT, K::Session, std::move(attrs), ""));
     Mapper out(std::make_unique<Impl>(*root, std::move(info.model)));
-    Impl& mapper = *out.impl_;
-    mapper.native_id_ = std::move(native_id);
-    mapper.session_oc_ = std::move(session_oc);
-    mapper.title_ = std::move(title);
-    mapper.revert_ = std::move(revert);
+    Impl& m = *out.impl_;
+    m.native_id_ = std::move(native_id);
+    m.session_oc_ = std::move(session_oc);
+    m.title_ = std::move(title);
+    m.revert_ = std::move(revert);
     return out;
 }
 
 loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {
     const Node* root = dom.root();
-    if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
-    const auto s = [&](std::string_view a) -> std::optional<std::string> {
-        auto v = root->str_attr(a);
-        return v ? std::optional(std::string(*v)) : std::nullopt;
-    };
+    if (!root) return kit::format("the session DOM is empty");
+    const auto s = [&](std::string_view a) { return root->str_attr(a).transform([](std::string_view v) { return std::string(v); }); };
     Mapper out(std::make_unique<Impl>(root->id, s(attr::MODEL)));
     Impl& m = *out.impl_;
     m.native_id_ = s(attr::NATIVE_ID).value_or("");
@@ -1238,21 +1139,18 @@ loa::Result<Mapper> Mapper::from_dom(const Dom& dom) {
                 auto st = child->str_attr(attr::STATE);
                 status = st == "done" ? "completed" : std::string(st.value_or("pending"));
             }
-            m.todos_.emplace_back(child->id, Todo{child->text, std::move(status),
-                                                  std::string(child->str_attr(xattr::PRIORITY).value_or(""))});
+            m.todos_.emplace_back(child->id, Todo{child->text, std::move(status), std::string(child->str_attr(xattr::PRIORITY).value_or(""))});
         } else if (child->kind == K::Compaction) {
             std::optional<std::int64_t> last;
             if (const CValue* covers = child->attr(attr::COVERS))
                 if (auto list = covers->as_list())
                     for (const CValue& v : *list)
                         if (auto i = v.as_int(); i && (!last || *i > *last)) last = i;
-            if (last) {
-                for (std::size_t at = 0; at < m.turn_seq_.size(); ++at)
-                    if (CValue(m.turn_seq_[at]) == CValue(*last)) {
-                        m.covered_ = at + 1;
-                        break;
-                    }
-            }
+            for (std::size_t at = 0; last && at < m.turn_seq_.size(); ++at)
+                if (CValue(m.turn_seq_[at]) == CValue(*last)) {
+                    m.covered_ = at + 1;
+                    break;
+                }
         }
     }
     if (auto turn = m.active())

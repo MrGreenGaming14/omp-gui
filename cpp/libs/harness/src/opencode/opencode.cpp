@@ -175,7 +175,7 @@ Dialect dialect() {
     d.send = [s](Engine& e, const contracts::Command& c) { return send(e, *s, c); };
     d.decode = [s](Engine& e, Json frame) {
         if (!s->mapper) return;
-        if (auto event = parse_event(frame)) (void)s->mapper->apply_event(e.writer(), *event);
+        (void)s->mapper->apply_event(e.writer(), frame);
     };
     d.state = [s] { return s->mapper ? s->mapper->state() : contracts::SessionState::Idle; };
     d.models = [](Engine& e) { return models(e); };
