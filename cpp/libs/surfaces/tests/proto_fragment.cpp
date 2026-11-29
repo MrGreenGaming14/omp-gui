@@ -52,7 +52,7 @@ TEST_CASE("reassembly orders, drops and waits for keyframes") {
     auto small = fragment(frame(1, cs::Encoding::Png, true, 10), 20, [](Bytes) -> Result<void> { return {}; });
     REQUIRE_FALSE(small);
     CHECK(small.error().kind() == ProtoError::Kind::DatagramTooSmall);
-    CHECK(small.error().max() == 20);
+    CHECK(small.error().message() == "a 20 byte datagram limit leaves no room for frame data");
     const auto bogus = encode_to_vec(Datagram{.kind = Fragment{.seq = 9, .index = 3, .count = 2, .header = std::nullopt, .data = {}}});
     for (const auto& junk : {bogus, Bytes{0xff, 0xff, 0xff}}) CHECK(r.push_datagram(junk) == Pushed{});
 

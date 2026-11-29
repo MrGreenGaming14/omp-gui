@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <system_error>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
@@ -588,7 +589,8 @@ Awaitable<Result<void>> SurfaceHub::close(cs::SurfaceUri uri) {
 // Closed surfaces that open by uri: declared ones, then VM endpoints.
 Awaitable<std::vector<Listed>> SurfaceHub::listed() {
     std::vector<Listed> listed = mcp_->listed();
-    std::ranges::move(co_await vnc_->list(), std::back_inserter(listed));
+    auto vms = co_await vnc_->list();
+    std::ranges::move(vms, std::back_inserter(listed));
     co_return listed;
 }
 

@@ -55,6 +55,7 @@ class ProtoError {
     [[nodiscard]] static ProtoError video(std::string m) { return {Kind::Video, "video: " + m}; }
 
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
+    [[nodiscard]] RejectCode reject_code() const noexcept { return code_; }
     [[nodiscard]] const std::optional<DatagramError>& datagram() const noexcept { return datagram_; }
     [[nodiscard]] const std::string& message() const noexcept { return text_; }
     [[nodiscard]] loa::Error to_error() const;
