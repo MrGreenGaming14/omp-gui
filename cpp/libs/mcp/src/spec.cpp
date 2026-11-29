@@ -16,9 +16,23 @@ namespace {
 // Headers the streamable HTTP client sets itself.
 constexpr std::array<std::string_view, 4> RESERVED_HEADERS = {"accept", "mcp-session-id", "last-event-id", "mcp-protocol-version"};
 
-// `shlex::split`: POSIX shell words with `'…'`, `"…"` (backslash escapes `$`, backquote, `"`, `\`
-// and newline), backslash escapes outside quotes, and `#` comments at word starts. None on an
-// unclosed quote or a trailing backslash.
+bool any_of(std::string_view set, unsigned char c) { return set.find(static_cast<char>(c)) != std::string_view::npos; }
+
+std::string lower(std::string s) {
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string trim(std::string_view s) {
+    constexpr std::string_view ws = " \t\r\n\f\v";
+    const auto first = s.find_first_not_of(ws);
+    if (first == std::string_view::npos) return {};
+    return std::string(s.substr(first, s.find_last_not_of(ws) - first + 1));
+}
+
+// `shlex::split`: POSIX words with `'…'`, `"…"` (backslash escapes `$`, backquote, `"`, `\` and
+// newline), backslash escapes outside quotes, `#` comments at word starts. None on an unclosed
+// quote or a trailing backslash.
 std::optional<std::vector<std::string>> shell_split(std::string_view in) {
     std::vector<std::string> words;
     std::size_t i = 0;
@@ -36,8 +50,8 @@ std::optional<std::vector<std::string>> shell_split(std::string_view in) {
             const char c = in[i++];
             if (c == '\\') {
                 if (i >= n) return std::nullopt;
-                const char next = in[i++];
-                if (next != '\n') word.push_back(next);
+                if (in[i] != '\n') word.push_back(in[i]);
+                ++i;
             } else if (c == '\'') {
                 const auto end = in.find('\'', i);
                 if (end == std::string_view::npos) return std::nullopt;
@@ -48,17 +62,14 @@ std::optional<std::vector<std::string>> shell_split(std::string_view in) {
                     if (i >= n) return std::nullopt;
                     const char q = in[i++];
                     if (q == '"') break;
-                    if (q == '\\') {
-                        if (i >= n) return std::nullopt;
-                        const char e = in[i++];
-                        if (e == '$' || e == '`' || e == '"' || e == '\\') word.push_back(e);
-                        else if (e != '\n') {
-                            word.push_back('\\');
-                            word.push_back(e);
-                        }
-                    } else {
+                    if (q != '\\') {
                         word.push_back(q);
+                        continue;
                     }
+                    if (i >= n) return std::nullopt;
+                    const char e = in[i++];
+                    if (e == '$' || e == '`' || e == '"' || e == '\\') word.push_back(e);
+                    else if (e != '\n') word.append({'\\', e});
                 }
             } else {
                 word.push_back(c);
@@ -73,124 +84,74 @@ std::optional<std::vector<std::string>> shell_split(std::string_view in) {
 std::optional<std::string> shell_quote(std::string_view word) {
     if (word.find('\0') != std::string_view::npos) return std::nullopt;
     if (word.empty()) return "''";
-    const bool safe = std::ranges::all_of(word, [](unsigned char c) {
-        return std::isalnum(c) || std::string_view("+-./:@]_,=%^").find(static_cast<char>(c)) != std::string_view::npos;
-    });
-    if (safe) return std::string(word);
+    if (std::ranges::all_of(word, [](unsigned char c) { return std::isalnum(c) || any_of("+-./:@]_,=%^", c); })) return std::string(word);
     std::string out = "'";
-    for (char c : word) {
-        if (c == '\'') out += "'\\''";
-        else out.push_back(c);
-    }
-    out.push_back('\'');
-    return out;
+    for (char c : word) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return out + "'";
 }
 
-// `NAME=value` with a shell variable name.
-std::optional<std::pair<std::string, std::string>> env_assignment(std::string_view word) {
-    const auto eq = word.find('=');
-    if (eq == std::string_view::npos || eq == 0) return std::nullopt;
-    const auto name = word.substr(0, eq);
-    const unsigned char first = static_cast<unsigned char>(name[0]);
-    if (!(std::isalpha(first) || first == '_')) return std::nullopt;
-    if (!std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || c == '_'; })) return std::nullopt;
-    return std::pair{std::string(name), std::string(word.substr(eq + 1))};
-}
-
-bool token_char(unsigned char c) {
-    return std::isalnum(c) || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
-}
-
-// `http::HeaderName::from_bytes`: a non-empty token, compared lowercase.
-std::optional<std::string> header_name(std::string_view name) {
-    if (name.empty() || !std::ranges::all_of(name, [](char c) { return token_char(static_cast<unsigned char>(c)); }))
-        return std::nullopt;
-    std::string lower(name);
-    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lower;
+// `http::HeaderName::from_bytes`: a non-empty token.
+bool header_name(std::string_view name) {
+    return !name.empty() && std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || any_of("!#$%&'*+-.^_`|~", c); });
 }
 
 // `http::HeaderValue::from_str`: visible bytes, spaces and tabs.
 bool header_value(std::string_view value) {
-    return std::ranges::all_of(value, [](char ch) {
-        const auto c = static_cast<unsigned char>(ch);
-        return c == '\t' || (c >= 32 && c != 127);
-    });
+    return std::ranges::all_of(value, [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); });
 }
-
-std::string trim(std::string_view s) {
-    const auto first = s.find_first_not_of(" \t\r\n\f\v");
-    if (first == std::string_view::npos) return {};
-    const auto last = s.find_last_not_of(" \t\r\n\f\v");
-    return std::string(s.substr(first, last - first + 1));
-}
-
-struct UrlDeleter {
-    void operator()(CURLU* url) const noexcept { curl_url_cleanup(url); }
-};
-using UrlHandle = std::unique_ptr<CURLU, UrlDeleter>;
 
 struct ParsedUrl {
-    std::string scheme;
-    std::string host;
-    std::string normalized;
+    std::string scheme, host, normalized;
 };
 
-std::string url_part(CURLU* url, CURLUPart part, unsigned flags = 0) {
-    char* text = nullptr;
-    if (curl_url_get(url, part, &text, flags) != CURLUE_OK || text == nullptr) return {};
-    std::string out(text);
-    curl_free(text);
-    return out;
-}
-
 std::expected<ParsedUrl, std::string> parse_url(std::string_view text) {
-    UrlHandle url(curl_url());
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), &curl_url_cleanup);
     if (!url) return std::unexpected(std::string("out of memory"));
-    const std::string owned(text);
-    if (const auto rc = curl_url_set(url.get(), CURLUPART_URL, owned.c_str(), CURLU_NON_SUPPORT_SCHEME); rc != CURLUE_OK)
+    if (const auto rc = curl_url_set(url.get(), CURLUPART_URL, std::string(text).c_str(), CURLU_NON_SUPPORT_SCHEME); rc != CURLUE_OK)
         return std::unexpected(std::string(curl_url_strerror(rc)));
-    ParsedUrl parsed;
-    parsed.scheme = url_part(url.get(), CURLUPART_SCHEME);
-    parsed.host = url_part(url.get(), CURLUPART_HOST);
+    auto part = [&](CURLUPart which, unsigned flags = 0) {
+        char* out = nullptr;
+        if (curl_url_get(url.get(), which, &out, flags) != CURLUE_OK || !out) return std::string();
+        std::string s(out);
+        curl_free(out);
+        return s;
+    };
+    ParsedUrl parsed{part(CURLUPART_SCHEME), part(CURLUPART_HOST), {}};
     // WHATWG parsing lowercases the host; curl keeps it as written.
-    std::string host = parsed.host;
-    std::ranges::transform(host, host.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (!host.empty()) curl_url_set(url.get(), CURLUPART_HOST, host.c_str(), 0);
-    parsed.normalized = url_part(url.get(), CURLUPART_URL, CURLU_NO_DEFAULT_PORT);
+    if (!parsed.host.empty()) curl_url_set(url.get(), CURLUPART_HOST, lower(parsed.host).c_str(), 0);
+    parsed.normalized = part(CURLUPART_URL, CURLU_NO_DEFAULT_PORT);
     return parsed;
 }
 
 } // namespace
 
 Result<> validate_name(std::string_view name) {
-    const bool ok = !name.empty() && std::ranges::all_of(name, [](unsigned char c) {
-        return (c < 128 && std::isalnum(c)) || c == '-' || c == '_' || c == '.';
-    });
-    if (ok) return {};
+    if (!name.empty() && std::ranges::all_of(name, [](unsigned char c) { return (c < 128 && std::isalnum(c)) || any_of("-_.", c); }))
+        return {};
     return std::unexpected(Error::invalid_name(std::string(name)));
 }
 
 bool same_url(std::string_view a, std::string_view b) {
-    auto pa = parse_url(a);
-    auto pb = parse_url(b);
-    if (pa && pb) return pa->normalized == pb->normalized;
-    return a == b;
+    auto pa = parse_url(a), pb = parse_url(b);
+    return pa && pb ? pa->normalized == pb->normalized : a == b;
 }
 
 Result<StdioSpec> StdioSpec::parse(std::string_view line) {
     auto words = shell_split(line);
     if (!words) return std::unexpected(Error::unclosed_quote());
     StdioSpec spec;
-    std::size_t i = 0;
-    for (; i < words->size(); ++i) {
-        auto assignment = env_assignment((*words)[i]);
-        if (!assignment) break;
-        spec.env.insert_or_assign(std::move(assignment->first), std::move(assignment->second));
+    auto word = words->begin();
+    for (; word != words->end(); ++word) {
+        // `NAME=value` with a shell variable name.
+        const auto eq = word->find('=');
+        if (eq == std::string::npos || eq == 0 || std::isdigit(static_cast<unsigned char>((*word)[0])) ||
+            !std::ranges::all_of(word->substr(0, eq), [](unsigned char c) { return (c < 128 && std::isalnum(c)) || c == '_'; }))
+            break;
+        spec.env.insert_or_assign(word->substr(0, eq), word->substr(eq + 1));
     }
-    if (i >= words->size()) return std::unexpected(Error::empty_command());
-    spec.command = std::move((*words)[i++]);
-    spec.args.assign(std::make_move_iterator(words->begin() + static_cast<std::ptrdiff_t>(i)), std::make_move_iterator(words->end()));
+    if (word == words->end()) return std::unexpected(Error::empty_command());
+    spec.command = std::move(*word++);
+    spec.args.assign(std::make_move_iterator(word), std::make_move_iterator(words->end()));
     return spec;
 }
 
@@ -221,13 +182,11 @@ Result<HttpSpec> HttpSpec::make(std::string_view url, std::map<std::string, std:
 Result<> HttpSpec::validate() const {
     auto parsed = parse_url(url);
     if (!parsed) return std::unexpected(Error::bad_url(url, parsed.error()));
-    if (parsed->scheme != "http" && parsed->scheme != "https")
-        return std::unexpected(Error::bad_url(url, "the scheme must be http or https"));
+    if (parsed->scheme != "http" && parsed->scheme != "https") return std::unexpected(Error::bad_url(url, "the scheme must be http or https"));
     if (parsed->host.empty()) return std::unexpected(Error::bad_url(url, "there is no host"));
     for (const auto& [name, value] : headers) {
-        auto lower = header_name(name);
-        if (!lower) return std::unexpected(Error::header(name));
-        if (std::ranges::find(RESERVED_HEADERS, *lower) != RESERVED_HEADERS.end()) return std::unexpected(Error::reserved_header(name));
+        if (!header_name(name)) return std::unexpected(Error::header(name));
+        if (std::ranges::find(RESERVED_HEADERS, lower(name)) != RESERVED_HEADERS.end()) return std::unexpected(Error::reserved_header(name));
         if (!header_value(value)) return std::unexpected(Error::header(name + ": " + value));
     }
     return {};
@@ -250,66 +209,65 @@ Result<ServerSpec> ServerSpec::make(std::string name, Transport transport) {
 
 Result<> ServerSpec::validate() const {
     if (auto ok = validate_name(name); !ok) return ok;
-    if (const auto* stdio = std::get_if<StdioSpec>(&transport)) {
-        if (trim(stdio->command).empty()) return std::unexpected(Error::empty_command());
-        return {};
-    }
+    if (const auto* stdio = std::get_if<StdioSpec>(&transport))
+        return trim(stdio->command).empty() ? Result<>(std::unexpected(Error::empty_command())) : Result<>();
     return std::get<HttpSpec>(transport).validate();
 }
 
 bool ServerSpec::same_server(const ServerSpec& other) const {
-    const auto* a = std::get_if<StdioSpec>(&transport);
-    const auto* b = std::get_if<StdioSpec>(&other.transport);
+    const auto *a = std::get_if<StdioSpec>(&transport), *b = std::get_if<StdioSpec>(&other.transport);
     if (a && b) return a->command == b->command && a->args == b->args && a->cwd == b->cwd;
-    const auto* ha = std::get_if<HttpSpec>(&transport);
-    const auto* hb = std::get_if<HttpSpec>(&other.transport);
-    if (ha && hb) return same_url(ha->url, hb->url);
-    return false;
+    const auto *ha = std::get_if<HttpSpec>(&transport), *hb = std::get_if<HttpSpec>(&other.transport);
+    return ha && hb && same_url(ha->url, hb->url);
 }
 
 namespace {
 
-json::Value string_map(const std::map<std::string, std::string>& map) {
-    json::Object out;
-    for (const auto& [k, v] : map) out.emplace_back(k, v);
-    return out;
-}
+json::Value string_map(const std::map<std::string, std::string>& map) { return json::Object(map.begin(), map.end()); }
 
-std::expected<std::map<std::string, std::string>, std::string> read_map(const json::Value& object, std::string_view key) {
-    std::map<std::string, std::string> out;
+// serde's errors for the field `key` of `object`, read as `T`.
+template <typename T>
+std::expected<std::optional<T>, std::string> field(const json::Value& object, std::string_view key, std::string_view expected) {
     const auto* value = object.find(key);
-    if (value == nullptr) return out;
-    const auto* items = value->as_object();
-    if (items == nullptr) return std::unexpected("invalid type for `" + std::string(key) + "`, expected a map");
-    for (const auto& [k, v] : *items) {
-        const auto* text = v.as_string();
-        if (text == nullptr) return std::unexpected("invalid type for `" + std::string(key) + "." + k + "`, expected a string");
-        out.insert_or_assign(k, *text);
+    if (!value) return std::nullopt;
+    auto bad = [&](std::string_view sub, std::string_view what) {
+        return std::unexpected("invalid type for `" + std::string(key) + std::string(sub) + "`, expected " + std::string(what));
+    };
+    if constexpr (std::is_same_v<T, std::string>) {
+        if (const auto* text = value->as_string()) return *text;
+        return bad("", expected);
+    } else if constexpr (std::is_same_v<T, bool>) {
+        if (const auto* flag = value->as_bool()) return *flag;
+        return bad("", expected);
+    } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
+        const auto* items = value->as_array();
+        if (!items) return bad("", expected);
+        T out;
+        for (const auto& item : *items) {
+            if (!item.as_string()) return bad("", "a string");
+            out.push_back(*item.as_string());
+        }
+        return out;
+    } else {
+        const auto* items = value->as_object();
+        if (!items) return bad("", expected);
+        T out;
+        for (const auto& [k, v] : *items) {
+            if (!v.as_string()) return bad("." + k, "a string");
+            out.insert_or_assign(k, *v.as_string());
+        }
+        return out;
     }
-    return out;
-}
-
-std::expected<std::string, std::string> read_string(const json::Value& object, std::string_view key) {
-    const auto* value = object.find(key);
-    if (value == nullptr) return std::unexpected("missing field `" + std::string(key) + "`");
-    const auto* text = value->as_string();
-    if (text == nullptr) return std::unexpected("invalid type for `" + std::string(key) + "`, expected a string");
-    return *text;
 }
 
 } // namespace
 
 json::Value ServerSpec::to_json() const {
-    json::Object out;
-    out.emplace_back("name", name);
-    out.emplace_back("enabled", enabled);
+    json::Object out{{"name", name}, {"enabled", enabled}};
     if (const auto* stdio = std::get_if<StdioSpec>(&transport)) {
         out.emplace_back("type", "stdio");
         out.emplace_back("command", stdio->command);
-        if (!stdio->args.empty()) {
-            json::Array args(stdio->args.begin(), stdio->args.end());
-            out.emplace_back("args", std::move(args));
-        }
+        if (!stdio->args.empty()) out.emplace_back("args", json::Array(stdio->args.begin(), stdio->args.end()));
         if (!stdio->env.empty()) out.emplace_back("env", string_map(stdio->env));
         if (stdio->cwd) out.emplace_back("cwd", stdio->cwd->string());
     } else {
@@ -321,55 +279,41 @@ json::Value ServerSpec::to_json() const {
     return out;
 }
 
+#define LOA_FIELD(var, T, key, what)                                         \
+    auto var = field<T>(value, key, what);                                   \
+    if (!var) return std::unexpected(std::move(var.error()))
+#define LOA_REQUIRED(var, key)                                               \
+    LOA_FIELD(var, std::string, key, "a string");                            \
+    if (!*var) return std::unexpected("missing field `" + std::string(key) + "`")
+
 std::expected<ServerSpec, std::string> ServerSpec::from_json(const json::Value& value) {
     if (!value.is_object()) return std::unexpected(std::string("invalid type, expected a server spec map"));
-    ServerSpec spec;
-    auto name = read_string(value, "name");
-    if (!name) return std::unexpected(name.error());
-    spec.name = std::move(*name);
-    if (const auto* enabled = value.find("enabled")) {
-        const auto* flag = enabled->as_bool();
-        if (flag == nullptr) return std::unexpected(std::string("invalid type for `enabled`, expected a boolean"));
-        spec.enabled = *flag;
-    }
-    auto kind = read_string(value, "type");
-    if (!kind) return std::unexpected(kind.error());
-    if (*kind == "stdio") {
-        StdioSpec stdio;
-        auto command = read_string(value, "command");
-        if (!command) return std::unexpected(command.error());
-        stdio.command = std::move(*command);
-        if (const auto* args = value.find("args")) {
-            const auto* items = args->as_array();
-            if (items == nullptr) return std::unexpected(std::string("invalid type for `args`, expected a sequence"));
-            for (const auto& item : *items) {
-                const auto* text = item.as_string();
-                if (text == nullptr) return std::unexpected(std::string("invalid type for `args`, expected a string"));
-                stdio.args.push_back(*text);
-            }
-        }
-        auto env = read_map(value, "env");
-        if (!env) return std::unexpected(env.error());
-        stdio.env = std::move(*env);
-        if (const auto* cwd = value.find("cwd"); cwd != nullptr && !cwd->is_null()) {
-            const auto* text = cwd->as_string();
-            if (text == nullptr) return std::unexpected(std::string("invalid type for `cwd`, expected a path"));
-            stdio.cwd = std::filesystem::path(*text);
+    using Map = std::map<std::string, std::string>;
+    LOA_REQUIRED(name, "name");
+    LOA_FIELD(enabled, bool, "enabled", "a boolean");
+    LOA_REQUIRED(kind, "type");
+    ServerSpec spec{std::move(**name), enabled->value_or(true), {}};
+    if (**kind == "stdio") {
+        LOA_REQUIRED(command, "command");
+        LOA_FIELD(args, std::vector<std::string>, "args", "a sequence");
+        LOA_FIELD(env, Map, "env", "a map");
+        StdioSpec stdio{std::move(**command), args->value_or(std::vector<std::string>{}), env->value_or(Map{}), std::nullopt};
+        if (const auto* cwd = value.find("cwd"); cwd && !cwd->is_null()) {
+            if (!cwd->as_string()) return std::unexpected(std::string("invalid type for `cwd`, expected a path"));
+            stdio.cwd = std::filesystem::path(*cwd->as_string());
         }
         spec.transport = std::move(stdio);
-    } else if (*kind == "http") {
-        HttpSpec http;
-        auto url = read_string(value, "url");
-        if (!url) return std::unexpected(url.error());
-        http.url = std::move(*url);
-        auto headers = read_map(value, "headers");
-        if (!headers) return std::unexpected(headers.error());
-        http.headers = std::move(*headers);
-        spec.transport = std::move(http);
+    } else if (**kind == "http") {
+        LOA_REQUIRED(url, "url");
+        LOA_FIELD(headers, Map, "headers", "a map");
+        spec.transport = HttpSpec{std::move(**url), headers->value_or(Map{})};
     } else {
-        return std::unexpected("unknown variant `" + *kind + "`, expected `stdio` or `http`");
+        return std::unexpected("unknown variant `" + **kind + "`, expected `stdio` or `http`");
     }
     return spec;
 }
+
+#undef LOA_REQUIRED
+#undef LOA_FIELD
 
 } // namespace loa::mcp

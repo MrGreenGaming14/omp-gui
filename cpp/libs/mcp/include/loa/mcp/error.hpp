@@ -4,73 +4,42 @@
 #include <expected>
 #include <string>
 
-#include "loa/runtime/error.hpp"
-
 namespace loa::mcp {
 
-// Everything the MCP client, registry and stores report. `to_string` is the Rust `Display` text.
+// Everything the MCP client, registry and stores report; `message` is the display text.
 struct Error {
     enum class Kind : std::uint8_t {
-        InvalidName,    // name
-        EmptyCommand,
-        UnclosedQuote,
-        Url,            // url, reason
-        Header,         // name (the header, or `name: value`)
-        ReservedHeader, // name
-        UnknownServer,  // name
-        NameTaken,      // name
-        NotRunning,     // name
-        NotAllowed,     // server, tool
-        Connect,        // server, message
-        Service,        // server, message (the JSON-RPC or transport failure)
-        Store,          // message
-        HttpClient,     // message
-        Bridge,         // message
+        InvalidName, EmptyCommand, UnclosedQuote, Url, Header, ReservedHeader, UnknownServer, NameTaken,
+        NotRunning, NotAllowed, Connect, Service, Store, HttpClient, Bridge,
     };
 
     Kind kind = Kind::Connect;
-    std::string name;
-    std::string server;
-    std::string tool;
-    std::string url;
-    std::string reason;
     std::string message;
 
-    [[nodiscard]] static Error invalid_name(std::string name) { return {.kind = Kind::InvalidName, .name = std::move(name)}; }
-    [[nodiscard]] static Error empty_command() { return {.kind = Kind::EmptyCommand}; }
-    [[nodiscard]] static Error unclosed_quote() { return {.kind = Kind::UnclosedQuote}; }
-    [[nodiscard]] static Error bad_url(std::string url, std::string reason) {
-        return {.kind = Kind::Url, .url = std::move(url), .reason = std::move(reason)};
-    }
-    [[nodiscard]] static Error header(std::string name) { return {.kind = Kind::Header, .name = std::move(name)}; }
-    [[nodiscard]] static Error reserved_header(std::string name) { return {.kind = Kind::ReservedHeader, .name = std::move(name)}; }
-    [[nodiscard]] static Error unknown_server(std::string name) { return {.kind = Kind::UnknownServer, .name = std::move(name)}; }
-    [[nodiscard]] static Error name_taken(std::string name) { return {.kind = Kind::NameTaken, .name = std::move(name)}; }
-    [[nodiscard]] static Error not_running(std::string name) { return {.kind = Kind::NotRunning, .name = std::move(name)}; }
-    [[nodiscard]] static Error not_allowed(std::string server, std::string tool) {
-        return {.kind = Kind::NotAllowed, .server = std::move(server), .tool = std::move(tool)};
-    }
-    [[nodiscard]] static Error connect(std::string server, std::string message) {
-        return {.kind = Kind::Connect, .server = std::move(server), .message = std::move(message)};
-    }
-    [[nodiscard]] static Error service(std::string server, std::string message) {
-        return {.kind = Kind::Service, .server = std::move(server), .message = std::move(message)};
-    }
-    [[nodiscard]] static Error store(std::string message) { return {.kind = Kind::Store, .message = std::move(message)}; }
-    [[nodiscard]] static Error http_client(std::string message) { return {.kind = Kind::HttpClient, .message = std::move(message)}; }
-    [[nodiscard]] static Error bridge(std::string message) { return {.kind = Kind::Bridge, .message = std::move(message)}; }
+    using S = const std::string&;
+    static Error invalid_name(S n) { return {Kind::InvalidName, "`" + n + "` isn't a valid server name: use letters, digits, `-`, `_` or `.`"}; }
+    static Error empty_command() { return {Kind::EmptyCommand, "the command line is empty"}; }
+    static Error unclosed_quote() { return {Kind::UnclosedQuote, "the command line has an unclosed quote"}; }
+    static Error bad_url(S url, S reason) { return {Kind::Url, "`" + url + "` isn't a usable MCP url: " + reason}; }
+    static Error header(S n) { return {Kind::Header, "`" + n + "` isn't a valid HTTP header"}; }
+    static Error reserved_header(S n) { return {Kind::ReservedHeader, "the `" + n + "` header is set by the MCP client and can't be overridden"}; }
+    static Error unknown_server(S n) { return {Kind::UnknownServer, "no server named `" + n + "`"}; }
+    static Error name_taken(S n) { return {Kind::NameTaken, "a server named `" + n + "` already exists"}; }
+    static Error not_running(S n) { return {Kind::NotRunning, "server `" + n + "` isn't running"}; }
+    static Error not_allowed(S server, S tool) { return {Kind::NotAllowed, "tool `" + tool + "` of server `" + server + "` isn't allowed here"}; }
+    static Error connect(S server, S m) { return {Kind::Connect, "couldn't connect to `" + server + "`: " + m}; }
+    static Error service(S server, S m) { return {Kind::Service, "server `" + server + "`: " + m}; }
+    static Error store(S m) { return {Kind::Store, "server config store: " + m}; }
+    static Error http_client(S m) { return {Kind::HttpClient, "building the HTTP client: " + m}; }
+    static Error bridge(S m) { return {Kind::Bridge, "omp bridge: " + m}; }
 
-    [[nodiscard]] std::string to_string() const;
-    // As a `loa::Error` for callers that don't care about the kind.
-    [[nodiscard]] loa::Error to_error() const;
-
+    [[nodiscard]] const std::string& to_string() const noexcept { return message; }
     friend bool operator==(const Error&, const Error&) = default;
 };
 
 template <typename T = void>
 using Result = std::expected<T, Error>;
 
-// A store's failure, as text (Rust `Box<dyn Error>`).
 using StoreError = std::string;
 
 } // namespace loa::mcp

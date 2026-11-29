@@ -1,7 +1,7 @@
 #pragma once
 
-// Running registered servers. Each enabled server has a supervisor thread that keeps it
-// connected, restarting it with backoff; calls block the calling thread until the server answers.
+// Running registered servers: each enabled server has a supervisor thread keeping it connected,
+// restarting with backoff; calls block the calling thread until the server answers.
 
 #include <chrono>
 #include <cstdint>
@@ -22,32 +22,23 @@
 
 namespace loa::mcp {
 
-// Delay between restarts of a server that keeps failing: doubles per failure up to `max`; a
-// connection that stayed up `max` resets it.
+// Restart delay: doubles per failure up to `max`; a connection that stayed up `max` resets it.
 struct Backoff {
     std::chrono::milliseconds initial{500};
     std::chrono::milliseconds max{30'000};
-
     [[nodiscard]] std::chrono::milliseconds delay(std::uint32_t attempt) const;
     friend bool operator==(const Backoff&, const Backoff&) = default;
 };
 
 struct Options {
     Backoff backoff;
-    // Limit for spawning or reaching a server and finishing the handshake.
+    // Limit for reaching a server and finishing the handshake.
     std::chrono::milliseconds connect_timeout{30'000};
 };
 
-// What the Tools panel shows next to a server.
 struct Status {
-    enum class Kind : std::uint8_t {
-        Starting,
-        Running,
-        // Disabled, stopped by the user, or shut down.
-        Stopped,
-        // The last start failed or the server went away; a restart is pending unless stopped.
-        Error,
-    };
+    // `Stopped`: disabled, stopped or shut down. `Error`: the start failed or the server went away.
+    enum class Kind : std::uint8_t { Starting, Running, Stopped, Error };
     Kind kind = Kind::Stopped;
     std::string message; // `Error` only
 
@@ -58,35 +49,29 @@ struct Status {
     friend bool operator==(const Status&, const Status&) = default;
 };
 
-// Something the UI should redraw for.
 namespace event {
 struct Status {
     std::string server;
     mcp::Status status;
     friend bool operator==(const Status&, const Status&) = default;
 };
-struct ToolsChanged {
-    std::string server;
-    friend bool operator==(const ToolsChanged&, const ToolsChanged&) = default;
-};
-struct ResourcesChanged {
-    std::string server;
-    friend bool operator==(const ResourcesChanged&, const ResourcesChanged&) = default;
-};
-struct Removed {
-    std::string server;
-    friend bool operator==(const Removed&, const Removed&) = default;
-};
+#define LOA_MCP_EVENT(Name)                                       \
+    struct Name {                                                 \
+        std::string server;                                       \
+        friend bool operator==(const Name&, const Name&) = default; \
+    }
+LOA_MCP_EVENT(ToolsChanged);
+LOA_MCP_EVENT(ResourcesChanged);
+LOA_MCP_EVENT(Removed);
+#undef LOA_MCP_EVENT
 } // namespace event
 using Event = std::variant<event::Status, event::ToolsChanged, event::ResourcesChanged, event::Removed>;
 
 struct ToolView {
     model::Tool tool;
-    // What the filter passed to `Manager::view` says.
-    bool allowed = false;
+    bool allowed = false; // by the filter passed to `Manager::view`
 };
 
-// One server as the Tools panel lists it.
 struct ServerView {
     ServerSpec spec;
     Status status;
@@ -96,33 +81,27 @@ struct ServerView {
 // The `surface://` uri a resource declares, if it is a surface.
 [[nodiscard]] std::optional<contracts::surface::SurfaceUri> surface_uri(const model::Resource& resource);
 
-// Events published after `Manager::events` was called (a broadcast receiver holding up to
-// 256; older ones are dropped when it lags).
+// Events published after `Manager::events` (holding up to 256; the oldest drop when it lags).
 class EventReceiver {
   public:
     struct State;
     explicit EventReceiver(std::shared_ptr<State> state) : state_(std::move(state)) {}
-    // The next event, none when `timeout` passes first.
     [[nodiscard]] std::optional<Event> recv(std::chrono::milliseconds timeout);
 
   private:
     std::shared_ptr<State> state_;
 };
 
-// A server's status as it changes (a watch receiver).
+// A server's status as it changes.
 class StatusWatch {
   public:
     struct State;
     explicit StatusWatch(std::shared_ptr<State> state) : state_(std::move(state)) {}
     [[nodiscard]] Status current() const;
-    // Waits until `wanted` holds for the status; none when `timeout` passes first.
-    template <typename F>
-    [[nodiscard]] std::optional<Status> wait_for(F&& wanted, std::chrono::milliseconds timeout) const {
-        return wait_impl([&](const Status& s) { return static_cast<bool>(wanted(s)); }, timeout);
-    }
+    // Waits until `wanted` holds; none when `timeout` passes first.
+    [[nodiscard]] std::optional<Status> wait_for(const std::function<bool(const Status&)>& wanted, std::chrono::milliseconds timeout) const;
 
   private:
-    [[nodiscard]] std::optional<Status> wait_impl(const std::function<bool(const Status&)>& wanted, std::chrono::milliseconds timeout) const;
     std::shared_ptr<State> state_;
 };
 
@@ -132,40 +111,33 @@ class Manager {
     [[nodiscard]] static Result<Manager> make(Options options = {});
 
     [[nodiscard]] EventReceiver events() const;
-
-    // Registers a server and starts it when it is enabled.
+    // Registers a server, started when enabled.
     [[nodiscard]] Result<> add(ServerSpec spec) const;
-    // Stops a server and forgets it.
     [[nodiscard]] Result<ServerSpec> remove(std::string_view name) const;
-    // Swaps the server registered as `name` (or none) for `spec`, which may carry a new name.
+    // Swaps the server `name` (or none) for `spec`, which may carry a new name.
     [[nodiscard]] Result<> replace(std::string_view name, ServerSpec spec) const;
-    // Starts a stopped server (and marks it enabled in the running set).
     [[nodiscard]] Result<> start(std::string_view name) const;
     // Stops a server and waits until its child has exited.
     [[nodiscard]] Result<> stop(std::string_view name) const;
-    // Stops and starts a server now, skipping any pending backoff.
+    // Stops and starts now, skipping any pending backoff.
     [[nodiscard]] Result<> restart(std::string_view name) const;
-    // Stops every server and waits for their children to exit.
     void shutdown() const;
 
-    // The registered specs, sorted by name.
+    // Sorted by name.
     [[nodiscard]] std::vector<ServerSpec> specs() const;
     [[nodiscard]] std::optional<Status> status(std::string_view name) const;
     [[nodiscard]] std::optional<StatusWatch> watch(std::string_view name) const;
 
-    // Every server with its status and tools, each marked with what `filter` allows.
     [[nodiscard]] std::vector<ServerView> view(const ToolFilter& filter) const;
-    // The tools of a running server that `filter` allows.
     [[nodiscard]] Result<std::vector<model::Tool>> tools(std::string_view server, const ToolFilter& filter) const;
-    // Calls a tool; refused without contacting the server when `filter` doesn't allow it.
+    // Refused without contacting the server when `filter` doesn't allow it.
     [[nodiscard]] Result<model::CallToolResult> call_tool(std::string_view server, std::string_view tool,
                                                           std::optional<model::JsonObject> arguments, const ToolFilter& filter) const;
-    // The resources a running server declares; empty without the resources capability.
+    // Empty without the resources capability.
     [[nodiscard]] Result<std::vector<model::Resource>> list_resources(std::string_view server) const;
     [[nodiscard]] Result<std::vector<model::ResourceContents>> read_resource(std::string_view server, std::string_view uri) const;
-    // The `surface://` resources a running server declares.
     [[nodiscard]] Result<std::vector<std::pair<contracts::surface::SurfaceUri, model::Resource>>> surfaces(std::string_view server) const;
-    // Connects to `spec` once and lists its tools: the check run before a server is saved.
+    // Connects to `spec` once and lists its tools: the check before a server is saved.
     [[nodiscard]] Result<std::vector<model::Tool>> probe(const ServerSpec& spec) const;
 
     struct Inner;

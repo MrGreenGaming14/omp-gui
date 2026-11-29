@@ -1,11 +1,9 @@
 #pragma once
 
-// Running servers' tools as host tools, for harnesses that take the app's tools that way
-// (omp). Calls go through the `Manager`, so the filter's project toggles and peer grants
-// apply to every call.
+// Running servers' tools as host tools for harnesses that take the app's tools that way (omp).
+// Calls go through the `Manager`, so the filter applies to every call.
 
 #include <map>
-#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,24 +17,20 @@
 
 namespace loa::mcp::host_tools {
 
-// `server__tool`, with characters model APIs refuse replaced by `_`. Not `mcp__…`: omp may
-// mount tools named like its own MCP tools as `xd://` devices.
+// `server__tool`, characters model APIs refuse replaced by `_` (not `mcp__…`, which omp may mount as devices).
 [[nodiscard]] std::string host_tool_name(std::string_view server, std::string_view tool);
-
 // What a model can read of a tool result; structured content stands in when there is no other content.
 [[nodiscard]] contracts::ToolOutput to_output(const model::CallToolResult& result);
 // Text of `output` with images as placeholders.
 [[nodiscard]] std::string text(const contracts::ToolOutput& output);
 
-// A snapshot of the allowed tools of every running server, each routed back to its server.
-// The blocking MCP call runs on its own thread; the coroutine resumes on its executor.
+// A snapshot of the allowed tools of every running server; each call runs on its own thread.
 class McpHostTools final : public contracts::HostTools {
   public:
-    McpHostTools(Manager manager, std::shared_ptr<const ToolFilter> filter);
+    McpHostTools(Manager manager, ToolFilter filter);
 
     [[nodiscard]] std::span<const contracts::HostToolSpec> specs() const noexcept { return specs_; }
     [[nodiscard]] bool empty() const noexcept { return specs_.empty(); }
-
     // The call, run on the calling thread.
     [[nodiscard]] std::expected<contracts::ToolOutput, std::string> run(std::string_view tool, std::string_view args) const;
 
@@ -47,7 +41,7 @@ class McpHostTools final : public contracts::HostTools {
 
   private:
     Manager manager_;
-    std::shared_ptr<const ToolFilter> filter_;
+    ToolFilter filter_;
     std::vector<contracts::HostToolSpec> specs_;
     std::map<std::string, std::pair<std::string, std::string>, std::less<>> routes_;
 };

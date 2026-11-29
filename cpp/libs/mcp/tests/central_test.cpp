@@ -51,9 +51,9 @@ TEST_CASE("the central config stores servers without touching other keys") {
     app::ProjectSettings settings;
     settings.disabled_tools.insert("bash");
     settings.disabled_mcp_tools["git"].insert("git_push");
-    const ProjectFilter filter(settings);
-    CHECK(!filter.allows("git", "git_push"));
-    CHECK(filter.allows("git", "git_log"));
+    const auto filter = project_filter(settings);
+    CHECK(!filter("git", "git_push"));
+    CHECK(filter("git", "git_log"));
     CHECK(session_disabled_tools(settings) == std::vector<std::string>{"bash", "mcp__git__git_push"});
     CHECK(harness_tool_name("s", "t") == "mcp__s__t");
 }
