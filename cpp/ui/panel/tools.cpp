@@ -23,7 +23,7 @@
 #include "loa/mcp/server.hpp"
 #include "loa/remote/remote.hpp"
 #include "loa/runtime/fs.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/trust/token.hpp"
 #include "session/decisions.hpp"
 #include "terminal/terminal.hpp"
@@ -173,7 +173,7 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
     const auto audit_path = wb.services.data / "remote-audit.db";
     auto audit = remote::Audit::open(audit_path);
     if (!audit) {
-        wb.services.warnings.push_back("Can't open the remote audit log " + audit_path.string() + " (" + audit.error().message() +
+        wb.services.warnings.push_back("Can't open the remote audit log " + audit_path.string() + " (" + audit.error().msg +
                                        "); this run logs in memory");
         audit = remote::Audit::open(":memory:");
     }
@@ -513,7 +513,7 @@ QWidget* Tools::hosts_page() {
                                                     },
                                                     [this, alias](auto records) {
                                                         if (!records) return notify(QStringLiteral("Can't read the audit log of ") + q(alias) +
-                                                                                    QStringLiteral(": ") + q(records.error().message()));
+                                                                                    QStringLiteral(": ") + q(records.error().msg));
                                                         audit_host_ = {alias};
                                                         audit_ = std::move(*records);
                                                         rebuild();
@@ -680,7 +680,7 @@ void Tools::reload_hosts() {
     QStringList list;
     for (const auto& [name, entry] : config.remote_hosts) {
         if (auto host = remote::resolve_host(name, entry, resolver)) hosts.push_back(std::move(*host));
-        else list << q(name) + QStringLiteral(": ") + q(host.error().message());
+        else list << q(name) + QStringLiteral(": ") + q(host.error().msg);
     }
     service_->set_hosts(std::move(hosts));
     if (!list.isEmpty()) notify(QStringLiteral("Some Remote hosts can't be reached as configured: ") + list.join(QStringLiteral("; ")));

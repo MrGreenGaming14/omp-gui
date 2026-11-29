@@ -22,7 +22,7 @@
 #include <format>
 
 #include "internal.hpp"
-#include "loa/runtime/text.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::remote {
 

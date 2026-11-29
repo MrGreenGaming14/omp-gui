@@ -6,7 +6,7 @@
 #include <ostream>
 #include <tuple>
 
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::harness::codex::rollout {
 namespace {
@@ -98,7 +98,7 @@ class Importer {
         raw_ = std::string(raw);
         const std::string where = "line " + std::to_string(index + 1) + ": ";
         auto parsed = json::parse(raw);
-        if (!parsed) fail(where + parsed.error().message());
+        if (!parsed) fail(where + parsed.error().msg);
         auto* root = parsed->as_object();
         if (!root) fail(where + "not a JSON object");
         Obj rest = std::move(*root);

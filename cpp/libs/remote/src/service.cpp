@@ -10,9 +10,8 @@
 #include "internal.hpp"
 #include "loa/core/dom.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/exec.hpp"
-#include "loa/runtime/text.hpp"
-#include "loa/runtime/text_utf8.hpp"
+#include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::remote {
 
@@ -286,7 +285,7 @@ Result<> Service::approve(std::string_view session, const Host& host, Action act
 
 Result<ExecOutput> Service::bash(std::string_view session, const std::string& host_name, const std::string& command, std::optional<std::string> cwd,
                                  std::optional<std::uint64_t> timeout_secs, std::stop_token stop) {
-    const auto full = cwd ? "cd " + runtime::exec::shell_quote(*cwd) + " && " + command : command;
+    const auto full = cwd ? "cd " + runtime::shell_quote(*cwd) + " && " + command : command;
     auto result = [&]() -> Result<ExecOutput> {
         const auto host = this->host(host_name);
         if (!host) return fail(Errc::rejected, "host `" + host_name + "` is not configured");

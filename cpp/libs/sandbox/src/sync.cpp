@@ -10,12 +10,9 @@
 #include <map>
 #include <set>
 
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/runtime/proc.hpp"
-#include "loa/runtime/tempfile.hpp"
-#include "loa/runtime/text_utf8.hpp"
-#include "loa/runtime/time.hpp"
 #include "proto.hpp"
 
 #ifdef _WIN32
@@ -253,7 +250,7 @@ Result<> overlay(const fs::path& source, const fs::path& checkout) {
 // (its failure must not degrade to another mechanism) and never used on Windows.
 Result<fs::path> make_checkout(const fs::path& repo, const std::string& name, std::string& backend) {
 #if defined(LOA_SANDBOX_OVNFS) && !defined(_WIN32)
-    if (runtime::exec::which("ovnfs")) {
+    if (runtime::fs::which("ovnfs")) {
         backend = "ovnfs";
         auto out = output(repo, {"new", "--name", name}, {}, "ovnfs");
         if (!out) return std::unexpected(out.error());
@@ -279,7 +276,7 @@ Result<fs::path> make_checkout(const fs::path& repo, const std::string& name, st
 
 std::string_view checkout_backend() {
 #if defined(LOA_SANDBOX_OVNFS) && !defined(_WIN32)
-    if (runtime::exec::which("ovnfs")) return "ovnfs";
+    if (runtime::fs::which("ovnfs")) return "ovnfs";
 #endif
     return "git worktree";
 }

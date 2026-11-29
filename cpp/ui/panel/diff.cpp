@@ -10,7 +10,7 @@
 #include "core/async.hpp"
 #include "kit/widgets.hpp"
 #include "loa/runtime/diff.hpp"
-#include "loa/runtime/gitignore.hpp"
+#include "loa/runtime/fs.hpp"
 #include "loa/runtime/proc.hpp"
 
 namespace loa::ui {

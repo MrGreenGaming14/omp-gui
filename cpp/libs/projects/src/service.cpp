@@ -12,8 +12,7 @@
 #include "internal.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/runtime/log.hpp"
-#include "loa/runtime/text.hpp"
-#include "loa/runtime/text_utf8.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::projects {
 namespace attr = core::attr;

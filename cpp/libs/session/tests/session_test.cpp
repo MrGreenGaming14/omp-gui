@@ -3,7 +3,7 @@
 #include <fstream>
 
 #include "loa/core/testkit.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "loa/runtime/fs.hpp"
 #include "loa/session/session.hpp"
 
 using namespace loa;

@@ -5,7 +5,7 @@
 
 #include "loa/bus/bus.hpp"
 #include "loa/core/testkit.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "loa/runtime/fs.hpp"
 
 using namespace loa;
 using namespace loa::bus;

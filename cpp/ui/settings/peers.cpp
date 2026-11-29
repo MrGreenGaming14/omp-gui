@@ -169,7 +169,7 @@ std::expected<std::string, QString> local_folder(const QString& typed) {
     const std::string path = str(typed);
     if (!std::filesystem::path(path).is_absolute()) return std::unexpected(QStringLiteral("Can't share \"%1\": give the folder's full path").arg(qs(path)));
     auto real = runtime::fs::canonicalize(path);
-    if (!real) return std::unexpected(QStringLiteral("Can't share %1: %2").arg(qs(path), qs(real.error().message())));
+    if (!real) return std::unexpected(QStringLiteral("Can't share %1: %2").arg(qs(path), qs(real.error().msg)));
     std::error_code ec;
     if (!std::filesystem::is_directory(*real, ec)) return std::unexpected(QStringLiteral("Can't share %1: not a folder").arg(qs(path)));
     return real->string();

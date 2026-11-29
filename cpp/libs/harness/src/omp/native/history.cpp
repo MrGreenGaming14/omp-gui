@@ -9,7 +9,7 @@
 #include <unordered_set>
 
 #include "loa/runtime/fs.hpp"
-#include "loa/runtime/text_utf8.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::harness {
 
@@ -24,8 +24,8 @@ constexpr std::size_t MAX_PREFIX_BYTES = 64 * 1024;
 
 template <typename T> using IoResult = std::expected<T, Error>;
 Error io_error(const std::error_code& ec, std::string_view what = {}) {
-    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found : ec == std::errc::invalid_argument ? ErrorCode::invalid_argument
-                    : ec == std::errc::permission_denied ? ErrorCode::permission_denied : ErrorCode::io;
+    const auto code = ec == std::errc::no_such_file_or_directory ? Errc::not_found : ec == std::errc::invalid_argument ? Errc::invalid_argument
+                    : ec == std::errc::permission_denied ? Errc::permission_denied : Errc::io;
     std::string message = ec.message() + " (os error " + std::to_string(ec.value()) + ")";
     if (!what.empty()) message = std::string(what) + ": " + message;
     return Error(code, std::move(message));
@@ -81,7 +81,7 @@ IoResult<std::optional<ProjectSession>> inspect_session(const fs::path& path, co
     if (!cwd_path.is_absolute()) return std::nullopt;
     auto canonical_cwd = loa::runtime::fs::canonicalize(cwd_path);
     if (!canonical_cwd) {
-        if (canonical_cwd.error().code() == Errc::not_found || canonical_cwd.error().code() == ErrorCode::invalid_argument)
+        if (canonical_cwd.error().code == Errc::not_found || canonical_cwd.error().code == Errc::invalid_argument)
             return std::nullopt;
         return std::unexpected(std::move(canonical_cwd.error()));
     }

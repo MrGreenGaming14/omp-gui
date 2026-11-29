@@ -8,11 +8,10 @@
 #include <iterator>
 #include <thread>
 
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/runtime/proc.hpp"
-#include "loa/runtime/ssh.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "ssh_config.hpp"
 #include "proto.hpp"
 
 #if defined(LOA_SANDBOX_VM) && defined(__linux__)
@@ -72,7 +71,7 @@ std::string joined(const std::vector<std::string>& items) {
 
 ProviderStatus status(Kind kind, Availability a, std::string detail) { return {kind, a, std::move(detail)}; }
 
-std::optional<fs::path> which(std::string_view name) { return runtime::exec::which(fs::path(name)); }
+std::optional<fs::path> which(std::string_view name) { return runtime::fs::which(fs::path(name)); }
 
 // What Windows processes need to start at all; empty on Unix.
 std::vector<std::pair<std::string, std::string>> system_env() {
@@ -116,7 +115,7 @@ Started spawn(std::string_view provider, runtime::ProcSpec spec, WorkspaceMode m
 
 std::vector<std::string> ssh_hosts(const Config& config) {
     if (!config.ssh_hosts.empty()) return config.ssh_hosts;
-    if (auto home = runtime::fs::home()) return runtime::ssh::aliases(*home / ".ssh/config");
+    if (auto home = runtime::fs::home()) return ssh_aliases(*home / ".ssh/config");
     return {};
 }
 
@@ -196,8 +195,8 @@ Started ssh_start(const Machine& m, const Config& c, const Spec& spec) {
     if (!ssh || !m.stub) return provider_error("ssh", "ssh or the stub is missing");
     // The stub sits beside the workspace root, so copying out never brings it back.
     const auto dir = std::format("{}/{}", REMOTE_ROOT, spec.name);
-    const auto q_root = runtime::exec::shell_quote(dir + "/workspace"), q_stub = runtime::exec::shell_quote(dir + "/loa-sandbox-stub");
-    const auto cleanup = ssh_argv(*ssh, host, "rm -rf -- " + runtime::exec::shell_quote(dir));
+    const auto q_root = runtime::shell_quote(dir + "/workspace"), q_stub = runtime::shell_quote(dir + "/loa-sandbox-stub");
+    const auto cleanup = ssh_argv(*ssh, host, "rm -rf -- " + runtime::shell_quote(dir));
     std::ifstream file(*m.stub, std::ios::binary);
     if (!file) return fail(Errc::not_found, "can't read " + m.stub->string());
     const std::string binary{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -250,7 +249,7 @@ ProviderStatus qemu_check(const Machine&, const Config& c, bool) {
     if (!which(QEMU)) return status(Kind::vm, Availability::unavailable, std::format("{} is not installed", QEMU));
     if (!c.vm_disk) return status(Kind::vm, Availability::not_configured, "Set a guest disk image whose init runs loa-sandbox-stub on the first serial port");
     return status(Kind::vm, Availability::ready,
-                  std::format("Disk {}, {}", c.vm_disk->string(), runtime::exec::kvm_available() ? "KVM accelerated" : "without KVM (slow)"));
+                  std::format("Disk {}, {}", c.vm_disk->string(), runtime::kvm_available() ? "KVM accelerated" : "without KVM (slow)"));
 }
 std::string qemu_describe(const Machine&, const Config&) {
     return "a qemu virtual machine (options.network to allow network); the workspace is copied in and out";
@@ -263,7 +262,7 @@ Started qemu_start(const Machine&, const Config& c, const Spec& spec) {
                                    std::to_string(spec.options.memory_mib.value_or(512)), "-smp", std::to_string(spec.options.cpus.value_or(1)),
                                    "-drive", std::format("file={},format=raw,if=virtio", c.vm_disk->string()), "-nic",
                                    spec.options.network == true ? "user,model=virtio-net-pci" : "none"}};
-    if (runtime::exec::kvm_available()) cmd.args.insert(cmd.args.end(), {"-accel", "kvm"});
+    if (runtime::kvm_available()) cmd.args.insert(cmd.args.end(), {"-accel", "kvm"});
     if (c.vm_kernel) cmd.args.insert(cmd.args.end(), {"-kernel", c.vm_kernel->string(), "-append", "console=ttyS0 root=/dev/vda rw"});
     return spawn("vm", std::move(cmd), WorkspaceMode::copied);
 }
@@ -277,7 +276,7 @@ ProviderStatus firecracker_check(const Machine&, const Config& c, bool) {
     return status(kind, Availability::unavailable, "Firecracker needs Linux (KVM)");
 #else
     if (!which("firecracker")) return status(kind, Availability::unavailable, "Firecracker is not installed");
-    if (!runtime::exec::kvm_available()) return status(kind, Availability::unavailable, "/dev/kvm is not accessible");
+    if (!runtime::kvm_available()) return status(kind, Availability::unavailable, "/dev/kvm is not accessible");
     if (!c.firecracker_kernel || !c.firecracker_rootfs)
         return status(kind, Availability::not_configured, "Set a guest kernel and a rootfs whose init runs loa-sandbox-stub on ttyS0");
     return status(kind, Availability::ready, std::format("Kernel {}, rootfs {}", c.firecracker_kernel->string(), c.firecracker_rootfs->string()));
@@ -394,7 +393,7 @@ std::optional<fs::path> find_stub() {
         }
     }
     for (const auto& candidate : candidates) {
-        if (auto found = runtime::exec::which(candidate)) return found;
+        if (auto found = runtime::fs::which(candidate)) return found;
     }
     return which(STUB_NAME);
 }

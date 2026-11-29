@@ -6,7 +6,7 @@
 #include <curl/curl.h>
 #include <openssl/evp.h>
 
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "net.hpp"
 
 namespace loa::updater {

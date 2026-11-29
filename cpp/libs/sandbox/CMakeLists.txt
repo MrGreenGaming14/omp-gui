@@ -3,7 +3,7 @@ option(LOA_SANDBOX_OVNFS "Build the ovnfs isolated checkout backend" OFF)
 
 find_package(LibArchive REQUIRED)
 
-add_library(loa_sandbox STATIC src/proto.cpp src/provider.cpp src/sandbox.cpp src/sync.cpp)
+add_library(loa_sandbox STATIC src/proto.cpp src/provider.cpp src/sandbox.cpp src/ssh_config.cpp src/sync.cpp)
 add_library(loa::sandbox ALIAS loa_sandbox)
 target_include_directories(loa_sandbox PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(loa_sandbox PUBLIC loa::contracts loa::core loa::runtime PRIVATE loa::harness LibArchive::LibArchive)

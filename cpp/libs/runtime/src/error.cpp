@@ -13,19 +13,4 @@ std::string_view to_string(Errc code) noexcept {
     return i < names.size() ? names[i] : "unknown";
 }
 
-std::string Error::to_string() const {
-    std::string out = msg;
-    for (const Error* e = source(); e != nullptr; e = e->source()) {
-        out += ": ";
-        out += e->msg;
-    }
-    return out;
-}
-
-bool operator==(const Error& a, const Error& b) noexcept {
-    if (a.code.value != b.code.value || a.msg != b.msg) return false;
-    if (!a.cause || !b.cause) return !a.cause && !b.cause;
-    return *a.cause == *b.cause;
-}
-
 } // namespace loa

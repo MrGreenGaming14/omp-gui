@@ -5,7 +5,7 @@
 
 #include "internal.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::harness::omp::native {
 using namespace detail;

@@ -23,7 +23,7 @@
 
 #include "loa/runtime/error.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/runtime/semver.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::settings {
 

@@ -7,7 +7,7 @@
 #include "loa/core/schema.hpp"
 #include "loa/core/value.hpp"
 #include "../native.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::harness::omp::native {
 

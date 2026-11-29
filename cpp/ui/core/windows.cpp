@@ -71,7 +71,7 @@ void open_subagent_window(Workbench& wb, const bus::SessionId& session, const QS
         const auto* s = wb.runtime.get(session.as_str());
         if (!s || !s->harness) return status->setText(QStringLiteral("The parent session no longer runs")), poll->stop();
         async(w, [h = s->harness, id] { return h->subagent(id); }, [=](Result<contracts::SubagentTranscript> r) {
-            if (!r) return status->setText(QString::fromStdString(r.error().message())), poll->stop();
+            if (!r) return status->setText(QString::fromStdString(r.error().msg)), poll->stop();
             *dom = std::move(r->dom);
             transcript->load(*dom);
             input->setEnabled(r->addressable);

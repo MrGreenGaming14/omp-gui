@@ -18,9 +18,8 @@
 #include <unistd.h>
 #endif
 
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
-#include "loa/runtime/text_utf8.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::harness::acp {
 
@@ -259,10 +258,10 @@ RpcResult<Json> Host::create_terminal(const Json& raw) const {
     // The command is looked up on the PATH it runs with; the last entry wins, as in `envs`.
     std::optional<std::string_view> path_var;
     for (auto it = env.rbegin(); it != env.rend(); ++it)
-        if (loa::runtime::exec::is_path_var(it->name)) { path_var = it->value; break; }
-    const fs::path program = loa::runtime::exec::resolve_in(fs::path(*command), path_var);
+        if (runtime::fs::is_path_var(it->name)) { path_var = it->value; break; }
+    const fs::path program = runtime::fs::resolve(fs::path(*command), path_var);
     auto start_failed = [&](const loa::Error& e) {
-        return fail(INTERNAL, std::format("can't run `{}`: {}", *command, e.message()));
+        return fail(INTERNAL, std::format("can't run `{}`: {}", *command, e.msg));
     };
     std::optional<std::size_t> limit;
     if (*byte_limit) limit = static_cast<std::size_t>(std::min<std::uint64_t>(**byte_limit, std::numeric_limits<std::size_t>::max()));

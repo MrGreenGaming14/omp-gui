@@ -110,7 +110,7 @@ class Snapshot {
 };
 
 // `rel` under `root`, refusing `..`, absolute parts and symlinks that lead outside `root`
-// (`ErrorCode::permission_denied`).
+// (`Errc::permission_denied`).
 [[nodiscard]] std::expected<Path, Error> confine(const Path& root, const Path& rel);
 
 // `$HOME` when set and non-empty, else the passwd entry's home directory.

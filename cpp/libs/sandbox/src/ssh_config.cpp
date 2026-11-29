@@ -1,20 +1,47 @@
-#include "loa/runtime/ssh.hpp"
+// OpenSSH config `Host` alias scan (following `Include`), for the ssh provider's host list.
+
+#include "ssh_config.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <fstream>
 #include <iterator>
 #include <system_error>
 
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/util.hpp"
 
-namespace loa::runtime::ssh {
+namespace loa::sandbox {
 
 namespace stdfs = std::filesystem;
 
 namespace {
+
+namespace fs = runtime::fs;
+namespace text = runtime::text;
+
+// `*` and `?` glob match, as OpenSSH's `match_pattern`.
+bool wildcard_match(std::string_view p, std::string_view t) noexcept {
+    std::size_t pi = 0, ti = 0;
+    bool starred = false;
+    std::size_t sp = 0, st = 0;
+    while (ti < t.size()) {
+        if (pi < p.size() && (p[pi] == '?' || p[pi] == t[ti])) {
+            ++pi;
+            ++ti;
+        } else if (pi < p.size() && p[pi] == '*') {
+            starred = true;
+            sp = pi;
+            st = ti;
+            ++pi;
+        } else if (starred) {
+            pi = sp + 1;
+            ti = ++st;
+        } else {
+            return false;
+        }
+    }
+    return std::all_of(p.begin() + static_cast<std::ptrdiff_t>(pi), p.end(), [](char c) { return c == '*'; });
+}
 
 bool ws_at(std::string_view s, std::size_t i, std::size_t& width) { return text::is_whitespace(text::decode(s, i, width)); }
 
@@ -116,74 +143,10 @@ void scan(const stdfs::path& file, const stdfs::path& base, std::size_t depth, s
 
 } // namespace
 
-std::vector<std::string> aliases(const stdfs::path& config) {
+std::vector<std::string> ssh_aliases(const stdfs::path& config) {
     std::vector<std::string> out;
     scan(config, config.has_parent_path() ? config.parent_path() : stdfs::path("."), 0, out);
     return out;
 }
 
-bool wildcard_match(std::string_view p, std::string_view t) noexcept {
-    std::size_t pi = 0, ti = 0;
-    bool starred = false;
-    std::size_t sp = 0, st = 0;
-    while (ti < t.size()) {
-        if (pi < p.size() && (p[pi] == '?' || p[pi] == t[ti])) {
-            ++pi;
-            ++ti;
-        } else if (pi < p.size() && p[pi] == '*') {
-            starred = true;
-            sp = pi;
-            st = ti;
-            ++pi;
-        } else if (starred) {
-            pi = sp + 1;
-            ti = ++st;
-        } else {
-            return false;
-        }
-    }
-    return std::all_of(p.begin() + static_cast<std::ptrdiff_t>(pi), p.end(), [](char c) { return c == '*'; });
-}
-
-std::expected<ResolvedHost, Error> resolve(std::string_view alias) { return resolve_with("ssh", {}, alias); }
-
-std::expected<ResolvedHost, Error> resolve_with(const stdfs::path& program, const std::vector<std::string>& args, std::string_view host) {
-    exec::Command cmd{program, {"-G"}, {}, {}};
-    cmd.args.insert(cmd.args.end(), args.begin(), args.end());
-    cmd.args.emplace_back("--");
-    cmd.args.emplace_back(host);
-    auto out = exec::output(cmd);
-    if (!out && out.error().code == Errc::not_found)
-        return std::unexpected(Error(Errc::not_found, "no OpenSSH client found (`" + program.string() +
-                                                               "` is not installed or not on PATH); install OpenSSH to use Remote hosts"));
-    if (!out) return std::unexpected(out.error());
-    if (!out->status.success())
-        return std::unexpected(Error(Errc::io, "ssh -G " + std::string(host) + ": " + std::string(text::trim(out->err))));
-    auto resolved = parse(out->out);
-    if (resolved.hostname.empty() || resolved.port == 0)
-        return std::unexpected(Error(Errc::io, "ssh -G " + std::string(host) + " printed no hostname or port"));
-    return resolved;
-}
-
-ResolvedHost parse(std::string_view text) {
-    ResolvedHost out;
-    for (auto raw : text::lines(text)) {
-        const auto line = text::trim(raw);
-        const auto sp = line.find(' ');
-        if (sp == std::string_view::npos) continue;
-        const auto key = line.substr(0, sp);
-        const auto value = line.substr(sp + 1);
-        const auto set = lower(value) == "none" ? std::nullopt : std::optional<std::string>(value);
-        if (key == "hostname") out.hostname = value;
-        else if (key == "user") out.user = value;
-        else if (key == "port") {
-            std::uint16_t port = 0;
-            auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), port);
-            out.port = ec == std::errc() && end == value.data() + value.size() ? port : 0;
-        } else if (key == "proxyjump") out.proxy_jump = set;
-        else if (key == "identityagent") out.identity_agent = set;
-    }
-    return out;
-}
-
-} // namespace loa::runtime::ssh
+} // namespace loa::sandbox

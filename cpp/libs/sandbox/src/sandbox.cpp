@@ -14,8 +14,7 @@
 #include "loa/core/dom.hpp"
 #include "loa/harness/harness.hpp"
 #include "loa/runtime/fs.hpp"
-#include "loa/runtime/tempfile.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "proto.hpp"
 
 #ifdef _WIN32

@@ -7,8 +7,7 @@
 #include "loa/core/schema.hpp"
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
-#include "loa/runtime/text.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/surfaces/hub.hpp"
 
 namespace loa::surfaces {

@@ -16,8 +16,7 @@
 #include "internal.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/proc.hpp"
-#include "loa/runtime/text_utf8.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::remote {
 

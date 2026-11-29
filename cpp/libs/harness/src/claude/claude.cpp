@@ -5,7 +5,7 @@
 
 #include "../engine/account.hpp"
 #include "claude.hpp"
-#include "loa/runtime/text.hpp"
+#include "loa/runtime/util.hpp"
 #include "mapper.hpp"
 
 namespace loa::harness::claude {

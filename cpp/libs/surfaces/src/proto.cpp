@@ -12,7 +12,7 @@
 #include <mutex>
 
 #include "loa/runtime/asio/offload.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "surface.pb.h"
 
 namespace loa::surfaces::proto {

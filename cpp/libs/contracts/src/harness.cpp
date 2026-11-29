@@ -1,18 +1,18 @@
 #include "loa/contracts/account.hpp"
-#include "loa/runtime/exec.hpp"
+#include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::contracts {
 
 Availability Availability::probe(const std::filesystem::path& program, const std::vector<std::string>& version_args) {
-    namespace exec = loa::runtime::exec;
-    auto exe = exec::which(program);
+    auto exe = runtime::fs::which(program);
     if (!exe) return {AvailabilityStatus::NotInstalled, "`" + program.string() + "` not found", {}, {}};
     auto out = runtime::run({.program = *exe, .args = version_args}, {}, PROBE_TIMEOUT);
     if (!out || !out->status.ok()) {
         std::string why = out ? "exited " + out->status.to_string() : out.error().msg;
         return {AvailabilityStatus::Failed, std::move(why), std::move(*exe), {}};
     }
-    auto version = exec::parse_version(out->out);
+    auto version = runtime::parse_version(out->out);
     return {AvailabilityStatus::Ready, version, std::move(*exe), version};
 }
 

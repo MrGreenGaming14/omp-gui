@@ -9,7 +9,7 @@
 #include <unordered_set>
 
 #include "loa/core/xml.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "loa/runtime/fs.hpp"
 #include "loa/settings/models.hpp"
 
 namespace loa::session {

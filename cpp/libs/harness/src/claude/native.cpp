@@ -9,9 +9,7 @@
 #include <unordered_set>
 
 #include "loa/runtime/json.hpp"
-#include "loa/runtime/text.hpp"
-#include "loa/runtime/text_utf8.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::harness::claude::native {
 namespace fs = std::filesystem;

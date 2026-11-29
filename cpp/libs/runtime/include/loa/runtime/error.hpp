@@ -5,7 +5,6 @@
 // used to live in per-module error variants (offsets, paths, sequence numbers) goes in `msg`.
 
 #include <expected>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -38,34 +37,15 @@ enum class Errc : int {
 [[nodiscard]] std::string_view to_string(Errc code) noexcept;
 
 struct Error {
-    // `e.code` is the value; `e.code()` keeps pre-slim callers compiling until their domain migrates.
-    struct Code {
-        Errc value = Errc::unknown;
-        constexpr Code() = default;
-        constexpr Code(Errc v) noexcept : value(v) {} // NOLINT(google-explicit-constructor)
-        constexpr operator Errc() const noexcept { return value; } // NOLINT(google-explicit-constructor)
-        constexpr Errc operator()() const noexcept { return value; }
-    };
-
-    Code code;
+    Errc code = Errc::unknown;
     std::string msg;
 
     Error() = default;
     Error(Errc c, std::string m) : code(c), msg(std::move(m)) {}
 
-    // ---- legacy surface: deleted by D5 once no caller uses it ----
-    std::shared_ptr<const Error> cause;
-    Error(Errc c, std::string m, Error source)
-        : code(c), msg(std::move(m)), cause(std::make_shared<const Error>(std::move(source))) {}
-    [[nodiscard]] const std::string& message() const noexcept { return msg; }
-    [[nodiscard]] const Error* source() const noexcept { return cause.get(); }
-    [[nodiscard]] Error context(std::string message) const& { return Error(code, std::move(message), *this); }
-    // ---- end legacy ----
+    [[nodiscard]] const std::string& to_string() const noexcept { return msg; }
 
-    // "msg: cause msg: ..." (just `msg` for errors built the slim way).
-    [[nodiscard]] std::string to_string() const;
-
-    friend bool operator==(const Error& a, const Error& b) noexcept;
+    friend bool operator==(const Error&, const Error&) = default;
 };
 
 template <class T = void>
@@ -75,7 +55,5 @@ using Result = std::expected<T, Error>;
 [[nodiscard]] inline std::unexpected<Error> fail(Errc code, std::string msg) {
     return std::unexpected(Error(code, std::move(msg)));
 }
-
-using ErrorCode = Errc; // legacy alias, deleted by D5
 
 } // namespace loa

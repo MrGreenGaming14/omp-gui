@@ -3,7 +3,7 @@
 #include <atomic>
 
 #include "loa/harness/harness.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "loa/runtime/fs.hpp"
 
 using namespace loa;
 using namespace loa::harness;

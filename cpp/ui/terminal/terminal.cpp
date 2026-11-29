@@ -370,7 +370,7 @@ Terminal* Terminals::open_remote(const QString& host) {
     return add(new Terminal(host, [remote, h = host.toStdString()](term::Grid g) -> Result<std::unique_ptr<term::Pty>> {
         if (!remote) return fail(Errc::unsupported, "remote shells are not available");
         auto shell = remote->open_shell(h, std::uint16_t(g.cols), std::uint16_t(g.rows));
-        if (!shell) return fail(Errc::io, h + ": " + shell.error().message());
+        if (!shell) return fail(Errc::io, h + ": " + shell.error().msg);
         return std::make_unique<RemotePty>(std::move(*shell));
     }));
 }

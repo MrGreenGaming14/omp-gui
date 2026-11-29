@@ -3,7 +3,7 @@
 #include <format>
 
 #include "loa/runtime/log.hpp"
-#include "loa/runtime/text.hpp"
+#include "loa/runtime/util.hpp"
 #include "mapper.hpp"
 
 namespace loa::harness::omp2 {

@@ -39,7 +39,7 @@ class Host {
     Host& operator=(const Host&) = delete;
     [[nodiscard]] const std::filesystem::path& root() const noexcept { return root_; }
     // `path` (absolute, or relative to the root) inside the root; `..`, and symlinks that lead
-    // out, are refused (`ErrorCode::permission_denied`).
+    // out, are refused (`Errc::permission_denied`).
     [[nodiscard]] std::expected<std::filesystem::path, loa::Error> resolve(std::string_view path) const;
     [[nodiscard]] HostResult<> serve(const std::string& method, const Json& request) const;
     // Kills every command; the session is gone.

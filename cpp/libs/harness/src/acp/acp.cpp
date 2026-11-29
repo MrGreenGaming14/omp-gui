@@ -5,7 +5,8 @@
 #include <format>
 
 #include "host.hpp"
-#include "loa/runtime/exec.hpp"
+#include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/runtime/log.hpp"
 #include "mapper.hpp"
 
@@ -30,7 +31,7 @@ std::pair<std::filesystem::path, std::vector<std::string>> agent_launch(const st
         return {*exe, {}};
     }
     for (const auto& a : AGENTS)
-        if (auto found = runtime::exec::which(std::filesystem::path(a.name))) return {*found, a.args};
+        if (auto found = runtime::fs::which(std::filesystem::path(a.name))) return {*found, a.args};
     return {std::filesystem::path(AGENTS[0].name), AGENTS[0].args};
 }
 std::string file_uri(const std::filesystem::path& path) {
@@ -270,7 +271,7 @@ Harness acp_row() {
         contracts::AccountOps ops;
         ops.availability = [exe] {
             auto [program, args] = agent_launch(exe);
-            if (!runtime::exec::which(program))
+            if (!runtime::fs::which(program))
                 return contracts::Availability{contracts::AvailabilityStatus::NotInstalled,
                                                exe ? "`" + program.string() + "` not found" : "no ACP agent on PATH (looked for opencode, gemini)", {}, {}};
             return contracts::Availability{contracts::AvailabilityStatus::Ready, program.stem().string(), program, {}};

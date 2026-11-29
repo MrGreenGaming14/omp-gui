@@ -15,12 +15,10 @@
 #include <thread>
 
 #include "loa/runtime/executor.hpp"
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/proc.hpp"
-#include "loa/runtime/tempfile.hpp"
-#include "loa/runtime/time.hpp"
 #include "loa/surfaces/pixels.hpp"
 
 #if defined(__linux__)
@@ -34,7 +32,6 @@
 
 namespace loa::surfaces::browser {
 
-namespace exec = runtime::exec;
 namespace log = runtime::log;
 using namespace asio::experimental::awaitable_operators;
 using Size = std::pair<std::uint32_t, std::uint32_t>;
@@ -133,7 +130,7 @@ std::vector<Path> playwright_browsers(const Path& cache, bool headed) {
         const int rank = kind == "chromium" ? 0 : kind == "chromium_headless_shell" && !headed ? 1 : -1;
         if (rank < 0) continue;
         for (auto relative : rank == 0 ? std::span(PLAYWRIGHT_CHROMIUM) : std::span(PLAYWRIGHT_SHELL))
-            if (auto exe = entry.path() / relative; exec::is_executable(exe)) {
+            if (auto exe = entry.path() / relative; runtime::fs::is_executable(exe)) {
                 found.emplace_back(rank, ~rev, std::move(exe));
                 break;
             }
@@ -1223,15 +1220,15 @@ std::vector<Path> chrome_candidates(std::optional<std::string_view> path_var, co
     for (auto name : PATH_NAMES) {
         if (headed && name == "chrome-headless-shell") continue;
         for (const auto& dir : dirs) // per directory: on Windows only `PATHEXT` names run
-            if (auto hit = exec::which_in(Path(name), std::string_view(dir.string()), pathext)) found.push_back(std::move(*hit));
+            if (auto hit = runtime::fs::which_in(Path(name), std::string_view(dir.string()), pathext)) found.push_back(std::move(*hit));
     }
 #if !defined(_WIN32)
     for (auto p : FIXED_PATHS)
-        if (exec::is_executable(p)) found.emplace_back(p);
+        if (runtime::fs::is_executable(p)) found.emplace_back(p);
 #else
     for (const auto& [variable, relative] : WINDOWS_INSTALLS)
         if (auto root = getenv_str(variable); root && !root->empty())
-            if (auto p = Path(*root) / relative; exec::is_executable(p)) found.push_back(std::move(p));
+            if (auto p = Path(*root) / relative; runtime::fs::is_executable(p)) found.push_back(std::move(p));
 #endif
     if (home) std::ranges::move(playwright_browsers(*home / ".cache/ms-playwright", headed), std::back_inserter(found));
 #if defined(_WIN32)
@@ -1251,7 +1248,7 @@ std::optional<Path> find_chrome(std::optional<std::string_view> path_var, const 
 std::optional<Path> find_xvfb([[maybe_unused]] std::optional<std::string_view> path_var) {
 #if defined(__linux__)
     for (const auto& dir : path_var ? split_paths(*path_var) : std::vector<Path>{})
-        if (auto hit = exec::which(dir / "Xvfb")) return hit;
+        if (auto hit = runtime::fs::which(dir / "Xvfb")) return hit;
 #endif
     return std::nullopt;
 }

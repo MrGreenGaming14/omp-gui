@@ -8,7 +8,8 @@
 #include <format>
 #include <mutex>
 
-#include "loa/runtime/exec.hpp"
+#include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/proc.hpp"
 
@@ -352,7 +353,7 @@ bool is_keyframe(Codec codec, std::span<const std::uint8_t> au) {
 }
 
 std::optional<FfmpegConfig> FfmpegConfig::discover() {
-    if (auto binary = runtime::exec::which("ffmpeg")) return FfmpegConfig{*binary};
+    if (auto binary = runtime::fs::which("ffmpeg")) return FfmpegConfig{*binary};
     return std::nullopt;
 }
 

@@ -4,10 +4,9 @@
 #include <future>
 #include <mutex>
 
-#include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/runtime/proc.hpp"
-#include "loa/runtime/time.hpp"
 #include "net.hpp"
 
 namespace loa::updater {
@@ -49,10 +48,10 @@ std::vector<ProductSpec> default_products(const Version& app_version) {
 }
 
 Result<Version> executable_version(const Path& executable, std::chrono::milliseconds timeout) {
-    auto out = runtime::run({.program = runtime::exec::resolve(executable), .args = {"--version"}}, {}, timeout);
+    auto out = runtime::run({.program = runtime::fs::resolve(executable), .args = {"--version"}}, {}, timeout);
     if (!out) return std::unexpected(out.error());
     const std::string text = out->out.empty() ? out->err : out->out;
-    if (auto candidate = runtime::exec::parse_version(text))
+    if (auto candidate = runtime::parse_version(text))
         if (auto v = Version::parse(*candidate)) return *v;
     return fail(Errc::parse, "no version in \"" + text.substr(0, 200) + "\"");
 }
@@ -254,7 +253,7 @@ void Updater::detect() const {
     for (const auto& spec : inner_->config.products) {
         if (spec.installed.running) continue;
         running.push_back(std::async(std::launch::async, [id = spec.product.id, path = spec.installed.executable, t = inner_->config.probe_timeout] {
-            auto found = runtime::exec::which(path);
+            auto found = runtime::fs::which(path);
             if (!found) return std::pair{id, Result<std::pair<Version, Path>>(fail(Errc::not_found, path.string() + " not found"))};
             auto v = executable_version(*found, t);
             return std::pair{id, v ? Result<std::pair<Version, Path>>(std::pair{*v, *found}) : std::unexpected(v.error())};

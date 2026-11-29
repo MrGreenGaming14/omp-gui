@@ -14,7 +14,7 @@
 #include "loa/core/value.hpp"
 #include "loa/harness/harness.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/session/session.hpp"
 #include "loa/settings/models.hpp"
 #include "panel/agents_pane.hpp"

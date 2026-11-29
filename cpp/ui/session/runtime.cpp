@@ -7,7 +7,7 @@
 #include "core/async.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/value.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 #if defined(_WIN32)
 #include <process.h>
@@ -407,18 +407,18 @@ void SessionRuntime::started(const SessionId& id, Result<HarnessPtr> h, bool res
         (void)services_.library->remove(id.as_str());
         if (active_ == id) active_.reset(), emit_event(SessionEvent::Kind::Activated, std::nullopt);
         emit_event(SessionEvent::Kind::Closed, id);
-        return give_back(qs(h.error().message()), prompt);
+        return give_back(qs(h.error().msg), prompt);
     }
     emit_event(SessionEvent::Kind::Busy, id);
     if (h.error().code == Errc::unsupported) {
-        Q_EMIT notice(QStringLiteral("Can't resume this session (%1); continuing in a new session").arg(qs(h.error().message())));
+        Q_EMIT notice(QStringLiteral("Can't resume this session (%1); continuing in a new session").arg(qs(h.error().msg)));
         if (prompt) continue_in_new_session(std::move(*prompt));
     } else if (h.error().code == Errc::not_found) {
         // The harness no longer has the session's own file.
         Q_EMIT notice(QStringLiteral("This session's harness history is gone; continuing in a new session"));
         if (prompt) continue_in_new_session(std::move(*prompt));
     } else {
-        give_back(qs(h.error().message()), prompt);
+        give_back(qs(h.error().msg), prompt);
     }
 }
 
@@ -451,7 +451,7 @@ void SessionRuntime::call(const SessionId& id, const char* what, std::function<R
     async(this, [h = s->harness, fn = std::move(fn)] { return fn(*h); }, [this, id, what, done](Result<> r) {
         if (done) done(r.has_value());
         if (r) return;
-        Q_EMIT notice(QStringLiteral("%1 failed: %2").arg(QLatin1String(what), qs(r.error().message())));
+        Q_EMIT notice(QStringLiteral("%1 failed: %2").arg(QLatin1String(what), qs(r.error().msg)));
         // A failed send ends the turn it was for.
         auto it = open_.find(id.as_str());
         if (it != open_.end() && it->second.busy && std::string_view(what) == "Send") set_busy(it->second, false);

@@ -17,7 +17,7 @@
 
 #include "loa/runtime/executor.hpp"
 #include "loa/runtime/log.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "loa/surfaces/pixels.hpp"
 
 namespace loa::surfaces::vnc {

@@ -24,7 +24,7 @@ using json::Value;
 inline loa::Error io_error(int err) { return loa::Error(loa::Errc::io, std::strerror(err)); }
 Result<Value> object(std::string_view text, const Node& node, std::string_view name) {
     auto value = kit::jx::parse_object(text);
-    if (!value) return kit::format(std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message());
+    if (!value) return kit::format(std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().msg);
     return std::move(*value);
 }
 Result<Value> oc(const Node& node) { return object(node.str_attr("x-oc").value_or(""), node, "x-oc of node"); }
@@ -194,7 +194,7 @@ Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (in.bad()) return std::unexpected(io_error(errno ? errno : EIO));
     auto file = json::parse(text);
-    if (!file) return kit::format(file.error().message());
+    if (!file) return kit::format(file.error().msg);
     const auto* info = file->find("info");
     const auto* messages = file->find("messages");
     if (!info || !messages || !messages->is_array())

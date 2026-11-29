@@ -16,7 +16,7 @@
 #include <string>
 
 #include "loa/contracts/surface.hpp"
-#include "loa/runtime/tempfile.hpp"
+#include "loa/runtime/fs.hpp"
 #include "loa/surfaces/pixels.hpp"
 
 namespace cs = loa::contracts::surface;

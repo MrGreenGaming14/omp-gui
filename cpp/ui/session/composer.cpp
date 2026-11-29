@@ -24,8 +24,7 @@
 #include "kit/theme.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/value.hpp"
-#include "loa/runtime/text.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "session/runtime.hpp"
 
 namespace loa::ui {

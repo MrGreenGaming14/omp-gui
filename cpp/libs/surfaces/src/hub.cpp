@@ -12,7 +12,7 @@
 #include "loa/mcp/server.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/log.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::surfaces {
 

@@ -6,7 +6,7 @@
 #include "../engine/account.hpp"
 #include "codex.hpp"
 #include "loa/runtime/log.hpp"
-#include "loa/runtime/text.hpp"
+#include "loa/runtime/util.hpp"
 #include "mapper.hpp"
 
 namespace loa::harness::codex {

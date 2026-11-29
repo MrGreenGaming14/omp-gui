@@ -7,7 +7,7 @@
 #include "kit/text.hpp"
 #include "kit/widgets.hpp"
 #include "loa/core/value.hpp"
-#include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::ui {
 namespace {
