@@ -5,6 +5,7 @@
 #include "loa/settings/app/codec.hpp"
 
 #include <limits>
+#include "models/text_util.hpp"
 
 namespace loa::settings::app {
 namespace {
@@ -516,7 +517,7 @@ Result<Config> decode(toml::Table doc) {
     }
     for (auto& path : decoder.ignored)
         if (const Value* v = lookup(doc, path)) config.unknown.push_back(UnknownKey{std::move(path), *v});
-    if (auto valid = config.validate(); !valid) return std::unexpected(std::move(valid.error()));
+    LOA_SETTINGS_OK(config.validate());
     return config;
 }
 

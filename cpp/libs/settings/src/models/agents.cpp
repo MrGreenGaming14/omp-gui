@@ -27,6 +27,13 @@ std::vector<std::string> strings_of(const yaml::Array& items) {
     return out;
 }
 
+// Sets `key`, or removes it for none.
+Result<> put(yaml::YamlDocument& doc, std::string_view key, std::optional<Yaml> value) {
+    if (value) return doc.set({key}, std::move(*value));
+    LOA_SETTINGS_TRY(removed, doc.remove({key}));
+    return {};
+}
+
 loa::Error io_error(const std::error_code& ec) {
     return loa::Error(ec == std::errc::no_such_file_or_directory ? ErrorCode::not_found : ErrorCode::io, ec.message());
 }
@@ -143,30 +150,17 @@ Result<> AgentDefinition::set_description(std::string_view description) {
 }
 
 Result<> AgentDefinition::set_model(std::optional<ModelSpec> model) {
-    if (!model) {
-        LOA_SETTINGS_TRY(removed, front_.remove({"model"}));
-        return {};
-    }
-    if (model->kind == ModelSpec::Kind::One) {
-        return front_.set({"model"}, yaml::ystr(model->items.empty() ? std::string() : model->items.front()));
-    }
-    return front_.set({"model"}, yaml::ystrs(std::span<const std::string>(model->items)));
+    if (model && model->kind == ModelSpec::Kind::One)
+        return put(front_, "model", yaml::ystr(model->items.empty() ? std::string() : model->items.front()));
+    return put(front_, "model", model ? std::optional(yaml::ystrs(std::span<const std::string>(model->items))) : std::nullopt);
 }
 
 Result<> AgentDefinition::set_thinking_level(std::optional<std::string_view> level) {
-    if (!level) {
-        LOA_SETTINGS_TRY(removed, front_.remove({"thinkingLevel"}));
-        return {};
-    }
-    return front_.set({"thinkingLevel"}, yaml::ystr(std::string(*level)));
+    return put(front_, "thinkingLevel", level ? std::optional(yaml::ystr(std::string(*level))) : std::nullopt);
 }
 
 Result<> AgentDefinition::set_list(std::string_view key, std::optional<std::vector<std::string>> list) {
-    if (!list) {
-        LOA_SETTINGS_TRY(removed, front_.remove({key}));
-        return {};
-    }
-    return front_.set({key}, yaml::ystrs(std::span<const std::string>(*list)));
+    return put(front_, key, list ? std::optional(yaml::ystrs(std::span<const std::string>(*list))) : std::nullopt);
 }
 
 std::string AgentDefinition::to_text() const {

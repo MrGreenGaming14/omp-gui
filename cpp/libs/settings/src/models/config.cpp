@@ -127,7 +127,7 @@ Result<OmpConfig> OmpConfig::load(const std::filesystem::path& path) {
 }
 
 Result<> OmpConfig::save() {
-    if (auto ok = save_snapshot(snapshot_, doc_.text()); !ok) return ok;
+    LOA_SETTINGS_OK(save_snapshot(snapshot_, doc_.text()));
     touched_.clear();
     return {};
 }
@@ -154,7 +154,7 @@ contracts::Awaitable<Result<>> OmpConfig::validate(const SettingsValidator& vali
 }
 
 Result<> OmpConfig::set(std::span<const std::string_view> path, Yaml value) {
-    if (auto ok = doc_.set(path, std::move(value)); !ok) return ok;
+    LOA_SETTINGS_OK(doc_.set(path, std::move(value)));
     touch(path);
     return {};
 }
@@ -212,10 +212,10 @@ Result<std::optional<RoleAssignment>> OmpConfig::model_role(std::string_view rol
 }
 
 Result<> OmpConfig::set_model_role(std::string_view role, std::span<const Selector> candidates) {
-    if (auto ok = selector::validate_role_name(role); !ok) return ok;
+    LOA_SETTINGS_OK(selector::validate_role_name(role));
     if (candidates.empty()) return std::unexpected(Error::invalid("modelRoles", "a role needs at least one model; clear it instead"));
     for (const auto& c : candidates) {
-        if (auto ok = c.validate(); !ok) return ok;
+        LOA_SETTINGS_OK(c.validate());
         if (is_kind_role(role) && c.thinking()) {
             return std::unexpected(Error::invalid("modelRoles", "`" + std::string(role) + "` selects a runner and takes no thinking suffix"));
         }
@@ -257,10 +257,10 @@ Result<std::vector<FallbackChain>> OmpConfig::fallback_chains() const {
 }
 
 Result<> OmpConfig::set_fallback_chain(const ChainKey& key, std::span<const Selector> fallbacks) {
-    if (auto ok = key.validate(); !ok) return ok;
+    LOA_SETTINGS_OK(key.validate());
     std::vector<std::string> values;
     for (const auto& f : fallbacks) {
-        if (auto ok = f.validate(); !ok) return ok;
+        LOA_SETTINGS_OK(f.validate());
         values.push_back(f.to_string());
     }
     const std::string yaml_key = key.yaml_key();
@@ -315,7 +315,7 @@ Result<> OmpConfig::set_provider_order(std::span<const std::string> providers) {
     }
     std::set<std::string_view> seen;
     for (const auto& value : providers) {
-        if (auto ok = validate_value(PROVIDER_ORDER, value); !ok) return ok;
+        LOA_SETTINGS_OK(validate_value(PROVIDER_ORDER, value));
         if (!seen.insert(value).second) {
             return std::unexpected(Error::invalid(std::string(PROVIDER_ORDER), "`" + value + "` is listed twice"));
         }

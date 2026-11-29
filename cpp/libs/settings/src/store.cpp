@@ -90,7 +90,7 @@ Result<Config> ConfigStore::load() const {
 }
 
 Result<> ConfigStore::save(const Config& config) const {
-    if (auto valid = config.validate(); !valid) return valid;
+    LOA_SETTINGS_OK(config.validate());
     LOA_SETTINGS_TRY(text, encode(config));
     std::lock_guard lock(cache_->mutex);
     cache_->entry.reset();

@@ -42,7 +42,7 @@ std::optional<std::string_view> Selector::model_name() const {
 
 Result<> Selector::validate() const {
     if (kind_ == Kind::Role)
-        if (auto ok = validate_role_name(name_); !ok) return ok;
+        LOA_SETTINGS_OK(validate_role_name(name_));
     if (name_.empty() ||
         detail::any_char(name_, [](std::uint32_t c) { return detail::is_whitespace(c) || detail::is_control(c) || c == ','; })) {
         return std::unexpected(Error::invalid("selector", "`" + name_ + "` must be non-empty without spaces or commas"));

@@ -518,7 +518,7 @@ Result<> check_snapshot(const WorkflowFiles& files, const runtime::fs::Snapshot&
     if (config.path() != files.config || rules.path() != files.rules) {
         return std::unexpected(Error::invalid("snapshot", "snapshot belongs to different workflow files"));
     }
-    if (auto ok = check_one(config); !ok) return ok;
+    LOA_SETTINGS_OK(check_one(config));
     return check_one(rules);
 }
 

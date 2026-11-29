@@ -917,7 +917,7 @@ Result<YamlDocument> YamlDocument::parse(std::string_view text, std::string_view
 Result<> YamlDocument::set(std::span<const std::string_view> path, Yaml value) {
     if (path.empty()) return std::unexpected(Error::invalid("path", "empty key path"));
     Yaml expected = root_;
-    if (auto ok = model_set(expected, path, std::move(value), what_); !ok) return ok;
+    LOA_SETTINGS_OK(model_set(expected, path, std::move(value), what_));
     if (expected == root_) return {};
     LOA_SETTINGS_TRY(text, Editor(text_, what_).set(path, expected));
     return commit(std::move(*text), std::move(expected));
