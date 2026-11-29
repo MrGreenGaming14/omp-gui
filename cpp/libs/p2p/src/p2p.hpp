@@ -179,8 +179,6 @@ class GrantAccess {
     mutable std::mutex mutex_;
     std::map<NodeId, std::vector<trust::VerifiedGrant>> held_;
 };
-// The element a draft acts on.
-[[nodiscard]] core::NodeId target(const core::Draft& draft);
 
 // ---- the node's state, shared with handlers and background threads ----
 

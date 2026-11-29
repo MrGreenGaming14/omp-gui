@@ -108,11 +108,9 @@ bool GrantAccess::covers(const NodeId& peer, const trust::Resource& resource, Ac
     return false;
 }
 
-core::NodeId target(const core::Draft& draft) { return draft.node; }
-
 Result<> GrantAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
                                 const core::Dom& dom) const {
-    if (allows_in(trust::from_bus(requester), dom, Action::drive, target(draft))) return {};
+    if (allows_in(trust::from_bus(requester), dom, Action::drive, draft.node)) return {};
     return fail(Errc::permission_denied, "no drive grant on " + session.str() + " for this peer");
 }
 

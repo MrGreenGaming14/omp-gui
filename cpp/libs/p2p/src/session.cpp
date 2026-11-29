@@ -253,8 +253,7 @@ pb::Frame driven(Parts& parts, bus::SessionWriter& writer, const Projection& pro
         result->set_error(source ? "the change names a node outside the grant" : source.error().msg);
         return out;
     }
-    const auto target_node = target(**source);
-    if (!writer.with_dom([&](const core::Dom& dom) { return parts.access->allows_in(peer, dom, Action::drive, target_node); })) {
+    if (!writer.with_dom([&](const core::Dom& dom) { return parts.access->allows_in(peer, dom, Action::drive, (*source)->node); })) {
         result->set_error("no drive grant on " + writer.session().str());
         return out;
     }
