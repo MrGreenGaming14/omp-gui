@@ -457,13 +457,12 @@ Result<> Node::prompt_remote(std::string_view peer, std::string_view session, st
 // ---------------------------------------------------------------- requester side: the live mirror
 
 struct RemoteView::Shared {
-    std::shared_ptr<std::mutex> patches_mutex = std::make_shared<std::mutex>();
-    std::shared_ptr<std::vector<core::Patch>> patches = std::make_shared<std::vector<core::Patch>>();
     std::atomic<std::uint64_t> source_seq{0};
     Connection conn;
     std::mutex send_mutex;
     std::unique_ptr<SendHalf> send;
-    std::mutex mutex;
+    std::mutex mutex; // guards the rest
+    std::vector<core::Patch> patches;
     std::deque<std::shared_ptr<std::promise<Result<pb::Frame>>>> pending;
     std::optional<std::string> ended;
 };
@@ -473,8 +472,8 @@ namespace {
 // Mirrors `patch` and keeps it for forking.
 Result<> mirrored(RemoteView::Shared& shared, bus::SessionWriter& mirror, core::Patch patch) {
     {
-        std::scoped_lock lock(*shared.patches_mutex);
-        shared.patches->push_back(patch);
+        std::scoped_lock lock(shared.mutex);
+        shared.patches.push_back(patch);
     }
     return mirror.replicate(std::move(patch));
 }
@@ -555,8 +554,8 @@ std::optional<std::string> RemoteView::ended() const {
 }
 
 std::vector<core::Patch> RemoteView::patches() const {
-    std::scoped_lock lock(*shared_->patches_mutex);
-    return *shared_->patches;
+    std::scoped_lock lock(shared_->mutex);
+    return shared_->patches;
 }
 
 Result<DriveOutcome> RemoteView::drive(core::Draft draft, std::optional<std::uint64_t> base_seq) {

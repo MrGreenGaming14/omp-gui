@@ -207,6 +207,7 @@ struct Parts {
     // A connection to `peer` on `alpn`, on its address hints, within `CALL_TIMEOUT`.
     Result<Connection> dial(const NodeId& peer, std::string_view alpn);
     Result<Connection> dial_any(const SocketAddr& addr, std::string_view alpn);
+    Result<std::shared_ptr<Net>> running();
 };
 
 // ---- protocols (protocols.cpp, session.cpp): owner side `serve_*`, requester side the rest ----

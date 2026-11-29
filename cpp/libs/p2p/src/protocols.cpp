@@ -30,8 +30,8 @@ bool fill(A& out, std::string_view in) {
 }
 
 // Runs `work` on its own thread for up to `timeout`; a later result goes to `late`.
-template <class T, class Work, class Late>
-Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work work, Late late) {
+template <class T, class Work, class Late = void (*)(Result<T>&)>
+Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work work, Late late = [](Result<T>&) {}) {
     struct Shared {
         std::mutex mutex;
         std::condition_variable done;
@@ -260,8 +260,7 @@ Result<Bytes> control_call(Parts& parts, const NodeId& peer, ControlKind kind, B
     if (!conn) return std::unexpected(conn.error());
     auto answer = with_timeout<Bytes>(
         CALL_TIMEOUT, "the control request",
-        [&parts, conn = *conn, kind, payload = std::move(payload)] { return control_call_on(parts, conn, kind, payload); },
-        [](Result<Bytes>&) {});
+        [&parts, conn = *conn, kind, payload = std::move(payload)] { return control_call_on(parts, conn, kind, payload); });
     (*conn)->close(0, "done");
     return answer;
 }
@@ -279,35 +278,32 @@ NodeProbe prober(std::weak_ptr<Parts> weak) {
                 (*conn)->close(0, "done");
                 if (!answered) return std::unexpected(answered.error());
                 return (*conn)->remote();
-            },
-            [](Result<NodeId>&) {});
+            });
         return proven ? std::optional(*proven) : std::nullopt;
     };
 }
 
+Result<std::shared_ptr<Net>> Parts::running() {
+    std::scoped_lock lock(mutex);
+    if (!net) return fail(Errc::closed, "the peer endpoint is not running");
+    return net;
+}
+
 Result<Connection> Parts::dial(const NodeId& peer, std::string_view alpn) {
-    std::shared_ptr<Net> current;
-    {
-        std::scoped_lock lock(mutex);
-        current = net;
-    }
-    if (!current) return fail(Errc::closed, "the peer endpoint is not running");
+    auto current = running();
+    if (!current) return std::unexpected(current.error());
     return with_timeout<Connection>(
         CALL_TIMEOUT, "dialing the peer",
-        [current, peer, hints = peers->hints(peer), alpn = std::string(alpn)] { return current->dial(peer, hints, alpn); },
+        [current = *current, peer, hints = peers->hints(peer), alpn = std::string(alpn)] { return current->dial(peer, hints, alpn); },
         [](Result<Connection>& late) {
             if (late) (*late)->close(0, "timed out");
         });
 }
 
 Result<Connection> Parts::dial_any(const SocketAddr& addr, std::string_view alpn) {
-    std::shared_ptr<Net> current;
-    {
-        std::scoped_lock lock(mutex);
-        current = net;
-    }
-    if (!current) return fail(Errc::closed, "the peer endpoint is not running");
-    return current->dial_any(addr, alpn);
+    auto current = running();
+    if (!current) return std::unexpected(current.error());
+    return (*current)->dial_any(addr, alpn);
 }
 
 // ---------------------------------------------------------------- folders
