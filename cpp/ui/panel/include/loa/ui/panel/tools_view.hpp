@@ -3,6 +3,8 @@
 // Qt view of the tools page and its `PanelPane` descriptor. Renders `const tools::State&` and
 // reports input through one `message` signal; sections live in `tools::view::{Servers, Hosts, Peers}`.
 
+#include <optional>
+
 #include <QWidget>
 
 #include "loa/ui/panel/tools.hpp"
@@ -23,6 +25,10 @@ class ToolsView : public QWidget {
     explicit ToolsView(QWidget* parent = nullptr);
     void render(const tools::State& state);
 
+  protected:
+    // Rust lays the page out by its own width (`responsive`): crossing `TWO_COLUMNS` redraws it.
+    void resizeEvent(QResizeEvent* event) override;
+
   signals:
     void message(const loa::ui::panel::tools::Message& m);
 
@@ -32,6 +38,10 @@ class ToolsView : public QWidget {
     QWidget* tabs_ = nullptr;
     QWidget* controls_ = nullptr;
     QWidget* body_ = nullptr;
+    // What the page was last drawn from, and whether in two columns.
+    std::optional<tools::State> shown_;
+    bool wide_ = false;
+    void build();
 };
 
 } // namespace loa::ui::panel
