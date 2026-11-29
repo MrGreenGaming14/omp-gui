@@ -37,7 +37,7 @@ TEST_CASE("every feature fills its workbench slot") {
     CHECK(wb.sessions != nullptr);
     CHECK(wb.composer != nullptr);
     CHECK(wb.transcript != nullptr);
-    CHECK(wb.panel != nullptr);
+    CHECK(wb.decisions != nullptr);
     CHECK(wb.settings != nullptr);
     CHECK(wb.terminals != nullptr);
     CHECK(wb.surfaces != nullptr);

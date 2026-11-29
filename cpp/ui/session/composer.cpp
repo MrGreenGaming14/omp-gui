@@ -231,6 +231,8 @@ QPushButton* Composer::chip(const PickerSpec& spec, Icon icon) {
 
 void Composer::rebuild_chips() {
     clear(bar_);
+    // The send button outlives the rebuild; `clear` would delete it.
+    controls_->removeWidget(send_);
     clear(controls_);
     auto& rt = wb_.runtime;
     // Folder: the recent ones, another one, or the Files tab.

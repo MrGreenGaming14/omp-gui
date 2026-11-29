@@ -129,7 +129,9 @@ QScrollArea* scroller(QWidget* content) {
 }
 
 void clear(QLayout* layout) {
-    while (auto* item = layout->takeAt(0)) {
+    // QFormLayout warns on `takeAt` past its end.
+    while (layout->count() > 0) {
+        auto* item = layout->takeAt(0);
         if (auto* w = item->widget()) w->deleteLater();
         else if (auto* l = item->layout()) clear(l);
         delete item;

@@ -87,7 +87,6 @@ class Sessions;
 class Composer;
 class Transcript;
 class Decisions;
-class Panel;
 class SettingsHost;
 class Terminals;
 class Surfaces;
@@ -105,7 +104,6 @@ struct Workbench {
     Composer* composer = nullptr;
     Transcript* transcript = nullptr;
     Decisions* decisions = nullptr;
-    Panel* panel = nullptr;
     SettingsHost* settings = nullptr;
     Terminals* terminals = nullptr;
     Surfaces* surfaces = nullptr;
