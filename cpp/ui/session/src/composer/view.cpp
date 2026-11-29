@@ -781,7 +781,15 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
         if (checked) row->addWidget(pixmap_label(kit::icon(Icon::Check, check), "current"));
         auto* b = button(content, ButtonKind::row(false), label);
         b->layout()->setContentsMargins(s, s, s, s);
-        b->setEnabled(r.enabled);
+        // Rust's unavailable option has no press but keeps its usual colours and background. A
+        // disabled Qt button would dim its labels (the stylesheet's disabled text), so the row
+        // stays enabled and lets presses through to the menu instead.
+        if (!r.enabled) {
+            b->setAttribute(Qt::WA_TransparentForMouseEvents);
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setCursor(Qt::ArrowCursor);
+            b->setAccessibleDescription(QStringLiteral("unavailable"));
+        }
         connect(b, &QPushButton::clicked, this, [this, picker, i] { send(msg::Pick{picker, i}); });
         l->addWidget(b);
     }
