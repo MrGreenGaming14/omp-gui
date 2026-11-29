@@ -363,6 +363,7 @@ class Node : public std::enable_shared_from_this<Node> {
     ~Node();
 
     [[nodiscard]] const NodeConfig& config() const noexcept;
+    [[nodiscard]] const NodeId& key() const noexcept;
     [[nodiscard]] NodeStatus status() const;
     // The `Authorize` every session writer this node owns must use: drive grants on the draft's target.
     [[nodiscard]] std::shared_ptr<bus::Authorize> authorizer() const;

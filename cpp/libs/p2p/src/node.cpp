@@ -114,6 +114,8 @@ Node::~Node() { stop(); }
 
 const NodeConfig& Node::config() const noexcept { return parts_->config; }
 
+const NodeId& Node::key() const noexcept { return parts_->key(); }
+
 NodeStatus Node::status() const {
     std::scoped_lock lock(parts_->mutex);
     return parts_->status;
