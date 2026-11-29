@@ -1,6 +1,7 @@
 #include "loa/trust/key.hpp"
 
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
 #include <openssl/rand.h>
 
 #include <algorithm>
@@ -8,7 +9,7 @@
 #include <system_error>
 
 #include "chain.hpp"
-#include "loa/bus/writer.hpp"
+#include "loa/bus/bus.hpp"
 #include "loa/runtime/fs.hpp"
 
 #if defined(__APPLE__)
@@ -411,8 +412,11 @@ Result<PublicKey> PublicKey::parse(std::string_view text) {
 
 bool PublicKey::verify(std::span<const std::uint8_t> message, std::span<const std::uint8_t, 64> signature) const {
     if (small_order(bytes) || small_order(signature.first<32>())) return false; // OpenSSL refuses non-points
-    const auto ok = to_bus(*this).verify(message, signature);
-    return ok && *ok;
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, bytes.data(), bytes.size()),
+                                                            &EVP_PKEY_free);
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    return key && ctx && EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
+           EVP_DigestVerify(ctx.get(), signature.data(), signature.size(), message.data(), message.size()) == 1;
 }
 
 std::string PublicKey::to_string() const {
@@ -439,18 +443,27 @@ Result<NodeIdentity> NodeIdentity::generate() {
 NodeIdentity NodeIdentity::from_secret_bytes(std::span<const std::uint8_t, SECRET_KEY_LENGTH> seed) {
     NodeIdentity identity;
     std::ranges::copy(seed, identity.seed_.begin());
-    auto key = bus::NodeKey::from_seed(seed);
-    if (!key) std::abort(); // every 32-byte string is a valid ed25519 seed
-    identity.public_ = from_bus(*key);
+    // Every 32-byte string is a valid ed25519 seed.
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, seed.data(), seed.size()),
+                                                            &EVP_PKEY_free);
+    std::size_t len = identity.public_.bytes.size();
+    if (!key || EVP_PKEY_get_raw_public_key(key.get(), identity.public_.bytes.data(), &len) != 1 || len != identity.public_.bytes.size())
+        std::abort();
     return identity;
 }
 
 NodeIdentity::~NodeIdentity() { OPENSSL_cleanse(seed_.data(), seed_.size()); }
 
 Signature NodeIdentity::sign(std::span<const std::uint8_t> message) const {
-    auto signature = bus::NodeKey::sign(seed_, message);
-    if (!signature) std::abort();
-    return *signature;
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, seed_.data(), seed_.size()),
+                                                            &EVP_PKEY_free);
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    Signature signature{};
+    auto len = signature.size();
+    if (!key || !ctx || EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) != 1 ||
+        EVP_DigestSign(ctx.get(), signature.data(), &len, message.data(), message.size()) != 1 || len != signature.size())
+        std::abort();
+    return signature;
 }
 
 Result<Secret> KeyStore::load() const {
