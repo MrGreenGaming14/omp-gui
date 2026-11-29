@@ -454,6 +454,8 @@ LOA_FIELDS(Config) {
 [[nodiscard]] Result<Config> decode(std::string_view text);
 // `Config` -> TOML text with `version` and the unknown keys.
 [[nodiscard]] Result<std::string> encode(const Config& config);
+// Any TOML text as JSON (tables -> objects, dates and times -> text).
+[[nodiscard]] Result<json::Value> parse_toml_json(std::string_view text);
 
 // Reads, edits and watches one config file. Copies share the read cache and the watcher.
 class Store {

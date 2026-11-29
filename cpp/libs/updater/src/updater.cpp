@@ -63,17 +63,6 @@ struct Current {
     std::optional<Path> executable;
 };
 
-template <class T>
-Result<std::optional<T>> read_json(const Path& path) {
-    auto bytes = runtime::fs::read_optional(path);
-    if (!bytes) return std::unexpected(bytes.error());
-    if (!*bytes) return std::optional<T>();
-    auto value = json::parse(**bytes);
-    auto decoded = value ? settings::from_json<T>(*value) : std::unexpected(value.error());
-    if (!decoded) return fail(Errc::corrupt, path.string() + " is not valid: " + decoded.error().msg);
-    return std::optional(std::move(*decoded));
-}
-
 // The executable inside a staged payload: the spec's pattern, the raw artifact, or package.json `bin`.
 Result<Path> staged_executable(const ProductSpec& spec, const Staged& staged) {
     const auto& v = staged.manifest.version;
@@ -141,10 +130,9 @@ struct Updater::Inner {
         auto act = active(config.root, id);
         if (!act) return std::unexpected(act.error());
         if (*act) {
-            auto found = staged(config.root, id, (*act)->current);
+            auto found = staged_required(config.root, id, (*act)->current);
             if (!found) return std::unexpected(found.error());
-            if (!*found) return fail(Errc::not_found, id + " " + (*act)->current.to_string() + " is not staged yet");
-            auto exe = staged_executable(spec, **found);
+            auto exe = staged_executable(spec, *found);
             return std::optional(Current{(*act)->current, exe ? std::optional(*exe) : std::nullopt});
         }
         std::lock_guard lock(mutex);
@@ -357,12 +345,7 @@ Result<Offered> offered(const Updater& self, Updater::Inner& in, std::string_vie
     if (!release) return fail(Errc::not_found, "no update is offered for " + std::string(id) + "; check its feed first");
     return Offered{*spec, *cur, std::move(*release)};
 }
-Result<Staged> staged_offer(const Updater::Inner& in, const Offered& o) {
-    auto found = staged(in.config.root, o.spec->product.id, o.release.version);
-    if (!found) return std::unexpected(found.error());
-    if (!*found) return fail(Errc::not_found, o.spec->product.id + " " + o.release.version.to_string() + " is not staged yet");
-    return std::move(**found);
-}
+Result<Staged> staged_offer(const Updater::Inner& in, const Offered& o) { return staged_required(in.config.root, o.spec->product.id, o.release.version); }
 } // namespace
 
 Result<Version> Updater::stage(std::string_view id) const {

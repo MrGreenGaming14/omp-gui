@@ -11,7 +11,7 @@
 
 #include "loa/mcp/mcp.hpp"
 #include "loa/mcp/server.hpp"
-#include <toml++/toml.hpp>
+#include "util.hpp"
 
 namespace loa::mcp {
 
@@ -31,11 +31,6 @@ std::string trim(std::string_view s) {
     const auto first = s.find_first_not_of(" \t\r\n\f\v");
     if (first == std::string_view::npos) return {};
     return std::string(s.substr(first, s.find_last_not_of(" \t\r\n\f\v") - first + 1));
-}
-
-const std::string* str(const Json* object, std::string_view key) {
-    const auto* value = object ? object->find(key) : nullptr;
-    return value ? value->as_string() : nullptr;
 }
 
 std::optional<std::string> opt(const Json& object, std::string_view key) {
@@ -453,61 +448,14 @@ Spec entry_spec(std::string_view name, const Json& entry) {
     if (auto ok = spec.validate(); !ok) return std::unexpected(ok.error().msg);
     return spec;
 }
-
-Json to_json(const toml::node& n) {
-    if (const auto* t = n.as_table()) {
-        json::Object out;
-        for (const auto& [k, item] : *t) out.emplace_back(std::string(k.str()), to_json(item));
-        return out;
-    }
-    if (const auto* a = n.as_array()) {
-        json::Array out;
-        for (const auto& item : *a) out.push_back(to_json(item));
-        return out;
-    }
-    if (auto s = n.value_exact<std::string>()) return *s;
-    if (auto i = n.value_exact<std::int64_t>()) return *i;
-    if (auto d = n.value_exact<double>()) return *d;
-    if (auto b = n.value_exact<bool>()) return *b;
-    std::ostringstream text; // dates and times
-    n.visit([&](const auto& v) { text << v; });
-    return text.str();
-}
-
-Result<toml::table> parse_toml(std::string_view text) {
-#if TOML_EXCEPTIONS
-    try {
-        return toml::parse(text);
-    } catch (const toml::parse_error& e) {
-        std::ostringstream m;
-        m << e;
-        return fail(Errc::parse, m.str());
-    }
-#else
-    auto r = toml::parse(text);
-    if (!r) {
-        std::ostringstream m;
-        m << r.error();
-        return fail(Errc::parse, m.str());
-    }
-    return std::move(r).table();
-#endif
-}
-
 // The `mcpServers`-style tables of a file's text, outermost first.
 Result<std::vector<Json>> server_tables(const Source& source, std::string_view text) {
-    if (source.app == App::Codex) {
-        auto root = parse_toml(text);
-        if (!root) return std::unexpected(root.error());
-        const auto* servers = root->get("mcp_servers");
-        if (!servers) return std::vector<Json>{};
-        return std::vector<Json>{to_json(*servers)};
-    }
-    auto root = json::parse(text);
+    const bool codex = source.app == App::Codex;
+    auto root = codex ? settings::parse_toml_json(text) : json::parse(text);
     if (!root) return std::unexpected(root.error());
     std::vector<Json> out;
-    if (const auto* servers = root->find("mcpServers")) out.push_back(*servers);
-    if (const auto* projects = source.project ? root->find("projects") : nullptr)
+    if (const auto* servers = root->find(codex ? "mcp_servers" : "mcpServers")) out.push_back(*servers);
+    if (const auto* projects = source.project && !codex ? root->find("projects") : nullptr)
         if (const auto* local = projects->find(source.project->string()); local && local->find("mcpServers"))
             out.push_back(*local->find("mcpServers"));
     return out;

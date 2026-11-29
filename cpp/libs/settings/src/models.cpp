@@ -1,6 +1,6 @@
 // Selectors, omp's config.yml and models.yml editors, credential sources, RPC frames, agents.
 
-#include "loa/settings/models.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -11,15 +11,7 @@
 namespace loa::settings::omp {
 namespace {
 
-std::unexpected<Error> invalid(std::string_view field, std::string reason) {
-    return fail(Errc::invalid_argument, std::string(field) + ": " + std::move(reason));
-}
 bool alnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return s;
-}
 bool has_control(std::string_view s) {
     return std::ranges::any_of(s, [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
@@ -42,21 +34,6 @@ std::optional<T> read(const json::Value* v) {
     if (!v) return std::nullopt;
     auto r = from_json<T>(*v);
     return r ? std::optional<T>(std::move(*r)) : std::nullopt;
-}
-
-// Splits a comma separated candidate list into selectors.
-Result<std::vector<Selector>> selectors(std::string_view text) {
-    std::vector<Selector> out;
-    while (true) {
-        auto comma = text.find(',');
-        if (auto part = text.substr(0, comma); !trim(part).empty()) {
-            auto s = Selector::parse(part);
-            if (!s) return std::unexpected(std::move(s.error()));
-            out.push_back(std::move(*s));
-        }
-        if (comma == text.npos) return out;
-        text.remove_prefix(comma + 1);
-    }
 }
 std::string join(std::span<const Selector> list, std::string_view sep) {
     std::string out;
@@ -186,22 +163,24 @@ Result<> OmpConfig::validate(const Validator& validator) const {
     return validator.config(doc_.text(), std::move(expected));
 }
 
-Result<> OmpConfig::set(Path path, json::Value value) {
-    if (auto ok = doc_.set(path, std::move(value)); !ok) return ok;
-    // omp reads records (modelRoles, retry.fallbackChains) and arrays as one setting.
+namespace {
+// omp reads records (modelRoles, retry.fallbackChains) and arrays as one setting.
+void touch(std::vector<std::vector<std::string>>& touched, Path path) {
     std::vector<std::string> setting{std::string(path[0])};
     if (path.size() >= 2 && path[0] == "retry") setting.emplace_back(path[1]);
-    if (std::ranges::find(touched_, setting) == touched_.end()) touched_.push_back(std::move(setting));
-    return {};
+    if (std::ranges::find(touched, setting) == touched.end()) touched.push_back(std::move(setting));
+}
+} // namespace
+
+Result<> OmpConfig::set(Path path, json::Value value) {
+    auto ok = doc_.set(path, std::move(value));
+    if (ok) touch(touched_, path);
+    return ok;
 }
 
 Result<bool> OmpConfig::remove(Path path) {
     auto removed = doc_.remove(path);
-    if (removed && *removed) {
-        std::vector<std::string> setting{std::string(path[0])};
-        if (path.size() >= 2 && path[0] == "retry") setting.emplace_back(path[1]);
-        if (std::ranges::find(touched_, setting) == touched_.end()) touched_.push_back(std::move(setting));
-    }
+    if (removed && *removed) touch(touched_, path);
     return removed;
 }
 
@@ -211,7 +190,7 @@ Result<std::vector<RoleAssignment>> OmpConfig::model_roles() const {
     if (!map || !map->as_object()) return out;
     for (const auto& [role, v] : *map->as_object()) {
         if (!v.as_string()) continue;
-        auto candidates = selectors(*v.as_string());
+        auto candidates = selectors({v.as_string(), 1});
         if (!candidates) return std::unexpected(std::move(candidates.error()));
         out.push_back({role, std::move(*candidates)});
     }
@@ -633,13 +612,6 @@ Result<Agent> Agent::create(std::string_view name, std::string_view description)
     if (auto ok = a.set("description", std::string(description)); !ok) return std::unexpected(ok.error());
     return a;
 }
-
-namespace {
-std::string replace_all(std::string s, std::string_view from, std::string_view to) {
-    for (std::size_t at = 0; (at = s.find(from, at)) != s.npos; at += to.size()) s.replace(at, from.size(), to);
-    return s;
-}
-} // namespace
 
 std::string Agent::to_text() const { return open_ + (crlf_ ? replace_all(front_.text(), "\n", "\r\n") : front_.text()) + close_ + body_; }
 

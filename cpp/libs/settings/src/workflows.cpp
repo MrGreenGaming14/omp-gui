@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-#include "loa/settings/models.hpp"
+#include "util.hpp"
 
 namespace loa::settings::omp {
 namespace {
@@ -18,16 +18,6 @@ constexpr std::string_view DISALLOWED = "- Disallowed agents: ";
 constexpr std::string_view FIELD = "<!-- loa:workflow-field -->";
 constexpr std::string_view NOTES = "<!-- loa:workflow-notes -->";
 
-std::unexpected<Error> invalid(std::string field, std::string reason) { return fail(Errc::invalid_argument, field + ": " + reason); }
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return s;
-}
-std::string replace_all(std::string s, std::string_view from, std::string_view to) {
-    for (std::size_t at = 0; (at = s.find(from, at)) != s.npos; at += to.size()) s.replace(at, from.size(), to);
-    return s;
-}
 std::string lf(std::string_view s) { return replace_all(std::string(s), "\r\n", "\n"); }
 bool iequal(std::string_view a, std::string_view b) {
     return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });

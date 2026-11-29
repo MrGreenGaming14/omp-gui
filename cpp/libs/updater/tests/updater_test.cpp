@@ -50,6 +50,7 @@ TEST_CASE("version and feed table") {
     std::vector<std::string> versions;
     for (const auto& r : npm.feed.releases) versions.push_back(r.version.to_string());
     CHECK(versions == std::vector<std::string>{"1.0.0", "2.0.0"}); // deprecated and above-latest left out
+    CHECK(npm.feed.releases[0].artifact->checksum == Checksum{Checksum::Algorithm::Sha512, sha512("x").first});
     CHECK(parse_alpn("omp/session/3")->second == 3);
     CHECK_FALSE(parse_alpn("omp/session/x"));
 }
