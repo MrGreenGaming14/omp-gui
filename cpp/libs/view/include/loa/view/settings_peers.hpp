@@ -1,23 +1,22 @@
 #pragma once
 
-// The Peers panel: this node, its peers and the nodes seen nearby, grants given
-// and received, and the sessions and folders peers share with this node. Tokens,
-// keys and the network stay with the app.
+// The Peers panel: this node, its peers and the nodes seen nearby, grants given and received,
+// and the sessions and folders peers share with this node. Tokens, keys and the network stay
+// with the app.
 
 #include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <variant>
 #include <vector>
 
 #include "loa/core/value.hpp"
+#include "loa/view/version.hpp"
 
 namespace loa::view::settings::peers {
 
-// How the app found a node.
 enum class Discovery : std::uint8_t { Lan, Tailscale, AddedByKey, Incoming };
 enum class Presence : std::uint8_t { Online, Offline };
 // The route of the connection in use; `None` when there is none.
@@ -25,10 +24,7 @@ enum class Transport : std::uint8_t { Direct, Relay, TcpFallback, None };
 // A peer's app version against this one; protocol compatibility is reported apart.
 enum class VersionRelation : std::uint8_t { Behind, Ahead, Current, Unknown };
 
-// Major, minor and patch of an app version, ignoring a `v` prefix, pre-release and build parts.
-using VersionParts = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
-
-// A peer, or a node seen nearby.
+// A peer, or a node seen nearby. `shared_protocol` is `std::nullopt` until the app talked to it.
 struct Peer {
     std::string key;
     std::string name;
@@ -37,13 +33,11 @@ struct Peer {
     std::optional<std::uint64_t> last_seen;
     Transport transport = Transport::None;
     std::string app_version;
-    // Whether a protocol is shared; `std::nullopt` until the app talked to the node.
     std::optional<bool> shared_protocol;
 
-    // A recognizable prefix of the key (12 characters); copying takes the whole key.
+    // The first 12 characters of the key; copying takes the whole key.
     [[nodiscard]] std::string_view short_key() const noexcept;
-    [[nodiscard]] std::optional<VersionParts> version() const;
-    // Compares major, minor and patch with `local`, ignoring pre-release and build parts.
+    // Compares major, minor and patch with `local`, ignoring a `v` prefix, pre-release and build parts.
     [[nodiscard]] VersionRelation version_relation(std::string_view local) const;
     // When the peer was last seen, against the app's clock `now` (seconds).
     [[nodiscard]] std::string last_seen_text(std::uint64_t now) const;
@@ -51,100 +45,48 @@ struct Peer {
     friend bool operator==(const Peer&, const Peer&) = default;
 };
 
-// This node as the panel shows it.
-struct NodeCard {
-    std::string key;
-    std::string name;
-    // Where the node key lives, e.g. "OS keychain".
-    std::string key_source;
-    // The endpoint's state, e.g. "UDP 0.0.0.0:31415 · TCP 0.0.0.0:31415".
-    std::string endpoint;
-    bool endpoint_ok = false;
-    // LAN (mDNS) discovery state.
-    std::string lan;
-    bool lan_ok = false;
-    std::string tailscale;
-    bool tailscale_ok = false;
-    // The tailnet can be scanned now.
-    bool tailscale_available = false;
+// This node: where its key lives (e.g. "OS keychain"), the endpoint's state (e.g.
+// "UDP 0.0.0.0:31415 · TCP 0.0.0.0:31415"), LAN (mDNS) and tailnet discovery.
+LOA_VIEW_RECORD(NodeCard, std::string key; std::string name; std::string key_source; std::string endpoint;
+                bool endpoint_ok = false; std::string lan; bool lan_ok = false; std::string tailscale;
+                bool tailscale_ok = false; bool tailscale_available = false);
 
-    friend bool operator==(const NodeCard&, const NodeCard&) = default;
-};
+// A peer's session this node's grants reach; `title` is the session id when the grant hides it,
+// `access` what the grants allow (e.g. "view, drive").
+LOA_VIEW_RECORD(RemoteItem, std::string peer_key; std::string peer_name; std::string session; std::string title;
+                std::string harness; std::string access; bool can_drive = false; bool can_fork = false; bool online = false);
 
-// A peer's session this node's grants reach.
-struct RemoteItem {
-    std::string peer_key;
-    std::string peer_name;
-    std::string session;
-    // Title, or the session id when the grant hides it.
-    std::string title;
-    std::string harness;
-    // What the grants allow, e.g. "view, drive".
-    std::string access;
-    bool can_drive = false;
-    bool can_fork = false;
-    bool online = false;
+// A peer's folder (its path on the peer) this node's grants reach.
+LOA_VIEW_RECORD(SharedFolderItem, std::string peer_key; std::string peer_name; std::string path; bool can_write = false;
+                bool online = false);
 
-    friend bool operator==(const RemoteItem&, const RemoteItem&) = default;
-};
-
-// A peer's folder this node's grants reach.
-struct SharedFolderItem {
-    std::string peer_key;
-    std::string peer_name;
-    // The folder's path on the peer.
-    std::string path;
-    bool can_write = false;
-    bool online = false;
-
-    friend bool operator==(const SharedFolderItem&, const SharedFolderItem&) = default;
-};
-
-// What a grant protects.
 enum class GrantScope : std::uint8_t { Session, Prompt, Project, FutureSessions, SshHost, Surface, Sandbox, Folder };
 
-// A resource the app offers to grant.
-struct ResourceChoice {
-    std::string id;
-    std::string label;
-    GrantScope scope = GrantScope::Session;
-
-    friend bool operator==(const ResourceChoice&, const ResourceChoice&) = default;
-};
+LOA_VIEW_RECORD(ResourceChoice, std::string id; std::string label; GrantScope scope = GrantScope::Session);
 
 // A granted resource; a prompt can also cover every future session.
-struct GrantResource {
-    std::string id;
-    std::string label;
-    GrantScope scope = GrantScope::Session;
-    bool future_sessions = false;
+LOA_VIEW_RECORD(GrantResource, std::string id; std::string label; GrantScope scope = GrantScope::Session;
+                bool future_sessions = false);
 
-    friend bool operator==(const GrantResource&, const GrantResource&) = default;
-};
-
-// What the holder may do with the resource.
 enum class Permission : std::uint8_t { View, Suggest, Drive, Fork };
 
-// Surfaces are viewed or driven (input); SSH hosts and folders read (view) or also
-// written, and on SSH run (drive); a sandbox only runs tasks (drive).
+// Surfaces are viewed or driven (input); SSH hosts and folders read (view) or also written, and
+// on SSH run (drive); a sandbox only runs tasks (drive).
 [[nodiscard]] bool allowed_for(Permission permission, GrantScope scope) noexcept;
 
-// Whether this node issued or received the grant.
 enum class GrantDirection : std::uint8_t { Given, Received };
 
-// A grant between this node and one peer.
+// A grant between this node and one peer. `expires_at` `std::nullopt` renews until revoked;
+// `ended` is revoked by this node or refused renewal by its issuer.
 struct Grant {
     std::string id;
     std::string peer_key;
     GrantDirection direction = GrantDirection::Given;
     GrantResource resource;
     Permission permission = Permission::Fork;
-    // When the grant ends; `std::nullopt` renews until revoked.
     std::optional<std::uint64_t> expires_at;
-    // The next automatic renewal, if known.
     std::optional<std::uint64_t> renews_at;
     bool reshare = false;
-    // Revoked by this node, or refused renewal by its issuer.
     bool ended = false;
 
     // The expiry and the time to the next renewal against the app's clock `now` (seconds).
@@ -154,98 +96,31 @@ struct Grant {
 };
 
 // A validated request for the app's grant issuer.
-struct GrantInput {
-    std::string peer_key;
-    GrantResource resource;
-    Permission permission = Permission::Fork;
-    std::uint64_t ttl_seconds = 0;
-    bool reshare = false;
+LOA_VIEW_RECORD(GrantInput, std::string peer_key; GrantResource resource; Permission permission = Permission::Fork;
+                std::uint64_t ttl_seconds = 0; bool reshare = false);
 
-    friend bool operator==(const GrantInput&, const GrantInput&) = default;
-};
+// The app's snapshot; `now` is the UTC instant in seconds, refreshed to update countdowns.
+LOA_VIEW_RECORD(Data, NodeCard node; std::vector<Peer> peers; std::vector<Peer> nearby; std::vector<Grant> grants;
+                std::vector<ResourceChoice> resources; std::vector<RemoteItem> remote_sessions;
+                std::vector<SharedFolderItem> shared_folders; std::string local_version; std::uint64_t now = 0);
 
-// The app's snapshot the panel shows.
-struct Data {
-    NodeCard node;
-    std::vector<Peer> peers;
-    std::vector<Peer> nearby;
-    std::vector<Grant> grants;
-    std::vector<ResourceChoice> resources;
-    std::vector<RemoteItem> remote_sessions;
-    std::vector<SharedFolderItem> shared_folders;
-    std::string local_version;
-    // Current UTC instant in seconds; the app refreshes it to update countdowns.
-    std::uint64_t now = 0;
-
-    friend bool operator==(const Data&, const Data&) = default;
-};
-
-// A request for the app's peer, clipboard or grant services.
+// `RenewGrant` extends a given grant by its original duration and resends it; `Refresh` probes
+// every peer; `OpenRemote` opens a peer's session, `ForkRemote` copies it into a new local one.
 namespace intent {
-struct ValidateKey {
-    std::string key;
-    friend bool operator==(const ValidateKey&, const ValidateKey&) = default;
-};
-struct AddPeer {
-    std::string key;
-    std::optional<std::string> address;
-    friend bool operator==(const AddPeer&, const AddPeer&) = default;
-};
-struct AddDiscovered {
-    std::string key;
-    friend bool operator==(const AddDiscovered&, const AddDiscovered&) = default;
-};
-struct CopyKey {
-    std::string key;
-    friend bool operator==(const CopyKey&, const CopyKey&) = default;
-};
-struct RemovePeer {
-    std::string key;
-    friend bool operator==(const RemovePeer&, const RemovePeer&) = default;
-};
-struct RenamePeer {
-    std::string key;
-    std::string name;
-    friend bool operator==(const RenamePeer&, const RenamePeer&) = default;
-};
-struct CreateGrant {
-    GrantInput input;
-    friend bool operator==(const CreateGrant&, const CreateGrant&) = default;
-};
-struct RevokeGrant {
-    std::string id;
-    friend bool operator==(const RevokeGrant&, const RevokeGrant&) = default;
-};
-// Extend a given grant by its original duration and resend it.
-struct RenewGrant {
-    std::string id;
-    friend bool operator==(const RenewGrant&, const RenewGrant&) = default;
-};
-// Probe every peer and refresh what they share.
-struct Refresh {
-    friend bool operator==(const Refresh&, const Refresh&) = default;
-};
-struct ScanTailscale {
-    friend bool operator==(const ScanTailscale&, const ScanTailscale&) = default;
-};
-// Open a peer's session in the center view.
-struct OpenRemote {
-    std::string peer;
-    std::string session;
-    friend bool operator==(const OpenRemote&, const OpenRemote&) = default;
-};
-// Copy a peer's session into a new session on this node.
-struct ForkRemote {
-    std::string peer;
-    std::string session;
-    friend bool operator==(const ForkRemote&, const ForkRemote&) = default;
-};
-// Browse a peer's shared folder in the center view.
-struct BrowseFolder {
-    std::string peer;
-    std::string folder;
-    friend bool operator==(const BrowseFolder&, const BrowseFolder&) = default;
-};
+LOA_VIEW_RECORD(ValidateKey, std::string key);
+LOA_VIEW_RECORD(AddPeer, std::string key; std::optional<std::string> address);
+LOA_VIEW_RECORD(AddDiscovered, std::string key);
+LOA_VIEW_RECORD(CopyKey, std::string key);
+LOA_VIEW_RECORD(RemovePeer, std::string key);
+LOA_VIEW_RECORD(RenamePeer, std::string key; std::string name);
+LOA_VIEW_RECORD(CreateGrant, GrantInput input);
+LOA_VIEW_RECORD(RevokeGrant, std::string id);
+LOA_VIEW_RECORD(RenewGrant, std::string id);
+LOA_VIEW_RECORD(Refresh);
+LOA_VIEW_RECORD(ScanTailscale);
+LOA_VIEW_RECORD(OpenRemote, std::string peer; std::string session);
+LOA_VIEW_RECORD(ForkRemote, std::string peer; std::string session);
+LOA_VIEW_RECORD(BrowseFolder, std::string peer; std::string folder);
 } // namespace intent
 
 using Intent = std::variant<intent::ValidateKey, intent::AddPeer, intent::AddDiscovered, intent::CopyKey,
@@ -255,12 +130,10 @@ using Intent = std::variant<intent::ValidateKey, intent::AddPeer, intent::AddDis
 
 } // namespace loa::view::settings::peers
 
-// `loa::core::as_str` and `parse` texts (Rust `str_enum!`).
 namespace loa::core {
 template <>
 struct StrEnum<loa::view::settings::peers::Discovery> {
-    static constexpr std::array<std::string_view, 4> values{"LAN (mDNS)", "Tailscale", "Added by key",
-                                                           "Connected to this node"};
+    static constexpr std::array<std::string_view, 4> values{"LAN (mDNS)", "Tailscale", "Added by key", "Connected to this node"};
 };
 template <>
 struct StrEnum<loa::view::settings::peers::Presence> {

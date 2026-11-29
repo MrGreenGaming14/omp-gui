@@ -13,11 +13,11 @@ std::string Duration::to_string() const {
 }
 
 bool Unattended::enabled() const {
-    return std::ranges::any_of(KINDS, [&](DecisionKind k) { return view.for_kind(k).has_value(); });
+    return std::ranges::any_of(KINDS, [&](DecisionKind k) { return for_kind(view, k).has_value(); });
 }
 
 std::optional<std::int64_t> Unattended::timeout_ms(DecisionKind kind) const {
-    const auto& d = view.for_kind(kind);
+    const auto& d = for_kind(view, kind);
     if (!d) return std::nullopt;
     constexpr auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
     const std::uint64_t ms = d->timeout_secs > std::numeric_limits<std::uint64_t>::max() / 1000 ? max : d->timeout_secs * 1000;
@@ -25,7 +25,7 @@ std::optional<std::int64_t> Unattended::timeout_ms(DecisionKind kind) const {
 }
 
 std::optional<Answer> Unattended::answer(const Decision& decision, std::string_view by) const {
-    const auto& def = view.for_kind(decision.kind);
+    const auto& def = for_kind(view, decision.kind);
     if (!def) return std::nullopt;
     auto policy = kind_for(decision.kind).policy(decision, def->answer);
     if (!policy) return std::nullopt;
@@ -38,7 +38,7 @@ std::optional<Answer> Unattended::answer(const Decision& decision, std::string_v
 void Unattended::update(const unattended::Message& message) {
     std::uint64_t timeout = DEFAULT_TIMEOUT;
     for (auto k : KINDS)
-        if (const auto& d = view.for_kind(k)) {
+        if (const auto& d = for_kind(view, k)) {
             timeout = d->timeout_secs;
             break;
         }
@@ -50,11 +50,11 @@ void Unattended::update(const unattended::Message& message) {
         }
         for (auto [kind, answer] : {std::pair{DecisionKind::Approval, loa::core::answer::DENY},
                                     std::pair{DecisionKind::Plan, loa::core::answer::REJECT}}) {
-            auto& slot = view.for_kind(kind);
+            auto& slot = for_kind(view, kind);
             if (!slot) slot = fresh(answer);
         }
     } else if (const auto* a = get_if<unattended::Answer>(&message)) {
-        auto& slot = view.for_kind(a->kind);
+        auto& slot = for_kind(view, a->kind);
         if (!a->answer) {
             slot = std::nullopt;
         } else if (!slot) {
@@ -64,14 +64,14 @@ void Unattended::update(const unattended::Message& message) {
             slot->reason = std::nullopt;
         }
     } else if (const auto* t = get_if<unattended::Timeout>(&message)) {
-        if (auto& slot = view.for_kind(t->kind)) slot->timeout_secs = std::max<std::uint64_t>(t->timeout.secs, 1);
+        if (auto& slot = for_kind(view, t->kind)) slot->timeout_secs = std::max<std::uint64_t>(t->timeout.secs, 1);
     }
 }
 
 std::vector<SettingsRow> settings_rows(const Unattended& policy) {
     std::vector<SettingsRow> rows;
     for (auto kind : KINDS) {
-        const auto& def = policy.view.for_kind(kind);
+        const auto& def = for_kind(policy.view, kind);
         const auto& strategy = kind_for(kind);
         SettingsRow row{kind, strategy.settings_label(), {}, std::nullopt, {}, {}, std::nullopt};
         const auto presets = strategy.presets();

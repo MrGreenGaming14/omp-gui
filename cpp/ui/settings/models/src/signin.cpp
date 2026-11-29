@@ -9,7 +9,7 @@ namespace loa::ui::settings::models::signin {
 
 namespace vm = loa::view::settings::models;
 namespace ls = vm::login_state;
-namespace lu = vm::login_update;
+namespace lu = loa::contracts::login;
 namespace vi = vm::signin::intent;
 using kit::Tone;
 
@@ -103,7 +103,7 @@ void State::login_update(const ProviderKey& key, LoginUpdate update) {
                 state->value = ls::Browser{std::move(u.url), std::move(copy_url), std::move(u.instructions), std::move(kept_progress),
                                            std::move(kept_prompt)};
             } else if constexpr (std::is_same_v<T, lu::Progress>) {
-                progress = std::move(u.message);
+                progress = std::move(u.text);
             } else if constexpr (std::is_same_v<T, lu::Prompt>) {
                 // The user cannot have a code before visiting the URL.
                 if (browser) browser->prompt = vm::LoginPrompt{std::move(u.message), std::move(u.placeholder), {}};
@@ -116,7 +116,7 @@ void State::login_update(const ProviderKey& key, LoginUpdate update) {
                     }
                 }
             } else if constexpr (std::is_same_v<T, lu::Failed>) {
-                state->value = ls::Failed{std::move(u.message)};
+                state->value = ls::Failed{std::move(u.reason)};
             } else {
                 state->value = ls::Cancelled{};
             }

@@ -9,7 +9,7 @@
 
 #include "areas/models/models.hpp"
 #include "areas/models/session.hpp"
-#include "loa/app/view/settings/models.hpp"
+#include "loa/view/settings_models.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/core/sink.hpp"
 #include "loa/models/testing.hpp"

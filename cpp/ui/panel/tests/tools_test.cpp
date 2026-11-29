@@ -14,10 +14,7 @@ namespace {
 ToolInfo tool(std::string name) { return {name, name + " tool", {}}; }
 ProjectRef project(std::string id) { return {id, "Project " + id}; }
 RemoteHost host(std::string alias) {
-    HostLimits l;
-    l.allowed_paths = {"/srv"};
-    l.read_only = true;
-    return {alias, alias + ".lan", std::nullopt, std::nullopt, std::nullopt, l};
+    return {alias, {.host = alias + ".lan", .allowed_paths = {"/srv"}, .read_only = true}};
 }
 template <typename F> F filled(F form, std::initializer_list<std::pair<std::string_view, std::string_view>> values) {
     for (auto [k, v] : values) REQUIRE(form.set(k, v));
@@ -94,10 +91,10 @@ TEST_CASE("forms_validate_per_field") {
     const std::vector<std::string> build{"build"};
     auto good = host_form("gpu", "gpu.lan", "ci", "2222").validate(build);
     REQUIRE(good);
-    CHECK(good->port == 2222);
-    CHECK(good->user == "ci");
-    CHECK(good->limits.read_only);
-    CHECK_FALSE(good->limits.commands_allowed);
+    CHECK(good->entry.port == 2222);
+    CHECK(good->entry.user == "ci");
+    CHECK(good->entry.read_only);
+    CHECK_FALSE(good->entry.commands);
     auto badh = host_form("build", "", "a b", "0").validate(build);
     REQUIRE_FALSE(badh);
     CHECK(badh.error() == errors({{"alias", DUPLICATE_HOST}, {"hostname", EMPTY}, {"user", WHITESPACE}, {"port", BAD_PORT}}));
@@ -116,10 +113,7 @@ TEST_CASE("messages_emit_events_and_scope_toggles") {
     auto s = panel();
     const auto bash = ToolId::builtin("bash");
     const std::vector remote{ToolId::mcp("remote", "remote_bash"), ToolId::mcp("remote", "remote_file")};
-    HostLimits saved;
-    saved.allowed_paths = {"/var"};
-    saved.read_only = true;
-    saved.commands_allowed = true;
+    const loa::settings::app::RemoteHost saved{.host = "build.lan", .allowed_paths = {"/var"}, .read_only = true, .commands = true};
     const std::vector<std::pair<std::vector<Message>, std::vector<Event>>> cases{
         {{msg::ToolToggled{bash, false}}, {}},
         {{msg::ProjectSelected{project("a")}, msg::ToolToggled{bash, false}},

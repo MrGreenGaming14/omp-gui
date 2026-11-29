@@ -46,7 +46,7 @@ QWidget* models_screen() {
         {{"codex", "openai"}, "OpenAI", "Codex", vm::auth::ApiKey{std::nullopt, "Set OPENAI_API_KEY"}},
     });
     (void)screen->signin.update(m::signin::Message::local(m::signin::local::SignIn{{"omp", "openai"}}));
-    screen->signin.login_update({"omp", "openai"}, vm::login_update::Url{"https://auth.example/login", std::nullopt, std::nullopt});
+    screen->signin.login_update({"omp", "openai"}, loa::contracts::login::Url{"https://auth.example/login", std::nullopt, std::nullopt});
     screen->settings = std::make_unique<m::settings::State>(sample_settings(), std::vector<std::string>{"openai/gpt-5", "anthropic/claude-haiku-4-5"});
     vm::Catalog catalog{{{{"anthropic", "claude-sonnet"}, "Claude Sonnet", "Anthropic"}, {{"openai", "gpt-5"}, "GPT-5", "OpenAI"}},
                         {{"default", {"anthropic", "claude-sonnet"}}}};

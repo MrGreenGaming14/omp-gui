@@ -15,7 +15,7 @@
 #include "areas/sessions/sessions.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/app/perform.hpp"
-#include "loa/app/view/settings/models.hpp"
+#include "loa/view/settings_models.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/models/login_updates.hpp"
 #include "loa/ui/kit/theme.hpp"
@@ -31,7 +31,6 @@ struct overloaded : F... {
     using F::operator()...;
 };
 
-namespace conv = loa::app::view::settings;
 namespace theme = loa::ui::kit::theme;
 using contracts::HarnessModel;
 using loa::settings::models::selector::ModelInfo;
@@ -590,7 +589,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
             [&](msg::Login& m) {
                 const bool succeeded = holds_alternative<contracts::login::Succeeded>(m.update);
                 if (auto* state = get_if<screen::signin::State>(&signin_))
-                    state->login_update(m.key, conv::login_update_to_view(std::move(m.update)));
+                    state->login_update(m.key, std::move(m.update));
                 if (!succeeded) return Task::none();
                 // The new sign in may bring models and change the rows.
                 std::vector<Task> tasks;

@@ -171,7 +171,7 @@ std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
 
 std::pair<std::unique_ptr<State>, Task> State::with_hub(std::shared_ptr<hub::SurfaceHub> hub, Ctx& ctx) {
     auto tools = hub::SurfaceTools::make(hub);
-    for (const auto& spec : tools->host_tools().first) ctx.set_app_tool(loa::view::panel::ToolInfo::from(spec));
+    for (const auto& spec : tools->host_tools().first) ctx.set_app_tool({spec.name, spec.description, {}});
     auto options = loa::ui::surface::Options::make(adapters::decoders(), std::make_shared<adapters::DocsRenderer>(hub->config().fonts));
     loa::ui::surface::Panel panel(std::move(options), browser_status(*hub), ctx.runtime.cwd());
     Task encoders;

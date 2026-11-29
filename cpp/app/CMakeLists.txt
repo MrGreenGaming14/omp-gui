@@ -75,15 +75,10 @@ add_library(loa_app STATIC
   src/watch.cpp
   src/windows.cpp
   src/workspace.cpp
-  # Projections between domain state and `loa::view` view models (`loa-app/src/view`).
-  src/view/panel.cpp
-  src/view/session.cpp
+  # Projections between domain state and `loa::view` view models.
   src/view/surface.cpp
   src/view/theme.cpp
-  src/view/settings/agents.cpp
-  src/view/settings/models.cpp
   src/view/settings/projects.cpp
-  src/view/settings/updates.cpp
   src/view/settings/workflows.cpp)
 add_library(loa::app ALIAS loa_app)
 target_include_directories(loa_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

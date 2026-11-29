@@ -1,5 +1,4 @@
-// `loa_view_api <include/loa/view> <api.txt>`: the API gate CTest runs. Set
-// `UPDATE_VIEW_API=1` to rewrite `api.txt` after bumping `loa::view::VERSION`.
+// The API gate CTest runs; `UPDATE_VIEW_API=1` rewrites `api.txt` after a `loa::view::VERSION` bump.
 
 #include <cstdlib>
 #include <fstream>

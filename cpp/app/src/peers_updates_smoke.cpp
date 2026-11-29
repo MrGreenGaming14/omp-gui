@@ -76,26 +76,31 @@ std::string check_settings_peers_screen(QWidget& screen) {
 
 QWidget* settings_updates_screen() {
     namespace vu = loa::view::settings::updates;
-    vu::GateReport report{"19.0.0", "19.1.0", {{vu::GateCheck::ToolSchemas, vu::Verdict::Harmful, {"- edit: tool removed"}}, {vu::GateCheck::RpcProtocol, vu::Verdict::Pass, {}}}};
+    const auto v = [](std::string_view s) { return loa::runtime::semver::Version::parse(s).value(); };
+    vu::GateReport report{"omp", v("19.0.0"), v("19.1.0"),
+                          {{vu::GateCheck::ToolSchemas, vu::Verdict::Harmful, {"- edit: tool removed"}}, {vu::GateCheck::RpcProtocol, vu::Verdict::Pass, {}}}};
     vu::Product omp;
     omp.id = omp.label = "omp";
-    omp.kind = vu::product_kind::Omp{};
+    omp.kind = {vu::ProductKind::Kind::Omp, {}};
     omp.source = "GitHub can1357/oh-my-pi";
-    omp.current = "19.0.0";
-    omp.installed = vu::installed::Managed{"/home/user/.local/bin/omp"};
+    omp.current = v("19.0.0");
+    omp.installed = {vu::InstalledStatus::Kind::Managed, "/home/user/.local/bin/omp", {}};
     omp.last_check_unix = 100;
     omp.report = report;
-    omp.held = vu::HeldUpdate{"19.1.0", report};
+    omp.held = vu::HeldUpdate{v("19.1.0"), report};
     omp.changelog = "- faster startup";
     vu::Product app;
     app.id = app.label = "app";
-    app.kind = vu::product_kind::App{};
-    app.current = "0.1.0";
-    app.installed = vu::installed::Running{};
+    app.kind = {vu::ProductKind::Kind::App, {}};
+    app.current = v("0.1.0");
+    app.installed = {vu::InstalledStatus::Kind::Running, {}, {}};
     app.last_check_unix = 100;
-    app.pending_swap = app.offer = "0.2.0";
-    app.staged = {"0.2.0"};
-    vu::Data d{{omp, app}, 42, {vu::PeerStanding{"laptop", "laptop", "0.1.0", vu::standing::Behind{0, 1, 0}, {{"control", 1}}, true}}, false, 400};
+    app.pending_swap = v("0.2.0");
+    app.offer = loa::settings::Release{.product = "app", .version = v("0.2.0")};
+    app.staged = {v("0.2.0")};
+    const vu::PeerStanding peer{.node = "laptop", .name = "laptop", .app_version = v("0.1.0"),
+                                .standing = {vu::Standing::Kind::Behind, 0, 1, 0}, .protocols = {{"control", 1}}, .can_talk = true};
+    vu::Data d{{omp, app}, 42, {peer}, false, 400};
     updates::State s(std::move(d));
     (void)s.update(updates::Message::local(updates::local::Toggle{"omp"}));
     auto* screen = new Holder<updates::State, updates::UpdatesView, updates::Message>(std::move(s));

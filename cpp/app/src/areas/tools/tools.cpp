@@ -16,7 +16,7 @@
 #include "areas/result.hpp"
 #include "loa/app/adapters/ssh_terminal.hpp"
 #include "loa/app/perform.hpp"
-#include "loa/app/view/panel.hpp"
+#include "loa/view/panel.hpp"
 #include "loa/app/watch.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/mcp/bridge.hpp"

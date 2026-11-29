@@ -1,7 +1,6 @@
 #pragma once
 
-// The frame broadcast of a pixel surface, for viewers that read frames. Includes Asio: only
-// include it from `.cpp` files.
+// A pixel surface's frame broadcast. Includes Asio: only include it from `.cpp` files.
 
 #include "loa/contracts/surface_channel.hpp"
 #include "loa/view/surface.hpp"

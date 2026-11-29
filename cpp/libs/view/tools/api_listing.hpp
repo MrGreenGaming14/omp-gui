@@ -1,18 +1,12 @@
 #pragma once
 
-// The public API snapshot of `loa::view` (port of the Rust `tests/api.rs`): lists
-// the public declarations of `include/loa/view/*.hpp` and compares the listing with
-// `api.txt`, whose first line is `version = <loa::view::VERSION>`.
+// The public API snapshot of `loa::view`: lists the public declarations of
+// `include/loa/view/*.hpp` and compares the listing with `api.txt`, whose first line is
+// `version = <loa::view::VERSION>`. A changed listing needs a bump (major for removed or changed
+// lines, minor for additions only) and `UPDATE_VIEW_API=1 ctest -R loa_view_api` to rewrite it.
 //
-// - The listing changed and `VERSION` still equals the header: fails, asking for a bump.
-// - `VERSION` was bumped: `UPDATE_VIEW_API=1 ctest -R loa_view_api` rewrites `api.txt`;
-//   without it the check fails as stale. A removed or changed line needs a major bump,
-//   additions alone a minor one.
-//
-// Listing format: blocks sorted by their first line. A type is `struct|class|enum
-// <qualified name>` followed by its public members indented by two spaces (nested
-// types' members by four); any other declaration is one `<namespace>: <declaration>`
-// line. Whitespace is collapsed and comments are dropped.
+// Listing: one sorted line per declaration, `<enclosing scopes> › <declaration>` with comments and
+// preprocessor lines dropped, whitespace collapsed and private members left out.
 
 #include <filesystem>
 #include <string>
@@ -20,7 +14,6 @@
 
 namespace loa::view::api {
 
-// The listing of every header directly in `include_dir`.
 [[nodiscard]] std::string render(const std::filesystem::path& include_dir);
 
 struct GateResult {

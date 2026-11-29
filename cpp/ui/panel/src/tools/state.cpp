@@ -98,7 +98,7 @@ bool State::block_open(std::string_view key) const { return !filter_.empty() || 
 std::vector<const RemoteHost*> State::visible_hosts() const {
     std::vector<const RemoteHost*> out;
     for (const auto& h : hosts_)
-        if (filter_.matches(h.alias) || filter_.matches(h.hostname)) out.push_back(&h);
+        if (filter_.matches(h.alias) || filter_.matches(h.entry.host)) out.push_back(&h);
     return out;
 }
 
@@ -238,7 +238,7 @@ std::optional<Event> State::handle(Message message) {
             } else if constexpr (std::is_same_v<M, msg::LimitSet>) {
                 if (!limits_) return std::nullopt;
                 auto& l = limits_->limits;
-                (m.limit == Limit::ReadOnly ? l.read_only : m.limit == Limit::Commands ? l.commands_allowed : l.auto_approve) = m.on;
+                (m.limit == Limit::ReadOnly ? l.read_only : m.limit == Limit::Commands ? l.commands : l.auto_approve) = m.on;
             } else if constexpr (std::is_same_v<M, msg::LimitsAddPath>) {
                 if (limits_) limits_->add_path();
             } else if constexpr (std::is_same_v<M, msg::LimitsRemovePath>) {

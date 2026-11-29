@@ -172,7 +172,7 @@ std::vector<std::string> State::other_agents() const {
 std::optional<ModelSpec> State::model_choice(std::string_view label) const {
     if (label == MODEL_DEFAULT) return std::nullopt;
     if (model_ && label_of(model_) == label) return model_;
-    return ModelSpec{std::string(label)};
+    return ModelSpec::one(std::string(label));
 }
 
 std::vector<std::string> State::model_options() const {
