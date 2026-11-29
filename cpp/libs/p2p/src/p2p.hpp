@@ -10,6 +10,7 @@
 #include "loa/bus/bus.hpp"
 #include "loa/p2p/node.hpp"
 #include "loa/runtime/db.hpp"
+#include "loa/runtime/time.hpp"
 
 namespace loa::p2p {
 
@@ -160,19 +161,59 @@ inline constexpr trust::Action SESSION_ACTIONS[4] = {trust::Action::view, trust:
 class GrantAccess {
   public:
     explicit GrantAccess(std::shared_ptr<const trust::Store> store) : store_(std::move(store)) {}
+
     // Proven grants neither expired nor revoked at `now`.
-    [[nodiscard]] std::vector<trust::VerifiedGrant> live(const NodeId& peer, std::int64_t now) const;
-    [[nodiscard]] bool allows(const NodeId& peer, const trust::Request& request) const;
-    void set(const NodeId& peer, std::vector<trust::VerifiedGrant> grants);
-    [[nodiscard]] std::vector<trust::Action> session_actions(const NodeId& peer, const trust::SessionFacts& facts) const;
+    [[nodiscard]] std::vector<trust::VerifiedGrant> live(const NodeId& peer, std::int64_t now) const {
+        std::vector<trust::VerifiedGrant> held;
+        {
+            std::scoped_lock lock(mutex_);
+            if (auto it = held_.find(peer); it != held_.end()) held = it->second;
+        }
+        std::erase_if(held, [&](const trust::VerifiedGrant& g) {
+            return g.expires_ms() <= now ||
+                   std::ranges::any_of(g.chain(), [&](const trust::Link& link) { return store_->is_revoked(link.grant); });
+        });
+        return held;
+    }
+    [[nodiscard]] bool allows(const NodeId& peer, const trust::Request& request) const {
+        const auto now = runtime::time::now_ms();
+        return std::ranges::any_of(live(peer, now), [&](const auto& g) { return g.authorize(request, now).has_value(); });
+    }
+    void set(const NodeId& peer, std::vector<trust::VerifiedGrant> grants) {
+        std::scoped_lock lock(mutex_);
+        held_.insert_or_assign(peer, std::move(grants));
+    }
+    [[nodiscard]] std::vector<trust::Action> session_actions(const NodeId& peer, const trust::SessionFacts& facts) const {
+        std::vector<trust::Action> out;
+        for (const auto action : SESSION_ACTIONS)
+            if (allows(peer, trust::Request::session(action, facts))) out.push_back(action);
+        return out;
+    }
     // `action` on the session, or on the turn `node` is in.
-    [[nodiscard]] bool allows_in(const NodeId& peer, const core::Dom& dom, trust::Action action,
-                                 std::optional<core::NodeId> node) const;
+    [[nodiscard]] bool allows_in(const NodeId& peer, const core::Dom& dom, trust::Action action, std::optional<core::NodeId> node) const {
+        const auto facts = trust::SessionFacts::from_dom(dom);
+        const auto now = runtime::time::now_ms();
+        const auto turn = node ? trust::turn_of(dom, *node) : std::nullopt;
+        return facts && std::ranges::any_of(live(peer, now), [&](const trust::VerifiedGrant& grant) {
+                   return grant.authorize(trust::Request::session(action, *facts), now).has_value() ||
+                          (turn && grant.authorize(trust::Request::turn(action, *facts, *turn), now).has_value());
+               });
+    }
     // Whether `peer` proved `action` on a non-session `resource` (sandbox, SSH, surface, folder).
-    [[nodiscard]] bool covers(const NodeId& peer, const trust::Resource& resource, trust::Action action) const;
+    [[nodiscard]] bool covers(const NodeId& peer, const trust::Resource& resource, trust::Action action) const {
+        namespace r = trust::resource;
+        if (std::holds_alternative<r::Sandbox>(resource)) return allows(peer, trust::Request::sandbox(action));
+        if (const auto* ssh = std::get_if<r::Ssh>(&resource)) return allows(peer, trust::Request::ssh(action, ssh->host));
+        if (const auto* surface = std::get_if<r::Surface>(&resource)) return allows(peer, trust::Request::surface(action, surface->uri));
+        if (const auto* folder = std::get_if<r::Folder>(&resource)) return allows(peer, trust::Request::folder(action, folder->path));
+        return false;
+    }
     // `bus::Authorize`: drafts of peers holding a drive grant on the turn they touch.
     [[nodiscard]] Result<> authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
-                                     const core::Dom& dom) const;
+                                     const core::Dom& dom) const {
+        if (allows_in(trust::from_bus(requester), dom, trust::Action::drive, draft.node)) return {};
+        return fail(Errc::permission_denied, "no drive grant on " + session.str() + " for this peer");
+    }
 
   private:
     std::shared_ptr<const trust::Store> store_;

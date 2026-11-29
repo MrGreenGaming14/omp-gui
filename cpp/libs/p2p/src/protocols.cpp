@@ -56,64 +56,6 @@ Result<T> with_timeout(std::chrono::milliseconds timeout, std::string what, Work
 
 } // namespace
 
-// ---------------------------------------------------------------- grant checks
-
-std::vector<trust::VerifiedGrant> GrantAccess::live(const NodeId& peer, std::int64_t now) const {
-    std::vector<trust::VerifiedGrant> held;
-    {
-        std::scoped_lock lock(mutex_);
-        if (auto it = held_.find(peer); it != held_.end()) held = it->second;
-    }
-    std::erase_if(held, [&](const trust::VerifiedGrant& g) {
-        return g.expires_ms() <= now ||
-               std::ranges::any_of(g.chain(), [&](const trust::Link& link) { return store_->is_revoked(link.grant); });
-    });
-    return held;
-}
-
-bool GrantAccess::allows(const NodeId& peer, const Request& request) const {
-    const auto now = now_ms();
-    return std::ranges::any_of(live(peer, now), [&](const auto& g) { return g.authorize(request, now).has_value(); });
-}
-
-void GrantAccess::set(const NodeId& peer, std::vector<trust::VerifiedGrant> grants) {
-    std::scoped_lock lock(mutex_);
-    held_.insert_or_assign(peer, std::move(grants));
-}
-
-std::vector<Action> GrantAccess::session_actions(const NodeId& peer, const trust::SessionFacts& facts) const {
-    std::vector<Action> out;
-    for (Action action : SESSION_ACTIONS)
-        if (allows(peer, Request::session(action, facts))) out.push_back(action);
-    return out;
-}
-
-bool GrantAccess::allows_in(const NodeId& peer, const core::Dom& dom, Action action, std::optional<core::NodeId> node) const {
-    const auto facts = trust::SessionFacts::from_dom(dom);
-    if (!facts) return false;
-    const auto now = now_ms();
-    const auto turn = node ? trust::turn_of(dom, *node) : std::nullopt;
-    return std::ranges::any_of(live(peer, now), [&](const trust::VerifiedGrant& grant) {
-        return grant.authorize(Request::session(action, *facts), now).has_value() ||
-               (turn && grant.authorize(Request::turn(action, *facts, *turn), now).has_value());
-    });
-}
-
-bool GrantAccess::covers(const NodeId& peer, const trust::Resource& resource, Action action) const {
-    namespace r = trust::resource;
-    if (std::holds_alternative<r::Sandbox>(resource)) return allows(peer, Request::sandbox(action));
-    if (const auto* ssh = std::get_if<r::Ssh>(&resource)) return allows(peer, Request::ssh(action, ssh->host));
-    if (const auto* surface = std::get_if<r::Surface>(&resource)) return allows(peer, Request::surface(action, surface->uri));
-    if (const auto* folder = std::get_if<r::Folder>(&resource)) return allows(peer, Request::folder(action, folder->path));
-    return false;
-}
-
-Result<> GrantAccess::authorize(const bus::SessionId& session, const bus::NodeKey& requester, const core::Draft& draft,
-                                const core::Dom& dom) const {
-    if (allows_in(trust::from_bus(requester), dom, Action::drive, draft.node)) return {};
-    return fail(Errc::permission_denied, "no drive grant on " + session.str() + " for this peer");
-}
-
 // ---------------------------------------------------------------- grant handshake
 
 Result<> challenge(Parts& parts, const NodeId& peer, Stream& stream) {
