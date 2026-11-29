@@ -23,11 +23,6 @@ namespace loa::app_runtime {
 
 namespace {
 
-template <class... F>
-struct Overloaded : F... {
-    using F::operator()...;
-};
-
 bool dom_busy(const core::Dom& dom) {
     return std::ranges::any_of(dom_turns(dom), [](const core::Node* turn) {
         auto status = turn->str_attr(core::attr::STATUS);
@@ -37,16 +32,12 @@ bool dom_busy(const core::Dom& dom) {
 }
 
 bool touches_turn_status(const core::Dom& dom, const core::Patch& patch) {
-    return std::visit(Overloaded{
-                          [](const core::op::Insert& insert) { return insert.kind == core::ElementKind::Turn; },
-                          [&](const core::op::Set& set) {
-                              const core::Node* node = dom.get(patch.node);
-                              return set.name == core::attr::STATUS && node && node->kind == core::ElementKind::Turn;
-                          },
-                          [](const core::op::Remove&) { return true; },
-                          [](const core::op::Append&) { return false; },
-                      },
-                      patch.op);
+    if (const auto* insert = std::get_if<core::op::Insert>(&patch.op)) return insert->kind == core::ElementKind::Turn;
+    if (const auto* set = std::get_if<core::op::Set>(&patch.op)) {
+        const core::Node* node = dom.get(patch.node);
+        return set->name == core::attr::STATUS && node && node->kind == core::ElementKind::Turn;
+    }
+    return std::holds_alternative<core::op::Remove>(patch.op);
 }
 
 // The event `patch` (already applied to `dom`) stands for, besides itself.
@@ -58,27 +49,15 @@ std::optional<SessionEvent> derive(const SessionId& session, const core::Dom& do
     const auto* set = std::get_if<core::op::Set>(&patch.op);
     if (insert && node->kind == core::ElementKind::Turn) return session_event::TurnStarted{session, node->id};
     if (insert && node->kind == core::ElementKind::Compaction) return session_event::Compaction{session, node->id};
+    if (set && set->name != core::attr::STATUS) return std::nullopt;
     if ((insert || set) && node->kind == core::ElementKind::Decision) {
-        if (set && set->name != core::attr::STATUS) return std::nullopt;
         auto parsed = status ? core::parse<core::DecisionStatus>(*status) : std::nullopt;
-        if (!parsed) return std::nullopt;
-        switch (*parsed) {
-        case core::DecisionStatus::Waiting: return session_event::DecisionWaiting{session, node->id};
-        case core::DecisionStatus::Answered: return session_event::DecisionAnswered{session, node->id};
-        case core::DecisionStatus::Expired:
-        case core::DecisionStatus::Cancelled: return std::nullopt;
-        }
-    }
-    if (set && node->kind == core::ElementKind::Turn && set->name == core::attr::STATUS) {
+        if (parsed == core::DecisionStatus::Waiting) return session_event::DecisionWaiting{session, node->id};
+        if (parsed == core::DecisionStatus::Answered) return session_event::DecisionAnswered{session, node->id};
+    } else if (set && node->kind == core::ElementKind::Turn) {
         auto parsed = status ? core::parse<core::TurnStatus>(*status) : std::nullopt;
-        if (!parsed) return std::nullopt;
-        switch (*parsed) {
-        case core::TurnStatus::Done:
-        case core::TurnStatus::Error:
-        case core::TurnStatus::Cancelled: return session_event::TurnEnded{session, node->id, *parsed};
-        case core::TurnStatus::Running:
-        case core::TurnStatus::Waiting: return std::nullopt;
-        }
+        if (parsed && *parsed != core::TurnStatus::Running && *parsed != core::TurnStatus::Waiting)
+            return session_event::TurnEnded{session, node->id, *parsed};
     }
     return std::nullopt;
 }
@@ -91,14 +70,6 @@ bool keeps_history(const core::Dom& dom) {
 }
 
 } // namespace
-
-// ---- WriterFeed ------------------------------------------------------------
-
-WriterFeed::WriterFeed(std::shared_ptr<bus::SessionWriter> writer, bus::Policy policy)
-    : writer_(std::move(writer)), policy_(policy) {}
-WriterFeed::~WriterFeed() = default;
-WriterFeed::WriterFeed(WriterFeed&&) noexcept = default;
-WriterFeed& WriterFeed::operator=(WriterFeed&&) noexcept = default;
 
 contracts::Awaitable<std::optional<Feed>> WriterFeed::next() {
     for (;;) {
@@ -137,12 +108,9 @@ contracts::Awaitable<std::optional<Feed>> WriterFeed::next() {
     }
 }
 
-// ---- Session ---------------------------------------------------------------
-
 Session::Session(SessionId id, session::Live live, core::Dom dom)
-    : id_(std::move(id)), writer_(std::move(live.writer)), journal_(std::move(live.journal)), dom_(std::move(dom)) {
-    busy_ = dom_busy(dom_);
-    summary_ = contracts::SessionSummary::from_dom(dom_, false);
+    : id_(std::move(id)), writer_(std::move(live.writer)), journal_(std::move(live.journal)) {
+    reload(std::move(dom));
 }
 
 std::optional<std::string_view> Session::harness_id() const {
@@ -165,8 +133,6 @@ void Session::attach(HarnessPtr harness) {
     reload(writer_->with_dom([](const core::Dom& dom) { return dom; }));
 }
 
-HarnessPtr Session::detach() { return std::exchange(harness_, nullptr); }
-
 std::expected<PatchPtr, core::ApplyError> Session::apply(bus::Event event) {
     const std::uint64_t seq = dom_.seq();
     if (auto* patch = std::get_if<bus::event::Patch>(&event)) {
@@ -188,24 +154,6 @@ std::expected<PatchPtr, core::ApplyError> Session::apply(bus::Event event) {
     }
     return nullptr;
 }
-
-// ---- Sessions --------------------------------------------------------------
-
-const Session* Sessions::get(std::string_view id) const {
-    auto it = open_.find(id);
-    return it == open_.end() ? nullptr : &it->second;
-}
-
-Session* Sessions::get_mut(std::string_view id) {
-    auto it = open_.find(id);
-    return it == open_.end() ? nullptr : &it->second;
-}
-
-const Session* Sessions::active() const { return active_ ? get(active_->as_str()) : nullptr; }
-
-Session* Sessions::active_mut() { return active_ ? get_mut(active_->as_str()) : nullptr; }
-
-bool Sessions::is_active(std::string_view id) const { return active_ && active_->as_str() == id; }
 
 std::expected<std::pair<SessionId, std::shared_ptr<bus::SessionWriter>>, std::string> Sessions::create(
     const session::Library& library) {
@@ -278,8 +226,6 @@ Change Sessions::apply(std::string_view id, bus::Event event) {
     auto derived = derive(session->id_, session->dom_, *patch);
     return change::Patch{std::move(patch), std::move(derived), summary_changed, turn_changed};
 }
-
-// ---- free functions --------------------------------------------------------
 
 Recents recents(const session::Library& library) {
     Recents out;

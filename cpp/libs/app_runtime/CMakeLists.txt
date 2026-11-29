@@ -1,8 +1,6 @@
 add_library(loa_app_runtime STATIC
-  src/feed.cpp
   src/harnesses.cpp
   src/lifecycle.cpp
-  src/runtime.cpp
   src/session.cpp)
 add_library(loa::app_runtime ALIAS loa_app_runtime)
 target_include_directories(loa_app_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

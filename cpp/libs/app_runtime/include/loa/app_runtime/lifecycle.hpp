@@ -1,12 +1,12 @@
 #pragma once
 
-// The session lifecycle without a UI. The app hands each `Command` to `Runtime::dispatch` and
-// gets a `Transition` back: effects to run, each resolving to a `Completion` the app dispatches
-// as `command::Completed`, and events to react to, in order.
+// The session lifecycle without a UI. The app hands each `Command` to `Runtime::dispatch` and gets a
+// `Transition` back: effects to run, each resolving to a `Completion` the app dispatches as
+// `command::Completed`, and events to react to, in order.
 //
-// Starting, resuming and spawning is a handshake: the runtime emits
-// `runtime_event::PrepareSession` with the base config; the app adds its areas' parts and
-// dispatches `command::Prepared`, which launches the harness exactly once.
+// Starting, resuming and spawning is a handshake: the runtime emits `runtime_event::PrepareSession` with the
+// base config; the app adds its areas' parts and dispatches `command::Prepared`, which launches the harness
+// exactly once.
 
 #include <array>
 #include <cstddef>
@@ -14,7 +14,6 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -116,14 +115,6 @@ struct Session {
 struct Notice {
     std::string text;
 };
-// A new session's harness failed to start; the session is gone.
-struct StartFailed {
-    SessionId id;
-};
-// The prompt is dropped.
-struct ResumeFailed {
-    SessionId id;
-};
 // Continue the active session in a new one, in `folder` when set.
 struct ContinueRequested {
     std::optional<std::filesystem::path> folder;
@@ -134,25 +125,24 @@ struct SendRequested {
     SessionId id;
     contracts::Prompt prompt;
 };
-struct SessionStarted {
-    SessionId id;
-};
-struct TurnStarted {
-    SessionId id;
-};
-struct TurnEnded {
-    SessionId id;
-};
-struct SummaryChanged {
-    SessionId id;
-};
-struct StatusChanged {
-    SessionId id;
-};
 // Back to the composer, which stops waiting for its turn.
 struct PromptReturned {
     contracts::Prompt prompt;
 };
+// Events about session `id`: StartFailed means a new session's harness failed to start and the session is
+// gone; ResumeFailed drops the prompt.
+#define LOA_SESSION_EVENT(Name) \
+    struct Name {               \
+        SessionId id;           \
+    };
+LOA_SESSION_EVENT(StartFailed)
+LOA_SESSION_EVENT(ResumeFailed)
+LOA_SESSION_EVENT(SessionStarted)
+LOA_SESSION_EVENT(TurnStarted)
+LOA_SESSION_EVENT(TurnEnded)
+LOA_SESSION_EVENT(SummaryChanged)
+LOA_SESSION_EVENT(StatusChanged)
+#undef LOA_SESSION_EVENT
 } // namespace runtime_event
 
 using RuntimeEvent = std::variant<runtime_event::PrepareSession, runtime_event::Session, runtime_event::Notice, runtime_event::StartFailed,
@@ -200,19 +190,8 @@ using Command = std::variant<command::Start, command::Open, command::Send, comma
 
 using Launch = std::move_only_function<Effect(OperationId, contracts::SessionConfig)>;
 
-struct Pending {
-    SessionId session;
-    Launch launch; // empty once launched
-};
-
-struct Operations {
-    std::map<OperationId, Pending> pending;
-    OperationId next = 0;
-};
-
 // A frame of feed events, applied one at a time so reactions see the post-patch DOM.
 class FeedBatch {
-  private:
     friend class Runtime;
     FeedBatch() = default;
 

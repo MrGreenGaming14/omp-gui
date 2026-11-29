@@ -1,8 +1,7 @@
 #pragma once
 
-// Live sessions: the runtime's copy of each open session's DOM, the feed that
-// keeps it in step with the session writer, and the Recents listing (port of
-// `loa_runtime::session`).
+// Live sessions: the runtime's copy of each open session's DOM, the feed that keeps it in step with the session
+// writer, and the Recents listing.
 
 #include <chrono>
 #include <cstdint>
@@ -13,7 +12,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -34,22 +32,19 @@ using bus::SessionId;
 using HarnessPtr = std::shared_ptr<contracts::HarnessSession>;
 using PatchPtr = std::shared_ptr<const core::Patch>;
 
-// How long a feed gathers the events that arrive while it waits: one frame, so a streamed
-// burst reaches the app as one update.
+// How long a feed gathers the events that arrive while it waits, so a streamed burst is one update.
 inline constexpr std::chrono::milliseconds FRAME{16};
 
 // What happened to a session, as every app area sees it.
 namespace session_event {
-// This session became the one the chat shows; `nullopt` when none is.
+// The session the chat shows; `nullopt` when none is.
 struct Activated {
     std::optional<SessionId> id;
 };
-// The session's DOM was replaced wholesale: started, opened from its journal, or resynced
-// after its feed fell behind.
+// The DOM was replaced wholesale: started, opened from its journal, or resynced after the feed fell behind.
 struct Loaded {
     SessionId id;
 };
-// One patch was applied.
 struct Patch {
     SessionId id;
     PatchPtr patch;
@@ -65,12 +60,10 @@ struct TurnEnded {
     core::NodeId turn;
     core::TurnStatus status;
 };
-// A `<decision>` waits for an answer.
 struct DecisionWaiting {
     SessionId session;
     core::NodeId decision;
 };
-// A `<decision>` was answered.
 struct DecisionAnswered {
     SessionId session;
     core::NodeId decision;
@@ -91,8 +84,7 @@ using SessionEvent =
                  session_event::TurnEnded, session_event::DecisionWaiting, session_event::DecisionAnswered,
                  session_event::Compaction, session_event::Closed>;
 
-// What a session writer's feed delivers: the session's feed in the app, a peer's mirror in
-// the peers area.
+// What a session writer's feed delivers.
 namespace feed {
 // The writer's DOM when the feed (re)subscribed; events follow it.
 struct Synced {
@@ -108,14 +100,11 @@ struct Ended {};
 
 using Feed = std::variant<feed::Synced, feed::Events, feed::Ended>;
 
-// The DOM of `writer`, then the events that arrive within each frame as one batch;
-// resubscribes after falling behind and ends with `feed::Ended` once the writer closes.
+// The DOM of `writer`, then each frame's events as one batch; resubscribes after falling behind and ends with
+// `feed::Ended` once the writer closes.
 class WriterFeed final : public Source<Feed> {
   public:
-    WriterFeed(std::shared_ptr<bus::SessionWriter> writer, bus::Policy policy);
-    ~WriterFeed() override;
-    WriterFeed(WriterFeed&&) noexcept;
-    WriterFeed& operator=(WriterFeed&&) noexcept;
+    WriterFeed(std::shared_ptr<bus::SessionWriter> writer, bus::Policy policy) : writer_(std::move(writer)), policy_(policy) {}
 
     contracts::Awaitable<std::optional<Feed>> next() override;
 
@@ -126,7 +115,6 @@ class WriterFeed final : public Source<Feed> {
     bool ended_ = false;
 };
 
-// One open session.
 class Session {
   public:
     Session(Session&&) noexcept = default;
@@ -137,25 +125,23 @@ class Session {
     [[nodiscard]] const core::Dom& dom() const noexcept { return dom_; }
     // The session's single writer: the `PatchSink` adapters write through.
     [[nodiscard]] const std::shared_ptr<bus::SessionWriter>& writer() const noexcept { return writer_; }
-    // The session's journal, for forks, rewinds and reads of past states.
+    // For forks, rewinds and reads of past states.
     [[nodiscard]] const std::shared_ptr<bus::JournalWriter>& journal() const noexcept { return journal_; }
-    // The running harness; null until the session is started or resumed.
+    // Null until the session is started or resumed.
     [[nodiscard]] const HarnessPtr& harness() const noexcept { return harness_; }
-    // Id of the harness the session runs on: the running one, else the `harness` attribute
-    // of its `<session>`.
+    // The running harness's id, else the `harness` attribute of its `<session>`.
     [[nodiscard]] std::optional<std::string_view> harness_id() const;
     // A turn runs or waits, or a prompt was sent and its turn hasn't started.
     [[nodiscard]] bool is_busy() const noexcept { return busy_; }
     [[nodiscard]] bool has_turns() const;
-    // The sidebar entry of the session, kept in step with the DOM.
+    // The sidebar entry, kept in step with the DOM.
     [[nodiscard]] const std::optional<contracts::SessionSummary>& summary() const noexcept { return summary_; }
 
     void set_busy(bool busy) noexcept { busy_ = busy; }
-    // Attaches the harness that now drives the session and catches the DOM up with what it
-    // wrote while starting.
+    // Attaches the harness that now drives the session and catches the DOM up with what it wrote while starting.
     void attach(HarnessPtr harness);
-    // Takes the running harness off the session; the next send resumes it on a fresh harness.
-    HarnessPtr detach();
+    // The next send resumes it on a fresh harness.
+    HarnessPtr detach() { return std::exchange(harness_, nullptr); }
 
   private:
     friend class Sessions;
@@ -180,7 +166,6 @@ struct Loaded {};
 struct Patch {
     PatchPtr patch;
     std::optional<SessionEvent> derived;
-    // The session's sidebar entry changed.
     bool summary_changed = false;
     // The patch changed a turn's status, so the busy flag may have changed.
     bool turn_changed = false;
@@ -194,19 +179,20 @@ class Sessions {
   public:
     using Map = std::map<SessionId, Session, std::less<>>;
 
-    // Harness new sessions start on.
     std::optional<std::string> harness;
 
-    [[nodiscard]] const Session* get(std::string_view id) const;
-    [[nodiscard]] Session* get_mut(std::string_view id);
+    [[nodiscard]] const Session* get(std::string_view id) const {
+        auto it = open_.find(id);
+        return it == open_.end() ? nullptr : &it->second;
+    }
+    [[nodiscard]] Session* get_mut(std::string_view id) { return const_cast<Session*>(std::as_const(*this).get(id)); }
     // The session the chat shows.
-    [[nodiscard]] const Session* active() const;
-    [[nodiscard]] Session* active_mut();
+    [[nodiscard]] const Session* active() const { return active_ ? get(active_->as_str()) : nullptr; }
+    [[nodiscard]] Session* active_mut() { return active_ ? get_mut(active_->as_str()) : nullptr; }
     [[nodiscard]] const std::optional<SessionId>& active_id() const noexcept { return active_; }
-    [[nodiscard]] bool is_active(std::string_view id) const;
+    [[nodiscard]] bool is_active(std::string_view id) const { return active_ && active_->as_str() == id; }
     // The session whose harness is starting or resuming.
     [[nodiscard]] const std::optional<SessionId>& starting() const noexcept { return starting_; }
-    // Every open session, by id.
     [[nodiscard]] const Map& iter() const noexcept { return open_; }
 
     void set_active(std::optional<SessionId> id) { active_ = std::move(id); }
@@ -215,10 +201,10 @@ class Sessions {
     // Creates a new session's journal in `library` and its writer.
     [[nodiscard]] std::expected<std::pair<SessionId, std::shared_ptr<bus::SessionWriter>>, std::string> create(
         const session::Library& library);
-    // Opens a session from its journal in `library` unless it is open already.
+    // Opens a session from its journal unless it is open already.
     [[nodiscard]] std::expected<void, std::string> load(const session::Library& library, std::string_view id);
-    // Closes a session's writer and releases its journal in `library`, deleting the journal
-    // too when `delete_`. Returns the session if it was open and the error closing it.
+    // Closes a session's writer and releases its journal, deleting it too when `delete_`. Returns the session if
+    // it was open and the error closing it.
     std::pair<std::optional<Session>, std::optional<std::string>> close(const session::Library& library,
                                                                         std::string_view id, bool delete_);
     // Replaces the runtime's copy with the writer's DOM when that is newer.
@@ -232,24 +218,21 @@ class Sessions {
     std::optional<SessionId> starting_;
 };
 
-// What `recents` found: summaries newest first, a note per unreadable session, and the
-// empty sessions to delete.
+// Summaries newest first, a note per unreadable session, and the empty sessions to delete.
 struct Recents {
     std::vector<contracts::SessionSummary> summaries;
     std::vector<std::string> problems;
     std::vector<std::string> empty;
 };
 
-// Lists the library's sessions for Recents, newest first, with titles from their DOMs.
-// Sessions without a turn hold nothing to keep and come back in `empty` for the caller to
-// delete (`Runtime::delete_empty`), unless they continue another session. Reads every
-// journal: run it off the UI thread.
+// Lists the library's sessions for Recents. Sessions without a turn come back in `empty` for the caller to
+// delete (`Runtime::delete_empty`), unless they continue another session. Reads every journal: run it off the
+// UI thread.
 [[nodiscard]] Recents recents(const session::Library& library);
 
 // The `<turn>` children of the session root, oldest first.
 [[nodiscard]] std::vector<const core::Node*> dom_turns(const core::Dom& dom);
 
-// The folder a session works in, from its DOM.
 [[nodiscard]] std::optional<std::filesystem::path> session_cwd(const core::Dom& dom);
 
 // A unique session id: creation time, process and a counter.

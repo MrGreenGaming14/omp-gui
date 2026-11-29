@@ -23,30 +23,42 @@ void give_back(std::string notice, std::optional<contracts::Prompt> prompt, Tran
     if (prompt) out.events.emplace_back(runtime_event::PromptReturned{std::move(*prompt)});
 }
 
-// Each coroutine takes its captures by value, rather than closing over an
-// effect lambda whose lifetime ends when the app calls it.
+// Each coroutine takes its arguments by value rather than closing over an effect lambda whose lifetime ends
+// when the app calls it.
 contracts::Awaitable<Completion> start_effect(OperationId operation, SessionId id, std::shared_ptr<contracts::Adapter> adapter,
-                                               std::shared_ptr<bus::SessionWriter> writer, contracts::SessionConfig config,
+                                               std::shared_ptr<core::PatchSink> sink, contracts::SessionConfig config,
                                                std::optional<contracts::Prompt> prompt) {
-    std::shared_ptr<core::PatchSink> sink = std::move(writer);
     auto result = co_await adapter->start(std::move(config), std::move(sink));
-    if (result)
-        co_return completion::Started{operation, std::move(id), HarnessPtr(std::move(*result)), std::move(prompt)};
-    co_return completion::Started{operation, std::move(id), std::unexpected(result.error().message()), std::move(prompt)};
+    std::expected<HarnessPtr, std::string> harness;
+    if (result) harness = HarnessPtr(std::move(*result));
+    else harness = std::unexpected(result.error().message());
+    co_return completion::Started{operation, std::move(id), std::move(harness), std::move(prompt)};
 }
 
 contracts::Awaitable<Completion> resume_effect(OperationId operation, SessionId id, std::shared_ptr<contracts::Adapter> adapter,
                                                 core::Dom dom, std::shared_ptr<core::PatchSink> sink,
                                                 contracts::SessionConfig config, contracts::Prompt prompt) {
     auto result = co_await adapter->resume(std::move(config), dom, std::move(sink));
-    if (result) co_return completion::Resumed{operation, std::move(id), HarnessPtr(std::move(*result)), std::move(prompt)};
-    co_return completion::Resumed{operation, std::move(id), std::unexpected(ResumeError::from(result.error())), std::move(prompt)};
+    std::expected<HarnessPtr, ResumeError> harness;
+    if (result) harness = HarnessPtr(std::move(*result));
+    else harness = std::unexpected(ResumeError::from(result.error()));
+    co_return completion::Resumed{operation, std::move(id), std::move(harness), std::move(prompt)};
 }
 
 contracts::Awaitable<Completion> spawn_effect(OperationId operation, SessionId id, SpawnStart start,
                                                contracts::SessionConfig config, std::optional<contracts::Prompt> prompt) {
     auto result = co_await start(std::move(config));
     co_return completion::Spawned{operation, std::move(id), std::move(result), std::move(prompt)};
+}
+
+// A launch calling `effect(operation, config)` once the app ran it.
+template <typename F>
+Launch launch(F effect) {
+    return [effect = std::move(effect)](OperationId operation, contracts::SessionConfig config) mutable -> Effect {
+        return [effect = std::move(effect), operation, config = std::move(config)]() mutable {
+            return effect(operation, std::move(config));
+        };
+    };
 }
 
 // Runs a harness call; `release` reports it as the stop of a closed session's harness.
@@ -91,11 +103,9 @@ Transition Runtime::dispatch(Command command) {
                    [&](command::Close& c) { close(c.id, c.delete_, out); },
                    [&](command::SetAccess& c) { change_access(std::move(c.id), out); },
                    [&](command::Prepared& c) {
-                       auto it = operations_.pending.find(c.operation);
-                       if (it != operations_.pending.end() && it->second.launch) {
-                           Launch launch = std::move(it->second.launch);
-                           out.effects.push_back(launch(c.operation, std::move(c.config)));
-                       }
+                       auto it = pending_.find(c.operation);
+                       if (it != pending_.end() && it->second.second)
+                           out.effects.push_back(std::exchange(it->second.second, nullptr)(c.operation, std::move(c.config)));
                    },
                    [&](command::Completed& c) { complete(std::move(c.completion), out); },
                },
@@ -127,8 +137,8 @@ contracts::SessionConfig Runtime::base_config(std::string_view session_id, std::
 
 void Runtime::prepare(SessionId session, std::string harness, bool resume, contracts::SessionConfig config, Launch launch,
                       Transition& out) {
-    const OperationId operation = operations_.next++;
-    operations_.pending.insert_or_assign(operation, Pending{std::move(session), std::move(launch)});
+    const OperationId operation = next_operation_++;
+    pending_.insert_or_assign(operation, std::pair{std::move(session), std::move(launch)});
     out.events.emplace_back(runtime_event::PrepareSession{operation, std::move(config), std::move(harness), resume});
 }
 
@@ -143,16 +153,11 @@ void Runtime::start(std::optional<contracts::Prompt> prompt, Transition& out) {
     auto [id, writer] = std::move(*created);
     sessions_.set_starting(id);
     auto config = base_config(id.as_str(), harness, nullptr);
-    SessionId session = id;
-    Launch launch = [adapter = std::move(adapter), writer = std::move(writer), id = std::move(id),
-                     prompt = std::move(prompt)](OperationId operation, contracts::SessionConfig config) mutable -> Effect {
-        return [adapter = std::move(adapter), writer = std::move(writer), id = std::move(id),
-                config = std::move(config), prompt = std::move(prompt), operation]() mutable {
-            return start_effect(operation, std::move(id), std::move(adapter), std::move(writer), std::move(config),
-                                std::move(prompt));
-        };
+    auto effect = [adapter = std::move(adapter), writer = std::move(writer), id, prompt = std::move(prompt)](
+                      OperationId operation, contracts::SessionConfig config) mutable {
+        return start_effect(operation, std::move(id), std::move(adapter), std::move(writer), std::move(config), std::move(prompt));
     };
-    prepare(std::move(session), std::move(harness), false, std::move(config), std::move(launch), out);
+    prepare(std::move(id), std::move(harness), false, std::move(config), launch(std::move(effect)), out);
 }
 
 void Runtime::resume(contracts::Prompt prompt, Transition& out) {
@@ -172,15 +177,12 @@ void Runtime::resume(contracts::Prompt prompt, Transition& out) {
     auto config = base_config(id.as_str(), harness, &dom);
     sessions_.set_starting(id);
     sessions_.harness = harness;
-    Launch launch = [adapter = std::move(adapter), dom = std::move(dom), sink = std::move(sink), id = id,
-                     prompt = std::move(prompt)](OperationId operation, contracts::SessionConfig config) mutable -> Effect {
-        return [adapter = std::move(adapter), dom = std::move(dom), sink = std::move(sink), id = std::move(id),
-                config = std::move(config), prompt = std::move(prompt), operation]() mutable {
-            return resume_effect(operation, std::move(id), std::move(adapter), std::move(dom), std::move(sink),
-                                 std::move(config), std::move(prompt));
-        };
+    auto effect = [adapter = std::move(adapter), dom = std::move(dom), sink = std::move(sink), id,
+                   prompt = std::move(prompt)](OperationId operation, contracts::SessionConfig config) mutable {
+        return resume_effect(operation, std::move(id), std::move(adapter), std::move(dom), std::move(sink), std::move(config),
+                             std::move(prompt));
     };
-    prepare(std::move(id), std::move(harness), true, std::move(config), std::move(launch), out);
+    prepare(std::move(id), std::move(harness), true, std::move(config), launch(std::move(effect)), out);
 }
 
 void Runtime::continue_in_new_session(contracts::Prompt prompt, Transition& out) const {
@@ -211,13 +213,11 @@ void Runtime::spawn(Spawn spawn, Transition& out) {
     }
     auto config = base_config(spawn.id.as_str(), spawn.harness, nullptr);
     sessions_.set_starting(spawn.id);
-    Launch launch = [id = spawn.id, start = std::move(spawn.start), prompt = std::move(spawn.prompt)](
-                        OperationId operation, contracts::SessionConfig config) mutable -> Effect {
-        return [id = std::move(id), start = std::move(start), prompt = std::move(prompt), config = std::move(config),
-                operation]() mutable { return spawn_effect(operation, std::move(id), std::move(start), std::move(config),
-                                                          std::move(prompt)); };
+    auto effect = [id = spawn.id, start = std::move(spawn.start), prompt = std::move(spawn.prompt)](
+                      OperationId operation, contracts::SessionConfig config) mutable {
+        return spawn_effect(operation, std::move(id), std::move(start), std::move(config), std::move(prompt));
     };
-    prepare(std::move(spawn.id), std::move(spawn.harness), false, std::move(config), std::move(launch), out);
+    prepare(std::move(spawn.id), std::move(spawn.harness), false, std::move(config), launch(std::move(effect)), out);
 }
 
 void Runtime::interrupt(Transition& out) {
@@ -239,7 +239,7 @@ void Runtime::open(SessionId id, Transition& out) {
 }
 
 void Runtime::close(const SessionId& id, bool delete_, Transition& out) {
-    std::erase_if(operations_.pending, [&](const auto& entry) { return entry.second.session == id; });
+    std::erase_if(pending_, [&](const auto& entry) { return entry.second.first == id; });
     const bool was_active = sessions_.is_active(id.as_str());
     auto [session, error] = close_session(id.as_str(), delete_);
     if (error) out.events.emplace_back(runtime_event::Notice{std::move(*error)});
@@ -321,69 +321,65 @@ void Runtime::complete(Completion completion, Transition& out) {
             else return {0, nullptr};
         },
         completion);
-    if (operations_.pending.erase(operation) == 0) {
+    if (pending_.erase(operation) == 0) {
         // Its session closed meanwhile: stop what started for it.
         if (harness) out.effects.push_back(release(std::move(harness)));
         return;
     }
-    std::visit(Overloaded{
-                   [&](completion::Started& c) {
-                       if (c.result) return started(std::move(c.id), std::move(*c.result), std::move(c.prompt), out);
-                       sessions_.set_starting(std::nullopt);
-                       // Nothing ran: drop the journal it was given.
-                       auto [discarded, closed] = close_session(c.id.as_str(), true);
-                       (void)discarded;
-                       out.events.emplace_back(runtime_event::Notice{
-                           closed ? std::format("{}; {}", c.result.error(), *closed) : c.result.error()});
-                       out.events.emplace_back(runtime_event::StartFailed{std::move(c.id)});
-                   },
-                   [&](completion::Spawned& c) {
-                       if (c.result) {
-                           if (auto loaded = load_session(c.id.as_str()); loaded)
-                               return started(std::move(c.id), std::move(*c.result), std::move(c.prompt), out);
-                           else {
-                               sessions_.set_starting(std::nullopt);
-                               out.events.emplace_back(runtime_event::Notice{loaded.error()});
-                               out.effects.push_back(release(std::move(*c.result)));
-                           }
-                       } else {
-                           sessions_.set_starting(std::nullopt);
-                           // Leave no half created session behind; it may not exist.
-                           (void)library_->remove(c.id.as_str());
-                           out.events.emplace_back(runtime_event::Notice{c.result.error()});
-                       }
-                   },
-                   [&](completion::Resumed& c) {
-                       sessions_.set_starting(std::nullopt);
-                       if (c.result) {
-                           Session* session = sessions_.get_mut(c.id.as_str());
-                           if (!session) {
-                               out.effects.push_back(release(std::move(*c.result)));
-                               return;
-                           }
-                           session->attach(std::move(*c.result));
-                           open(c.id, out);
-                           out.events.emplace_back(runtime_event::SendRequested{std::move(c.id), std::move(c.prompt)});
-                           return;
-                       }
-                       const ResumeError& error = c.result.error();
-                       if (error.kind == ResumeError::Kind::Unsupported) {
-                           out.events.emplace_back(runtime_event::Notice{
-                               std::format("Can't resume this session ({}); continuing in a new session", error.message)});
-                           continue_in_new_session(std::move(c.prompt), out);
-                       } else if (error.message.find("not found") != std::string::npos) {
-                           // The harness no longer has the session's own file.
-                           out.events.emplace_back(runtime_event::Notice{
-                               "This session's harness history is gone; continuing in a new session"});
-                           continue_in_new_session(std::move(c.prompt), out);
-                       } else {
-                           out.events.emplace_back(runtime_event::Notice{error.message});
-                           out.events.emplace_back(runtime_event::ResumeFailed{std::move(c.id)});
-                       }
-                   },
-                   [](auto&) {},
-               },
-               completion);
+    if (auto* c = std::get_if<completion::Started>(&completion)) {
+        if (c->result) return started(std::move(c->id), std::move(*c->result), std::move(c->prompt), out);
+        sessions_.set_starting(std::nullopt);
+        // Nothing ran: drop the journal it was given.
+        auto closed = close_session(c->id.as_str(), true).second;
+        out.events.emplace_back(runtime_event::Notice{closed ? std::format("{}; {}", c->result.error(), *closed) : c->result.error()});
+        out.events.emplace_back(runtime_event::StartFailed{std::move(c->id)});
+    } else if (auto* c = std::get_if<completion::Spawned>(&completion)) {
+        if (c->result) {
+            auto loaded = load_session(c->id.as_str());
+            if (loaded) return started(std::move(c->id), std::move(*c->result), std::move(c->prompt), out);
+            sessions_.set_starting(std::nullopt);
+            out.events.emplace_back(runtime_event::Notice{loaded.error()});
+            out.effects.push_back(release(std::move(*c->result)));
+            return;
+        }
+        sessions_.set_starting(std::nullopt);
+        // Leave no half created session behind; it may not exist.
+        (void)library_->remove(c->id.as_str());
+        out.events.emplace_back(runtime_event::Notice{c->result.error()});
+    } else if (auto* c = std::get_if<completion::Resumed>(&completion)) {
+        sessions_.set_starting(std::nullopt);
+        if (c->result) {
+            Session* session = sessions_.get_mut(c->id.as_str());
+            if (!session) return out.effects.push_back(release(std::move(*c->result)));
+            session->attach(std::move(*c->result));
+            open(c->id, out);
+            out.events.emplace_back(runtime_event::SendRequested{std::move(c->id), std::move(c->prompt)});
+            return;
+        }
+        const ResumeError& error = c->result.error();
+        if (error.kind == ResumeError::Kind::Unsupported) {
+            out.events.emplace_back(
+                runtime_event::Notice{std::format("Can't resume this session ({}); continuing in a new session", error.message)});
+            continue_in_new_session(std::move(c->prompt), out);
+        } else if (error.message.find("not found") != std::string::npos) {
+            // The harness no longer has the session's own file.
+            out.events.emplace_back(runtime_event::Notice{"This session's harness history is gone; continuing in a new session"});
+            continue_in_new_session(std::move(c->prompt), out);
+        } else {
+            out.events.emplace_back(runtime_event::Notice{error.message});
+            out.events.emplace_back(runtime_event::ResumeFailed{std::move(c->id)});
+        }
+    }
+}
+
+std::vector<std::string> Runtime::delete_empty(std::vector<std::string> empty) const {
+    std::vector<std::string> problems;
+    for (const auto& id : empty) {
+        if (sessions_.get(id)) continue;
+        if (auto removed = library_->remove(id); !removed)
+            problems.push_back(std::format("Can't delete empty session {}: {}", id, removed.error().to_string()));
+    }
+    return problems;
 }
 
 void Runtime::started(SessionId id, HarnessPtr harness, std::optional<contracts::Prompt> prompt, Transition& out) {

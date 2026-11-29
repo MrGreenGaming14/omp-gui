@@ -28,8 +28,7 @@ void Harnesses::set_availability(std::string_view id, contracts::Availability av
 
 std::shared_ptr<contracts::Adapter> Harnesses::runnable(std::string_view id) const {
     const Harness* harness = get(id);
-    if (!harness || !harness->available) return nullptr;
-    return registry.get(id);
+    return harness && harness->available ? registry.get(id) : nullptr;
 }
 
 const Harness* Harnesses::get(std::string_view id) const {
@@ -37,15 +36,9 @@ const Harness* Harnesses::get(std::string_view id) const {
     return harness == list.end() ? nullptr : &*harness;
 }
 
-contracts::HarnessTraits Harnesses::traits(std::string_view id) const {
-    const Harness* harness = get(id);
-    return harness ? harness->traits : contracts::HarnessTraits{};
-}
+contracts::HarnessTraits Harnesses::traits(std::string_view id) const { return get(id) ? get(id)->traits : contracts::HarnessTraits{}; }
 
-std::string_view Harnesses::label(std::string_view id) const {
-    const Harness* harness = get(id);
-    return harness ? std::string_view(harness->label) : id;
-}
+std::string_view Harnesses::label(std::string_view id) const { return get(id) ? std::string_view(get(id)->label) : id; }
 
 std::string_view Harnesses::roles_id() const {
     auto harness = std::ranges::find_if(list, [](const Harness& h) { return h.traits.has_roles; });
@@ -56,8 +49,7 @@ std::optional<std::string> Harnesses::default_id() const {
     auto roles = std::ranges::find_if(list, [](const Harness& h) { return h.available && h.traits.has_roles; });
     if (roles != list.end()) return roles->id;
     auto any = std::ranges::find_if(list, &Harness::available);
-    if (any != list.end()) return any->id;
-    return std::nullopt;
+    return any != list.end() ? std::optional(any->id) : std::nullopt;
 }
 
 } // namespace loa::app_runtime

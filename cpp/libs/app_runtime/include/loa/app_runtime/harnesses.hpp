@@ -1,6 +1,6 @@
 #pragma once
 
-// The harnesses the runtime can route sessions to (port of `loa_runtime::harnesses`).
+// The harnesses the runtime can route sessions to.
 
 #include <filesystem>
 #include <memory>
@@ -17,10 +17,9 @@ namespace loa::app_runtime {
 
 // One harness as the picker and the Harnesses tab list it.
 struct Harness {
-    // Harness id, e.g. `omp`; the id its adapter registers under.
     std::string id;
     std::string label;
-    // It can be picked: its probe found it ready.
+    // Its probe found it ready.
     bool available = false;
     // Note beside it: why it can't run, or what the probe found.
     std::optional<std::string> detail;
@@ -37,31 +36,27 @@ struct Harness {
 
 // Every harness the runtime knows, with their adapters.
 struct Harnesses {
-    // Every adapter, runnable or not; `runnable` picks the ones that can start.
     contracts::Registry registry;
     std::vector<Harness> list;
 
-    // Registers `adapter` and lists it as `harness`, replacing the entry with its id, until
-    // `set_availability` reports a probe. `harness.id` is the adapter's `harness()`.
+    // Registers `adapter` and lists it as `harness` (`harness.id` is the adapter's `harness()`), replacing the
+    // entry with its id.
     void add(std::shared_ptr<contracts::Adapter> adapter, Harness harness);
 
-    // Records what harness `id`'s probe found: whether it can be picked, the note beside it
-    // and the executable sessions run.
     void set_availability(std::string_view id, contracts::Availability availability);
 
-    // The adapter of harness `id` when it can start sessions here.
+    // Null unless harness `id` can start sessions here.
     [[nodiscard]] std::shared_ptr<contracts::Adapter> runnable(std::string_view id) const;
 
     [[nodiscard]] const Harness* get(std::string_view id) const;
 
-    // What the app asks of harness `id`; the defaults for one it doesn't know.
+    // The defaults for an unknown id.
     [[nodiscard]] contracts::HarnessTraits traits(std::string_view id) const;
 
-    // Label of the harness with this id, or the id itself.
+    // The id itself when unknown.
     [[nodiscard]] std::string_view label(std::string_view id) const;
 
-    // The harness whose model catalog and roles the models area shows (omp); empty when none
-    // is compiled in.
+    // The harness whose model catalog and roles the models area shows (omp); empty when none is compiled in.
     [[nodiscard]] std::string_view roles_id() const;
 
     // The first harness with model roles (omp) when it can run, else the first that can.
