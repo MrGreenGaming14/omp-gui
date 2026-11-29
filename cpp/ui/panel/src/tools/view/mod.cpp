@@ -24,21 +24,26 @@ QLabel* bold(std::string_view s, TextRole role) {
     return l;
 }
 
+QWidget* rule_line() {
+    // Rust `rule::horizontal(1).style(style::rule)`: one pixel in the line colour.
+    constexpr int RULE_WIDTH = 1;
+    auto* rule = new QWidget;
+    rule->setAccessibleName(QStringLiteral("divider"));
+    rule->setFixedHeight(RULE_WIDTH);
+    rule->setAttribute(Qt::WA_StyledBackground, true);
+    rule->setStyleSheet(QString::fromStdString(std::format("background: {};", kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
+    return rule;
+}
+
 QWidget* card(const std::vector<QWidget*>& rows) {
     auto* content = new QWidget;
     auto* l = new QVBoxLayout(content);
     l->setContentsMargins(0, 0, 0, 0);
-    // Rust `rule::horizontal(1)`.
-    constexpr int RULE_WIDTH = 1;
     l->setSpacing(0);
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (i > 0) {
-            // Rust: a 1px rule in the line colour, inset by Xs.
-            auto* rule = new QWidget;
-            rule->setAccessibleName(QStringLiteral("divider"));
-            rule->setFixedHeight(RULE_WIDTH);
-            rule->setAttribute(Qt::WA_StyledBackground, true);
-            rule->setStyleSheet(QString::fromStdString(std::format("background: {};", kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
+            // Rust: the rule inset by Xs.
+            auto* rule = rule_line();
             auto* inset_rule = vcol({rule});
             inset_rule->layout()->setContentsMargins(spi(SpaceRole::Xs), 0, spi(SpaceRole::Xs), 0);
             l->addWidget(inset_rule);
@@ -78,6 +83,9 @@ QWidget* status_dot(kit::Tone tone) {
 
 QPushButton* primary(std::string_view s, std::function<void()> on) {
     auto* b = kw::text_button(s, ButtonKind::primary(), std::move(on));
+    // Rust: `text(s).size(Caption)` padded `[Xs, M]`.
+    b->setFont(kit::qt::font(TextRole::Caption));
+    kit::qt::style_button(*b, ButtonKind::primary(), SpaceRole::Xs, SpaceRole::M);
     b->setAccessibleName(qs(s));
     return b;
 }
@@ -130,10 +138,21 @@ QWidget* block_header(const State& s, const std::string& key, std::string_view t
     add(name, kw::label(title, TextRole::Caption, Tone::Normal));
     add(name, kw::label(std::to_string(count), TextRole::Caption, Tone::Faint));
     auto* toggle = content_button(name, title, ButtonKind::flat(), filtering ? std::function<void()>{} : view::on(send, msg::BlockOpen{key, !open}));
+    // Rust pads the toggle `[Xs, 0]`: the chevron sits at the card's edge.
+    toggle->layout()->setContentsMargins(0, spi(SpaceRole::Xs), 0, spi(SpaceRole::Xs));
     auto* r = hrow({toggle}, spi(SpaceRole::S));
     stretch(r);
     add(r, trailing);
     return r;
+}
+
+QCheckBox* bare_check(bool on, std::string_view name) {
+    auto* check = new QCheckBox;
+    check->setChecked(on);
+    check->setAccessibleName(qs(name));
+    // A text-less QCheckBox still reserves its label spacing; Rust's checkbox is only its box.
+    check->setFixedWidth(px(theme::tokens()->text_size(TextRole::Body)));
+    return check;
 }
 
 namespace {
@@ -152,15 +171,11 @@ QWidget* tool_details(const ToolInfo& info) {
 // Checkbox, name, clipped description and detail dots; a click opens the details.
 QWidget* tool_row(const State& s, const ToolRow& t, const Emit& send) {
     const bool expanded = s.expanded_tool() == t.id;
-    auto* check = new QCheckBox;
-    check->setChecked(t.enabled);
-    check->setAccessibleName(qs(t.info->name));
+    auto* check = bare_check(t.enabled, t.info->name);
     check->setEnabled(s.project().has_value());
     QObject::connect(check, &QCheckBox::toggled, check, [send, id = t.id](bool on) { send(msg::ToolToggled{id, on}); });
     auto* desc = kw::label(t.info->description, TextRole::Caption, Tone::Muted);
-    desc->setMinimumWidth(0);
-    desc->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    desc->setProperty("loa_clip_ok", true); // one clipped line, as in Rust
+    clip(desc);
     auto* line = hrow({check, kw::label(t.info->name, TextRole::Label, Tone::Normal), desc}, spi(SpaceRole::S));
     static_cast<QBoxLayout*>(line->layout())->setStretchFactor(desc, 1);
     if (!t.info->details.empty()) {
@@ -242,6 +257,8 @@ ToolsView::ToolsView(QWidget* parent) : QWidget(parent) {
     controls_ = new QWidget;
     body_ = new QWidget;
     auto* header = vcol({tabs_, hrow({search_, controls_}, spi(SpaceRole::S))}, spi(SpaceRole::S));
+    // Rust: the header sits in `container(header).padding(right: S)`.
+    header->layout()->setContentsMargins(0, 0, spi(SpaceRole::S), 0);
     l->addWidget(header);
     l->addWidget(body_, 1);
 }

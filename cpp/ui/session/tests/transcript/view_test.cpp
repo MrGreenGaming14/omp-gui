@@ -2,6 +2,8 @@
 // Port of the view assertions of `crates/loa-ui-session/src/tests/transcript.rs`.
 
 #include <QApplication>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
@@ -329,4 +331,43 @@ TEST_CASE("transcript view: a long reply wraps to the transcript width") {
     REQUIRE(text);
     CHECK(text->mapTo(&v.view, QPoint(text->width(), 0)).x() <= v.view.width());
     CHECK(text->height() > 30);
+}
+
+// Dragging across a reply and pressing Ctrl+C copies the selected text (Rust: the selection
+// area's `Copy` binding), the way a user does it: real mouse events, then the key event delivered
+// to whichever widget holds focus.
+TEST_CASE("transcript view: a dragged selection copies with Ctrl+C") {
+    app();
+    S s;
+    const auto t = s.turn();
+    s.msg(t, "assistant", "select these words");
+    V v(s, true);
+    v.view.activateWindow();
+    QWidget* text = nullptr;
+    for (auto* w : v.view.findChildren<QWidget*>(QStringLiteral("transcript-text")))
+        if (w->isVisibleTo(&v.view) && w->accessibleName().startsWith(QStringLiteral("select"))) text = w;
+    REQUIRE(text);
+    const auto mouse = [&](QEvent::Type type, QPoint at, Qt::MouseButtons buttons) {
+        QMouseEvent e(type, QPointF(at), QPointF(text->mapToGlobal(at)), Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(text, &e);
+    };
+    const int y = text->height() / 2;
+    mouse(QEvent::MouseButtonPress, {1, y}, Qt::LeftButton);
+    mouse(QEvent::MouseMove, {text->width() - 2, y}, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, {text->width() - 2, y}, Qt::NoButton);
+    settle();
+    auto* focus = QApplication::focusWidget();
+    REQUIRE_MESSAGE(focus, "the press focuses the selection area");
+    v.seen.clear();
+    // Pressing Ctrl alone first, as a user does; the app re-renders on any message in between.
+    QKeyEvent ctrl(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
+    QApplication::sendEvent(focus, &ctrl);
+    v.refresh();
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier, QStringLiteral("\x03"));
+    QApplication::sendEvent(QApplication::focusWidget(), &press);
+    settle();
+    std::vector<Message> copies;
+    for (auto& m : v.seen)
+        if (std::holds_alternative<msg::Copy>(m)) copies.push_back(m);
+    CHECK(copies == std::vector<Message>{msg::Copy{"select these words"}});
 }

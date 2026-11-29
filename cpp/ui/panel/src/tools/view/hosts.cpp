@@ -20,6 +20,8 @@ QCheckBox* check(bool on_, std::string_view text, Limit limit, const Emit& send)
     auto* c = new QCheckBox(qs(text));
     c->setChecked(on_);
     c->setAccessibleName(qs(text));
+    // Rust: Caption text beside the box.
+    c->setFont(kit::qt::font(TextRole::Caption));
     QObject::connect(c, &QCheckBox::toggled, c, [send, limit](bool v) { send(msg::LimitSet{limit, v}); });
     return c;
 }
@@ -35,11 +37,7 @@ QWidget* audit_log(const std::vector<AuditRow>& rows, const Emit& send) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& e = rows[i];
         const bool ok = e.outcome == "ok" || e.outcome.starts_with("ok:");
-        if (i > 0) {
-            auto* rule = new QFrame;
-            rule->setFrameShape(QFrame::HLine);
-            add(entries, rule);
-        }
+        if (i > 0) add(entries, rule_line());
         auto* what = hrow({kw::label(loa::view::panel::label(e.action), TextRole::Caption, Tone::Normal)}, spi(SpaceRole::S));
         add(what, kw::label(e.detail, TextRole::Mono, Tone::Normal), 1);
         add(what, kw::label(e.when, TextRole::Caption, Tone::Faint));
@@ -92,6 +90,7 @@ QWidget* host_view(const State& s, const RemoteHost& host, bool wide, const Emit
                                           l.commands_allowed ? "commands allowed" : "no commands",
                                           l.auto_approve ? "runs without asking" : "asks first", paths);
     auto* summary = kw::label(summary_text, TextRole::Caption, Tone::Faint);
+    clip(summary);
     auto* actions = hrow({action("Edit limits", on(send, msg::EditLimits{alias})), action("Terminal", on(send, msg::OpenTerminal{alias})),
                           action("Audit log", on(send, msg::ShowAudit{alias}))},
                          spi(SpaceRole::Xs) / 2);
@@ -99,7 +98,11 @@ QWidget* host_view(const State& s, const RemoteHost& host, bool wide, const Emit
     kit::qt::style_button(*remove, ButtonKind::danger());
     add(actions, remove);
     auto* name = hrow({bold(alias, TextRole::Label)}, spi(SpaceRole::S));
-    add(name, kw::label(target, TextRole::Mono, Tone::Muted), 1);
+    auto* target_label = kw::label(target, TextRole::Mono, Tone::Muted);
+    clip(target_label);
+    add(name, target_label, 1);
+    // Rust: the actions keep their own width, packed at the start of their line.
+    if (!wide) stretch(actions);
     QWidget* head = wide ? vcol({hrow({name, actions}, spi(SpaceRole::S)), summary}) : vcol({name, summary, actions});
     head->layout()->setContentsMargins(spi(SpaceRole::M), spi(SpaceRole::Xs), spi(SpaceRole::Xs), spi(SpaceRole::Xs));
     auto* col = vcol({head});

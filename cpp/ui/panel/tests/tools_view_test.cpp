@@ -5,6 +5,9 @@
 #include <doctest/doctest.h>
 
 #include <QAbstractButton>
+#include <QAbstractScrollArea>
+#include <QCheckBox>
+#include <cmath>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
@@ -172,4 +175,46 @@ TEST_CASE("a form field keeps focus and cursor across renders") {
     CHECK(now->text() == QStringLiteral("build.lan"));
     CHECK(QApplication::focusWidget() == now);
     CHECK(now->cursorPosition() == 7);
+}
+
+TEST_CASE("host row actions keep their width, errors wrap and the body shows the panel surface") {
+    app();
+    tools::State s;
+    s.set_hosts({{"build", "build.lan", std::string("tai"), std::uint16_t{22}, std::nullopt, {}}});
+    (void)s.update(tools::msg::SectionSelected{tools::Section::Hosts});
+    (void)s.update(tools::msg::FormOpen{tools::FormId::Host});
+    (void)s.update(tools::msg::FormEdit{tools::FormId::Host, "port", "abc"});
+    (void)s.update(tools::msg::FormSubmit{tools::FormId::Host});
+    ToolsView view;
+    view.resize(420, 700);
+    view.render(s);
+    view.show();
+    QApplication::processEvents();
+    // Rust packs Edit limits / Terminal / Audit log / Remove at their own width.
+    for (auto* b : view.findChildren<QAbstractButton*>())
+        if (b->accessibleName() == "Terminal") CHECK(b->width() <= b->sizeHint().width() + 1);
+    // A long error wraps under its field instead of widening the form past the view.
+    bool wrapped = false;
+    for (auto* l : view.findChildren<QLabel*>())
+        if (l->text().startsWith("port must be")) wrapped = l->wordWrap();
+    CHECK(wrapped);
+    for (auto* e : view.findChildren<QLineEdit*>()) CHECK(e->mapTo(&view, QPoint(e->width(), 0)).x() <= view.width());
+    // Rust form inputs: iced's default 16 px text.
+    for (auto* e : view.findChildren<QLineEdit*>())
+        if (e->accessibleName() == "Port") CHECK(e->font().pixelSize() == 16);
+    // The scroll body paints nothing of its own.
+    for (auto* a : view.findChildren<QAbstractScrollArea*>())
+        if (a->accessibleName() == "tools body") CHECK_FALSE(a->viewport()->autoFillBackground());
+}
+
+TEST_CASE("tool row checkboxes are only as wide as their box") {
+    app();
+    tools::State s;
+    s.set_servers({server("echo", tools::ServerKind::External, tools::server_status::Running{}, {"echo"})});
+    (void)s.update(tools::msg::SectionSelected{tools::Section::Servers});
+    ToolsView view;
+    view.resize(420, 700);
+    view.render(s);
+    for (auto* c : view.findChildren<QCheckBox*>())
+        if (c->text().isEmpty()) CHECK(c->maximumWidth() == static_cast<int>(std::lround(loa::ui::kit::theme::text_size(loa::ui::kit::theme::TextRole::Body))));
 }

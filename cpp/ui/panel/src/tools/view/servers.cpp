@@ -88,9 +88,7 @@ QWidget* import_view(const State& s, const Emit& send) {
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& e = entries[i];
         any = any || e.selected;
-        auto* check = new QCheckBox;
-        check->setChecked(e.selected);
-        check->setAccessibleName(QString::fromStdString(e.candidate.server.name));
+        auto* check = bare_check(e.selected, e.candidate.server.name);
         QObject::connect(check, &QCheckBox::toggled, check, [send, i](bool v) { send(msg::ImportSelect{i, v}); });
         auto* source = kw::label(std::format("{} {}", loa::view::panel::label(e.candidate.source), e.candidate.path), TextRole::Caption, Tone::Faint);
         auto* line = hrow({check, kw::label(e.candidate.server.name, TextRole::Label, Tone::Normal)}, spi(SpaceRole::S));

@@ -101,6 +101,9 @@ inline QScrollArea* scroll(QWidget* content, std::string_view name) {
     s->setFrameShape(QFrame::NoFrame);
     s->setAccessibleName(qs(name));
     s->setWidget(content);
+    // setWidget turns the content's fill on; keep the panel surface showing through, as in Rust.
+    content->setAutoFillBackground(false);
+    s->viewport()->setAutoFillBackground(false);
     return s;
 }
 

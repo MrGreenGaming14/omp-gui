@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include <QCheckBox>
+
 #include "../../pane_widgets.hpp"
 #include "loa/ui/panel/tools.hpp"
 
@@ -26,6 +28,8 @@ inline constexpr int TWO_COLUMNS = 640;
     return [send, m] { send(m); };
 }
 
+// A 1px rule in the line colour.
+[[nodiscard]] QWidget* rule_line();
 // Rows in a card with a divider between each two.
 [[nodiscard]] QWidget* card(const std::vector<QWidget*>& rows);
 // A muted line in a card, for empty states and progress.
@@ -54,6 +58,14 @@ inline constexpr int TWO_COLUMNS = 640;
 [[nodiscard]] std::map<std::string, std::string, std::less<>> form_errors(const Errors& errors);
 // A bold label.
 [[nodiscard]] QLabel* bold(std::string_view s, kit::theme::TextRole role);
+// A checkbox without a label, as wide as its box (Rust `checkbox(on).size(Body)`).
+[[nodiscard]] QCheckBox* bare_check(bool on, std::string_view name);
+// One line cut at its edge instead of widening its row (Rust `clipped(...)` with `Wrapping::None`).
+inline void clip(QLabel* l) {
+    l->setMinimumWidth(0);
+    l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    l->setProperty("loa_clip_ok", true);
+}
 
 // The MCP servers section: the add form, the import list and a card per server.
 class Servers : public QWidget {
