@@ -23,6 +23,7 @@ add_library(loa_runtime STATIC
   src/gitignore.cpp
   src/json.cpp
   src/log.cpp
+  src/proc.cpp
   src/proto.cpp
   src/semver.cpp
   src/ssh.cpp
@@ -55,6 +56,6 @@ target_compile_definitions(loa_runtime_tests PRIVATE
 
 # SQLite statement helpers, separate so only SQLite-backed libraries link sqlite3.
 find_package(SQLite3 REQUIRED)
-add_library(loa_runtime_sqlite STATIC src/sqlite.cpp)
+add_library(loa_runtime_sqlite STATIC src/db.cpp src/sqlite.cpp)
 add_library(loa::runtime_sqlite ALIAS loa_runtime_sqlite)
 target_link_libraries(loa_runtime_sqlite PUBLIC loa::runtime PRIVATE SQLite::SQLite3)

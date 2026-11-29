@@ -1,5 +1,10 @@
 #pragma once
 
+// The project's one error model: every fallible API returns `loa::Result<T>`, an
+// `std::expected<T, loa::Error>` whose error is a code plus a human message. Detail that
+// used to live in per-module error variants (offsets, paths, sequence numbers) goes in `msg`.
+
+#include <expected>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -7,47 +12,70 @@
 
 namespace loa {
 
-enum class ErrorCode : int {
+enum class Errc : int {
     unknown = 0,
-    invalid_argument,
-    parse,
-    io,
+    invalid_argument, // bad input from a caller or a config file
+    parse,            // malformed text/bytes
+    io,               // OS or network failure
     not_found,
     already_exists,
-    permission_denied,
+    permission_denied, // OS permission, grant/trust refusal
     timeout,
     cancelled,
-    unsupported,
-    internal,
+    unsupported, // optional operation the implementation does not offer
+    internal,    // a bug: invariant broken
+    busy,        // resource is mid-operation (turn running, SQLite busy)
+    locked,      // held by another process (journal lock, db lock)
+    closed,      // channel/session/process already gone
+    conflict,    // concurrent modification, constraint violation
+    corrupt,     // persisted data fails validation
+    protocol,    // peer/child spoke the wire protocol wrongly
+    rejected,    // remote side answered with a refusal
+    not_addressable,
+    auth, // sign-in required or credentials invalid
 };
 
-[[nodiscard]] std::string_view to_string(ErrorCode code) noexcept;
+[[nodiscard]] std::string_view to_string(Errc code) noexcept;
 
-// The error type of every `std::expected<T, loa::Error>` API: a code, a message
-// and an optional underlying cause.
-class Error {
-  public:
+struct Error {
+    // `e.code` is the value; `e.code()` keeps pre-slim callers compiling until their domain migrates.
+    struct Code {
+        Errc value = Errc::unknown;
+        constexpr Code() = default;
+        constexpr Code(Errc v) noexcept : value(v) {} // NOLINT(google-explicit-constructor)
+        constexpr operator Errc() const noexcept { return value; } // NOLINT(google-explicit-constructor)
+        constexpr Errc operator()() const noexcept { return value; }
+    };
+
+    Code code;
+    std::string msg;
+
     Error() = default;
-    Error(ErrorCode code, std::string message) : code_(code), message_(std::move(message)) {}
-    Error(ErrorCode code, std::string message, Error source)
-        : code_(code), message_(std::move(message)), source_(std::make_shared<const Error>(std::move(source))) {}
+    Error(Errc c, std::string m) : code(c), msg(std::move(m)) {}
 
-    [[nodiscard]] ErrorCode code() const noexcept { return code_; }
-    [[nodiscard]] const std::string& message() const noexcept { return message_; }
-    [[nodiscard]] const Error* source() const noexcept { return source_.get(); }
+    // ---- legacy surface: deleted by D5 once no caller uses it ----
+    std::shared_ptr<const Error> cause;
+    Error(Errc c, std::string m, Error source)
+        : code(c), msg(std::move(m)), cause(std::make_shared<const Error>(std::move(source))) {}
+    [[nodiscard]] const std::string& message() const noexcept { return msg; }
+    [[nodiscard]] const Error* source() const noexcept { return cause.get(); }
+    [[nodiscard]] Error context(std::string message) const& { return Error(code, std::move(message), *this); }
+    // ---- end legacy ----
 
-    // Wraps this error as the source of a new one.
-    [[nodiscard]] Error context(std::string message) const& { return Error(code_, std::move(message), *this); }
-
-    // "message: source message: ..." in the style of anyhow's `{:#}`.
+    // "msg: cause msg: ..." (just `msg` for errors built the slim way).
     [[nodiscard]] std::string to_string() const;
 
     friend bool operator==(const Error& a, const Error& b) noexcept;
-
-  private:
-    ErrorCode code_ = ErrorCode::unknown;
-    std::string message_;
-    std::shared_ptr<const Error> source_;
 };
+
+template <class T = void>
+using Result = std::expected<T, Error>;
+
+// `return loa::fail(Errc::io, "reading " + path);`
+[[nodiscard]] inline std::unexpected<Error> fail(Errc code, std::string msg) {
+    return std::unexpected(Error(code, std::move(msg)));
+}
+
+using ErrorCode = Errc; // legacy alias, deleted by D5
 
 } // namespace loa
