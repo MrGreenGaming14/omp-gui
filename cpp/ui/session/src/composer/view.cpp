@@ -6,6 +6,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
+#include <QCursor>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QInputMethodEvent>
@@ -16,7 +17,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
-#include <QSlider>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <QTimer>
@@ -44,6 +44,9 @@ using theme::SpaceRole;
 using theme::TextRole;
 
 namespace {
+
+// The dynamic property naming a picker chip's `PickerId`.
+constexpr const char* PICKER_PROPERTY = "loa_picker";
 
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
@@ -102,6 +105,79 @@ void swap_in(QBoxLayout* layout, QWidget*& old, QWidget* fresh, int index) {
     // Shown now, not on the next event loop turn, unless hidden on purpose.
     if (!fresh->testAttribute(Qt::WA_WState_ExplicitShowHide)) fresh->show();
 }
+
+// The effort slider (Rust `effort_slider` and `effort_dot`): a rounded rail filled with the
+// accent up to a white knob, and a mark per level except the knob's. Controls are rebuilt on
+// every render, so a drag stays local: it previews the level in `title` and reports the level on
+// release only.
+class EffortSlider : public QWidget {
+  public:
+    static constexpr float TRACK = 30.0F;
+    static constexpr float KNOB = 17.0F;
+    static constexpr float DOT = 6.0F;
+
+    EffortSlider(std::size_t levels, std::size_t value, QLabel* title, std::vector<std::string> names, std::function<void(int)> released)
+        : levels_(static_cast<int>(levels)), value_(static_cast<int>(value)), title_(title), names_(std::move(names)),
+          released_(std::move(released)) {
+        setAccessibleName(QStringLiteral("Effort level"));
+        setFixedHeight(px(TRACK + 6.0F));
+        setCursor(Qt::PointingHandCursor);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        const auto t = theme::tokens();
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF rail(0.5, (height() - TRACK) / 2.0 + 0.5, width() - 1.0, TRACK - 1.0);
+        const auto knob_x = KNOB + fraction() * (width() - 2.0 * KNOB);
+        p.setPen(QPen(kit::qt::qcolor(t->color(theme::ColorRole::Line)), 1.0));
+        p.setBrush(kit::qt::qcolor(t->color(theme::ColorRole::Raised)));
+        p.drawRoundedRect(rail, TRACK / 2.0, TRACK / 2.0);
+        p.save();
+        p.setClipRect(QRectF(0, 0, knob_x, height()));
+        p.setBrush(kit::qt::qcolor(t->color(theme::ColorRole::Accent)));
+        p.drawRoundedRect(rail, TRACK / 2.0, TRACK / 2.0);
+        p.restore();
+        p.setPen(Qt::NoPen);
+        const auto cy = height() / 2.0;
+        const auto span = width() - 2.0 * KNOB;
+        for (int i = 0; i < levels_; ++i) {
+            if (i == value_) continue;
+            const auto x = KNOB + (levels_ > 1 ? span * i / (levels_ - 1) : 0.0);
+            p.setBrush(i < value_ ? kit::qt::qcolor(theme::Color{1, 1, 1, 0.6F}) : kit::qt::qcolor(t->color(theme::ColorRole::Text3)));
+            p.drawEllipse(QPointF(x, cy), DOT / 2.0, DOT / 2.0);
+        }
+        p.setBrush(kit::qt::qcolor(theme::Color{1, 1, 1, 1}));
+        p.drawEllipse(QPointF(knob_x, cy), KNOB, KNOB);
+    }
+    void mousePressEvent(QMouseEvent* e) override { drag(e->position().x()); }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        if (e->buttons().testFlag(Qt::LeftButton)) drag(e->position().x());
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        drag(e->position().x());
+        released_(value_);
+    }
+
+  private:
+    [[nodiscard]] double fraction() const { return levels_ > 1 ? static_cast<double>(value_) / (levels_ - 1) : 0.0; }
+    void drag(double x) {
+        if (levels_ < 2) return;
+        const auto f = std::clamp((x - KNOB) / std::max(width() - 2.0 * KNOB, 1.0), 0.0, 1.0);
+        const auto v = static_cast<int>(std::lround(f * (levels_ - 1)));
+        if (v == value_) return;
+        value_ = v;
+        if (title_ && static_cast<std::size_t>(v) < names_.size()) title_->setText(qs(names_[static_cast<std::size_t>(v)]));
+        update();
+    }
+
+    int levels_;
+    int value_;
+    QLabel* title_;
+    std::vector<std::string> names_;
+    std::function<void(int)> released_;
+};
 
 } // namespace
 
@@ -627,8 +703,18 @@ QWidget* ComposerView::toggle(const State& state, PickerId picker, QWidget* cont
     else b->layout()->setContentsMargins(px(theme::sp(SpaceRole::S)), xs, px(theme::sp(SpaceRole::S)), xs);
     b->setEnabled(enabled);
     connect(b, &QPushButton::clicked, this, [this, picker] { send(msg::Toggle{picker}); });
+    b->setProperty(PICKER_PROPERTY, static_cast<int>(picker));
     auto* pop = new kit::widgets::Popover(b, open ? menu(state, picker) : nullptr);
-    pop->own_width().on_dismiss([this] { send(msg::PickerClosed{}); });
+    // A press on another enabled chip leaves the switch to that chip's click (`Toggle` opens it
+    // in place of this one): closing here would rebuild the chip under the press first.
+    pop->own_width().on_dismiss([this] {
+        for (QWidget* w = QApplication::widgetAt(QCursor::pos()); w; w = w->parentWidget())
+            if (w->property(PICKER_PROPERTY).isValid()) {
+                if (w->isEnabled()) return;
+                break;
+            }
+        send(msg::PickerClosed{});
+    });
     static constexpr const char* NAMES[] = {"harness", "model", "workflow", "effort", "permissions", "mode", "folder", "project"};
     const auto name = QStringLiteral("%1 picker").arg(QString::fromLatin1(NAMES[static_cast<std::size_t>(picker)]));
     pop->setObjectName(name);
@@ -650,6 +736,9 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
     const auto rows = state.menu_rows(picker);
     const auto current = state.menu_current(picker);
     const bool two_line = picker == PickerId::Access;
+    const auto role = picker == PickerId::Access || picker == PickerId::Folder ? theme::LayoutRole::ListWidth : theme::LayoutRole::NavWidth;
+    const auto menu_width = px(theme::width(role) / (picker == PickerId::Mode ? 1.5F : 1.0F));
+    const auto s = px(theme::sp(SpaceRole::S));
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
         auto label = picker == PickerId::Mode ? capitalized(r.label) : r.label;
@@ -659,18 +748,23 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
         } else {
             auto* content = new QWidget;
             auto* row = hbox(content, SpaceRole::S);
-            row->addWidget(kit::widgets::label(label, TextRole::Body, Tone::Normal));
+            auto* name = kit::widgets::label(label, TextRole::Body, Tone::Normal);
+            row->addWidget(name);
+            const bool checked = current == i;
+            const auto check = theme::text_size(TextRole::Body);
             if (r.detail) {
-                // Rust wraps a long detail beside the label, inside the menu's fixed width.
+                // Rust wraps a long detail beside the label, inside the menu's fixed width. A
+                // button's layout ignores height-for-width, so the wrapped height is pinned here.
                 auto* detail = kit::widgets::label(*r.detail, TextRole::Caption, Tone::Muted);
                 detail->setWordWrap(true);
+                const auto room = menu_width - 2 * xs - 2 * s - name->sizeHint().width() - s - (checked ? px(check) + s : 0);
+                detail->setMinimumHeight(detail->heightForWidth(std::max(room, 1)));
                 row->addWidget(detail, 1);
             } else {
                 row->addStretch(1);
             }
-            if (current == i) row->addWidget(pixmap_label(kit::icon(Icon::Check, theme::text_size(TextRole::Body)), "current"));
+            if (checked) row->addWidget(pixmap_label(kit::icon(Icon::Check, check), "current"));
             b = button(content, ButtonKind::row(false), label);
-            const auto s = px(theme::sp(SpaceRole::S));
             b->layout()->setContentsMargins(s, s, s, s);
         }
         b->setEnabled(r.enabled);
@@ -683,9 +777,7 @@ QWidget* ComposerView::menu(const State& state, PickerId picker) {
         auto* b = kit::widgets::menu_row(std::nullopt, actions[n], false, [this, picker, at] { send(msg::Pick{picker, at}); });
         l->addWidget(b);
     }
-    const auto role = picker == PickerId::Access || picker == PickerId::Folder ? theme::LayoutRole::ListWidth : theme::LayoutRole::NavWidth;
-    const auto w = theme::width(role) / (picker == PickerId::Mode ? 1.5F : 1.0F);
-    box->setFixedWidth(px(w));
+    box->setFixedWidth(menu_width);
     return box;
 }
 
@@ -700,9 +792,11 @@ QWidget* ComposerView::effort_card(const State& state) {
     l->setContentsMargins(m, m, m, m);
     auto* header = new QWidget;
     auto* hl = hbox(header, SpaceRole::Xs);
+    hl->setSpacing(0);
     hl->addWidget(pixmap_label(kit::tinted(Icon::Brain, TextRole::Body, Tone::Muted), "effort"));
     auto* heading = new QWidget;
     auto* col = vbox(heading, SpaceRole::Xs);
+    col->setSpacing(px(theme::sp(SpaceRole::Xs) / 2.0F));
     auto* title = kit::widgets::label(state.effort_title(), TextRole::Heading, Tone::Accent);
     title->setAlignment(Qt::AlignCenter);
     col->addWidget(title);
@@ -712,20 +806,17 @@ QWidget* ComposerView::effort_card(const State& state) {
         col->addWidget(name, 0, Qt::AlignCenter);
     }
     hl->addWidget(heading, 1);
+    // Rust balances the icon with a blank as wide, so the heading centers on the card.
+    hl->addSpacing(px(theme::text_size(TextRole::Body)));
     l->addWidget(header);
-    auto* slider = new QSlider(Qt::Horizontal);
-    slider->setAccessibleName(QStringLiteral("Effort level"));
-    const auto levels = state.effort_levels();
-    slider->setRange(0, static_cast<int>(levels > 0 ? levels - 1 : 0));
-    slider->setSingleStep(1);
-    slider->setPageStep(1);
-    slider->setTickPosition(QSlider::TicksBelow);
-    slider->setTickInterval(1);
-    slider->setValue(static_cast<int>(state.effort_shown().value_or(0)));
-    connect(slider, &QSlider::valueChanged, this, [this](int v) { send(msg::EffortSlid{static_cast<std::uint8_t>(v)}); });
-    connect(slider, &QSlider::sliderReleased, this, [this] { send(msg::EffortReleased{}); });
-    l->addWidget(slider);
-    box->setMinimumWidth(px(theme::width(theme::LayoutRole::NavWidth) * 1.2F));
+    auto names = state.efforts().first;
+    const auto levels = names.size();
+    for (auto& n : names) n = capitalized(n);
+    l->addWidget(new EffortSlider(levels, state.effort_shown().value_or(0), title, std::move(names), [this](int v) {
+        send(msg::EffortSlid{static_cast<std::uint8_t>(v)});
+        send(msg::EffortReleased{});
+    }));
+    box->setFixedWidth(px(theme::width(theme::LayoutRole::NavWidth) * 1.2F));
     return box;
 }
 
