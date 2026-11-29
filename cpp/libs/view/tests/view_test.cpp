@@ -17,7 +17,7 @@ TEST_CASE("the listing of include/loa/view matches api.txt at VERSION") {
     std::ifstream in(LOA_VIEW_API_TXT, std::ios::binary);
     REQUIRE(in);
     const std::string saved{std::istreambuf_iterator<char>(in), {}};
-    CHECK(saved.starts_with("version = 6.0.0\n"));
+    CHECK(saved.starts_with("version = 6.1.0\n"));
     const auto result = api::gate(saved, api::render(LOA_VIEW_INCLUDE_DIR), VERSION, false);
     INFO(result.message);
     CHECK(result.ok);

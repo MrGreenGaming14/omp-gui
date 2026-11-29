@@ -7,7 +7,7 @@
 
 namespace loa::view {
 
-inline constexpr std::string_view VERSION = "6.0.0";
+inline constexpr std::string_view VERSION = "6.1.0";
 
 } // namespace loa::view
 

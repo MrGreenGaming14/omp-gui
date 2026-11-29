@@ -84,8 +84,6 @@ namespace settings::peers {
 
 namespace {
 
-using VersionParts = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
-
 // Major, minor and patch, ignoring a `v` prefix, pre-release and build parts.
 std::optional<VersionParts> version_parts(std::string_view value) {
     while (value.starts_with('v')) value.remove_prefix(1);
@@ -124,6 +122,8 @@ std::string_view Peer::short_key() const noexcept {
     }
     return key;
 }
+
+std::optional<VersionParts> Peer::version() const { return version_parts(app_version); }
 
 VersionRelation Peer::version_relation(std::string_view local) const {
     const auto remote = version_parts(app_version);

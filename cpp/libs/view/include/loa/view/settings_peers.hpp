@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -16,6 +17,9 @@
 #include "loa/view/version.hpp"
 
 namespace loa::view::settings::peers {
+
+// A version's major, minor and patch.
+using VersionParts = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
 
 enum class Discovery : std::uint8_t { Lan, Tailscale, AddedByKey, Incoming };
 enum class Presence : std::uint8_t { Online, Offline };
@@ -39,6 +43,8 @@ struct Peer {
     [[nodiscard]] std::string_view short_key() const noexcept;
     // Compares major, minor and patch with `local`, ignoring a `v` prefix, pre-release and build parts.
     [[nodiscard]] VersionRelation version_relation(std::string_view local) const;
+    // The app version's major, minor and patch, for sorting; `std::nullopt` when it doesn't parse.
+    [[nodiscard]] std::optional<VersionParts> version() const;
     // When the peer was last seen, against the app's clock `now` (seconds).
     [[nodiscard]] std::string last_seen_text(std::uint64_t now) const;
 

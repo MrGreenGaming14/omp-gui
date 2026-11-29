@@ -1,4 +1,4 @@
-version = 6.0.0
+version = 6.1.0
 namespace loa::core › template <> struct StrEnum<loa::view::settings::models::AuthMode> › static constexpr std::array<std::string_view, 3> values › "apiKey", "none", "oauth"
 namespace loa::core › template <> struct StrEnum<loa::view::settings::models::OverrideKey> › static constexpr std::array<std::string_view, 10> values › "name", "contextWindow", "maxContextWindow", "maxTokens", "reasoning", "input", "contextPromotionTarget", "compactionModel", "preferWebsockets", "cost"
 namespace loa::core › template <> struct StrEnum<loa::view::settings::peers::Discovery> › static constexpr std::array<std::string_view, 4> values › "LAN (mDNS)", "Tailscale", "Added by key", "Connected to this node"
@@ -7,7 +7,7 @@ namespace loa::core › template <> struct StrEnum<loa::view::settings::peers::P
 namespace loa::core › template <> struct StrEnum<loa::view::settings::peers::Presence> › static constexpr std::array<std::string_view, 2> values › "online", "offline"
 namespace loa::core › template <> struct StrEnum<loa::view::settings::peers::Transport> › static constexpr std::array<std::string_view, 4> values › "direct", "relay", "TCP fallback", "disconnected"
 namespace loa::core › template <> struct StrEnum<loa::view::settings::peers::VersionRelation> › static constexpr std::array<std::string_view, 4> values › "behind", "ahead", "current", "version unknown"
-namespace loa::view › inline constexpr std::string_view VERSION = "6.0.0"
+namespace loa::view › inline constexpr std::string_view VERSION = "6.1.0"
 namespace loa::view::panel › LOA_VIEW_RECORD(AuditRow, std::string when; std::string session; AuditAction action = AuditAction::Read; std::string detail; std::string outcome)
 namespace loa::view::panel › LOA_VIEW_RECORD(BuiltinTools, std::string harness; std::vector<ToolInfo> harness_tools; std::vector<ToolInfo> app_tools; std::optional<std::string> harness_note)
 namespace loa::view::panel › LOA_VIEW_RECORD(ImportCandidate, ImportSource source = ImportSource::Claude; std::string path; McpServerSpec server)
@@ -311,6 +311,7 @@ namespace loa::view::settings::peers › struct Peer › Discovery discovery = D
 namespace loa::view::settings::peers › struct Peer › Presence presence = Presence::Offline
 namespace loa::view::settings::peers › struct Peer › Transport transport = Transport::None
 namespace loa::view::settings::peers › struct Peer › [[nodiscard]] VersionRelation version_relation(std::string_view local) const
+namespace loa::view::settings::peers › struct Peer › [[nodiscard]] std::optional<VersionParts> version() const
 namespace loa::view::settings::peers › struct Peer › [[nodiscard]] std::string last_seen_text(std::uint64_t now) const
 namespace loa::view::settings::peers › struct Peer › [[nodiscard]] std::string_view short_key() const noexcept
 namespace loa::view::settings::peers › struct Peer › friend bool operator==(const Peer&, const Peer&) = default
@@ -320,6 +321,7 @@ namespace loa::view::settings::peers › struct Peer › std::string app_version
 namespace loa::view::settings::peers › struct Peer › std::string key
 namespace loa::view::settings::peers › struct Peer › std::string name
 namespace loa::view::settings::peers › using Intent = std::variant<intent::ValidateKey, intent::AddPeer, intent::AddDiscovered, intent::CopyKey, intent::RemovePeer, intent::RenamePeer, intent::CreateGrant, intent::RevokeGrant, intent::RenewGrant, intent::Refresh, intent::ScanTailscale, intent::OpenRemote, intent::ForkRemote, intent::BrowseFolder>
+namespace loa::view::settings::peers › using VersionParts = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>
 namespace loa::view::settings::projects › LOA_VIEW_RECORD(Digest, std::string summary; std::vector<std::string> decisions)
 namespace loa::view::settings::projects › LOA_VIEW_RECORD(OmpHistoryRow, std::string id; std::string title; std::int64_t modified = 0)
 namespace loa::view::settings::projects › LOA_VIEW_RECORD(ProjectOverview, std::optional<std::string> cwd; ProjectSettings settings; std::expected<std::string, std::string> ideas; std::vector<SessionRow> sessions)
