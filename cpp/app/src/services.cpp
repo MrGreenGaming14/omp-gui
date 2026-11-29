@@ -7,6 +7,8 @@
 
 #include "loa/bus/bus.hpp"
 #include "loa/bus/store.hpp"
+#include "loa/harness/acp/acp.hpp"
+#include "loa/harness/codex/adapter.hpp"
 #include "loa/harness/registry/registry.hpp"
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
@@ -173,8 +175,19 @@ std::filesystem::path starting_folder(std::optional<std::string> arg, std::files
 namespace harness {
 namespace {
 
+// The registry's factories with every adapter library's build wired in; codex and ACP
+// register theirs only when the app calls them, like Rust's `factories` listing them all.
+std::vector<std::shared_ptr<contracts::HarnessFactory>> wired_factories(const loa::harness::HarnessEnv& env) {
+    static std::once_flag wired;
+    std::call_once(wired, [] {
+        loa::harness::codex::register_factory();
+        loa::harness::acp::register_factory();
+    });
+    return loa::harness::factories(env);
+}
+
 std::shared_ptr<contracts::HarnessFactory> factory(std::string_view id, const loa::harness::HarnessEnv& env) {
-    for (auto& each : loa::harness::factories(env))
+    for (auto& each : wired_factories(env))
         if (each->id() == id) return each;
     return nullptr;
 }
@@ -201,7 +214,7 @@ void register_factory(app_runtime::Harnesses& harnesses, const contracts::Harnes
 
 app_runtime::Harnesses detect(std::string_view node, const std::filesystem::path& omp_dir) {
     app_runtime::Harnesses harnesses;
-    for (const auto& each : loa::harness::factories({std::string(node), omp_dir}))
+    for (const auto& each : wired_factories({std::string(node), omp_dir}))
         register_factory(harnesses, *each, std::nullopt);
     return harnesses;
 }

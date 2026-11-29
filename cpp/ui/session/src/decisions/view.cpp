@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "loa/ui/kit/layout_button.hpp"
 #include "loa/ui/kit/icons.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/style.hpp"
@@ -107,20 +108,48 @@ class Builder {
   public:
     Builder(CardView* view, const Card& c, bool active) : view_(view), c_(c), id_(c.decision.id), active_(active) {}
 
-    QPushButton* action(std::string_view label, std::optional<Message> on, bool primary, bool selected) const {
+    // Rust `action`/`option`: a button padded [Xs, M] around `content`.
+    QPushButton* padded(QWidget* content, std::string_view name, std::optional<Message> on, bool primary, bool selected) const {
         const auto kind = primary ? ButtonKind::accent() : selected ? ButtonKind::tab(true) : ButtonKind::secondary();
-        auto* b = w::text_button(label, kind, on ? w::Callback([v = view_, m = *on] { emit v->message(m); }) : w::Callback{});
+        auto* b = new ::loa::ui::kit::LayoutButton;
+        auto* l = new QHBoxLayout(b);
+        l->setContentsMargins(px(SpaceRole::M), px(SpaceRole::Xs), px(SpaceRole::M), px(SpaceRole::Xs));
+        l->addWidget(content);
+        content->setAttribute(Qt::WA_TransparentForMouseEvents);
+        kit::qt::style_button(*b, kind);
+        // The labels take the button's text colour, as Rust's text inherits it.
+        for (auto* text : content->findChildren<QLabel*>()) {
+            QPalette p = text->palette();
+            p.setColor(QPalette::WindowText, kit::qt::qcolor(kit::button(kind, kit::ButtonStatus::Active).text_color));
+            p.setColor(QPalette::Disabled, QPalette::WindowText, kit::qt::qcolor(kit::button(kind, kit::ButtonStatus::Disabled).text_color));
+            text->setPalette(p);
+        }
+        b->setAccessibleName(qs(name));
+        if (content->accessibleName().isEmpty()) content->setAccessibleName(qs(name));
+        b->setCursor(Qt::PointingHandCursor);
         b->setEnabled(on.has_value());
+        if (on) QObject::connect(b, &QPushButton::clicked, b, [v = view_, m = *on] { emit v->message(m); });
         return b;
     }
 
-    // A numbered option button.
+    QPushButton* action(std::string_view label, std::optional<Message> on, bool primary, bool selected) const {
+        return padded(w::label(label, TextRole::Label, Tone::Normal), label, std::move(on), primary, selected);
+    }
+
+    // A numbered option button: the number in monospace caption, then the label.
     QPushButton* option(std::size_t i, std::string_view label, bool primary) const {
-        const auto text = std::to_string(i + 1) + "  " + std::string(label);
+        auto* content = new QWidget;
+        auto* r = row(SpaceRole::S);
+        content->setLayout(r);
+        r->addWidget(w::label(std::to_string(i + 1), TextRole::Caption, Tone::Normal));
+        r->itemAt(0)->widget()->setFont([] {
+            auto f = kit::qt::font(TextRole::Mono);
+            f.setPixelSize(std::max(1, static_cast<int>(kit::theme::text_size(TextRole::Caption))));
+            return f;
+        }());
+        r->addWidget(w::label(label, TextRole::Label, Tone::Normal));
         auto on = active_ ? std::optional<Message>(msg::Choose{id_, i}) : std::nullopt;
-        auto* b = action(text, on, primary, c_.selected == i);
-        b->setAccessibleName(qs(label));
-        return b;
+        return padded(content, label, std::move(on), primary, c_.selected == i);
     }
 
     QLineEdit* text_field(std::string_view placeholder) const {
@@ -129,6 +158,8 @@ class Builder {
         input->setAccessibleName(qs(placeholder));
         input->setPlaceholderText(qs(placeholder));
         input->setFont(kit::qt::font(TextRole::Label));
+        // Rust pads the field [S, M].
+        input->setStyleSheet(QStringLiteral("padding: %1px %2px;").arg(px(SpaceRole::S)).arg(px(SpaceRole::M)));
         input->setReadOnly(!active_);
         QObject::connect(input, &QLineEdit::textEdited, input,
                          [v = view_, id = id_](const QString& t) { emit v->message(msg::Text{id, t.toStdString()}); });
@@ -177,7 +208,20 @@ class Builder {
             out->addWidget(well);
             if (auto toggle = preview_toggle(c_)) out->addWidget(action(*toggle, msg::ToggleDiff{id_}, false, false));
         } else {
-            out->addWidget(w::mono_block(c_.decision.body));
+            // Rust: the body in monospace at label size, on a raised fill padded [Xs, S].
+            auto* block = new QWidget;
+            block->setAccessibleName(QStringLiteral("mono block"));
+            kit::qt::style_container(*block, Surface::Raised);
+            auto* bl = column(block, SpaceRole::Xs);
+            bl->setContentsMargins(px(SpaceRole::S), px(SpaceRole::Xs), px(SpaceRole::S), px(SpaceRole::Xs));
+            auto* body = w::label(c_.decision.body, TextRole::Label, Tone::Normal);
+            auto font = kit::qt::font(TextRole::Mono);
+            font.setPixelSize(std::max(1, static_cast<int>(kit::theme::text_size(TextRole::Label))));
+            body->setFont(font);
+            body->setWordWrap(true);
+            body->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            bl->addWidget(body);
+            out->addWidget(block);
         }
         if (!c_.decision.is_waiting()) return;
         out->addWidget(choices<ApprovalChoice>(c_.decision.approval_choices(), [](ApprovalChoice k) { return k != ApprovalChoice::Deny; }));

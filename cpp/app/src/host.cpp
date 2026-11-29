@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QFrame>
 #include <QDir>
 #include <QImage>
 #include <QImageReader>
@@ -98,6 +99,18 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> image_size(const std::fil
     return std::pair{static_cast<std::uint32_t>(size.width()), static_cast<std::uint32_t>(size.height())};
 }
 
+// The dim layer behind an overlay window; a press on it closes the window (Rust: scrim `on_press(CloseOverlay)`).
+class Scrim final : public QWidget {
+  public:
+    Scrim(QWidget* parent, std::function<void()> on_press) : QWidget(parent), on_press_(std::move(on_press)) {}
+
+  protected:
+    void mousePressEvent(QMouseEvent*) override { on_press_(); }
+
+  private:
+    std::function<void()> on_press_;
+};
+
 } // namespace
 
 // ---- AppView ---------------------------------------------------------------------------------
@@ -186,7 +199,7 @@ AppView::AppView(Emit send, QWidget* parent) : QWidget(parent), emit_(std::move(
         panel_->addWidget(w);
     shell_->set_panel_body(panel_);
 
-    scrim_ = new QWidget(this);
+    scrim_ = new Scrim(this, [this] { emit_(msg::Window{window_msg::CloseOverlay{}}); });
     scrim_->setAccessibleName(QStringLiteral("Scrim"));
     kit::qt::style_container(*scrim_, kit::Surface::Scrim);
     scrim_->hide();
@@ -221,12 +234,17 @@ void AppView::keyPressEvent(QKeyEvent* event) {
 
 void AppView::place_overlays() {
     scrim_->setGeometry(rect());
+    // Overlay windows hang NavWidth / 4 below the top, centred, Xl clear of the edges, at their own size.
     const int top = px(theme::width(theme::LayoutRole::NavWidth) / 4.0F);
-    const int w = std::min(width(), px(theme::width(theme::LayoutRole::WindowWidth)));
-    const int h = std::min(height() - top, px(theme::width(theme::LayoutRole::WindowHeight)));
-    overlay_->setGeometry((width() - w) / 2, top, w, std::max(0, h));
+    const int edge = px(theme::sp(theme::SpaceRole::Xl));
+    const auto hint = overlay_->sizeHint();
+    const int w = std::max(0, std::min(width() - 2 * edge, hint.width()));
+    const int h = std::max(0, std::min(height() - top - edge, hint.height()));
+    overlay_->setGeometry((width() - w) / 2, top, w, h);
+    // The palette hangs Xl * 5 below the top, as tall as its rows.
+    const int ptop = px(theme::sp(theme::SpaceRole::Xl) * 5.0F);
     const int pw = std::min(width(), px(theme::width(theme::LayoutRole::PopupWidth)));
-    palette_->setGeometry((width() - pw) / 2, top, pw, std::max(0, height() - 2 * top));
+    palette_->setGeometry((width() - pw) / 2, ptop, pw, std::clamp(palette_->sizeHint().height(), 0, std::max(0, height() - ptop)));
 }
 
 void AppView::render(const App& app) {
@@ -300,21 +318,38 @@ void AppView::render_center(const App& app) {
 // active project (of every project without one).
 void AppView::render_start(const App& app) {
     const auto& ctx = app.ctx;
+    // Unparenting the composer drops its focus; the rebuilt page gives it back.
+    QPointer<QWidget> focused = QApplication::focusWidget();
+    if (focused && !composer_->isAncestorOf(focused)) focused = nullptr;
     if (composer_->parent()) composer_->setParent(nullptr);
     clear(start_layout_);
     const bool starting = ctx.runtime.sessions().starting().has_value();
     const auto& project = ctx.runtime.project();
     // Where new sessions go: the active project, else the folder.
     const auto place = project ? *project : chip(*ctx.services.host.git, ctx.runtime.cwd()).path;
-    start_layout_->addStretch(1);
+    // Heading, composer and recents share one column, at most the composer width, centered with
+    // the page's side padding.
+    auto* lane = new QWidget;
+    auto* lane_row = new QHBoxLayout(lane);
+    const auto xl = px(theme::sp(theme::SpaceRole::Xl));
+    lane_row->setContentsMargins(xl, 0, xl, 0);
+    auto* body_widget = new QWidget;
+    body_widget->setMaximumWidth(px(theme::width(theme::LayoutRole::ComposerWidth)));
+    auto* body = column(body_widget, theme::SpaceRole::L);
+    lane_row->addStretch(1);
+    lane_row->addWidget(body_widget, std::numeric_limits<int>::max() / 4);
+    lane_row->addStretch(1);
+    auto* head = new QWidget;
+    auto* head_layout = column(head, theme::SpaceRole::Xs);
     auto* heading = widgets::label("What should we work on?", theme::TextRole::Title, kit::Tone::Normal);
     heading->setAlignment(Qt::AlignHCenter);
-    start_layout_->addWidget(heading);
+    head_layout->addWidget(heading);
     auto* status = widgets::label(starting ? "Starting a session in " + place + "…" : "in " + place,
                                   theme::TextRole::Body, kit::Tone::Muted);
     status->setAlignment(Qt::AlignHCenter);
-    start_layout_->addWidget(status);
-    start_layout_->addWidget(composer_);
+    head_layout->addWidget(status);
+    body->addWidget(head);
+    body->addWidget(composer_);
     composer_->render(ctx.composer);
     const auto now = loa::runtime::time::now_ms();
     auto* recents = new QWidget;
@@ -330,13 +365,22 @@ void AppView::render_start(const App& app) {
         ++shown;
     }
     if (shown > 0) {
-        start_layout_->addWidget(widgets::label(project ? "Recent in " + place : std::string("Recent"),
+        auto* recent = new QWidget;
+        auto* recent_layout = column(recent, theme::SpaceRole::S);
+        recent_layout->addWidget(widgets::label(project ? "Recent in " + place : std::string("Recent"),
                                                 theme::TextRole::Caption, kit::Tone::Muted));
-        start_layout_->addWidget(recents);
+        recent_layout->addWidget(recents);
+        body->addWidget(recent);
     } else {
         delete recents;
     }
     start_layout_->addStretch(1);
+    start_layout_->addWidget(lane);
+    start_layout_->addStretch(1);
+    if (focused && start_page_->isVisible()) {
+        lane->show();
+        focused->setFocus();
+    }
 }
 
 void AppView::render_panel(const App& app) {
@@ -380,8 +424,16 @@ void AppView::render_overlay(const App& app) {
     frame->setAccessibleName(QStringLiteral("Window"));
     kit::qt::style_container(*frame, kit::Surface::Popup);
     auto* body = column(frame, theme::SpaceRole::M);
-    const int pad = px(theme::sp(theme::SpaceRole::Xl));
-    body->setContentsMargins(pad, pad, pad, pad);
+    // Usage is a dialog as tall as its rows, padded L; Settings and Configs are fixed windows whose
+    // side nav brings its own padding (Rust `usage::view`, `window_frame`).
+    if (std::holds_alternative<overlay::Usage>(*overlay)) {
+        const int pad = px(theme::sp(theme::SpaceRole::L));
+        body->setContentsMargins(pad, pad, pad, pad);
+        frame->setFixedWidth(px(theme::width(theme::LayoutRole::DialogWidth)));
+        frame->setMaximumHeight(px(theme::width(theme::LayoutRole::TallHeight)));
+    } else {
+        frame->setFixedSize(px(theme::width(theme::LayoutRole::WindowWidth)), px(theme::width(theme::LayoutRole::WindowHeight)));
+    }
     layout->addWidget(frame);
     auto header = [&](QVBoxLayout* into, std::string_view title) {
         into->addWidget(widgets::section_header(title, {widgets::icon_button(loa::view::theme::Icon::X, "Close", close)}));
@@ -402,35 +454,33 @@ void AppView::render_overlay(const App& app) {
                        QWidget* content = nullptr;
                        switch (s.tab) {
                        case SettingsTab::General: {
-                           // Port of `general_settings`: the theme help beside its choices, then a rule.
+                           // Theme help on the left, the choices in a row on the right, a rule below (Rust `general_settings`).
                            auto* general = new QWidget;
-                           auto* rows = column(general, theme::SpaceRole::M);
-                           auto* setting = new QWidget;
-                           auto* line = new QHBoxLayout(setting);
-                           line->setContentsMargins(0, 0, 0, 0);
-                           line->setSpacing(px(theme::sp(theme::SpaceRole::L)));
-                           auto* help = new QWidget;
-                           auto* help_col = column(help, theme::SpaceRole::Xs);
-                           help_col->setSpacing(0);
-                           help_col->addWidget(widgets::label("Theme", theme::TextRole::Body, kit::Tone::Normal));
-                           help_col->addWidget(
-                               widgets::label("Follows your system unless set", theme::TextRole::Label, kit::Tone::Faint));
-                           line->addWidget(help, 1);
-                           const auto& current = ctx.shell.theme_state().preference().as_str();
+                           auto* parts = column(general, theme::SpaceRole::M);
+                           auto* setting = new QHBoxLayout;
+                           setting->setSpacing(px(theme::sp(theme::SpaceRole::L)));
+                           auto* help = new QVBoxLayout;
+                           help->setSpacing(0);
+                           help->addWidget(widgets::label("Theme", theme::TextRole::Body, kit::Tone::Normal));
+                           help->addWidget(widgets::label("Follows your system unless set", theme::TextRole::Label, kit::Tone::Faint));
+                           setting->addLayout(help, 1);
                            auto* choices = new QHBoxLayout;
                            choices->setSpacing(px(theme::sp(theme::SpaceRole::Xs)));
+                           const auto& current = ctx.shell.theme_state().preference().as_str();
                            for (const auto& [id, name] : ctx.shell.theme_state().themes()) {
                                const auto kind = id == current ? kit::ButtonKind::primary() : kit::ButtonKind::secondary();
                                choices->addWidget(widgets::text_button(name, kind, [send = emit_, id] {
                                    send(msg::Window{window_msg::SetTheme{loa::view::theme::ThemeRef{id}}});
                                }));
                            }
-                           line->addLayout(choices);
-                           rows->addWidget(setting);
+                           setting->addLayout(choices);
+                           parts->addLayout(setting);
                            auto* rule = new QFrame;
                            rule->setFrameShape(QFrame::HLine);
-                           rows->addWidget(rule);
-                           rows->addStretch(1);
+                           rule->setFrameShadow(QFrame::Plain);
+                           rule->setStyleSheet(QString::fromStdString("color: " + kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)) + ";"));
+                           parts->addWidget(rule);
+                           parts->addStretch(1);
                            content = general;
                            break;
                        }
@@ -498,6 +548,8 @@ void AppView::render_overlay(const App& app) {
                    },
                },
                *overlay);
+    // Shown now so `place_overlays` sizes the window to it (a pending show leaves the layout empty).
+    frame->show();
     scrim_->raise();
     overlay_->raise();
 }
@@ -509,9 +561,8 @@ void AppView::apply(const UiOp& op) {
                        switch (p.target) {
                        case ui_op::Pane::Target::Palette: palette_->apply(task); break;
                        case ui_op::Pane::Target::Diff: diff_->apply(task); break;
-                       // The frame's own operations (tab strip scrolls, the system theme query)
-                       // land on its next render.
-                       case ui_op::Pane::Target::Shell:
+                       // The frame focuses its search; its tab strip scrolls land on its next render.
+                       case ui_op::Pane::Target::Shell: shell_->apply(task); break;
                        case ui_op::Pane::Target::Files: break;
                        }
                    },
@@ -638,6 +689,8 @@ void AppHost::open_window(const ui_op::OpenWindow& op) {
         main_ = window;
         // Desktop theme switches (Rust: `iced::system::theme_changes`).
         window->installEventFilter(this);
+        // Global shortcuts, whichever widget holds focus (see `eventFilter`).
+        qApp->installEventFilter(this);
         theme_watch_ = kit::qt::watch_desktop_theme([this, alive = std::weak_ptr<bool>(alive_)] {
             if (alive.lock()) query_system_theme();
         });
@@ -732,6 +785,38 @@ void AppHost::query_system_theme() {
 
 bool AppHost::eventFilter(QObject* watched, QEvent* event) {
     if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
+    // A press anywhere outside the open palette closes it and goes no further (Rust: the palette's
+    // backdrop `mouse_area(..).on_press(Close)` covers the window).
+    if (event->type() == QEvent::MouseButtonPress && main_ && view_ && app_->palette.is_open()) {
+        auto* w = qobject_cast<QWidget*>(watched);
+        auto* card = view_->palette();
+        if (w && w->window() == main_ && card != w && !card->isAncestorOf(w)) {
+            emitter()(msg::Palette{ui::shell::palette::msg::Close{}});
+            return true;
+        }
+    }
+    // The keymap is global (Rust resolves every key event of the window): a chord with Ctrl, Alt or
+    // the logo key that the keymap binds runs before the focused widget sees it, and with no focus
+    // widget at all (it was rebuilt away) keys landing on the window reach the view.
+    if (event->type() == QEvent::KeyPress && main_ && view_) {
+        auto* w = qobject_cast<QWidget*>(watched);
+        if (!w || w->window() != main_) return false;
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (watched == main_ && QApplication::focusWidget() == nullptr) {
+            if (auto press = ui::shell::to_key_press(*key)) {
+                emitter()(msg::Keyboard{std::move(*press)});
+                return true;
+            }
+            return false;
+        }
+        if (!(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) return false;
+        auto press = ui::shell::to_key_press(*key);
+        if (!press) return false;
+        const auto scope = app_->palette.is_open() ? ui::shell::palette::Scope::Palette : ui::shell::palette::Scope::Global;
+        if (!app_->ctx.keymap.resolve(*press, scope)) return false;
+        emitter()(msg::Keyboard{std::move(*press)});
+        return true;
+    }
     return QObject::eventFilter(watched, event);
 }
 

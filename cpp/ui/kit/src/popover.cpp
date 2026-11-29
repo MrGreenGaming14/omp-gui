@@ -30,6 +30,7 @@ Popover::Popover(QWidget* anchor, QWidget* popup, QWidget* parent) : QWidget(par
     layout->addWidget(anchor_);
     if (popup_) {
         popup_->setParent(this);
+        own_max_ = popup_->maximumSize();
         popup_->hide();
         qApp->installEventFilter(this);
     }
@@ -68,10 +69,16 @@ void Popover::reposition() {
                  static_cast<float>(anchor_->height())};
     const auto bw = static_cast<float>(win->width()), bh = static_cast<float>(win->height());
     const auto lim = popover_limits(a, bw, bh, gap_, fit_anchor_);
-    popup_->setMaximumSize(static_cast<int>(lim.max_width), static_cast<int>(lim.max_height));
+    // The popup's own maximum (a fixed-width menu, say) still caps it inside the room left.
+    popup_->setMaximumSize(std::min(static_cast<int>(lim.max_width), own_max_.width()),
+                           std::min(static_cast<int>(lim.max_height), own_max_.height()));
     const QSize hint = popup_->sizeHint().boundedTo(popup_->maximumSize());
     const float w = fit_anchor_ ? lim.max_width : static_cast<float>(hint.width());
-    const auto r = popover_place(a, bw, bh, gap_, fit_anchor_, w, static_cast<float>(hint.height()));
+    // Wrapped text grows the popup's height at the chosen width.
+    auto h = static_cast<float>(hint.height());
+    if (popup_->hasHeightForWidth())
+        h = std::min(static_cast<float>(popup_->heightForWidth(static_cast<int>(w))), static_cast<float>(popup_->maximumHeight()));
+    const auto r = popover_place(a, bw, bh, gap_, fit_anchor_, w, h);
     popup_->setGeometry(static_cast<int>(std::lround(r.x)), static_cast<int>(std::lround(r.y)), static_cast<int>(std::lround(r.width)),
                         static_cast<int>(std::lround(r.height)));
     popup_->show();
@@ -79,7 +86,10 @@ void Popover::reposition() {
 }
 
 bool Popover::eventFilter(QObject* watched, QEvent* event) {
-    if (popup_ && watched == window() && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) reposition();
+    // Any ancestor moving or resizing (a centered column settling, say) moves the anchor too.
+    if (popup_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move) && watched->isWidgetType() &&
+        static_cast<QWidget*>(watched)->isAncestorOf(this))
+        reposition();
     if (on_dismiss_ && popup_ && popup_->isVisible() && event->type() == QEvent::MouseButtonPress) {
         const auto* me = static_cast<QMouseEvent*>(event);
         const QPoint g = me->globalPosition().toPoint();

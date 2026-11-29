@@ -32,6 +32,13 @@ bool fills_width(const QWidget& w) {
     return policy == QSizePolicy::Preferred && w.layout() && (w.layout()->expandingDirections() & Qt::Horizontal);
 }
 
+// Adds `w` to column `l`: a plain text button keeps its own width at the left, as iced buttons
+// in a column do; row buttons (with their own layout) and everything else take the width.
+void add_to_column(QBoxLayout& l, QWidget* w) {
+    const bool button = w->inherits("QPushButton") && !w->layout();
+    l.addWidget(w, 0, button ? Qt::AlignLeft : Qt::Alignment{});
+}
+
 } // namespace
 
 QWidget* box(QBoxLayout::Direction dir, std::initializer_list<QWidget*> items, int spacing) {
@@ -42,7 +49,8 @@ QWidget* box(QBoxLayout::Direction dir, std::initializer_list<QWidget*> items, i
     bool fills = false;
     for (auto* item : items)
         if (item) {
-            l->addWidget(item);
+            if (dir == QBoxLayout::TopToBottom) add_to_column(*l, item);
+            else l->addWidget(item);
             fills = fills || fills_width(*item);
         }
     if (dir == QBoxLayout::LeftToRight && !fills) {
@@ -56,7 +64,8 @@ void add(QWidget* parent, QWidget* w) {
     if (!w || !parent->layout()) return;
     auto* l = qobject_cast<QBoxLayout*>(parent->layout());
     if (!l || !parent->property(AUTO_GAP).toBool()) {
-        parent->layout()->addWidget(w);
+        if (l && l->direction() == QBoxLayout::TopToBottom) add_to_column(*l, w);
+        else parent->layout()->addWidget(w);
         return;
     }
     if (fills_width(*w)) {
