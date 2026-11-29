@@ -69,6 +69,8 @@ using Callback = std::function<void()>;
 [[nodiscard]] QPushButton* text_button(std::string_view s, ButtonKind kind, Callback on, QWidget* parent = nullptr);
 // A ghost icon button with a tooltip; disabled without `on`.
 [[nodiscard]] QPushButton* icon_button(Icon icon, std::string_view tip, Callback on, QWidget* parent = nullptr);
+// The same with the icon at text size `size` (Rust `tinted(icon, size, Muted)` in a ghost button padded Xs).
+[[nodiscard]] QPushButton* icon_button(Icon icon, theme::TextRole size, std::string_view tip, Callback on, QWidget* parent = nullptr);
 // A full-width row with an optional icon.
 [[nodiscard]] QPushButton* menu_row(std::optional<Icon> icon, std::string_view s, bool selected, Callback on, QWidget* parent = nullptr);
 // A row with a title over a faint detail line.
