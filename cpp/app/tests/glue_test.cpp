@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 namespace {
 
 // `omp usage --json` output: two Anthropic accounts and one Codex account.
-constexpr std::string_view USAGE_JSON = R"({
+constexpr std::string_view USAGE_JSON = R"j({
       "generatedAt": 1000,
       "reports": [
         {"provider": "anthropic", "metadata": {"orgName": "Personal", "credentialId": "c1"},
@@ -38,7 +38,7 @@ constexpr std::string_view USAGE_JSON = R"({
       ],
       "capacity": {"anthropic": [{"window": "7d", "accounts": 2, "usedAccounts": 0.7}]}
     }
-)";
+)j";
 
 std::vector<std::string> titles(const App& app) {
     std::vector<std::string> out;
