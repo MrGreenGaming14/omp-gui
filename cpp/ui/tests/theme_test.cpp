@@ -2,7 +2,10 @@
 
 #include <string>
 
+#include <QLabel>
+
 #include "kit/theme.hpp"
+#include "kit/widgets.hpp"
 #include "support/fixtures.hpp"
 
 using namespace loa::ui;
@@ -79,4 +82,16 @@ TEST_CASE("apply makes the theme active and styles the app") {
     CHECK(theme().color(Role::ground) == ground);
     CHECK_FALSE(app.styleSheet().isEmpty());
     CHECK(theme().term(16 + 3) == theme().term(3));
+}
+
+// The size and tone of a kit label are stylesheet properties; they must never replace its text.
+TEST_CASE("a kit label keeps its text and takes its size from the theme") {
+    auto& app = test::app();
+    apply(app, load_theme(look("dark"), true).first);
+    QWidget root;
+    auto* l = label(QStringLiteral("Hello there"), "heading", "muted", &root);
+    root.show();
+    l->ensurePolished();
+    CHECK(l->text() == QStringLiteral("Hello there"));
+    CHECK(l->font().pixelSize() == theme().size(Size::heading));
 }

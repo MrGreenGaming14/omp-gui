@@ -21,7 +21,8 @@ void style(QWidget* w, const char* property, const char* value) {
 
 QLabel* label(const QString& text, const char* size, const char* tone, QWidget* parent) {
     auto* l = new QLabel(text, parent);
-    l->setProperty("text", QString::fromLatin1(size));
+    // Not `text`: that is QLabel's own property, and setting it would replace the label's text.
+    l->setProperty("textSize", QString::fromLatin1(size));
     if (tone) l->setProperty("tone", QString::fromLatin1(tone));
     l->setTextInteractionFlags(Qt::TextSelectableByMouse);
     return l;

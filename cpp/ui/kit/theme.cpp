@@ -222,11 +222,11 @@ QString Theme::stylesheet() const {
                          Tone{"danger", R::danger}, Tone{"accent", R::accent}})
         q += QStringLiteral("*[tone=\"%1\"] { color: %2; }\n").arg(QLatin1String(t.tone), c(t.fg));
     for (const auto s : {Size::title, Size::heading, Size::body, Size::label, Size::caption})
-        q += QStringLiteral("*[text=\"%1\"] { font-size: %2px; %3 }\n")
+        q += QStringLiteral("*[textSize=\"%1\"] { font-size: %2px; %3 }\n")
                  .arg(QLatin1String(SIZE_NAMES[std::size_t(s)].data()))
                  .arg(size(s))
                  .arg(s == Size::title || s == Size::heading ? QStringLiteral("font-weight: 600;") : QString());
-    q += QStringLiteral("*[text=\"mono\"] { font-family: monospace; font-size: %1px; }\n").arg(size(Size::mono));
+    q += QStringLiteral("*[textSize=\"mono\"] { font-family: monospace; font-size: %1px; }\n").arg(size(Size::mono));
     return q;
 }
 
