@@ -220,12 +220,17 @@ void AppView::keyPressEvent(QKeyEvent* event) {
 
 void AppView::place_overlays() {
     scrim_->setGeometry(rect());
+    // Overlay windows hang NavWidth / 4 below the top, centred, Xl clear of the edges, at their own size.
     const int top = px(theme::width(theme::LayoutRole::NavWidth) / 4.0F);
-    const int w = std::min(width(), px(theme::width(theme::LayoutRole::WindowWidth)));
-    const int h = std::min(height() - top, px(theme::width(theme::LayoutRole::WindowHeight)));
-    overlay_->setGeometry((width() - w) / 2, top, w, std::max(0, h));
+    const int edge = px(theme::sp(theme::SpaceRole::Xl));
+    const auto hint = overlay_->sizeHint();
+    const int w = std::max(0, std::min(width() - 2 * edge, hint.width()));
+    const int h = std::max(0, std::min(height() - top - edge, hint.height()));
+    overlay_->setGeometry((width() - w) / 2, top, w, h);
+    // The palette hangs Xl * 5 below the top, as tall as its rows.
+    const int ptop = px(theme::sp(theme::SpaceRole::Xl) * 5.0F);
     const int pw = std::min(width(), px(theme::width(theme::LayoutRole::PopupWidth)));
-    palette_->setGeometry((width() - pw) / 2, top, pw, std::max(0, height() - 2 * top));
+    palette_->setGeometry((width() - pw) / 2, ptop, pw, std::clamp(palette_->sizeHint().height(), 0, std::max(0, height() - ptop)));
 }
 
 void AppView::render(const App& app) {
@@ -405,8 +410,16 @@ void AppView::render_overlay(const App& app) {
     frame->setAccessibleName(QStringLiteral("Window"));
     kit::qt::style_container(*frame, kit::Surface::Popup);
     auto* body = column(frame, theme::SpaceRole::M);
-    const int pad = px(theme::sp(theme::SpaceRole::Xl));
-    body->setContentsMargins(pad, pad, pad, pad);
+    // Usage is a dialog as tall as its rows, padded L; Settings and Configs are fixed windows whose
+    // side nav brings its own padding (Rust `usage::view`, `window_frame`).
+    if (std::holds_alternative<overlay::Usage>(*overlay)) {
+        const int pad = px(theme::sp(theme::SpaceRole::L));
+        body->setContentsMargins(pad, pad, pad, pad);
+        frame->setFixedWidth(px(theme::width(theme::LayoutRole::DialogWidth)));
+        frame->setMaximumHeight(px(theme::width(theme::LayoutRole::TallHeight)));
+    } else {
+        frame->setFixedSize(px(theme::width(theme::LayoutRole::WindowWidth)), px(theme::width(theme::LayoutRole::WindowHeight)));
+    }
     layout->addWidget(frame);
     auto header = [&](QVBoxLayout* into, std::string_view title) {
         into->addWidget(widgets::section_header(title, {widgets::icon_button(loa::view::theme::Icon::X, "Close", close)}));
@@ -503,6 +516,8 @@ void AppView::render_overlay(const App& app) {
                    },
                },
                *overlay);
+    // Shown now so `place_overlays` sizes the window to it (a pending show leaves the layout empty).
+    frame->show();
     scrim_->raise();
     overlay_->raise();
 }
@@ -514,9 +529,8 @@ void AppView::apply(const UiOp& op) {
                        switch (p.target) {
                        case ui_op::Pane::Target::Palette: palette_->apply(task); break;
                        case ui_op::Pane::Target::Diff: diff_->apply(task); break;
-                       // The frame's own operations (tab strip scrolls, the system theme query)
-                       // land on its next render.
-                       case ui_op::Pane::Target::Shell:
+                       // The frame focuses its search; its tab strip scrolls land on its next render.
+                       case ui_op::Pane::Target::Shell: shell_->apply(task); break;
                        case ui_op::Pane::Target::Files: break;
                        }
                    },
@@ -643,6 +657,8 @@ void AppHost::open_window(const ui_op::OpenWindow& op) {
         main_ = window;
         // Desktop theme switches (Rust: `iced::system::theme_changes`).
         window->installEventFilter(this);
+        // Global shortcuts, whichever widget holds focus (see `eventFilter`).
+        qApp->installEventFilter(this);
         theme_watch_ = kit::qt::watch_desktop_theme([this, alive = std::weak_ptr<bool>(alive_)] {
             if (alive.lock()) query_system_theme();
         });
@@ -737,6 +753,28 @@ void AppHost::query_system_theme() {
 
 bool AppHost::eventFilter(QObject* watched, QEvent* event) {
     if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
+    // The keymap is global (Rust resolves every key event of the window): a chord with Ctrl, Alt or
+    // the logo key that the keymap binds runs before the focused widget sees it, and with no focus
+    // widget at all (it was rebuilt away) keys landing on the window reach the view.
+    if (event->type() == QEvent::KeyPress && main_ && view_) {
+        auto* w = qobject_cast<QWidget*>(watched);
+        if (!w || w->window() != main_) return false;
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (watched == main_ && QApplication::focusWidget() == nullptr) {
+            if (auto press = ui::shell::to_key_press(*key)) {
+                emitter()(msg::Keyboard{std::move(*press)});
+                return true;
+            }
+            return false;
+        }
+        if (!(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) return false;
+        auto press = ui::shell::to_key_press(*key);
+        if (!press) return false;
+        const auto scope = app_->palette.is_open() ? ui::shell::palette::Scope::Palette : ui::shell::palette::Scope::Global;
+        if (!app_->ctx.keymap.resolve(*press, scope)) return false;
+        emitter()(msg::Keyboard{std::move(*press)});
+        return true;
+    }
     return QObject::eventFilter(watched, event);
 }
 

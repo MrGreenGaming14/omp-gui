@@ -299,18 +299,22 @@ QWidget* view(const State& state, std::int64_t now, const Task::Emit& send) {
     else if ((*usage)->providers.empty()) note("No signed-in providers report usage.");
     else
         for (const auto& provider : (*usage)->providers) rows->addWidget(provider_view(state, provider, now, send));
-    // A plain QFrame line is one device pixel by default, so no size literal is needed.
+    // A plain QFrame line is one device pixel by default, so no size literal is needed; it takes the rule colour.
     auto* rule = new QFrame;
     rule->setFrameShape(QFrame::HLine);
     rule->setFrameShadow(QFrame::Plain);
+    rule->setStyleSheet(QString::fromStdString("color: " + kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)) + ";"));
     rows->addWidget(rule);
     rows->addWidget(widgets::label("Same numbers as omp’s /usage. Resets apply to an account, not a session.", theme::TextRole::Caption,
                                    kit::Tone::Faint));
-    rows->addStretch(1);
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    // As tall as its rows; the window caps it (Rust `max_height(TallHeight)`).
+    scroll->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
     scroll->setWidget(body);
+    scroll->viewport()->setAutoFillBackground(false);
+    body->setAutoFillBackground(false);
     parts->addWidget(scroll, 1);
     return window;
 }
