@@ -1,18 +1,12 @@
 #include "loa/surfaces/pixels.hpp"
 
-#include <png.h>
+#include <QBuffer>
+#include <QImage>
 
 #include <algorithm>
-#include <csetjmp>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <limits>
-
-#include <jpeglib.h>
-
-#include "loa/surfaces/proto/wire.hpp"
 
 namespace loa::surfaces {
 
@@ -26,31 +20,7 @@ std::uint32_t le16(std::span<const std::uint8_t> d, std::size_t at) { return std
 std::uint32_t le24(std::span<const std::uint8_t> d, std::size_t at) { return le16(d, at) | std::uint32_t(d[at + 2]) << 16; }
 std::uint32_t le32(std::span<const std::uint8_t> d, std::size_t at) { return le16(d, at) | le16(d, at + 2) << 16; }
 
-std::unexpected<PixelError> png_failure(png_image& image) {
-    std::string message = image.message;
-    png_image_free(&image);
-    return std::unexpected(PixelError::codec("PNG", std::move(message)));
-}
-
 } // namespace
-
-PixelError PixelError::out_of_bounds(Rect r, std::uint32_t width, std::uint32_t height) {
-    return {Kind::OutOfBounds, std::format("region Rect {{ x: {}, y: {}, width: {}, height: {} }} is outside the {}x{} picture",
-                                           r.x, r.y, r.width, r.height, width, height)};
-}
-PixelError PixelError::length(std::size_t expected, std::size_t actual) {
-    return {Kind::Length, std::format("region needs {} bytes of RGBA, got {}", expected, actual)};
-}
-PixelError PixelError::target(std::uint32_t width, std::uint32_t height, std::size_t expected, std::size_t actual) {
-    return {Kind::Target, std::format("a {}x{} picture needs {} bytes, it has {}", width, height, expected, actual)};
-}
-PixelError PixelError::size(std::uint32_t got_width, std::uint32_t got_height, std::uint32_t width, std::uint32_t height) {
-    return {Kind::Size, std::format("decoded picture is {}x{}, its region is {}x{}", got_width, got_height, width, height)};
-}
-PixelError PixelError::not_still(Encoding encoding) {
-    return {Kind::NotStill, std::format("{} is not a still encoding", proto::encoding_name(encoding))};
-}
-PixelError PixelError::codec(std::string format, std::string message) { return {Kind::Codec, format + ": " + message}; }
 
 std::optional<std::size_t> rgba_len(std::uint32_t width, std::uint32_t height) {
     std::size_t n = 0;
@@ -63,13 +33,13 @@ bool region_fits(Rect region, std::uint32_t width, std::uint32_t height) {
     return std::uint64_t(region.x) + region.width <= width && std::uint64_t(region.y) + region.height <= height;
 }
 
-PixelResult<void> blit(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height,
+Result<void> blit(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height,
                        std::span<const std::uint8_t> src, Rect region) {
     const auto expected = rgba_len(width, height).value_or(std::numeric_limits<std::size_t>::max());
-    if (dst.size() != expected) return std::unexpected(PixelError::target(width, height, expected, dst.size()));
-    if (!region_fits(region, width, height)) return std::unexpected(PixelError::out_of_bounds(region, width, height));
+    if (dst.size() != expected) return fail(Errc::invalid_argument, std::format("a {}x{} picture needs {} bytes, it has {}", width, height, expected, dst.size()));
+    if (!region_fits(region, width, height)) return fail(Errc::invalid_argument, std::format("region {},{} {}x{} is outside the {}x{} picture", region.x, region.y, region.width, region.height, width, height));
     const std::size_t row = std::size_t(region.width) * 4;
-    if (src.size() != row * region.height) return std::unexpected(PixelError::length(row * region.height, src.size()));
+    if (src.size() != row * region.height) return fail(Errc::invalid_argument, std::format("region needs {} bytes of RGBA, got {}", row * region.height, src.size()));
     if (row == 0) return {};
     const std::size_t stride = std::size_t(width) * 4;
     for (std::size_t i = 0; i < region.height; ++i) {
@@ -112,7 +82,7 @@ std::optional<Pixel> RgbaImage::pixel(std::uint32_t x, std::uint32_t y) const {
     return Pixel{data[i], data[i + 1], data[i + 2], data[i + 3]};
 }
 
-PixelResult<void> RgbaImage::blit(Rect region, std::span<const std::uint8_t> src) {
+Result<void> RgbaImage::blit(Rect region, std::span<const std::uint8_t> src) {
     return surfaces::blit(data, width, height, src, region);
 }
 
@@ -154,133 +124,51 @@ void RgbaImage::copy_rect(std::uint32_t src_x, std::uint32_t src_y, Rect region)
     }
 }
 
-PixelResult<std::vector<std::uint8_t>> RgbaImage::to_png() const { return encode_png(width, height, data); }
+Result<std::vector<std::uint8_t>> RgbaImage::to_png() const { return encode_png(width, height, data); }
 
-PixelResult<std::vector<std::uint8_t>> encode_png(std::uint32_t width, std::uint32_t height,
-                                                  std::span<const std::uint8_t> rgba) {
+Result<std::vector<std::uint8_t>> encode_png(std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgba) {
     const auto expected = rgba_len(width, height);
     if (!expected || *expected != rgba.size())
-        return std::unexpected(PixelError::codec(
-            "PNG", std::format("The provided buffer length {} does not match the {}x{} RGBA picture", rgba.size(), width, height)));
-    png_image image{};
-    image.version = PNG_IMAGE_VERSION;
-    image.width = width;
-    image.height = height;
-    image.format = PNG_FORMAT_RGBA;
-    png_alloc_size_t size = 0;
-    std::vector<std::uint8_t> out;
-    for (int pass = 0; pass < 2; ++pass) {
-        if (!png_image_write_to_memory(&image, pass ? out.data() : nullptr, &size, 0, rgba.data(), 0, nullptr))
-            return png_failure(image);
-        out.resize(size);
-    }
-    return out;
-}
-
-PixelResult<RgbaImage> decode_png(std::span<const std::uint8_t> data) {
-    png_image image{};
-    image.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_memory(&image, data.data(), data.size())) return png_failure(image);
-    image.format = PNG_FORMAT_RGBA;
-    const auto len = rgba_len(image.width, image.height);
-    if (!len) {
-        png_image_free(&image);
-        return std::unexpected(PixelError::codec("PNG", "picture too large"));
-    }
-    RgbaImage out{image.width, image.height, std::vector<std::uint8_t>(*len)};
-    if (!png_image_finish_read(&image, nullptr, out.data.data(), 0, nullptr)) return png_failure(image);
-    return out;
+        return fail(Errc::invalid_argument, std::format("PNG: buffer length {} does not match the {}x{} RGBA picture", rgba.size(), width, height));
+    QByteArray out;
+    QBuffer buffer(&out);
+    buffer.open(QIODevice::WriteOnly);
+    if (!QImage(rgba.data(), int(width), int(height), int(width) * 4, QImage::Format_RGBA8888).save(&buffer, "PNG"))
+        return fail(Errc::invalid_argument, std::format("PNG: cannot encode a {}x{} picture", width, height));
+    return std::vector<std::uint8_t>(out.begin(), out.end());
 }
 
 namespace {
-
-struct JpegError {
-    jpeg_error_mgr mgr;
-    std::jmp_buf jump;
-    char message[JMSG_LENGTH_MAX];
-};
-
-void jpeg_fail(j_common_ptr info) {
-    auto* error = reinterpret_cast<JpegError*>(info->err);
-    (*info->err->format_message)(info, error->message);
-    std::longjmp(error->jump, 1);
+Result<RgbaImage> from_qimage(QImage image, std::string_view format) {
+    if (image.isNull()) return fail(Errc::parse, std::string(format) + ": not a decodable picture");
+    image.convertTo(QImage::Format_RGBA8888);
+    RgbaImage out = RgbaImage::make(std::uint32_t(image.width()), std::uint32_t(image.height()));
+    for (std::uint32_t y = 0; y < out.height; ++y) std::memcpy(out.data.data() + std::size_t(y) * out.width * 4, image.constScanLine(int(y)), std::size_t(out.width) * 4);
+    return out;
 }
-
-void jpeg_quiet(j_common_ptr, int) {}
-
-bool jpeg_decode_raw(std::span<const std::uint8_t> data, JpegError* error, jpeg_decompress_struct* info,
-                     std::vector<std::uint8_t>* out, int* components, J_COLOR_SPACE* space) {
-    info->err = jpeg_std_error(&error->mgr);
-    error->mgr.error_exit = jpeg_fail;
-    error->mgr.emit_message = jpeg_quiet;
-    if (setjmp(error->jump)) {
-        jpeg_destroy_decompress(info);
-        return false;
-    }
-    jpeg_create_decompress(info);
-    jpeg_mem_src(info, data.data(), static_cast<unsigned long>(data.size()));
-    jpeg_read_header(info, TRUE);
-    switch (info->jpeg_color_space) {
-    case JCS_GRAYSCALE: info->out_color_space = JCS_GRAYSCALE; break;
-    case JCS_CMYK:
-    case JCS_YCCK: info->out_color_space = JCS_CMYK; break;
-    default: info->out_color_space = JCS_EXT_RGBA; break;
-    }
-    jpeg_start_decompress(info);
-    *components = info->output_components;
-    *space = info->out_color_space;
-    const std::size_t stride = std::size_t(info->output_width) * info->output_components;
-    out->resize(stride * info->output_height); // may throw bad_alloc; no longjmp in between
-    while (info->output_scanline < info->output_height) {
-        JSAMPROW row = out->data() + std::size_t(info->output_scanline) * stride;
-        jpeg_read_scanlines(info, &row, 1);
-    }
-    jpeg_finish_decompress(info);
-    return true;
-}
-
 } // namespace
 
-PixelResult<RgbaImage> decode_jpeg(std::span<const std::uint8_t> data) {
-    JpegError error{};
-    jpeg_decompress_struct info{};
-    std::vector<std::uint8_t> raw;
-    int components = 0;
-    J_COLOR_SPACE space = JCS_UNKNOWN;
-    if (!jpeg_decode_raw(data, &error, &info, &raw, &components, &space))
-        return std::unexpected(PixelError::codec("JPEG", error.message));
-    const std::uint32_t width = info.output_width, height = info.output_height;
-    jpeg_destroy_decompress(&info);
-    std::vector<std::uint8_t> rgba;
-    if (space == JCS_EXT_RGBA) {
-        rgba = std::move(raw);
-    } else if (space == JCS_GRAYSCALE) {
-        rgba.reserve(raw.size() * 4);
-        for (auto g : raw) rgba.insert(rgba.end(), {g, g, g, 255});
-    } else { // CMYK as libjpeg stores Adobe's inverted channels.
-        rgba.reserve(raw.size());
-        for (std::size_t i = 0; i + 4 <= raw.size(); i += 4) {
-            const auto channel = [&](std::uint8_t v) { return std::uint8_t((unsigned(v) * raw[i + 3]) / 255); };
-            rgba.insert(rgba.end(), {channel(raw[i]), channel(raw[i + 1]), channel(raw[i + 2]), 255});
-        }
-    }
-    (void)components;
-    if (rgba_len(width, height) != rgba.size()) return std::unexpected(PixelError::codec("JPEG", "short picture"));
-    return RgbaImage{width, height, std::move(rgba)};
+// Any format Qt reads (`format` null: by content); also used by src/docs.cpp.
+Result<RgbaImage> decode_image(std::span<const std::uint8_t> data, const char* format) {
+    if (data.size() > std::size_t(INT32_MAX)) return fail(Errc::invalid_argument, "picture too large");
+    return from_qimage(QImage::fromData(data.data(), int(data.size()), format), format ? format : "image");
 }
 
-PixelResult<void> apply_still(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height, const Frame& frame) {
+Result<RgbaImage> decode_png(std::span<const std::uint8_t> data) { return decode_image(data, "PNG"); }
+Result<RgbaImage> decode_jpeg(std::span<const std::uint8_t> data) { return decode_image(data, "JPEG"); }
+
+Result<void> apply_still(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height, const Frame& frame) {
     const Rect region = frame.region;
-    PixelResult<RgbaImage> picture;
+    Result<RgbaImage> picture;
     switch (frame.encoding) {
     case Encoding::Rgba: return blit(dst, width, height, frame.data, region);
     case Encoding::Png: picture = decode_png(frame.data); break;
     case Encoding::Jpeg: picture = decode_jpeg(frame.data); break;
-    default: return std::unexpected(PixelError::not_still(frame.encoding));
+    default: return fail(Errc::unsupported, "not a still encoding");
     }
     if (!picture) return std::unexpected(std::move(picture.error()));
     if (picture->width != region.width || picture->height != region.height)
-        return std::unexpected(PixelError::size(picture->width, picture->height, region.width, region.height));
+        return fail(Errc::invalid_argument, std::format("decoded picture is {}x{}, its region is {}x{}", picture->width, picture->height, region.width, region.height));
     return blit(dst, width, height, picture->data, region);
 }
 
@@ -291,8 +179,8 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> png_size(std::span<const 
     return std::pair{be32(png, 16), be32(png, 20)};
 }
 
-PixelResult<std::pair<std::uint32_t, std::uint32_t>> image_size(std::span<const std::uint8_t> d) {
-    const auto error = [](std::string message) { return std::unexpected(PixelError::codec("image", std::move(message))); };
+Result<std::pair<std::uint32_t, std::uint32_t>> image_size(std::span<const std::uint8_t> d) {
+    const auto error = [](std::string message) { return fail(Errc::parse, "image: " + std::move(message)); };
     const auto starts = [&](std::string_view s, std::size_t at = 0) {
         return d.size() >= at + s.size() && std::memcmp(d.data() + at, s.data(), s.size()) == 0;
     };
@@ -338,6 +226,49 @@ PixelResult<std::pair<std::uint32_t, std::uint32_t>> image_size(std::span<const 
         return std::pair{le32(d, 18), static_cast<std::uint32_t>(h < 0 ? -std::int64_t(h) : h)};
     }
     return error("The image format could not be determined");
+}
+
+
+FrameFeed::FrameFeed(std::size_t backlog) : tx_(std::make_unique<loa::contracts::surface::FrameSender>(backlog)) {}
+
+FrameFeed::~FrameFeed() = default;
+
+std::shared_ptr<FrameReceiver> FrameFeed::subscribe() { return tx_->subscribe(); }
+
+std::size_t FrameFeed::viewers() { return tx_->receiver_count(); }
+
+void FrameFeed::publish(Frame frame) {
+    frame.seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto shared = std::make_shared<const Frame>(std::move(frame));
+    if (shared->keyframe) {
+        std::lock_guard lock(mutex_);
+        last_key_ = shared;
+    }
+    // No receivers is fine: nobody is watching right now.
+    tx_->send(std::move(shared));
+}
+
+bool FrameFeed::republish_keyframe() {
+    std::shared_ptr<const Frame> last;
+    {
+        std::lock_guard lock(mutex_);
+        last = last_key_;
+    }
+    if (!last) return false;
+    publish(*last);
+    return true;
+}
+
+void InputLog::record(std::uint64_t seq, std::uint64_t sent_us) {
+    highest_ = std::max(highest_, seq);
+    if (entries_.size() == INPUT_HISTORY) entries_.pop_front();
+    if (!entries_.empty()) sent_us = std::max(sent_us, entries_.back().first);
+    entries_.emplace_back(sent_us, highest_);
+}
+
+std::uint64_t InputLog::seq_before(std::uint64_t captured_us) const {
+    const auto it = std::ranges::partition_point(entries_, [&](const auto& e) { return e.first <= captured_us; });
+    return it == entries_.begin() ? 0 : std::prev(it)->second;
 }
 
 } // namespace loa::surfaces

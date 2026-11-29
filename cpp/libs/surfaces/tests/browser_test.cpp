@@ -1,137 +1,107 @@
-// One smoke test against a real local Chrome, skipped with a loud message
-// unless `LOA_CHROME` is set. Port of `loa-surfaces/tests/browser.rs`.
+// Browser: input mapping and key events, page outlines, Chrome discovery, and a live tab when a
+// Chrome is installed.
 
-#include <doctest/doctest.h>
+#include "loa/surfaces/browser.hpp"
+#include "loa/runtime/executor.hpp"
+#include "support.hpp"
 
-#include <asio.hpp>
+namespace browser = loa::surfaces::browser;
+namespace json = loa::runtime::json;
 
-#include <cstdlib>
-#include <filesystem>
-#include <iostream>
-#include <tuple>
-
-#include "loa/contracts/surface_channel.hpp"
-#include "loa/runtime/fs.hpp"
-#include "loa/surfaces/browser/server.hpp"
-#include "loa/surfaces/testkit.hpp"
-
-using namespace loa::surfaces::browser;
-namespace cs = loa::contracts::surface;
-using loa::surfaces::testkit::html_data_url;
-using loa::surfaces::testkit::next_frame;
-
-namespace {
-
-constexpr std::string_view PAGE = R"(<title>Smoke</title><style>body{margin:0} .abs{position:absolute} .gone{display:none}</style>
-<script>console.log('script text must not show')</script>
-<div class=gone>Hidden secret</div>
-<button class=abs style='left:20px;top:30px;width:100px;height:40px' onclick="document.getElementById('out').textContent='saved ' + innerWidth">Save</button>
-<p class=abs id=out style='left:20px;top:150px'>idle</p>)";
-
-// The Chrome for real-browser tests, which run only when `LOA_CHROME` is set:
-// to the browser's path, or to anything else to find the installed one.
-std::optional<std::filesystem::path> chrome() {
-    const char* wanted = std::getenv("LOA_CHROME");
-    if (!wanted) return std::nullopt;
-    if (std::filesystem::is_regular_file(wanted)) return std::filesystem::path(wanted);
-    const char* path = std::getenv("PATH");
-    auto found = find_chrome(path ? std::optional<std::string_view>(path) : std::nullopt, loa::runtime::fs::home(), false);
-    REQUIRE_MESSAGE(found, "LOA_CHROME is set but no Chrome or Chromium is installed");
-    return found;
+TEST_CASE("surface input becomes CDP commands") {
+    struct Case {
+        const char* name;
+        std::vector<cs::Input> inputs;
+        const char* method;
+        std::vector<const char*> contains;
+    };
+    const Case cases[] = {
+        {"move", {cs::input::MouseMove{3, 4}}, "Input.dispatchMouseEvent", {R"("type":"mouseMoved")", R"("button":"none")"}},
+        {"double click", {cs::input::MouseButton{1, 1, cs::MouseButton::Left, true, {}}, cs::input::MouseButton{1, 1, cs::MouseButton::Left, false, {}},
+                          cs::input::MouseButton{1, 1, cs::MouseButton::Left, true, {.shift = true}}},
+         "Input.dispatchMouseEvent", {R"("type":"mousePressed")", R"("clickCount":2)", R"("modifiers":8)", R"("buttons":1)"}},
+        {"wheel", {cs::input::Scroll{5, 6, 0, 40, {}}}, "Input.dispatchMouseEvent", {R"("type":"mouseWheel")", R"("deltaY":40)"}},
+        {"enter", {cs::input::Key{"Enter", "Enter", true, {}}}, "Input.dispatchKeyEvent", {R"("type":"keyDown")", R"("text":"\r")", R"("windowsVirtualKeyCode":13)"}},
+        {"letter", {cs::input::Key{"a", "KeyA", true, {}}}, "Input.dispatchKeyEvent", {R"("type":"rawKeyDown")", R"("code":"KeyA")"}},
+        {"right shift", {cs::input::Key{"Shift", "ShiftRight", false, {}}}, "Input.dispatchKeyEvent", {R"("type":"keyUp")", R"("location":2)"}},
+        {"text", {cs::input::Text{"héllo"}}, "Input.insertText", {R"("text":"héllo")"}},
+    };
+    for (const auto& c : cases) {
+        SUBCASE(c.name) {
+            browser::InputMapper mapper;
+            std::optional<browser::Command> last;
+            for (const auto& in : c.inputs) last = mapper.map(in, browser::InputMapper::Clock::now());
+            REQUIRE(last);
+            CHECK(last->method == c.method);
+            const auto params = json::dump(last->params);
+            for (const auto* part : c.contains) CHECK_MESSAGE(params.find(part) != std::string::npos, params);
+        }
+    }
+    browser::InputMapper mapper;
+    CHECK(!mapper.map(cs::input::Text{""}, {}));
+    CHECK(mapper.map(cs::input::Resize{99999, 0}, {})->resize == std::pair<std::uint32_t, std::uint32_t>{browser::MAX_EDGE, 1});
 }
 
-bool process_running(std::uint32_t pid) { return std::filesystem::exists("/proc/" + std::to_string(pid)); }
-
-asio::awaitable<void> smoke(std::filesystem::path executable) {
-    auto config = BrowserConfig::make(std::move(executable));
-    config.sandbox = false;
-    config.width = 640;
-    config.height = 480;
-    auto launched = co_await BrowserServer::launch(config);
-    REQUIRE_MESSAGE(launched, (launched ? "" : launched.error().message()));
-    auto server = *launched;
-    auto opened = co_await server->open_tab(html_data_url(PAGE));
-    REQUIRE_MESSAGE(opened, (opened ? "" : opened.error().message()));
-    auto tab = *opened;
-    auto listed = co_await server->list();
-    REQUIRE(listed);
-    REQUIRE(listed->size() == 1);
-    CHECK(std::tuple((*listed)[0].name, (*listed)[0].width, (*listed)[0].height) == std::tuple(std::string("Smoke"), 640U, 480U));
-    auto doc = co_await tab->document();
-    CHECK((!doc && doc.error().kind() == cs::SurfaceError::Kind::Mode));
-
-    auto text = co_await tab->page_text();
-    REQUIRE(text);
-    CHECK_MESSAGE((text->find("idle") != std::string::npos && text->find("script text") == std::string::npos &&
-                   text->find("Hidden secret") == std::string::npos),
-                  *text);
-    auto outline = co_await tab->outline();
-    REQUIRE(outline);
-    const auto save = std::ranges::find_if(*outline, [](const OutlineNode& n) { return n.role == "button" && n.name == "Save"; });
-    REQUIRE_MESSAGE(save != outline->end(), "the Save button");
-    CHECK(save->bounds == Bounds{20, 30, 100, 40});
-
-    auto frames = tab->frames();
-    REQUIRE(frames);
-    // Chrome may paint once before the viewport override takes effect; the
-    // keyframe is asked for after the page settles.
-    std::shared_ptr<const cs::Frame> first;
-    for (;;) {
-        first = co_await next_frame(**frames);
-        if (first->width == 640 && first->height == 480) break;
-    }
-    REQUIRE(co_await tab->request_keyframe());
-    CHECK((co_await next_frame(**frames))->seq > first->seq);
-
-    auto input = [](std::uint64_t seq, cs::Input in) { return cs::InputEvent{seq, 0, std::move(in)}; };
-    REQUIRE(co_await tab->input(input(1, cs::input::Resize{320, 240})));
-    CHECK(std::pair(tab->info().width, tab->info().height) == std::pair(320U, 240U));
-    const auto [x, y] = save->bounds.center();
-    for (auto [seq, pressed] : {std::pair<std::uint64_t, bool>{2, true}, {3, false}}) {
-        REQUIRE(co_await tab->input(input(seq, cs::input::MouseButton{x, y, cs::MouseButton::Left, pressed, {}})));
-    }
-    auto after = co_await tab->page_text();
-    REQUIRE(after);
-    CHECK_MESSAGE(after->find("saved 320") != std::string::npos, *after);
-    std::shared_ptr<const cs::Frame> resized;
-    for (;;) {
-        resized = co_await next_frame(**frames);
-        if (resized->width == 320) break;
-    }
-    CHECK(resized->height == 240);
-    auto png = co_await tab->screenshot();
-    REQUIRE(png);
-    REQUIRE(png->size() >= 8);
-    CHECK(std::vector<std::uint8_t>(png->begin(), png->begin() + 8) ==
-          std::vector<std::uint8_t>{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'});
-
-    const auto pids = co_await server->process_ids();
-    REQUIRE(!pids.empty());
-    CHECK(process_running(pids[0]));
-    REQUIRE(co_await server->shutdown());
-    CHECK_MESSAGE(!process_running(pids[0]), "chrome still running");
-    auto again = co_await server->open_tab("about:blank");
-    CHECK((!again && again.error().kind() == BrowserError::Kind::Closed));
-    auto empty = co_await server->list();
-    REQUIRE(empty);
-    CHECK(empty->empty());
+TEST_CASE("outline keeps visible interactive elements") {
+    const auto ax = json::parse(R"([
+        {"role":{"value":"button"},"name":{"value":" Go "},"backendDOMNodeId":10},
+        {"role":{"value":"link"},"name":{"value":"Far"},"backendDOMNodeId":11},
+        {"role":{"value":"paragraph"},"backendDOMNodeId":12},
+        {"role":{"value":"textbox"},"ignored":true,"backendDOMNodeId":10}])");
+    const auto snapshot = json::parse(R"({"documents":[{"scrollOffsetY":100,"nodes":{"backendNodeId":[10,11,12]},
+        "layout":{"nodeIndex":[0,1,2],"bounds":[[10,120,50,20],[0,5000,10,10],[0,0,100,100]]}}]})");
+    const auto nodes = browser::outline_from(*ax, *snapshot, 800, 600);
+    REQUIRE(nodes.size() == 2);
+    CHECK(nodes[0] == browser::OutlineNode{"button", "Go", {10, 20, 50, 20}, true});
+    CHECK(nodes[1].role == "link");
+    CHECK(!nodes[1].visible);
 }
 
-} // namespace
+TEST_CASE("Chrome discovery searches PATH and the Playwright cache") {
+    auto home = loa::runtime::TempDir::create();
+    const auto make = [](const std::filesystem::path& p) {
+        std::filesystem::create_directories(p.parent_path());
+        std::ofstream(p) << "#!/bin/sh\n";
+        std::filesystem::permissions(p, std::filesystem::perms::owner_all);
+    };
+#if defined(__linux__)
+    make(home->path() / "bin/chromium");
+    make(home->path() / ".cache/ms-playwright/chromium-100/chrome-linux64/chrome");
+    make(home->path() / ".cache/ms-playwright/chromium-200/chrome-linux64/chrome");
+    make(home->path() / ".cache/ms-playwright/chromium_headless_shell-300/chrome-headless-shell-linux64/chrome-headless-shell");
+    const auto path = (home->path() / "bin").string();
+    const auto found = browser::chrome_candidates(path, home->path(), false);
+    REQUIRE(found.size() >= 4);
+    CHECK(found[0] == home->path() / "bin/chromium");
+    const auto pos = [&](std::string_view part) { return std::ranges::find_if(found, [&](auto& p) { return p.string().find(part) != std::string::npos; }); };
+    CHECK(pos("chromium-200") < pos("chromium-100"));
+    CHECK(pos("chromium-100") < pos("headless_shell"));
+    CHECK(std::ranges::none_of(browser::chrome_candidates(path, home->path(), true), [](auto& p) { return p.string().find("headless") != std::string::npos; }));
+#else
+    MESSAGE("SKIP: POSIX executable bits");
+#endif
+}
 
-TEST_CASE("a tab streams, reads, takes input, resizes and shuts down") {
-    auto executable = chrome();
-    if (!executable) {
-        std::cerr << "SKIPPED: real-Chrome test; set LOA_CHROME=1 (or to a browser path) to run it\n";
+TEST_CASE("a live tab over CDP") {
+    auto config = browser::BrowserConfig::discover();
+    if (!config) {
+        MESSAGE("SKIP: no Chrome installed");
         return;
     }
-    asio::io_context io;
-    bool done = false;
-    asio::co_spawn(io, smoke(*executable), [&](std::exception_ptr e) {
-        io.stop();
-        if (e) std::rethrow_exception(e);
-        done = true;
-    });
-    io.run_for(std::chrono::seconds(120));
-    CHECK(done);
+    config->sandbox = false;
+    loa::runtime::Executor exec(2);
+    auto server = browser::BrowserServer::launch(exec, *config);
+    REQUIRE_MESSAGE(server, server.error().msg);
+    auto tab = (*server)->open_tab("data:text/html,<title>T</title><button>Press</button>");
+    REQUIRE_MESSAGE(tab, tab.error().msg);
+    CHECK((*tab)->info().name == "T");
+    auto text = (*tab)->page_text();
+    CHECK(text.value_or("") == "Press");
+    auto outline = (*tab)->outline();
+    REQUIRE(outline);
+    CHECK(std::ranges::any_of(*outline, [](auto& n) { return n.role == "button" && n.name == "Press"; }));
+    auto png = (*tab)->screenshot();
+    CHECK((png && loa::surfaces::png_size(*png)));
+    CHECK((*server)->close_tab((*tab)->uri()));
+    CHECK((*server)->shutdown());
 }

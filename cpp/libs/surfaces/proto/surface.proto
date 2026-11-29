@@ -1,5 +1,5 @@
 // `omp/surface/1`: the stream carries length delimited `StreamMessage`s, each datagram one
-// `Datagram`. Enum fields are plain int32 so unknown values survive a round trip.
+// `Fragment`. Enum fields are int32: contract enumerator + 1, 0 unspecified.
 syntax = "proto3";
 option optimize_for = LITE_RUNTIME;
 package loa.surfaces.pb;
@@ -19,43 +19,24 @@ message StreamMessage {
   }
 }
 
-message Open {
-  uint32 version = 1;
-  string uri = 2;
-  repeated int32 encodings = 3; // WireEncoding
-}
-
-message Accept {
-  uint32 version = 1; // lower of the two peers' versions
-  SurfaceInfoMsg info = 2;
-  bool datagrams = 3; // pixel mode: frames come as datagrams, else on the stream
-  StreamInfoMsg stream = 4;
-}
-
-message StreamInfoMsg {
-  int32 encoding = 1;
-  string encoder = 2;
-  bool hardware = 3;
-}
-
-message Reject {
-  int32 code = 1; // RejectCode
-  string reason = 2;
-}
-
+message Open { uint32 version = 1; string uri = 2; repeated int32 encodings = 3; }
+// `datagrams`: pixel frames come as datagrams, else on the stream.
+message Accept { uint32 version = 1; SurfaceInfoMsg info = 2; bool datagrams = 3; StreamInfoMsg stream = 4; }
+message StreamInfoMsg { int32 encoding = 1; string encoder = 2; bool hardware = 3; }
+message Reject { int32 code = 1; string reason = 2; }
 message SurfaceInfoMsg {
   string uri = 1;
   string name = 2;
   uint32 width = 3;
   uint32 height = 4;
-  int32 mode = 5; // WireMode
+  int32 mode = 5;
   optional string mime = 6;
 }
-
 message KeyframeRequest {}
 message Resize { uint32 width = 1; uint32 height = 2; }
 message Close { string reason = 1; }
 
+// `modifiers` bits 0-3: shift, ctrl, alt, meta.
 message InputMsg {
   uint64 seq = 1;
   uint64 sent_us = 2;
@@ -68,32 +49,10 @@ message InputMsg {
     Resize resize = 8;
   }
 }
-
 message MouseMoveMsg { float x = 1; float y = 2; }
-
-message MouseButtonMsg {
-  float x = 1;
-  float y = 2;
-  int32 button = 3; // WireButton
-  bool pressed = 4;
-  uint32 modifiers = 5; // bits 0-3: shift, ctrl, alt, meta
-}
-
-message ScrollMsg {
-  float x = 1;
-  float y = 2;
-  float dx = 3;
-  float dy = 4;
-  uint32 modifiers = 5;
-}
-
-message KeyMsg {
-  string key = 1;
-  string code = 2;
-  bool pressed = 3;
-  uint32 modifiers = 4;
-}
-
+message MouseButtonMsg { float x = 1; float y = 2; int32 button = 3; bool pressed = 4; uint32 modifiers = 5; }
+message ScrollMsg { float x = 1; float y = 2; float dx = 3; float dy = 4; uint32 modifiers = 5; }
+message KeyMsg { string key = 1; string code = 2; bool pressed = 3; uint32 modifiers = 4; }
 message TextMsg { string text = 1; }
 
 message FrameHeader {
@@ -109,33 +68,11 @@ message FrameHeader {
   int32 encoding = 10;
   bool keyframe = 11;
 }
-
-message FrameMsg {
-  FrameHeader header = 1;
-  bytes data = 2;
-}
-
-message Datagram {
-  oneof kind { Fragment fragment = 1; }
-}
+message FrameMsg { FrameHeader header = 1; bytes data = 2; }
 
 // Slice `index` of `count` of frame `seq`. Fragment 0 carries the header.
-message Fragment {
-  uint64 seq = 1;
-  uint32 index = 2;
-  uint32 count = 3;
-  FrameHeader header = 4;
-  bytes data = 5;
-}
+message Fragment { uint64 seq = 1; uint32 index = 2; uint32 count = 3; FrameHeader header = 4; bytes data = 5; }
 
-message DocumentHeader {
-  string name = 1;
-  string mime = 2;
-  uint64 length = 3;
-  uint32 crc32 = 4; // CRC-32 (IEEE) of the whole file
-}
-
-message DocumentChunk {
-  uint64 offset = 1;
-  bytes data = 2;
-}
+// `crc32`: CRC-32 (IEEE) of the whole file.
+message DocumentHeader { string name = 1; string mime = 2; uint64 length = 3; uint32 crc32 = 4; }
+message DocumentChunk { uint64 offset = 1; bytes data = 2; }

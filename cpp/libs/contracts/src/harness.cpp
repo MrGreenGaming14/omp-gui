@@ -1,86 +1,41 @@
-#include "loa/contracts/harness.hpp"
-
-#include <asio.hpp>
-
-#include <format>
+#include "loa/contracts/account.hpp"
+#include "loa/runtime/fs.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::contracts {
 
-namespace {
-
-template <class... F>
-struct Overload : F... {
-    using F::operator()...;
-};
-
-AdapterError unsupported(std::string_view harness, std::string_view what) {
-    return AdapterError::Unsupported{harness, what};
+Availability Availability::probe(const std::filesystem::path& program, const std::vector<std::string>& version_args) {
+    auto exe = runtime::fs::which(program);
+    if (!exe) return {AvailabilityStatus::NotInstalled, "`" + program.string() + "` not found", {}, {}};
+    auto out = runtime::run({.program = *exe, .args = version_args}, {}, PROBE_TIMEOUT);
+    if (!out || !out->status.ok()) {
+        std::string why = out ? "exited " + out->status.to_string() : out.error().msg;
+        return {AvailabilityStatus::Failed, std::move(why), std::move(*exe), {}};
+    }
+    auto version = runtime::parse_version(out->out);
+    return {AvailabilityStatus::Ready, version, std::move(*exe), version};
 }
 
-} // namespace
-
-std::string AdapterError::message() const {
-    return std::visit(
-        Overload{
-            [](const Unsupported& e) { return std::format("{} doesn't support {}", e.harness, e.what); },
-            [](const Busy&) { return std::string("a turn is already running"); },
-            [](const NotInstalled& e) { return std::format("the harness executable `{}` wasn't found", e.executable); },
-            [](const Version& e) { return std::format("{} version mismatch: {}", e.harness, e.detail); },
-            [](const Closed&) { return std::string("the session is closed"); },
-            [](const UnknownDecision& e) { return std::format("unknown decision {}", loa::core::to_string(e.decision)); },
-            [](const Protocol& e) { return "harness protocol error: " + e.detail; },
-            [](const NotAddressable& e) { return e.reason; },
-            [](const Rejected& e) { return e.reason; },
-            [](const Format& e) { return "malformed native session: " + e.detail; },
-            [](const Commit& e) { return loa::core::to_string(e.error); },
-            [](const Io& e) { return e.error.message(); },
-        },
-        kind_);
+void LoginChannel::push(LoginControl c) {
+    {
+        std::scoped_lock lock(mutex_);
+        if (std::holds_alternative<CancelLogin>(c)) cancelled_ = true;
+        controls_.push_back(std::move(c));
+    }
+    cv_.notify_all();
 }
 
-Awaitable<std::expected<std::vector<OutputBlock>, std::string>> HostTools::call_content(
-    std::string session_id, std::string tool, std::string args) const {
-    auto text = co_await call(std::move(session_id), std::move(tool), std::move(args));
-    if (!text) co_return std::unexpected(std::move(text.error()));
-    co_return std::vector<OutputBlock>{TextBlock{std::move(*text)}};
+std::optional<LoginControl> LoginChannel::next(std::chrono::milliseconds timeout) {
+    std::unique_lock lock(mutex_);
+    if (!cv_.wait_for(lock, timeout, [&] { return !controls_.empty(); })) return std::nullopt;
+    LoginControl c = std::move(controls_.front());
+    controls_.pop_front();
+    return c;
 }
 
-Awaitable<Result<>> HarnessSession::set_model(ModelSelection) const { co_return std::unexpected(unsupported(harness(), "set_model")); }
-
-Awaitable<Result<>> HarnessSession::set_mode(loa::core::SessionMode) const { co_return std::unexpected(unsupported(harness(), "set_mode")); }
-
-Awaitable<Result<std::vector<HarnessModel>>> HarnessSession::models() const {
-    co_return std::unexpected(unsupported(harness(), "listing models"));
-}
-
-Awaitable<Result<>> HarnessSession::set_effort(std::string) const { co_return std::unexpected(unsupported(harness(), "set_effort")); }
-
-Awaitable<Result<>> HarnessSession::compact(std::optional<std::string>) const {
-    co_return std::unexpected(unsupported(harness(), "compact"));
-}
-
-Awaitable<Result<SubagentTranscript>> HarnessSession::subagent_transcript(std::string) const {
-    co_return std::unexpected(unsupported(harness(), "reading subagent conversations"));
-}
-
-Awaitable<Result<>> HarnessSession::message_subagent(std::string, std::string) const {
-    co_return std::unexpected(unsupported(harness(), "messaging subagents"));
-}
-
-Awaitable<Availability> Adapter::availability() const {
-    co_return Availability::unavailable(AvailabilityStatus::Unknown, std::format("{} doesn't report availability", harness()));
-}
-
-Awaitable<Result<SessionPtr>> Adapter::fork(SessionConfig, const loa::core::Dom&, std::shared_ptr<loa::core::PatchSink>) const {
-    co_return std::unexpected(unsupported(harness(), "fork"));
-}
-
-Result<> Adapter::import(const std::filesystem::path&, loa::core::PatchSink&) const {
-    return std::unexpected(unsupported(harness(), "import"));
-}
-
-Result<> Adapter::export_(const loa::core::Dom&, const std::filesystem::path&) const {
-    return std::unexpected(unsupported(harness(), "export"));
+bool LoginChannel::cancelled() {
+    std::scoped_lock lock(mutex_);
+    return cancelled_;
 }
 
 } // namespace loa::contracts

@@ -1,132 +1,89 @@
 #pragma once
 
-// The service behind the model screens, built from injected `Parts` (tests pass fakes).
-// No function here accepts, stores or returns an API key value.
+// The service behind the model screens: sign-in rows and logins of every harness, omp's stored
+// credentials, the role picker catalog, the Models screen load/save and workflows. Every call
+// blocks; logins run on their own threads. Nothing here accepts, stores or returns a key value.
 
 #include <cstdint>
-#include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <variant>
 #include <vector>
 
 #include "loa/contracts/account.hpp"
-#include "loa/contracts/async.hpp"
-#include "loa/settings/models/config.hpp"
-#include "loa/settings/models/error.hpp"
-#include "loa/settings/models/files.hpp"
-#include "loa/settings/models/keys.hpp"
-#include "loa/settings/models/login.hpp"
-#include "loa/settings/models/models_yml.hpp"
-#include "loa/settings/models/rpc.hpp"
-#include "loa/settings/models/selector.hpp"
-#include "loa/settings/models/settings.hpp"
-#include "loa/settings/models/workflows.hpp"
+#include "loa/settings/models.hpp"
 
 namespace loa::models {
 
-using contracts::HarnessAccount;
-using contracts::LoginUpdate;
-using contracts::UrlOpener;
-using settings::models::SettingsValidator;
-using settings::models::files::OmpFiles;
-using settings::models::files::OmpFilesResolver;
-using settings::models::keys::EnvironmentPresence;
-using settings::models::keys::KeySource;
-using settings::models::login::Auth;
-using settings::models::login::Credential;
-using settings::models::login::LoginStrategy;
-using settings::models::login::OmpProviderAccount;
-using settings::models::login::ProviderEntry;
-using settings::models::login::ProviderKey;
-using settings::models::models_yml::ModelsYml;
-using settings::models::rpc::OmpRpc;
-using settings::models::selector::Catalog;
-using settings::models::selector::ModelInfo;
-using settings::models::selector::ModelRef;
-using settings::models::selector::RoleAssignment;
-using settings::models::selector::Selector;
-using settings::models::settings::HarnessModel;
-using settings::models::settings::ModelSettings;
-using settings::models::settings::ValidationError;
-namespace auth = settings::models::login::auth;
-
+namespace omp = settings::omp;
 inline constexpr std::string_view OMP = "omp";
 
-// A fixed directory, or the one omp reports (a successful answer is kept, a failure asked again).
-using FilesSource = std::variant<OmpFiles, std::shared_ptr<OmpFilesResolver>>;
-
 struct Parts {
-    std::shared_ptr<OmpRpc> rpc;
-    std::shared_ptr<OmpProviderAccount> omp_account;
-    FilesSource files;
-    std::shared_ptr<SettingsValidator> validator;
-    std::shared_ptr<UrlOpener> opener;
-    std::vector<std::shared_ptr<HarnessAccount>> harnesses;
-    std::shared_ptr<EnvironmentPresence> environment;
+    // Account rows, omp's among them (`harness::accounts()` by default).
+    std::vector<contracts::HarnessAccount> accounts;
+    // none: the directory of the config file omp reports (asked again until it answers).
+    std::optional<omp::OmpFiles> files;
+    // omp checking candidate files before they are written.
+    omp::Validator validator;
+    omp::EnvPresence env = omp::env_present;
+    std::function<Result<>(std::string_view url)> open_url;
 };
+// The real harness accounts, omp's validator and the platform URL opener.
+[[nodiscard]] Parts default_parts();
 
 struct SettingsLoad {
-    ModelSettings settings;
-    std::vector<std::string> known_models;
+    omp::ModelSettings settings;
+    std::vector<std::string> known_models; // `provider/id` of every model omp lists
     friend bool operator==(const SettingsLoad&, const SettingsLoad&) = default;
 };
+using Workflows = std::pair<std::vector<omp::Workflow>, omp::WorkflowSnapshot>;
 
-// The progress a running login reports; defined in `login_updates.hpp`, which pulls in Asio.
-struct LoginUpdates;
-
-// Cheap to copy; copies share state.
-class Backend {
+class Service {
   public:
-    explicit Backend(Parts parts);
+    explicit Service(Parts parts);
+    ~Service(); // cancels and joins running logins
+    Service(const Service&) = delete;
+    Service& operator=(const Service&) = delete;
 
-    [[nodiscard]] std::shared_ptr<OmpRpc> rpc() const;
+    [[nodiscard]] Result<omp::OmpFiles> files();
 
-    [[nodiscard]] contracts::Awaitable<std::expected<OmpFiles, std::string>> files() const;
+    [[nodiscard]] Result<Workflows> load_workflows();
+    [[nodiscard]] Result<> save_workflow(const omp::Workflow& workflow, std::optional<std::string_view> previous_role,
+                                         const omp::WorkflowSnapshot& snapshot);
+    [[nodiscard]] Result<> remove_workflow(std::string_view role, const omp::WorkflowSnapshot& snapshot);
 
-    [[nodiscard]] contracts::Awaitable<settings::models::Result<
-        std::pair<std::vector<settings::models::workflows::Workflow>, settings::models::workflows::WorkflowSnapshot>>>
-    load_workflows() const;
-    // Saves/deletes against the exact files last loaded. Arguments must outlive the coroutine.
-    [[nodiscard]] contracts::Awaitable<settings::models::Result<>> save_workflow(
-        const settings::models::workflows::Workflow& workflow, std::optional<std::string_view> previous_role,
-        const settings::models::workflows::WorkflowSnapshot& snapshot) const;
-    [[nodiscard]] contracts::Awaitable<settings::models::Result<>> delete_workflow(
-        std::string_view role, const settings::models::workflows::WorkflowSnapshot& snapshot) const;
+    // omp's login providers (signed in, available, unavailable; by name), the providers omp reads
+    // an API key for, then one row per other harness.
+    [[nodiscard]] std::vector<omp::ProviderEntry> providers();
 
-    // omp's login providers, providers omp reads an API key for, then one row per other harness.
-    [[nodiscard]] contracts::Awaitable<std::vector<ProviderEntry>> providers() const;
+    // Runs a login on its own thread; `on_update` gets its progress there and one final
+    // `Succeeded`/`Failed`/`Cancelled`. Starting another login of `key` cancels this one.
+    void login(const omp::ProviderKey& key, std::function<void(contracts::LoginUpdate)> on_update);
+    void submit_input(const omp::ProviderKey& key, std::string text);
+    void cancel(const omp::ProviderKey& key);
+    [[nodiscard]] Result<> open_url(std::string_view url) const;
 
-    // Runs a login to its end on `executor`; starting another login of `key` ends this one.
-    [[nodiscard]] std::shared_ptr<LoginUpdates> login(const asio::any_io_executor& executor, ProviderKey key) const;
-    void submit_input(const ProviderKey& key, std::string text) const;
-    void cancel(const ProviderKey& key) const;
-
-    [[nodiscard]] std::expected<void, std::string> open_url(std::string_view url) const;
-
-    // omp's stored credentials for the provider (active first), or another harness's one sign in.
-    [[nodiscard]] contracts::Awaitable<std::expected<std::vector<Credential>, std::string>> credentials(ProviderKey key) const;
+    // omp's stored credentials of the provider (active first), or another harness's one sign-in.
+    [[nodiscard]] Result<std::vector<omp::Credential>> credentials(const omp::ProviderKey& key);
     // Returns what still signs the provider in, if anything.
-    [[nodiscard]] contracts::Awaitable<std::expected<std::optional<std::string>, std::string>> sign_out(
-        ProviderKey key, std::optional<std::int64_t> credential) const;
+    [[nodiscard]] Result<std::optional<std::string>> sign_out(const omp::ProviderKey& key, std::optional<std::int64_t> credential);
 
-    [[nodiscard]] contracts::Awaitable<std::expected<Catalog, std::string>> catalog() const;
+    [[nodiscard]] Result<omp::Catalog> catalog();
     // Keeps the thinking level the role had; omp validates the file before it is saved.
-    [[nodiscard]] contracts::Awaitable<std::expected<void, std::string>> assign_role(std::string role, ModelRef model) const;
+    [[nodiscard]] Result<> assign_role(std::string_view role, const omp::ModelRef& model);
 
     // Models that cannot be listed (omp not running) leave the model lists empty.
-    [[nodiscard]] contracts::Awaitable<std::expected<SettingsLoad, std::string>> load_settings() const;
-    // Edits only changed keys; omp validates both files before either is written.
-    [[nodiscard]] contracts::Awaitable<std::expected<ModelSettings, std::vector<ValidationError>>> save_settings(
-        ModelSettings settings) const;
+    [[nodiscard]] Result<SettingsLoad> load_settings();
+    // Edits only changed keys of what `load_settings` showed; omp validates both files before
+    // either is written.
+    [[nodiscard]] std::expected<omp::ModelSettings, std::vector<omp::ValidationError>> save_settings(const omp::ModelSettings& settings);
 
-    struct Inner;
+    struct State;
 
   private:
-    std::shared_ptr<Inner> inner_;
+    std::unique_ptr<State> s_;
 };
 
 } // namespace loa::models

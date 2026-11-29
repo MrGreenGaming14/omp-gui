@@ -1,321 +1,195 @@
-// Port of `crates/loa-projects/src/tests.rs` (access, tools, search, read, rank, digests) and the
-// `rank.rs` unit test.
-
 #include <doctest/doctest.h>
 
-#include <cmath>
+#include <atomic>
+#include <fstream>
+#include <random>
 #include <thread>
 
-#include "loa/runtime/tempfile.hpp"
+#include "loa/bus/bus.hpp"
+#include "loa/bus/journal.hpp"
+#include "loa/core/schema.hpp"
+#include "loa/projects/projects.hpp"
 
-#include "loa/projects/service.hpp"
-#include "loa/runtime/json.hpp"
-#include "testing.hpp"
-
+using namespace loa;
 using namespace loa::projects;
-using namespace loa::projects::test;
-namespace json = loa::runtime::json;
-using loa::settings::DigestState;
+namespace attr = core::attr;
+using K = core::ElementKind;
+using core::Draft;
+using core::Value;
+namespace fs = std::filesystem;
 
 namespace {
-
-struct Fixture {
-    Builder a{"a", "loa", 100};
-    Builder b{"b", "loa", 200};
-    Builder c{"c", "web", 300};
-    std::shared_ptr<MemorySource> source;
-
-    // a: an older session with a todo and a cargo call; b: newer, digested; c: another project.
-    Fixture() {
-        auto t = a.turn("Set up the Iroh endpoint", "Bound it to port 31415.", 110);
-        a.call(t, "bash", "cargo test -p net", "ok: 12 passed");
-        a.commit(Draft::insert(a.root, K::Todo, attrs({{attr::STATE, Value("pending")}}), "write docs"));
-        b.turn("Theme the sidebar", "Dark tokens done.", 210);
-        b.digest("Themed the sidebar with dark tokens.");
-        c.turn("iroh elsewhere", "no", 310);
-        source = std::make_shared<MemorySource>(std::initializer_list<const Builder*>{&a, &b, &c});
-    }
-};
-
-std::vector<std::string> ids(const MemorySource& source, const Access& access) {
-    std::vector<std::string> out;
-    const auto visible = visible_sessions(source, access, "loa").value();
-    for (const auto& s : visible) out.push_back(s.id);
+core::Attrs attrs(std::initializer_list<std::pair<std::string_view, Value>> pairs) {
+    core::Attrs out;
+    for (const auto& [k, v] : pairs) out.insert_or_assign(std::string(k), v);
     return out;
 }
 
-bool contains(const std::vector<std::string>& v, std::string_view x) { return std::ranges::find(v, x) != v.end(); }
+// Live sessions on a bus journaled in a temp store, a service over them and a scripted summarizer.
+struct Env {
+    fs::path dir = fs::temp_directory_path() / ("loa-proj-" + std::to_string(std::random_device{}()));
+    std::shared_ptr<bus::Bus> b = std::make_shared<bus::Bus>();
+    fs::path journals = (fs::create_directories(dir / "sessions"), dir / "sessions");
+    std::atomic<int> calls = 0;
+    bool failing = false;
+    std::mutex m;
+    std::vector<RebuildOutcome> outcomes;
+    std::optional<Service> service;
+    std::map<std::string, std::shared_ptr<bus::SessionWriter>> writers;
 
+    Env() {
+        service.emplace(
+            b, journals, dir / "projects",
+            [this](std::optional<std::string> model, const std::string&, const std::string&) -> Result<std::pair<std::string, std::optional<std::string>>> {
+                const int n = ++calls;
+                if (failing) return fail(Errc::io, "model unavailable");
+                return std::pair{R"({"summary":"digest )" + std::to_string(n) + R"( about parsers","decisions":["use yaml"],"files":[{"path":"a.cpp","note":"x"}],"open_items":[],"pointers":["T1"]})",
+                                 model.value_or("smol")};
+            },
+            ServiceConfig{.debounce = std::chrono::milliseconds(20)}, [this](const RebuildOutcome& o) {
+                std::lock_guard l(m);
+                outcomes.push_back(o);
+            });
+    }
+    ~Env() {
+        service.reset();
+        fs::remove_all(dir);
+    }
+    core::NodeId session(const std::string& id, std::optional<std::string> project, const std::string& cwd, std::int64_t at) {
+        auto journal = std::make_unique<bus::Journal>(bus::Journal::create(journals / id, {.id = id}).value());
+        bus::NodeKey key;
+        key.bytes.fill(1);
+        auto& w = writers[id] = b->open({bus::SessionId(id), key, key, core::Dom{}, std::move(journal), {}}).value();
+        auto a = attrs({{attr::ID, Value(id)}, {attr::HARNESS, Value("omp")}, {attr::NODE, Value("n")}, {attr::CREATED, Value(at)}, {attr::CWD, Value(cwd)}});
+        if (project) a.insert_or_assign(std::string(attr::PROJECT), Value(*project));
+        return w->commit_at(Draft::insert(core::NodeId::DOCUMENT, K::Session, std::move(a)), at).value().node;
+    }
+    void turn(const std::string& id, core::NodeId root, const std::string& user, std::int64_t ended) {
+        auto& w = writers[id];
+        auto t = w->commit_at(Draft::insert(root, K::Turn, attrs({{attr::STATUS, Value("done")}, {attr::ENDED, Value(ended)}})), ended).value().node;
+        (void)w->commit_at(Draft::insert(t, K::Message, attrs({{attr::ROLE, Value("user")}}), user), ended).value();
+        auto c = w->commit_at(Draft::insert(t, K::Call, attrs({{attr::TOOL, Value("bash")}})), ended).value().node;
+        (void)w->commit_at(Draft::insert(c, K::Input, {}, std::string("grep parser src/")), ended).value();
+    }
+    std::vector<RebuildOutcome> wait_for(std::size_t n) {
+        for (int i = 0; i < 500; ++i) {
+            {
+                std::lock_guard l(m);
+                if (outcomes.size() >= n) return outcomes;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::lock_guard l(m);
+        return outcomes;
+    }
+};
 } // namespace
 
-TEST_CASE("access_decides_what_every_path_sees") {
-    Fixture f;
-    const LocalOnly local;
-    const Only only_a({"a"});
-    const Only none({});
-    const std::pair<const Access*, std::vector<std::string>> cases[] = {
-        {&local, {"b", "a"}}, {&only_a, {"a"}}, {&none, {}}};
-    auto store_dir = loa::runtime::TempDir::create().value();
-    const FileSettingsStore store(store_dir.path());
-    for (const auto& [access, visible] : cases) {
-        CHECK(ids(*f.source, *access) == visible);
-        SearchQuery query;
-        query.text = "iroh";
-        auto hits = search(*f.source, *access, "loa", query).value().hits;
-        for (const auto& h : hits) CHECK(contains(visible, h.session));
-        auto read = read_subtree(*f.source, *access, "loa", ReadRequest{"b", std::nullopt, 0, 0});
-        CHECK(read.has_value() == contains(visible, "b"));
-        // Context only offers digests of visible sessions.
-        auto packed = build_context(*f.source, *access, store, ContextRequest{"loa", std::nullopt, "", 4000, 1000}).value();
-        for (const auto& d : packed.digests) CHECK(contains(visible, d.candidate.session));
-        CHECK(packed.digests.size() == (contains(visible, "b") ? 1u : 0u));
-    }
-    auto other = read_subtree(*f.source, local, "loa", ReadRequest{"c", std::nullopt, 0, 0});
-    REQUIRE_FALSE(other.has_value());
-    CHECK(other.error().kind == ErrorKind::SessionNotFound);
-    // Missing, other-project and denied sessions read the same.
-    auto missing = read_subtree(*f.source, local, "loa", ReadRequest{"zz", std::nullopt, 0, 0});
-    auto denied = read_subtree(*f.source, only_a, "loa", ReadRequest{"b", std::nullopt, 0, 0});
-    CHECK(other.error().to_string() == "session c not found");
-    CHECK(missing.error().kind == ErrorKind::SessionNotFound);
-    CHECK(denied.error() == Error::session_not_found("b"));
+TEST_CASE("project CRUD, folders and session moves") {
+    Env env;
+    auto& s = *env.service;
+    const auto folder = env.dir / "work";
+    fs::create_directories(folder);
+    fs::create_directories(env.dir / "other");
+    REQUIRE(s.create(" web ", ProjectSettings{.instructions = "be brief", .folder = folder}).value() == folder);
+    CHECK(s.create("web", {}).error().code == Errc::already_exists);
+    CHECK(s.create("  ", {}).error().code == Errc::invalid_argument);
+    CHECK(s.create("tmp", ProjectSettings{.folder = fs::temp_directory_path()}).value() != fs::temp_directory_path());
+    env.session("a", "web", (env.dir / "other").string(), 1);
+    env.session("b", std::nullopt, "/", 2);
+    auto projects = s.projects().value();
+    REQUIRE(projects.size() == 2);
+    auto web = std::ranges::find(projects, "web", &ProjectSummary::name);
+    CHECK(web->sessions == 1);
+    CHECK(web->cwd == folder.string());
+    CHECK(fs::is_symlink(folder / std::string(LINKS_DIR) / "other")); // folder links synced
+    REQUIRE(s.move_session("b", "web"));
+    CHECK(s.overview("web").value().sessions.size() == 2);
+    CHECK(s.move_session("zzz", "web").error().code == Errc::not_found);
+    REQUIRE(s.move_session("b", "  ")); // blank: out of every project
+    CHECK(s.overview("web").value().sessions.size() == 1);
+    CHECK(s.remove("web").value() == 1);
+    CHECK_FALSE(fs::exists(folder / std::string(LINKS_DIR)));
+    CHECK(s.settings("web").value() == ProjectSettings{});
 }
 
-TEST_CASE("host_tools_search_and_read_respect_session_boundaries") {
-    Fixture f;
-    loa::runtime::Executor exec(1);
-    auto tools = tool_set(f.source, std::make_shared<LocalOnly>());
-    const auto call = [&](const loa::contracts::ToolSet& set, std::string tool, std::string args) {
-        return block_on(exec, set.call("b", std::move(tool), std::move(args)));
-    };
-
-    auto result = call(*tools, "project_search", R"({"query":"iroh"})").value();
-    auto page = json::parse(result).value();
-    const auto& hits = *page.find("hits")->as_array();
-    REQUIRE(hits.size() == 1);
-    CHECK(*hits[0].find("session")->as_string() == "a");
-    const auto args = json::dump(json::Object{{"session", *hits[0].find("session")}, {"node", *hits[0].find("node")}});
-    auto text = call(*tools, "project_read", args).value();
-    CHECK(text.find("Iroh endpoint") != std::string::npos);
-
-    auto own = call(*tools, "project_search", R"({"query":"dark tokens"})").value();
-    CHECK(json::parse(own).value().find("total")->as_u64() == 0u);
-    own = call(*tools, "project_search", R"({"query":"dark tokens","sessions":["b"]})").value();
-    CHECK(json::parse(own).value().find("total")->as_u64() > 0u);
-
-    auto restricted = tool_set(f.source, std::make_shared<Only>(std::vector<std::string>{"b"}));
-    auto denied = call(*restricted, "project_search", R"({"query":"iroh"})").value();
-    CHECK(json::parse(denied).value().find("total")->as_u64() == 0u);
-    CHECK_FALSE(call(*restricted, "project_read", args).has_value());
-    CHECK_FALSE(call(*tools, "project_read", R"({"session":"c"})").has_value());
-    const std::pair<std::string, std::string> bad[] = {
-        {"project_search", "{"},
-        {"project_search", R"({"element":"not-an-element"})"},
-        {"project_search", R"({"unexpected":true})"},
-        {"project_read", R"({"node":1})"},
-        {"project_read", R"({"session":"a","node":"wrong"})"},
-    };
-    for (const auto& [tool, a] : bad) {
-        INFO(tool << ": " << a);
-        CHECK_FALSE(call(*tools, tool, a).has_value());
-    }
+TEST_CASE("settings and ideas notes refuse outside edits") {
+    Env env;
+    auto& s = *env.service;
+    REQUIRE(s.create("p", {}));
+    auto ideas = s.overview("p").value().ideas.value();
+    CHECK(ideas.text.empty());
+    auto saved = s.save_settings("p", ProjectSettings{.pinned = {{"README.md", "start here"}}, .ideas_in_context = true}, std::pair{ideas.file, std::string("shared idea")});
+    REQUIRE(saved);
+    REQUIRE(s.settings("p").value().pinned.size() == 1);
+    std::ofstream(env.dir / "projects" / "p.ideas.md") << "edited outside";
+    CHECK(s.save_settings("p", s.settings("p").value(), std::pair{**saved, std::string("mine")}).error().code == Errc::conflict);
+    auto ctx = s.context("p", std::nullopt, "anything").value();
+    REQUIRE(ctx);
+    CHECK(ctx->find("edited outside") != std::string::npos);
+    CHECK(ctx->find("`README.md`: start here") != std::string::npos);
 }
 
-TEST_CASE("search_cases") {
-    Fixture f;
-    const auto q = [](std::optional<std::string> text, TextMode mode, std::optional<K> kind,
-                      std::vector<AttrFilter> filters = {}) {
-        SearchQuery query;
-        query.text = std::move(text);
-        query.mode = mode;
-        query.kind = kind;
-        query.attrs = std::move(filters);
-        return query;
+TEST_CASE("digest rebuild is debounced, include/exclude, context and search") {
+    Env env;
+    auto& s = *env.service;
+    REQUIRE(s.create("p", {}));
+    auto root = env.session("a", "p", "/", 1);
+    env.turn("a", root, "fix the parser", 2);
+    for (int i = 0; i < 5; ++i) s.notify("a"); // a burst costs one rebuild
+    auto out = env.wait_for(1);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].error.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(env.calls == 1);
+    auto row = s.overview("p").value().sessions.at(0);
+    CHECK(row.digest_state == DigestState::Fresh);
+    CHECK(row.digest->files.at(0) == FileNote{"a.cpp", "x"});
+    CHECK(row.digest_model == "smol");
+
+    auto other = env.session("b", "p", "/", 3);
+    env.turn("b", other, "unrelated", 4);
+    auto ctx = s.context("p", "b", "parser").value();
+    REQUIRE(ctx);
+    CHECK(ctx->find("digest 1 about parsers") != std::string::npos);
+    CHECK(s.set_excluded("a", true).value());
+    CHECK_FALSE(s.set_excluded("a", true).value());
+    CHECK_FALSE(s.context("p", "b", "parser").value()); // excluded digests are left out
+    CHECK(s.search("p", {.text = "fix the parser"}).value().total == 0);
+    CHECK(s.search("p", {.text = "fix the parser", .include_excluded = true}).value().total == 1);
+    REQUIRE(s.set_excluded("a", false).value()); // including again queues a rebuild
+    CHECK(env.wait_for(2).at(1).error.empty());
+
+    struct Case {
+        const char* name;
+        SearchQuery q;
+        std::size_t total;
     };
-    const auto phrase = TextMode::Phrase, all = TextMode::AllWords;
-    using Hits = std::vector<std::pair<std::string, K>>;
-    const std::pair<SearchQuery, Hits> cases[] = {
-        {q("IROH endpoint", phrase, std::nullopt), {{"a", K::Message}}},
-        {q("port endpoint", phrase, std::nullopt), {}},
-        {q("31415 bound", all, std::nullopt), {{"a", K::Message}}},
-        {q("12 passed", phrase, K::Call), {{"a", K::Call}}},
-        {q(std::nullopt, phrase, K::Todo), {{"a", K::Todo}}},
-        {q(std::nullopt, phrase, std::nullopt, {{"tool", "BA"}}), {{"a", K::Call}}},
-        {q("dark tokens", phrase, K::Digest), {{"b", K::Digest}}},
+    const Case cases[] = {
+        {"phrase", {.text = "FIX the"}, 1},
+        {"all words", {.text = "parser fix", .mode = TextMode::AllWords}, 1},
+        {"kind scope", {.text = "grep parser", .kind = K::Call}, 2},
+        {"attribute", {.attrs = {{"tool", "ba"}}}, 2},
+        {"skip own", {.text = "unrelated", .skip_session = "b"}, 0},
+        {"paged", {.kind = K::Message, .limit = 1}, 2},
     };
-    for (const auto& [query, want] : cases) {
-        auto page = search(*f.source, LocalOnly{}, "loa", query).value();
-        Hits got;
-        for (const auto& h : page.hits) got.emplace_back(h.session, h.kind);
-        INFO(query.text.value_or("<none>"));
-        CHECK(got == want);
-    }
-    auto blank = search(*f.source, LocalOnly{}, "loa", q("  ", phrase, std::nullopt));
-    REQUIRE_FALSE(blank.has_value());
-    CHECK(blank.error().kind == ErrorKind::Arguments);
-    // Pages cover every hit exactly once.
-    auto query = q(std::nullopt, phrase, K::Message);
-    query.limit = 3;
-    std::vector<std::pair<std::string, NodeId>> seen;
-    int pages = 0;
-    for (;;) {
-        auto page = search(*f.source, LocalOnly{}, "loa", query).value();
-        CHECK(page.total == 4);
-        for (auto& h : page.hits) seen.emplace_back(h.session, h.node);
-        ++pages;
-        if (!page.next_cursor) break;
-        query.cursor = page.next_cursor;
-    }
-    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
-    CHECK(seen.size() == 4);
-    CHECK(pages == 2);
-}
+    for (const auto& c : cases) SUBCASE(c.name) CHECK(s.search("p", c.q).value().total == c.total);
+    auto page = s.search("p", {.kind = K::Message, .limit = 1}).value();
+    CHECK(page.hits.size() == 1);
+    CHECK(s.search("p", {.kind = K::Message, .limit = 1, .cursor = page.next_cursor}).value().next_cursor == std::nullopt);
+    CHECK(s.search("p", {}).error().code == Errc::invalid_argument);
 
-TEST_CASE("read_pages_cover_the_rendering_exactly") {
-    Builder a("a", "loa", 1);
-    std::string user;
-    for (int i = 0; i < 40; ++i) user += "héllo wörld ✓ ";
-    auto t = a.turn(user, "ok", 2);
-    MemorySource source{&a};
-    const auto whole = render_subtree(a.dom(), t);
-    for (std::size_t max_bytes : {1u, 7u, 64u, 0u, 100000u}) {
-        std::string got;
-        std::optional<std::size_t> offset = 0;
-        while (offset) {
-            auto page = read_subtree(source, LocalOnly{}, "loa", ReadRequest{"a", t, *offset, max_bytes}).value();
-            CHECK(page.offset == *offset);
-            CHECK(page.total_bytes == whole.size());
-            CHECK(!page.text.empty());
-            CHECK(page.text.size() <= std::max<std::size_t>(read_pages::PAGES.size(max_bytes), 4));
-            got += page.text;
-            offset = page.next_offset;
-        }
-        INFO("max_bytes " << max_bytes);
-        CHECK(got == whole);
-    }
-    auto missing = read_subtree(source, LocalOnly{}, "loa", ReadRequest{"a", NodeId{9999}, 0, 0});
-    REQUIRE_FALSE(missing.has_value());
-    CHECK(missing.error().kind == ErrorKind::NodeNotFound);
-    CHECK(missing.error().to_string() == "node 9999 not found in session a");
-}
+    auto read = s.read("p", "a", std::nullopt, 0, 64).value();
+    CHECK(read.text.starts_with("session #"));
+    CHECK(read.next_offset);
+    CHECK(s.read("other", "a", std::nullopt, 0, 0).error().code == Errc::not_found);
+    CHECK(s.tools().size() == 2);
 
-namespace {
-
-Candidate candidate(std::string_view session, std::string_view summary, std::int64_t last, bool excluded) {
-    Builder b(session, "loa", last);
-    b.turn("x", "y", last);
-    b.digest(summary);
-    auto c = Candidate::from_dom(b.dom()).value();
-    c.excluded = excluded;
-    return c;
-}
-
-} // namespace
-
-TEST_CASE("rank_cases") {
-    const std::int64_t day = 24LL * 3600 * 1000;
-    const auto pool = [&] {
-        return std::vector<Candidate>{
-            candidate("old", "Configured the iroh relay and iroh endpoint", 0, false),
-            candidate("new", "Styled buttons", 10 * day, false),
-            candidate("off", "iroh iroh iroh", 10 * day, true),
-        };
-    };
-    const auto order = [&](std::string_view query, double weight, std::size_t budget) {
-        auto params = RankParams::make(10 * day, budget);
-        params.relevance_weight = weight;
-        std::vector<std::string> out;
-        for (auto& r : rank_and_pack(pool(), query, params)) out.push_back(r.candidate.session);
-        return out;
-    };
-    CHECK(order("iroh", 1.0, 10000) == std::vector<std::string>{"old", "new"});
-    CHECK(order("iroh", 0.0, 10000) == std::vector<std::string>{"new", "old"});
-    CHECK(order("", 0.7, 10000) == std::vector<std::string>{"new", "old"});
-    CHECK(order("iroh", 1.0, 1).empty());
-    // Half BM25 (the only candidate scores 1) and half recency a half life ago (0.5).
-    const auto ranked = rank_and_pack({candidate("x", "iroh", 0, false)}, "iroh", RankParams{day, day, 0.5, SIZE_MAX});
-    REQUIRE(ranked.size() == 1);
-    CHECK(std::abs(ranked[0].score - 0.75) < 1e-9);
-}
-
-TEST_CASE("bm25_orders_multiple_terms_across_sessions") {
-    const auto bare = [](std::string_view session, std::string_view summary) {
-        Candidate c;
-        c.session = std::string(session);
-        c.digest.content.summary = std::string(summary);
-        return c;
-    };
-    std::vector<Candidate> candidates{bare("unrelated", "unrelated"), bare("common-once", "common"),
-                                      bare("common-twice", "common common"), bare("both", "common rare")};
-    auto params = RankParams::make(0, SIZE_MAX);
-    params.relevance_weight = 1.0;
-    auto ranked = rank_and_pack(candidates, "common rare", params);
-    std::vector<std::string> sessions;
-    for (auto& r : ranked) sessions.push_back(r.candidate.session);
-    CHECK(sessions == std::vector<std::string>{"both", "common-twice", "common-once", "unrelated"});
-    for (std::size_t i = 1; i < ranked.size(); ++i) CHECK(ranked[i - 1].score > ranked[i].score);
-}
-
-TEST_CASE("digest_staleness_and_rebuilds") {
-    Builder s("s", "loa", 1);
-    CHECK(decide(s.dom()) == Decision::Empty);
-    CHECK(digest_state(s.dom()) == DigestState::Missing);
-    s.turn("Fix the build", "Done.", 2);
-    CHECK(decide(s.dom()) == Decision::Rebuild);
-    s.digest("Fixed it.");
-    CHECK(decide(s.dom()) == Decision::UpToDate);
-    CHECK(digest_state(s.dom()) == DigestState::Fresh);
-    s.turn("More", "Sure.", 3);
-    CHECK(digest_state(s.dom()) == DigestState::Stale);
-    s.commit(*exclude_draft(s.dom(), true));
-    CHECK(decide(s.dom()) == Decision::Excluded);
-    s.commit(*exclude_draft(s.dom(), false));
-
-    // A burst of triggers costs one call; a failure keeps the old digest, flagged stale.
-    for (bool fail : {false, true}) {
-        asio::io_context context;
-        auto source = std::make_shared<MemorySource>(std::initializer_list<const Builder*>{&s});
-        auto fake = std::make_shared<Fake>(fail);
-        RebuildDriver driver{source, source, Digester(fake, PromptLimits{}), std::chrono::milliseconds(20), nullptr};
-        auto [tx, out] = std::move(driver).spawn(context);
-        std::thread runner([&] { context.run(); });
-        for (int i = 0; i < 3; ++i) CHECK(tx.send("s"));
-        auto outcome = out->recv(std::chrono::seconds(10));
-        REQUIRE(outcome.has_value());
-        CHECK(fake->calls.load() == 1);
-        CHECK(std::holds_alternative<rebuild_outcome::Failed>(*outcome) == fail);
-        auto digest = digest_of(s.dom()).value();
-        CHECK(digest.content.summary == "digest 1");
-        CHECK(digest_state(s.dom()) == (fail ? DigestState::Stale : DigestState::Fresh));
-        if (!fail) {
-            CHECK(digest.model == std::optional<std::string>("smol"));
-            s.turn("Again", "Ok.", 4);
-        }
-        { auto drop = std::move(tx); }
-        CHECK_FALSE(out->recv(std::chrono::seconds(10)).has_value());
-        runner.join();
-    }
-}
-
-TEST_CASE("digest_answers_are_validated") {
-    Builder s("s", "loa", 1);
-    auto t1 = s.turn("one", "a", 2);
-    s.turn("two", "b", 3);
-    auto prompt = build_prompt(s.dom(), PromptLimits{}).value();
-    CHECK(prompt.text.find("### T2") != std::string::npos);
-    const auto answer = [](std::string_view summary, std::string_view pointers) {
-        return "x {\"summary\":\"" + std::string(summary) +
-               "\",\"decisions\":[\" d \"],\"files\":[],\"open_items\":[],\"pointers\":[" + std::string(pointers) + "]} y";
-    };
-    auto ok = parse_answer(answer("did it", R"("T1","t1")"), prompt).value();
-    CHECK(ok.pointers == std::vector<NodeId>{t1});
-    CHECK(ok.decisions == std::vector<std::string>{"d"});
-    for (const auto& bad : {answer("", ""), answer("s", R"("T3")"), answer("s", R"("X1")"), std::string("no json")}) {
-        INFO(bad);
-        auto r = parse_answer(bad, prompt);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().kind == ErrorKind::InvalidAnswer);
-    }
-    Builder empty("e", "loa", 1);
-    CHECK(build_prompt(empty.dom(), PromptLimits{}).error().kind == ErrorKind::NothingToDigest);
+    env.failing = true;
+    env.turn("a", root, "more", 5);
+    s.notify("a");
+    auto failed = env.wait_for(3).at(2);
+    CHECK(failed.error.find("model unavailable") != std::string::npos);
+    auto rows = s.overview("p").value().sessions;
+    CHECK(std::ranges::find(rows, "a", &SessionRow::id)->digest_state == DigestState::Stale); // old digest kept, flagged stale
 }

@@ -1,554 +1,465 @@
-#include "loa/projects/service.hpp"
+// Sessions (live through the bus, else from the journal, cached by sequence), project files,
+// `.omgui` links and the service's project operations.
 
 #include <algorithm>
-#include <asio/co_spawn.hpp>
-#include <asio/detached.hpp>
-#include <asio/io_context.hpp>
-#include <asio/post.hpp>
-#include <asio/redirect_error.hpp>
-#include <asio/steady_timer.hpp>
-#include <asio/strand.hpp>
-#include <asio/use_awaitable.hpp>
-#include <cerrno>
-#include <climits>
-#include <cstdlib>
-#include <cstring>
-#include <set>
+#include <charconv>
+#include <clocale>
+#include <cwctype>
+#include <fstream>
+#include <random>
+#include <ranges>
 
-#include "loa/bus/writer.hpp"
-#include "loa/core/sink.hpp"
-#include "loa/runtime/async_util.hpp"
+#include "internal.hpp"
+#include "loa/core/schema.hpp"
 #include "loa/runtime/log.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::projects {
-
 namespace attr = core::attr;
 namespace fs = std::filesystem;
-using DomPtr = std::shared_ptr<const core::Dom>;
-using settings::ProjectSettings;
 
-Decision decide(const core::Dom& dom) {
+// ---- text ----
+
+namespace text {
+namespace {
+locale_t utf8() {
+    static const locale_t loc = [] {
+        locale_t l = newlocale(LC_CTYPE_MASK, "C.UTF-8", static_cast<locale_t>(nullptr));
+        return l ? l : newlocale(LC_CTYPE_MASK, "en_US.UTF-8", static_cast<locale_t>(nullptr));
+    }();
+    return loc;
+}
+void encode(char32_t c, std::string& out) {
+    if (c < 0x80) return out.push_back(static_cast<char>(c));
+    const int n = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+    out.push_back(static_cast<char>(((0xff00 >> (n + 1)) & 0xff) | (c >> (6 * n))));
+    for (int k = n - 1; k >= 0; --k) out.push_back(static_cast<char>(0x80 | ((c >> (6 * k)) & 0x3f)));
+}
+} // namespace
+char32_t decode(std::string_view s, std::size_t& i) {
+    const auto b0 = static_cast<unsigned char>(s[i]);
+    const int n = (b0 >> 5) == 0x6 ? 1 : (b0 >> 4) == 0xe ? 2 : (b0 >> 3) == 0x1e ? 3 : 0;
+    if (n == 0 || i + n >= s.size()) return ++i, b0;
+    char32_t c = b0 & (0x3f >> n);
+    for (int k = 1; k <= n; ++k) c = (c << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3f);
+    i += n + 1;
+    return c;
+}
+bool alnum(char32_t c) {
+    if (c < 0x80) return std::isalnum(static_cast<int>(c));
+    return utf8() && iswalnum_l(static_cast<wint_t>(c), utf8());
+}
+std::string lower(std::string_view s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size();) {
+        char32_t c = decode(s, i);
+        encode(c < 0x80 ? static_cast<char32_t>(std::tolower(static_cast<int>(c))) : utf8() ? towlower_l(static_cast<wint_t>(c), utf8()) : c, out);
+    }
+    return out;
+}
+std::string_view trim(std::string_view s) {
+    auto b = s.find_first_not_of(" \t\r\n\f\v");
+    return b == s.npos ? std::string_view() : s.substr(b, s.find_last_not_of(" \t\r\n\f\v") - b + 1);
+}
+std::string one_line(std::string_view s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size();) {
+        auto b = s.find_first_not_of(" \t\r\n\f\v", i);
+        if (b == s.npos) break;
+        auto e = std::min(s.find_first_of(" \t\r\n\f\v", b), s.size());
+        out += (out.empty() ? "" : " ") + std::string(s.substr(b, e - b));
+        i = e;
+    }
+    return out;
+}
+} // namespace text
+
+std::optional<std::string> project_of(const core::Dom& dom) {
+    auto p = dom.root() ? dom.root()->str_attr(attr::PROJECT) : std::nullopt;
+    if (!p || text::trim(*p).empty()) return std::nullopt;
+    return std::string(text::trim(*p));
+}
+
+bool is_excluded(const core::Dom& dom) { return dom.root() && dom.root()->bool_attr(attr::EXCLUDED) == true; }
+
+namespace {
+std::optional<SessionInfo> info_of(const core::Dom& dom) {
     const auto* root = dom.root();
-    if (!root) return Decision::Empty;
-    if (is_excluded(dom)) return Decision::Excluded;
-    if (dom.children_of_kind(root->id, core::ElementKind::Turn).empty()) return Decision::Empty;
-    return digest_state(dom) == settings::DigestState::Fresh ? Decision::UpToDate : Decision::Rebuild;
+    auto id = root ? root->str_attr(attr::ID) : std::nullopt;
+    auto project = project_of(dom);
+    if (!id || !project) return std::nullopt;
+    std::optional<std::string> title;
+    if (auto t = root->str_attr(attr::TITLE); t && !text::trim(*t).empty()) title = std::string(text::trim(*t));
+    else
+        for (const auto& n : dom.iter())
+            if (n.kind == core::ElementKind::Message && n.str_attr(attr::ROLE) == core::as_str(core::Role::User)) {
+                if (auto line = runtime::text::first_line(n.text, 60); !line.empty()) title = std::move(line);
+                break;
+            }
+    return SessionInfo{std::string(*id), std::move(*project), root->int_attr(attr::CREATED).value_or(0), std::move(title)};
 }
-
-// ---- rebuilds
-
-void Outcomes::push(RebuildOutcome outcome) {
-    {
-        std::scoped_lock lock(mutex_);
-        queue_.push_back(std::move(outcome));
+bool missing(const Error& e) { return e.code == Errc::not_found || e.code == Errc::invalid_argument; }
+DomPtr live(const bus::Bus& bus, std::string_view session) {
+    auto writer = bus.get(session);
+    return writer ? writer->with_dom([](const core::Dom& d) { return std::make_shared<const core::Dom>(d); }) : nullptr;
+}
+std::string encode_name(std::string_view project) {
+    std::string out;
+    for (unsigned char b : project) {
+        if (std::isalnum(b) || b == '-' || b == '_') out.push_back(static_cast<char>(b));
+        else out += {'%', "0123456789ABCDEF"[b >> 4], "0123456789ABCDEF"[b & 15]};
     }
-    ready_.notify_all();
+    return out;
 }
-
-void Outcomes::finish() {
-    {
-        std::scoped_lock lock(mutex_);
-        finished_ = true;
+std::optional<std::string> decode_name(std::string_view stem) {
+    std::string out;
+    for (std::size_t i = 0; i < stem.size(); ++i) {
+        if (stem[i] != '%') {
+            out.push_back(stem[i]);
+            continue;
+        }
+        unsigned char b = 0;
+        if (i + 2 >= stem.size() + 0 || std::from_chars(stem.data() + i + 1, stem.data() + i + 3, b, 16).ptr != stem.data() + i + 3) return std::nullopt;
+        out.push_back(static_cast<char>(b));
+        i += 2;
     }
-    ready_.notify_all();
+    return runtime::text::valid_utf8(out) ? std::optional(out) : std::nullopt;
+}
+} // namespace
+
+Result<DomPtr> Service::Inner::load(std::string_view session) const {
+    if (auto dom = live(*bus, session)) return dom;
+    if (!bus::Journal::validate_id(session)) return DomPtr{};
+    const auto dir = journals / session;
+    auto info = bus::Journal::inspect(dir);
+    if (!info && missing(info.error())) return DomPtr{};
+    if (!info) return std::unexpected(info.error());
+    {
+        std::lock_guard lock(mutex);
+        if (auto it = cache.find(session); it != cache.end() && it->second.first == info->last_seq) return it->second.second;
+    }
+    auto read = bus::Journal::read_dom(dir);
+    if (!read) return std::unexpected(read.error());
+    auto dom = std::make_shared<const core::Dom>(std::move(*read));
+    std::lock_guard lock(mutex);
+    cache.insert_or_assign(std::string(session), std::pair{dom->seq(), dom});
+    return dom;
 }
 
-std::optional<RebuildOutcome> Outcomes::recv(std::chrono::milliseconds timeout) {
-    std::unique_lock lock(mutex_);
-    ready_.wait_for(lock, timeout, [&] { return !queue_.empty() || finished_; });
-    lock.unlock();
-    return try_recv();
+Result<std::vector<std::pair<SessionInfo, DomPtr>>> Service::Inner::all() const {
+    std::vector<std::string> ids;
+    for (const auto& id : bus->ids()) ids.push_back(id.str());
+    auto listings = bus::Journal::list(journals);
+    if (!listings) return std::unexpected(listings.error());
+    for (const auto& meta : *listings) {
+        if (!meta.error.empty()) runtime::log::warn("loa_projects", "skipping an unreadable session journal: session=" + meta.id + " error=" + meta.error);
+        else if (std::ranges::find(ids, meta.id) == ids.end()) ids.push_back(meta.id);
+    }
+    std::vector<std::pair<SessionInfo, DomPtr>> out;
+    for (const auto& id : ids) {
+        auto dom = load(id);
+        if (!dom) runtime::log::warn("loa_projects", "skipping a session that can't be read: session=" + id + " error=" + dom.error().msg);
+        else if (*dom)
+            if (auto info = info_of(**dom)) out.emplace_back(std::move(*info), std::move(*dom));
+    }
+    return out;
 }
 
-std::optional<RebuildOutcome> Outcomes::try_recv() {
-    std::scoped_lock lock(mutex_);
-    if (queue_.empty()) return std::nullopt;
-    auto out = std::move(queue_.front());
-    queue_.pop_front();
+Result<> Service::Inner::commit(std::string_view session, core::Draft draft) const {
+    if (auto writer = bus->get(session)) {
+        auto patch = writer->commit_at(std::move(draft), core::now_ms());
+        if (!patch) return std::unexpected(patch.error());
+        return {};
+    }
+    auto opened = bus::Journal::validate_id(session).and_then([&] { return bus::Journal::open(journals / session); });
+    if (!opened) return missing(opened.error()) ? fail(Errc::not_found, "no session " + std::string(session)) : std::unexpected(opened.error());
+    auto dom = opened->load();
+    if (!dom) return std::unexpected(dom.error());
+    auto patch = dom->commit(std::move(draft), core::now_ms());
+    if (!patch) return std::unexpected(patch.error());
+    if (auto r = opened->append(*patch, &*dom); !r) return std::unexpected(r.error());
+    if (auto r = opened->sync(); !r) return std::unexpected(r.error());
+    const auto seq = opened->last_seq();
+    { auto release = std::move(*opened); } // closes the journal and its lock before caching
+    std::lock_guard lock(mutex);
+    cache.insert_or_assign(std::string(session), std::pair{seq, std::make_shared<const core::Dom>(std::move(*dom))});
+    return {};
+}
+
+Result<std::vector<std::pair<SessionInfo, DomPtr>>> Service::Inner::sessions_of(std::string_view project) const {
+    auto sessions = all();
+    if (!sessions) return sessions;
+    std::erase_if(*sessions, [&](const auto& s) { return s.first.project != project; });
+    std::ranges::stable_sort(*sessions, [](const auto& a, const auto& b) {
+        return a.first.created != b.first.created ? a.first.created > b.first.created : a.first.id < b.first.id;
+    });
+    return sessions;
+}
+
+// ---- files ----
+
+Path Service::Inner::settings_path(std::string_view project) const { return dir / (encode_name(project) + ".json"); }
+Path Service::Inner::ideas_path(std::string_view project) const { return dir / (encode_name(project) + ".ideas.md"); }
+
+Result<ProjectSettings> Service::Inner::load_settings(std::string_view project) const {
+    const auto path = settings_path(project);
+    auto bytes = runtime::fs::read_optional(path);
+    if (!bytes) return std::unexpected(bytes.error());
+    if (!*bytes) return ProjectSettings{};
+    auto value = runtime::json::parse(**bytes);
+    auto s = value ? settings::from_json<ProjectSettings>(*value) : std::unexpected(value.error());
+    if (!s) return fail(Errc::corrupt, path.string() + ": " + s.error().msg);
+    return s;
+}
+
+Result<Ideas> Service::Inner::load_ideas(std::string_view project) const {
+    auto file = runtime::fs::Snapshot::load(ideas_path(project));
+    if (!file) return std::unexpected(file.error());
+    std::string text = file->contents().value_or("");
+    if (!runtime::text::valid_utf8(text)) return fail(Errc::corrupt, ideas_path(project).string() + ": invalid utf-8 sequence");
+    return Ideas{std::move(text), std::move(*file)};
+}
+
+Result<std::vector<std::string>> Service::Inner::names() const {
+    std::vector<std::string> out;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec == std::errc::no_such_file_or_directory) return out;
+    for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const auto file = it->path().filename().string();
+        auto name = file.ends_with(".json") ? decode_name(file.substr(0, file.size() - 5)) : std::nullopt;
+        if (name && settings_path(*name).filename() == file && it->symlink_status().type() == fs::file_type::regular) out.push_back(std::move(*name));
+    }
+    if (ec) return fail(Errc::io, dir.string() + ": " + ec.message());
+    std::ranges::sort(out);
     return out;
 }
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
-
-// What the driver coroutine and its senders share.
-struct Shared : std::enable_shared_from_this<Shared> {
-    Shared(asio::io_context& context, Clock::duration debounce) : strand(asio::make_strand(context)), timer(strand), due(debounce) {}
-
-    asio::strand<asio::io_context::executor_type> strand;
-    // Touched only on the strand.
-    asio::steady_timer timer;
-    std::mutex mutex;
-    runtime::KeyedDebouncer<std::string> due;
-    bool open = true;
-    bool stopped = false;
-
-    // Wakes the driver to look at `due` and `open` again.
-    void wake() {
-        asio::post(strand, [self = shared_from_this()] { self->timer.cancel(); });
-    }
-};
-
-struct Driver {
-    RebuildDriver config;
-    std::shared_ptr<Shared> shared;
-    std::shared_ptr<Outcomes> out;
-
-    asio::awaitable<RebuildOutcome> handle(std::string session) const {
-        auto loaded = config.source->load(session);
-        if (loaded && !*loaded) loaded = std::unexpected(Error::session_not_found(session));
-        if (!loaded) co_return rebuild_outcome::Failed{session, loaded.error().to_string()};
-        const auto dom = *loaded;
-        if (auto decision = decide(*dom); decision != Decision::Rebuild) co_return rebuild_outcome::Skipped{session, decision};
-        auto rebuilt = co_await rebuild(session, *dom);
-        if (rebuilt) co_return rebuild_outcome::Rebuilt{session, *rebuilt};
-        auto error = rebuilt.error().to_string();
-        if (auto draft = mark_stale_draft(*dom))
-            if (auto r = config.writer->commit(session, std::move(*draft)); !r)
-                error += "; flagging the old digest stale failed: " + r.error().to_string();
-        runtime::log::warn("loa_projects", "digest rebuild failed: session=" + session + " error=" + error);
-        co_return rebuild_outcome::Failed{session, std::move(error)};
-    }
-
-    asio::awaitable<Result<std::uint64_t>> rebuild(const std::string& session, const core::Dom& dom) const {
-        std::optional<std::string> model;
-        if (auto project = session_project(dom); config.settings && project) {
-            auto settings = config.settings->load(*project);
-            if (!settings) co_return std::unexpected(settings.error());
-            model = settings->digest_model;
-        }
-        auto built = co_await config.digester.digest(dom, std::move(model));
-        if (!built) co_return std::unexpected(built.error());
-        for (auto& draft : write_drafts(dom, built->content, built->source_seq, built->model, core::now_ms()))
-            if (auto r = config.writer->commit(session, std::move(draft)); !r) co_return std::unexpected(r.error());
-        co_return built->source_seq;
-    }
-
-    asio::awaitable<void> run() const {
-        for (;;) {
-            std::optional<Clock::time_point> wake;
-            {
-                std::scoped_lock lock(shared->mutex);
-                if (!shared->open && shared->due.empty()) break;
-                // Once the last sender is gone, pending sessions run right away.
-                wake = shared->open ? shared->due.next() : std::optional(Clock::now());
-            }
-            shared->timer.expires_at(wake.value_or(Clock::time_point::max()));
-            std::error_code ec;
-            co_await shared->timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
-            std::vector<std::string> ready;
-            {
-                std::scoped_lock lock(shared->mutex);
-                ready = shared->due.take_due(Clock::now(), !shared->open);
-            }
-            for (auto& session : ready) out->push(co_await handle(std::move(session)));
-        }
-        {
-            std::scoped_lock lock(shared->mutex);
-            shared->stopped = true;
-        }
-        out->finish();
-    }
-};
-
-} // namespace
-
-// Dropping the last sender closes the queue.
-struct RebuildSender::Handle {
-    std::shared_ptr<Shared> shared;
-
-    ~Handle() {
-        {
-            std::scoped_lock lock(shared->mutex);
-            shared->open = false;
-        }
-        shared->wake();
-    }
-};
-
-bool RebuildSender::send(std::string session) const {
-    {
-        std::scoped_lock lock(handle_->shared->mutex);
-        if (handle_->shared->stopped) return false;
-        handle_->shared->due.touch(std::move(session));
-    }
-    handle_->shared->wake();
-    return true;
-}
-
-std::pair<RebuildSender, std::shared_ptr<Outcomes>> RebuildDriver::spawn(asio::io_context& context) && {
-    auto shared = std::make_shared<Shared>(context, debounce);
-    auto out = std::make_shared<Outcomes>();
-    auto driver = std::make_shared<Driver>(Driver{std::move(*this), shared, out});
-    asio::co_spawn(shared->strand, [driver]() -> asio::awaitable<void> { co_await driver->run(); }, asio::detached);
-    return {RebuildSender(std::shared_ptr<RebuildSender::Handle>(new RebuildSender::Handle{shared})), out};
-}
-
-// ---- live and stored sessions
-
-namespace {
-
-Error port(const bus::JournalError& e) { return Error::port(bus::to_string(e)); }
-
-bool missing(const bus::JournalError& e) {
-    return std::holds_alternative<bus::journal_error::NotFound>(e) || std::holds_alternative<bus::journal_error::InvalidSessionId>(e);
-}
-
-} // namespace
-
-struct LiveSessions::Inner {
-    std::shared_ptr<bus::Bus> bus;
-    bus::Store store;
-    // Stored sessions by id with the journal sequence they were loaded at.
-    mutable std::mutex mutex;
-    mutable std::map<std::string, std::pair<std::uint64_t, DomPtr>, std::less<>> cache;
-
-    DomPtr live(std::string_view session) const {
-        auto writer = bus->get(session);
-        if (!writer) return nullptr;
-        return writer->with_dom([](const core::Dom& dom) { return std::make_shared<const core::Dom>(dom); });
-    }
-
-    DomPtr cached(std::string_view session, std::uint64_t seq) const {
-        std::scoped_lock lock(mutex);
-        auto it = cache.find(session);
-        return it != cache.end() && it->second.first == seq ? it->second.second : nullptr;
-    }
-
-    void remember(std::string_view session, std::uint64_t seq, DomPtr dom) const {
-        std::scoped_lock lock(mutex);
-        cache.insert_or_assign(std::string(session), std::pair{seq, std::move(dom)});
-    }
-
-    // A session that went live while its journal was read is served live.
-    Result<DomPtr> live_or(std::string_view session, const bus::JournalError& error) const {
-        if (auto dom = live(session)) return dom;
-        return std::unexpected(port(error));
-    }
-
-    Result<DomPtr> load(std::string_view session) const {
-        if (auto dom = live(session)) return dom;
-        auto info = store.inspect(session);
-        if (!info && missing(info.error())) return DomPtr{};
-        if (!info) return live_or(session, info.error());
-        if (auto dom = cached(session, info->last_seq)) return dom;
-        auto read = store.read(session);
-        if (!read) return live_or(session, read.error());
-        auto dom = std::make_shared<const core::Dom>(std::move(*read));
-        remember(session, dom->seq(), dom);
-        return dom;
-    }
-
-    Result<std::vector<std::pair<SessionInfo, DomPtr>>> all() const {
-        std::vector<std::string> ids;
-        for (const auto& id : bus->ids()) ids.push_back(id.str());
-        auto listings = store.list();
-        if (!listings) return std::unexpected(port(listings.error()));
-        for (const auto& listing : *listings) {
-            if (const auto* info = std::get_if<bus::SessionInfo>(&listing)) {
-                if (std::ranges::find(ids, info->id) == ids.end()) ids.push_back(info->id);
-            } else {
-                const auto& bad = std::get<bus::listing::Unreadable>(listing);
-                runtime::log::warn("loa_projects",
-                                   "skipping an unreadable session journal: session=" + bad.id + " error=" + bus::to_string(bad.error));
-            }
-        }
-        std::vector<std::pair<SessionInfo, DomPtr>> out;
-        for (const auto& id : ids) {
-            auto dom = load(id);
-            if (!dom)
-                runtime::log::warn("loa_projects", "skipping a session that can't be read: session=" + id + " error=" + dom.error().to_string());
-            else if (*dom)
-                if (auto info = SessionInfo::from_dom(**dom)) out.emplace_back(std::move(*info), std::move(*dom));
-        }
-        return out;
-    }
-
-    Result<core::Patch> commit(std::string_view session, core::Draft draft) const {
-        if (auto writer = bus->get(session)) {
-            auto patch = writer->commit_at(std::move(draft), core::now_ms());
-            if (!patch) return std::unexpected(Error::commit(core::to_string(patch.error())));
-            return std::move(*patch);
-        }
-        auto opened = store.open(session);
-        if (!opened && missing(opened.error())) return std::unexpected(Error::session_not_found(std::string(session)));
-        if (!opened) return std::unexpected(port(opened.error()));
-        auto& journal = opened->first;
-        auto loaded = journal.load();
-        if (!loaded) return std::unexpected(port(loaded.error()));
-        auto dom = std::move(*loaded);
-        auto patch = dom.commit(std::move(draft), core::now_ms());
-        if (!patch) return std::unexpected(Error::commit(core::to_string(core::CommitError{core::commit_error::Apply{patch.error()}})));
-        if (auto r = journal.append_applied(*patch, dom); !r) return std::unexpected(port(r.error()));
-        if (auto r = journal.sync(); !r) return std::unexpected(port(r.error()));
-        const auto seq = journal.last_seq();
-        { auto release = std::move(opened->first); } // closes the journal and its lock before caching
-        remember(session, seq, std::make_shared<const core::Dom>(std::move(dom)));
-        return std::move(*patch);
-    }
-};
-
-LiveSessions::LiveSessions(std::shared_ptr<bus::Bus> bus, bus::Store store)
-    : inner_(std::make_shared<Inner>(std::move(bus), std::move(store))) {}
-
-Result<std::vector<std::pair<SessionInfo, DomPtr>>> LiveSessions::all() const { return inner_->all(); }
-
-Result<std::map<std::string, std::string>> LiveSessions::native_sessions(std::string_view harness) const {
-    const auto native_id = [&](const core::Dom& dom) -> std::optional<std::string> {
-        const auto* root = dom.root();
-        if (!root || root->str_attr(attr::HARNESS) != harness) return std::nullopt;
-        auto id = root->str_attr(attr::NATIVE_ID);
-        return id ? std::optional<std::string>(std::string(*id)) : std::nullopt;
-    };
-    auto listings = inner_->store.list();
-    if (!listings) return std::unexpected(port(listings.error()));
-    std::map<std::string, std::string> imported;
-    for (const auto& listing : *listings) {
-        const auto* info = std::get_if<bus::SessionInfo>(&listing);
-        if (!info) continue;
-        std::optional<std::string> native;
-        if (auto writer = inner_->bus->get(info->id)) native = writer->with_dom(native_id);
-        else if (auto dom = inner_->cached(info->id, info->last_seq)) native = native_id(*dom);
-        else if (auto read = inner_->store.read(info->id)) native = native_id(*read);
-        if (native) imported.try_emplace(std::move(*native), info->id);
-    }
-    return imported;
-}
-
-Result<std::vector<SessionInfo>> LiveSessions::list(std::string_view project) const {
-    auto all = inner_->all();
-    if (!all) return std::unexpected(all.error());
-    std::vector<SessionInfo> out;
-    for (auto& [info, _] : *all)
-        if (info.project == project) out.push_back(std::move(info));
-    return out;
-}
-
-Result<DomPtr> LiveSessions::load(std::string_view session) const { return inner_->load(session); }
-
-Result<core::Patch> LiveSessions::commit(std::string_view session, core::Draft draft) const {
-    return inner_->commit(session, std::move(draft));
-}
-
-// ---- the service
-
-namespace {
-
-// Updates (or with `dirs` none, removes) the `.omgui` links in `folder` when it exists. A failure is logged:
-// the listing matters more.
-void update_links(std::string_view project, const fs::path& folder, const std::set<fs::path>* dirs) {
+// Makes `<folder>/.omgui` hold one link (named after its directory, `-2`... on a clash) to each
+// existing dir except `folder`; other links go, anything else stays; `dirs` null removes them.
+void sync_links(std::string_view project, const Path& folder, const std::set<Path>* dirs) {
     std::error_code ec;
     if (!fs::is_directory(folder, ec)) return;
-    auto r = dirs ? links::sync(folder, *dirs) : links::remove(folder);
-    if (!r)
-        runtime::log::warn("loa_projects", std::string(dirs ? "can't update" : "can't remove") + " the .omgui links: project=" +
-                                               std::string(project) + " folder=" + folder.string() + " error=" + r.error().to_string());
+    const auto links = folder / LINKS_DIR;
+    std::set<Path> wanted;
+    for (const auto& d : dirs ? *dirs : std::set<Path>{})
+        if (d != folder && fs::is_directory(d, ec)) wanted.insert(d);
+    std::set<std::string> taken;
+    for (fs::directory_iterator it(links, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const bool link = it->is_symlink(ec);
+        if (link && wanted.erase(fs::read_symlink(it->path(), ec)) == 0) fs::remove(it->path(), ec);
+        else if (!link && it->path().filename() == ".gitignore" && !dirs) fs::remove(it->path(), ec);
+        else taken.insert(it->path().filename().string());
+    }
+    ec.clear();
+    if (wanted.empty() && std::ranges::all_of(taken, [](const auto& n) { return n == ".gitignore"; })) {
+        fs::remove(links / ".gitignore", ec);
+        fs::remove(links, ec);
+        return;
+    }
+    fs::create_directories(links, ec);
+    if (!fs::exists(links / ".gitignore", ec)) std::ofstream(links / ".gitignore") << "*\n", taken.insert(".gitignore");
+    for (const auto& d : wanted) {
+        const std::string base = d.filename().empty() ? "root" : d.filename().string();
+        std::string name = base;
+        for (int n = 2; taken.contains(name); ++n) name = base + "-" + std::to_string(n);
+        fs::create_directory_symlink(d, links / name, ec);
+        if (ec) runtime::log::warn("loa_projects", "can't update the .omgui links: project=" + std::string(project) + " error=" + ec.message());
+        taken.insert(std::move(name));
+    }
 }
 
-std::optional<std::string_view> blank_to_none(std::optional<std::string_view> name) {
+// `folder`, or a new directory inside it when it is the system temp dir itself.
+Result<Path> isolated(Path folder) {
+    std::error_code ea, eb;
+    const auto temp = fs::temp_directory_path();
+    if (folder != temp && (fs::canonical(folder, ea) != fs::canonical(temp, eb) || ea || eb)) return folder;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        auto dir = folder / (".tmp" + std::to_string(std::random_device{}() % 1000000));
+        if (fs::create_directory(dir, ea)) return dir;
+    }
+    return fail(Errc::io, "cannot create a directory in " + folder.string());
+}
+
+std::optional<std::string> blank_to_none(std::optional<std::string_view> name) {
     if (!name || text::trim(*name).empty()) return std::nullopt;
-    return text::trim(*name);
+    return std::string(text::trim(*name));
 }
-
 } // namespace
 
-Result<fs::path> isolated(fs::path folder) {
-    const auto temp = fs::temp_directory_path();
-    std::error_code ea, eb;
-    const auto a = fs::canonical(folder, ea), b = fs::canonical(temp, eb);
-    if (folder != temp && (ea || eb || a != b)) return folder;
-    std::string templ = (folder / ".tmpXXXXXX").string();
-    if (!::mkdtemp(templ.data()))
-        return std::unexpected(Error::io(std::string(std::strerror(errno)) + " (os error " + std::to_string(errno) + ")"));
-    return fs::path(templ);
+// ---- Service ----
+
+Service::Service(std::shared_ptr<bus::Bus> bus, Path journals, Path dir, Summarize summarize, ServiceConfig config,
+                 std::function<void(const RebuildOutcome&)> on_rebuilt)
+    : inner_(std::make_shared<Inner>(std::move(bus), std::move(journals), std::move(dir), std::move(summarize), config, std::move(on_rebuilt))) {
+    inner_->worker = std::jthread([inner = inner_.get()](std::stop_token stop) { inner->run(stop); });
 }
 
-std::pair<ProjectService, std::shared_ptr<Outcomes>> ProjectService::start(
-    LiveSessions sessions, std::shared_ptr<const FileSettingsStore> settings, std::shared_ptr<const Access> access,
-    std::shared_ptr<const Summarizers> summarizers, ServiceConfig config, asio::io_context& context) {
-    auto source = std::make_shared<LiveSessions>(sessions);
-    RebuildDriver driver{source, source, Digester(std::move(summarizers), config.limits), config.debounce, settings};
-    auto [rebuild, outcomes] = std::move(driver).spawn(context);
-    return {ProjectService(std::move(sessions), std::move(settings), std::move(access), std::move(rebuild), config.context_budget),
-            std::move(outcomes)};
+Service::~Service() {
+    {
+        std::lock_guard lock(inner_->mutex);
+        inner_->stopping = true;
+    }
+    inner_->wake.notify_all();
+    inner_->worker.join();
 }
 
-Result<std::vector<ProjectSummary>> ProjectService::projects() const {
-    std::map<std::string, std::string> folders;
-    // Each project with the activity of the session its `cwd` came from.
-    std::map<std::string, std::pair<ProjectSummary, std::int64_t>> projects;
-    auto names = settings_->names();
+void Service::notify(std::string_view session) const {
+    {
+        std::lock_guard lock(inner_->mutex);
+        inner_->due.insert_or_assign(std::string(session), std::chrono::steady_clock::now() + inner_->config.debounce);
+    }
+    inner_->wake.notify_all();
+}
+
+Result<std::vector<ProjectSummary>> Service::projects() const {
+    std::map<std::string, std::pair<ProjectSummary, std::int64_t>> projects; // summary, when its cwd was seen
+    std::map<std::string, Path> folders;
+    auto names = inner_->names();
     if (!names) return std::unexpected(names.error());
     for (const auto& name : *names) {
-        auto settings = settings_->load(name);
-        if (!settings) return std::unexpected(settings.error());
-        if (settings->folder) folders.insert_or_assign(name, settings->folder->string());
-        projects.insert_or_assign(name, std::pair{ProjectSummary{name, std::nullopt, 0, 0}, INT64_MIN});
+        auto s = inner_->load_settings(name);
+        if (!s) return std::unexpected(s.error());
+        if (s->folder) folders[name] = *s->folder;
+        projects.try_emplace(name, ProjectSummary{name}, INT64_MIN);
     }
-    std::map<std::string, std::set<fs::path>> dirs;
-    auto all = sessions_.all();
+    std::map<std::string, std::set<Path>> dirs;
+    auto all = inner_->all();
     if (!all) return std::unexpected(all.error());
     for (const auto& [info, dom] : *all) {
         const auto active = last_active(*dom);
-        std::optional<std::string> cwd;
-        if (auto c = dom->root() ? dom->root()->str_attr(attr::CWD) : std::nullopt) cwd = std::string(*c);
-        if (cwd) dirs[info.project].insert(fs::path(*cwd));
-        auto it = projects.try_emplace(info.project, ProjectSummary{info.project, std::nullopt, 0, active}, INT64_MIN).first;
-        auto& [summary, cwd_at] = it->second;
+        auto cwd = dom->root()->str_attr(attr::CWD);
+        if (cwd) dirs[info.project].insert(Path(*cwd));
+        auto& [summary, seen] = projects.try_emplace(info.project, ProjectSummary{info.project, {}, 0, active}, INT64_MIN).first->second;
         summary.sessions += 1;
         summary.last_active = std::max(summary.last_active, active);
-        if (cwd && active >= cwd_at) {
-            summary.cwd = std::move(cwd);
-            cwd_at = active;
-        }
+        if (cwd && active >= seen) summary.cwd = std::string(*cwd), seen = active;
     }
-    for (const auto& [name, folder] : folders) update_links(name, fs::path(folder), &dirs[name]);
     std::vector<ProjectSummary> out;
     for (auto& [name, entry] : projects) {
-        if (auto f = folders.find(name); f != folders.end()) entry.first.cwd = f->second;
+        if (auto f = folders.find(name); f != folders.end()) sync_links(name, f->second, &dirs[name]), entry.first.cwd = f->second.string();
         out.push_back(std::move(entry.first));
     }
-    std::ranges::stable_sort(out, [](const ProjectSummary& a, const ProjectSummary& b) {
-        return a.last_active != b.last_active ? a.last_active > b.last_active : a.name < b.name;
-    });
+    std::ranges::stable_sort(out, [](const auto& a, const auto& b) { return std::tie(b.last_active, a.name) < std::tie(a.last_active, b.name); });
     return out;
 }
 
-Result<std::optional<fs::path>> ProjectService::create(std::string_view raw_name, const ProjectSettings& settings) const {
-    const auto name = text::trim(raw_name);
-    if (name.empty()) return std::unexpected(Error::empty_name());
-    auto names = settings_->names();
+Result<std::optional<Path>> Service::create(std::string_view raw, const ProjectSettings& settings) const {
+    const std::string name(text::trim(raw));
+    if (name.empty()) return fail(Errc::invalid_argument, "a project needs a name");
+    auto names = inner_->names();
     if (!names) return std::unexpected(names.error());
-    if (std::ranges::find(*names, name) != names->end()) return std::unexpected(Error::project_exists(std::string(name)));
+    if (std::ranges::find(*names, name) != names->end()) return fail(Errc::already_exists, "a project named " + name + " already exists");
     auto stored = settings;
     if (stored.folder) {
         auto folder = isolated(*stored.folder);
         if (!folder) return std::unexpected(folder.error());
-        stored.folder = std::move(*folder);
+        stored.folder = *folder;
     }
-    if (auto r = settings_->save(name, stored); !r) return std::unexpected(r.error());
+    if (auto r = save_settings(name, stored, std::nullopt); !r) return std::unexpected(r.error());
     return stored.folder;
 }
 
-Result<fs::path> ProjectService::set_folder(std::string_view project, fs::path folder) const {
-    auto settings = settings_->load(project);
-    if (!settings) return std::unexpected(settings.error());
-    if (settings->folder == folder) return folder;
-    auto isolated_folder = isolated(std::move(folder));
-    if (!isolated_folder) return std::unexpected(isolated_folder.error());
-    auto old = std::exchange(settings->folder, *isolated_folder);
-    if (auto r = settings_->save(project, *settings); !r) return std::unexpected(r.error());
-    if (old) update_links(project, *old, nullptr);
-    return *isolated_folder;
+Result<Path> Service::set_folder(std::string_view project, Path folder) const {
+    auto s = inner_->load_settings(project);
+    if (!s) return std::unexpected(s.error());
+    if (s->folder == folder) return folder;
+    auto next = isolated(std::move(folder));
+    if (!next) return std::unexpected(next.error());
+    auto old = std::exchange(s->folder, *next);
+    if (auto r = save_settings(project, *s, std::nullopt); !r) return std::unexpected(r.error());
+    if (old) sync_links(project, *old, nullptr);
+    return *next;
 }
 
-Result<std::size_t> ProjectService::remove(std::string_view project) const {
-    auto settings = settings_->load(project);
-    if (!settings) return std::unexpected(settings.error());
-    std::size_t moved = 0;
-    auto all = sessions_.all();
-    if (!all) return std::unexpected(all.error());
-    for (const auto& [info, dom] : *all) {
-        if (info.project != project || !dom->root()) continue;
-        if (auto r = sessions_.commit(info.id, core::Draft::clear(dom->root()->id, std::string(attr::PROJECT))); !r)
-            return std::unexpected(r.error());
-        ++moved;
-    }
-    if (auto r = settings_->remove(project); !r) return std::unexpected(r.error());
-    if (settings->folder) update_links(project, *settings->folder, nullptr);
-    return moved;
+Result<std::size_t> Service::remove(std::string_view project) const {
+    auto s = inner_->load_settings(project);
+    auto sessions = s ? inner_->sessions_of(project) : std::unexpected(s.error());
+    if (!sessions) return std::unexpected(sessions.error());
+    for (const auto& [info, dom] : *sessions)
+        if (auto r = inner_->commit(info.id, core::Draft::clear(dom->root()->id, std::string(attr::PROJECT))); !r) return std::unexpected(r.error());
+    std::error_code ec;
+    for (const auto& p : {inner_->ideas_path(project), inner_->settings_path(project)})
+        if (fs::remove(p, ec); ec) return fail(Errc::io, p.string() + ": " + ec.message());
+    if (s->folder) sync_links(project, *s->folder, nullptr);
+    return sessions->size();
 }
 
-Result<> ProjectService::move_session(std::string_view session, std::optional<std::string_view> raw_project) const {
-    const auto project = blank_to_none(raw_project);
-    auto dom = sessions_.load(session);
+Result<> Service::move_session(std::string_view session, std::optional<std::string_view> raw) const {
+    const auto project = blank_to_none(raw);
+    auto dom = inner_->load(session);
     if (!dom) return std::unexpected(dom.error());
-    if (!*dom || !(*dom)->root()) return std::unexpected(Error::session_not_found(std::string(session)));
+    if (!*dom || !(*dom)->root()) return fail(Errc::not_found, "no session " + std::string(session));
     const auto* root = (*dom)->root();
     if (blank_to_none(root->str_attr(attr::PROJECT)) == project) return {};
-    auto draft = project ? core::Draft::set(root->id, std::string(attr::PROJECT), *project)
-                         : core::Draft::clear(root->id, std::string(attr::PROJECT));
-    if (auto r = sessions_.commit(session, std::move(draft)); !r) return std::unexpected(r.error());
-    return {};
+    return inner_->commit(session, project ? core::Draft::set(root->id, std::string(attr::PROJECT), *project)
+                                           : core::Draft::clear(root->id, std::string(attr::PROJECT)));
 }
 
-Result<settings::ProjectOverview> ProjectService::overview(std::string_view project) const {
-    auto settings = settings_->load(project);
-    if (!settings) return std::unexpected(settings.error());
-    auto loaded = settings_->load_ideas(project);
-    std::expected<settings::Ideas, std::string> ideas =
-        loaded ? std::expected<settings::Ideas, std::string>(std::move(*loaded)) : std::unexpected(loaded.error().to_string());
-    std::vector<settings::SessionRow> sessions;
-    std::optional<std::pair<std::int64_t, std::string>> cwd;
-    auto visible = visible_sessions(sessions_, *access_, project);
-    if (!visible) return std::unexpected(visible.error());
-    for (const auto& info : *visible) {
-        auto dom = sessions_.load(info.id);
-        if (!dom) return std::unexpected(dom.error());
-        if (!*dom) continue;
-        const auto* root = (*dom)->root();
-        auto digest = digest_of(**dom);
-        settings::SessionRow row;
-        row.id = info.id;
-        row.title = info.title;
-        if (auto h = root ? root->str_attr(attr::HARNESS) : std::nullopt) row.harness = std::string(*h);
-        row.created = info.created;
-        row.last_active = last_active(**dom);
-        row.turns = root ? (*dom)->children_of_kind(root->id, core::ElementKind::Turn).size() : 0;
-        row.excluded = is_excluded(**dom);
-        row.digest_state = digest_state(**dom);
-        if (digest) {
-            row.digest_model = digest->model;
-            row.digest = std::move(digest->content);
-        }
-        if (auto dir = root ? root->str_attr(attr::CWD) : std::nullopt; dir && (!cwd || row.last_active >= cwd->first))
-            cwd = std::pair{row.last_active, std::string(*dir)};
-        sessions.push_back(std::move(row));
+Result<ProjectSettings> Service::settings(std::string_view project) const { return inner_->load_settings(project); }
+
+Result<ProjectOverview> Service::overview(std::string_view project) const {
+    auto s = inner_->load_settings(project);
+    auto sessions = s ? inner_->sessions_of(project) : std::unexpected(s.error());
+    if (!sessions) return std::unexpected(sessions.error());
+    ProjectOverview out{std::string(project), s->folder ? std::optional(s->folder->string()) : std::nullopt, *s, inner_->load_ideas(project), {}};
+    std::optional<std::int64_t> cwd_at;
+    for (const auto& [info, dom] : *sessions) {
+        const auto* root = dom->root();
+        SessionRow row{info.id, info.title, {}, info.created, last_active(*dom), dom->children_of_kind(root->id, core::ElementKind::Turn).size(),
+                       is_excluded(*dom), digest_state(*dom)};
+        if (auto h = root->str_attr(attr::HARNESS)) row.harness = std::string(*h);
+        if (auto d = digest_of(*dom)) row.digest = std::move(d->content), row.digest_model = std::move(d->model);
+        if (auto cwd = root->str_attr(attr::CWD); cwd && !s->folder && (!cwd_at || row.last_active >= *cwd_at)) out.cwd = std::string(*cwd), cwd_at = row.last_active;
+        out.sessions.push_back(std::move(row));
     }
-    std::ranges::stable_sort(sessions, [](const settings::SessionRow& a, const settings::SessionRow& b) {
-        return a.last_active != b.last_active ? a.last_active > b.last_active : a.id < b.id;
-    });
-    std::optional<std::string> folder;
-    if (settings->folder) folder = settings->folder->string();
-    else if (cwd) folder = std::move(cwd->second);
-    return settings::ProjectOverview{std::string(project), std::move(folder), std::move(*settings), std::move(ideas), std::move(sessions)};
+    std::ranges::stable_sort(out.sessions, [](const auto& a, const auto& b) { return std::tie(b.last_active, a.id) < std::tie(a.last_active, b.id); });
+    return out;
 }
 
-Result<std::optional<runtime::fs::Snapshot>> ProjectService::save_settings(
-    std::string_view project, const ProjectSettings& settings,
-    std::optional<std::pair<runtime::fs::Snapshot, std::string_view>> ideas) const {
-    if (auto r = settings_->save(project, settings); !r) return std::unexpected(r.error());
-    if (!ideas) return std::optional<runtime::fs::Snapshot>{};
-    auto saved = settings_->save_ideas(project, std::move(ideas->first), ideas->second);
+Result<std::optional<runtime::fs::Snapshot>> Service::save_settings(std::string_view project, const ProjectSettings& s,
+                                                                    std::optional<std::pair<runtime::fs::Snapshot, std::string>> ideas) const {
+    std::error_code ec;
+    fs::create_directories(inner_->dir, ec);
+    if (auto r = runtime::fs::write_json_atomic(inner_->settings_path(project), settings::to_json(s)); !r) return std::unexpected(r.error());
+    if (!ideas) return std::optional<runtime::fs::Snapshot>();
+    if (ideas->first.path() != inner_->ideas_path(project)) return fail(Errc::invalid_argument, ideas->first.path().string() + " isn't the ideas notes of " + std::string(project));
+    auto saved = ideas->first.save(ideas->second);
     if (!saved) return std::unexpected(saved.error());
-    return std::optional<runtime::fs::Snapshot>(std::move(*saved));
+    if (!*saved) return fail(Errc::conflict, ideas->first.path().string() + " changed on disk since it was loaded");
+    return std::optional(std::move(ideas->first));
 }
 
-Result<bool> ProjectService::set_excluded(std::string_view session, bool excluded) const {
-    auto dom = sessions_.load(session);
+Result<bool> Service::set_excluded(std::string_view session, bool excluded) const {
+    auto dom = inner_->load(session);
     if (!dom) return std::unexpected(dom.error());
-    if (!*dom) return std::unexpected(Error::session_not_found(std::string(session)));
-    auto draft = exclude_draft(**dom, excluded);
-    if (!draft) return false;
-    if (auto r = sessions_.commit(session, std::move(*draft)); !r) return std::unexpected(r.error());
+    if (!*dom || !(*dom)->root()) return fail(Errc::not_found, "no session " + std::string(session));
+    if (is_excluded(**dom) == excluded) return false;
+    const auto id = (*dom)->root()->id;
+    if (auto r = inner_->commit(session, excluded ? core::Draft::set(id, std::string(attr::EXCLUDED), true) : core::Draft::clear(id, std::string(attr::EXCLUDED))); !r)
+        return std::unexpected(r.error());
     if (!excluded) notify(session);
     return true;
 }
 
-Result<std::optional<std::string>> ProjectService::context(std::string_view project, std::optional<std::string_view> session,
-                                                           std::string_view query) const {
-    auto packed = build_context(sessions_, *access_, *settings_, ContextRequest{project, session, query, context_budget_, core::now_ms()});
-    if (!packed) return std::unexpected(packed.error());
-    if (packed->digests.empty() && text::trim(packed->settings.instructions).empty() && packed->settings.pinned.empty() && !packed->ideas)
-        return std::optional<std::string>{};
-    return std::optional<std::string>(render_markdown(*packed));
+Result<std::optional<std::string>> Service::context(std::string_view project, std::optional<std::string_view> session, std::string_view query) const {
+    auto md = inner_->context(project, session, query);
+    if (!md) return std::unexpected(md.error());
+    return md->empty() ? std::nullopt : std::optional(std::move(*md));
 }
 
-std::pair<std::vector<contracts::HostToolSpec>, std::shared_ptr<const contracts::HostTools>> ProjectService::host_tools() const {
-    auto tools = tool_set(std::make_shared<LiveSessions>(sessions_), access_);
-    auto specs = tools->specs();
-    return {std::move(specs), std::move(tools)};
+Result<std::map<std::string, std::string>> Service::native_sessions(std::string_view harness) const {
+    auto listings = bus::Journal::list(inner_->journals);
+    if (!listings) return std::unexpected(listings.error());
+    std::map<std::string, std::string> out;
+    for (const auto& meta : *listings) {
+        auto dom = meta.error.empty() ? inner_->load(meta.id) : Result<DomPtr>(DomPtr{});
+        const auto* root = dom && *dom ? (*dom)->root() : nullptr;
+        if (root && root->str_attr(attr::HARNESS) == harness)
+            if (auto id = root->str_attr(attr::NATIVE_ID)) out.try_emplace(std::string(*id), meta.id);
+    }
+    return out;
 }
 
 } // namespace loa::projects

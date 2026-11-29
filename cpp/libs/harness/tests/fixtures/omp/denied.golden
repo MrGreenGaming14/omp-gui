@@ -14,5 +14,5 @@ Command: echo loa-approved-7731</decision>
 </session>
 
 --- replies
-ui Value { id: "15d4058f5bbc68c9", value: "Deny" }
+ui {"id":"15d4058f5bbc68c9","type":"extension_ui_response","value":"Deny"}
 steer "I denied that tool call: not on this machine"

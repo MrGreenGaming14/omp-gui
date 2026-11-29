@@ -16,4 +16,4 @@ Command: echo loa-approved-7731</decision>
 </session>
 
 --- replies
-ui Value { id: "15d4058f5bbc68c9", value: "Approve" }
+ui {"id":"15d4058f5bbc68c9","type":"extension_ui_response","value":"Approve"}

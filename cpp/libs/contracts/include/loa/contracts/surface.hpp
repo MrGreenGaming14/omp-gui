@@ -1,10 +1,13 @@
 #pragma once
 
 // Surfaces: `surface://<server>/<name>` resources that stream frames and take
-// input, or hand over a document. Port of `loa-contracts/src/surface.rs`.
+// input, or hand over a document.
 
 #include <cstdint>
-#include <expected>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,7 +16,6 @@
 #include <variant>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/runtime/error.hpp"
 
@@ -28,40 +30,7 @@ inline constexpr std::string_view SCHEME = "surface";
 
 using Bytes = std::vector<std::uint8_t>;
 
-// `surface://<server>/<name>`.
-class SurfaceUri;
-
-class SurfaceError {
-  public:
-    enum class Kind : std::uint8_t { Uri, NotFound, Mode, Closed, Backend };
-
-    [[nodiscard]] static SurfaceError uri(std::string text);
-    [[nodiscard]] static SurfaceError not_found(const SurfaceUri& uri);
-    [[nodiscard]] static SurfaceError mode(const SurfaceUri& uri, SurfaceMode mode);
-    [[nodiscard]] static SurfaceError closed();
-    [[nodiscard]] static SurfaceError backend(std::string message);
-
-    [[nodiscard]] Kind kind() const noexcept { return kind_; }
-    // The URI text (Uri, NotFound, Mode) or backend message (Backend).
-    [[nodiscard]] const std::string& detail() const noexcept { return detail_; }
-    // Set for `Mode` only.
-    [[nodiscard]] std::optional<SurfaceMode> surface_mode() const noexcept { return mode_; }
-    [[nodiscard]] std::string message() const;
-    [[nodiscard]] loa::Error to_error() const;
-
-    friend bool operator==(const SurfaceError&, const SurfaceError&) = default;
-
-  private:
-    SurfaceError(Kind kind, std::string detail, std::optional<SurfaceMode> mode = std::nullopt)
-        : kind_(kind), detail_(std::move(detail)), mode_(mode) {}
-
-    Kind kind_;
-    std::string detail_;
-    std::optional<SurfaceMode> mode_;
-};
-
-template <typename T>
-using Result = std::expected<T, SurfaceError>;
+using loa::Result;
 
 class SurfaceUri {
   public:
@@ -210,9 +179,48 @@ struct StreamInfo {
     friend bool operator==(const StreamInfo&, const StreamInfo&) = default;
 };
 
-// A receiver of one surface's frames (the Rust `broadcast::Receiver<Arc<Frame>>`);
-// defined in `surface_channel.hpp`, which pulls in Asio.
-class FrameReceiver;
+// One subscriber's bounded frame queue. When full the oldest frame is dropped and counted.
+class FrameReceiver {
+  public:
+    explicit FrameReceiver(std::size_t capacity) : capacity_(capacity ? capacity : 1) {}
+    // The next frame, waiting up to `timeout`; null on timeout. `closed` once the sender is gone.
+    [[nodiscard]] Result<std::shared_ptr<const Frame>> recv(std::chrono::milliseconds timeout);
+    // A queued frame, else null.
+    [[nodiscard]] std::shared_ptr<const Frame> try_recv();
+    // Frames dropped since the last call.
+    [[nodiscard]] std::uint64_t take_lagged();
+
+  private:
+    friend class FrameSender;
+    void push(std::shared_ptr<const Frame> frame);
+    void close();
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<std::shared_ptr<const Frame>> queue_;
+    std::size_t capacity_;
+    std::uint64_t lagged_ = 0;
+    bool closed_ = false;
+};
+
+// Every frame goes to every live receiver.
+class FrameSender {
+  public:
+    explicit FrameSender(std::size_t capacity) : capacity_(capacity) {}
+    ~FrameSender();
+    FrameSender(const FrameSender&) = delete;
+    FrameSender& operator=(const FrameSender&) = delete;
+
+    [[nodiscard]] std::shared_ptr<FrameReceiver> subscribe();
+    // Number of live receivers that got it.
+    std::size_t send(std::shared_ptr<const Frame> frame);
+    [[nodiscard]] std::size_t receiver_count();
+
+  private:
+    std::size_t capacity_;
+    std::mutex mutex_;
+    std::vector<std::weak_ptr<FrameReceiver>> receivers_;
+};
 
 // One open surface.
 class Surface {
@@ -222,15 +230,17 @@ class Surface {
     [[nodiscard]] virtual SurfaceInfo info() const = 0;
     // Pixel mode: frames; a lagging receiver waits for the next keyframe.
     [[nodiscard]] virtual Result<std::shared_ptr<FrameReceiver>> frames() = 0;
-    [[nodiscard]] virtual Awaitable<Result<void>> request_keyframe() = 0;
-    [[nodiscard]] virtual Awaitable<Result<void>> input(InputEvent event) = 0;
+    [[nodiscard]] virtual Result<> request_keyframe() = 0;
+    [[nodiscard]] virtual Result<> input(InputEvent event) = 0;
     // Document mode: the file, sent once.
-    [[nodiscard]] virtual Awaitable<Result<Document>> document() = 0;
+    [[nodiscard]] virtual Result<Document> document() = 0;
     // The current picture as PNG.
-    [[nodiscard]] virtual Awaitable<Result<Bytes>> screenshot() = 0;
-    // Switches to the best of `accepted` (best first) and returns what it
-    // streams now. Default: no negotiation (`std::nullopt`).
-    [[nodiscard]] virtual Awaitable<Result<std::optional<StreamInfo>>> negotiate(std::vector<Encoding> accepted);
+    [[nodiscard]] virtual Result<Bytes> screenshot() = 0;
+    // Switches to the best of `accepted` (best first) and returns what it streams now.
+    [[nodiscard]] virtual Result<std::optional<StreamInfo>> negotiate(std::vector<Encoding> accepted) {
+        (void)accepted;
+        return std::nullopt;
+    }
     [[nodiscard]] virtual std::optional<StreamInfo> stream() const { return std::nullopt; }
 };
 
@@ -241,8 +251,8 @@ class SurfaceServer {
 
     // Server part of its uris, e.g. `browser`.
     [[nodiscard]] virtual std::string_view name() const = 0;
-    [[nodiscard]] virtual Awaitable<Result<std::vector<SurfaceInfo>>> list() = 0;
-    [[nodiscard]] virtual Awaitable<Result<std::shared_ptr<Surface>>> open(const SurfaceUri& uri) = 0;
+    [[nodiscard]] virtual Result<std::vector<SurfaceInfo>> list() = 0;
+    [[nodiscard]] virtual Result<std::shared_ptr<Surface>> open(const SurfaceUri& uri) = 0;
 };
 
 } // namespace loa::contracts::surface

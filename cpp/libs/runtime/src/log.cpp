@@ -68,14 +68,14 @@ std::expected<Filter, loa::Error> Filter::parse(std::string_view spec) {
         const auto eq = item.find('=');
         if (eq == std::string_view::npos) {
             const auto level = parse_level(item);
-            if (!level) return std::unexpected(loa::Error(ErrorCode::parse, "LOA_LOG: unknown level '" + std::string(item) + "'"));
+            if (!level) return std::unexpected(loa::Error(Errc::parse, "LOA_LOG: unknown level '" + std::string(item) + "'"));
             filter.default_level = *level;
             continue;
         }
         const std::string_view target = trim(item.substr(0, eq));
         const auto level = parse_level(trim(item.substr(eq + 1)));
-        if (target.empty()) return std::unexpected(loa::Error(ErrorCode::parse, "LOA_LOG: empty target in '" + std::string(item) + "'"));
-        if (!level) return std::unexpected(loa::Error(ErrorCode::parse, "LOA_LOG: unknown level in '" + std::string(item) + "'"));
+        if (target.empty()) return std::unexpected(loa::Error(Errc::parse, "LOA_LOG: empty target in '" + std::string(item) + "'"));
+        if (!level) return std::unexpected(loa::Error(Errc::parse, "LOA_LOG: unknown level in '" + std::string(item) + "'"));
         filter.overrides.emplace_back(std::string(target), *level);
     }
     return filter;
@@ -96,15 +96,6 @@ Level Filter::level_for(std::string_view target) const noexcept {
         }
     }
     return level;
-}
-
-void init_from_env() { set_filter(env_filter()); }
-
-void set_filter(Filter filter) {
-    auto& g = global();
-    std::unique_lock lock(g.mu);
-    g.filter = std::move(filter);
-    g.loaded = true;
 }
 
 bool enabled(Level level, std::string_view target) {

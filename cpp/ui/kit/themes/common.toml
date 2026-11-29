@@ -1,0 +1,35 @@
+[size]
+title = 20
+heading = 16
+body = 14
+label = 13
+caption = 12
+mono = 12
+xs = 4
+s = 8
+m = 12
+l = 16
+xl = 24
+chip = 6
+row = 8
+card_radius = 12
+composer_width = 700
+nav_width = 272
+list_width = 380
+popup_width = 520
+content_width = 760
+label_column = 160
+dialog_width = 660
+detach_width = 640
+detach_height = 560
+window_width = 1440
+window_height = 900
+min_width = 360
+min_height = 280
+panel_width = 420
+topbar = 52
+[alpha]
+muted = 0.55
+disabled = 0.4
+tint = 0.35
+hover = 0.9

@@ -1,476 +1,326 @@
 #include "loa/trust/store.hpp"
 
-#include <sqlite3.h>
-
 #include <algorithm>
 #include <format>
-#include <mutex>
 
 #include "chain.hpp"
 #include "loa/runtime/json.hpp"
-#include "loa/runtime/sqlite.hpp"
 
 namespace loa::trust {
-
 namespace json = loa::runtime::json;
-namespace sqlite = loa::runtime::sqlite;
-using detail::fail;
-using detail::guard;
-using detail::K;
-using detail::must;
+using runtime::Row;
 
-const std::string_view GrantStore::SCHEMA = R"(
+namespace {
+
+constexpr std::string_view SCHEMA[] = {R"(
 CREATE TABLE IF NOT EXISTS grants_issued (id TEXT PRIMARY KEY, holder TEXT NOT NULL, spec TEXT NOT NULL, parent TEXT,
     created_ms INTEGER NOT NULL, revoked_ms INTEGER);
 CREATE TABLE IF NOT EXISTS grants_received (id TEXT PRIMARY KEY, issuer TEXT NOT NULL, root TEXT NOT NULL, token BLOB NOT NULL,
     expires_ms INTEGER NOT NULL, reshare INTEGER NOT NULL, refused_ms INTEGER);
 CREATE TABLE IF NOT EXISTS grants_revocations (id TEXT PRIMARY KEY, issuer TEXT NOT NULL, revoked_ms INTEGER NOT NULL);
-)";
-
-namespace {
+)"};
 
 constexpr std::string_view ISSUED = "SELECT id, holder, spec, parent, created_ms, revoked_ms FROM grants_issued";
-constexpr std::string_view RECEIVED =
-    "SELECT id, issuer, root, token, expires_ms, reshare, refused_ms FROM grants_received";
+constexpr std::string_view RECEIVED = "SELECT id, issuer, root, token, expires_ms, reshare, refused_ms FROM grants_received";
 
-const json::Value& field(const json::Value& v, std::string_view name) {
-    const auto* f = v.find(name);
-    if (!f) fail(K::json, std::format("missing field `{}`", name));
-    return *f;
+// ---- the `grants_issued.spec` JSON; parsing throws `Error` ----
+
+[[noreturn]] void bad(std::string what) { throw Error(Errc::corrupt, "grant definition: " + what); }
+
+// A stored definition, from the record's grant fields.
+std::string definition_json(const IssuedRecord& r) {
+    json::Object out{{"kind", r.parent ? "reshare" : "root"},
+                     {"scopes", r.scopes ? scopes_json(*r.scopes) : json::Value()},
+                     {"ttl_ms", r.ttl_ms},
+                     {"reshare", r.reshare}};
+    if (!r.parent) out.emplace_back("until_ms", r.until_ms ? json::Value(*r.until_ms) : json::Value());
+    return json::dump(out);
 }
 
-// The field's value as `T`, or a `json` error naming `type`.
-template <class T>
-T typed(const json::Value& f, std::string_view name, std::string_view type) {
-    std::optional<T> value;
-    if constexpr (std::is_same_v<T, std::string>) {
-        if (f.as_string()) value = *f.as_string();
-    } else if constexpr (std::is_same_v<T, bool>) {
-        if (f.as_bool()) value = *f.as_bool();
-    } else if constexpr (std::is_same_v<T, std::uint64_t>) {
-        value = f.as_u64();
-    } else {
-        value = f.as_i64();
-    }
-    if (!value) fail(K::json, std::format("`{}` is not {}", name, type));
-    return *value;
-}
-
-std::string text(const json::Value& v, std::string_view name) { return typed<std::string>(field(v, name), name, "a string"); }
-
-json::Value resource_to_json(const Resource& resource) {
-    struct Visit {
-        json::Object operator()(const resource::Session& r) const { return {{"kind", "session"}, {"id", r.id}}; }
-        json::Object operator()(const resource::Prompt& r) const {
-            return {{"kind", "prompt"}, {"session", r.session}, {"turn", r.turn.value}};
-        }
-        json::Object operator()(const resource::Project& r) const { return {{"kind", "project"}, {"id", r.id}}; }
-        json::Object operator()(const resource::FutureSessions& r) const {
-            return {{"kind", "future_sessions"}, {"after_ms", r.after_ms}};
-        }
-        json::Object operator()(const resource::Ssh& r) const { return {{"kind", "ssh"}, {"host", r.host}}; }
-        json::Object operator()(const resource::Surface& r) const { return {{"kind", "surface"}, {"uri", r.uri}}; }
-        json::Object operator()(const resource::Sandbox&) const { return {{"kind", "sandbox"}}; }
-        json::Object operator()(const resource::Folder& r) const { return {{"kind", "folder"}, {"path", r.path}}; }
-    };
-    return std::visit(Visit{}, resource);
-}
-
-Resource resource_of(const json::Value& v) {
-    if (!v.is_object()) fail(K::json, "resource is not an object");
-    const auto kind = text(v, "kind");
-    if (kind == "session") return resource::Session{text(v, "id")};
-    if (kind == "prompt") {
-        auto session = text(v, "session");
-        return resource::Prompt{std::move(session), core::NodeId{typed<std::uint64_t>(field(v, "turn"), "turn", "a u64")}};
-    }
-    if (kind == "project") return resource::Project{text(v, "id")};
-    if (kind == "future_sessions") return resource::FutureSessions{typed<std::int64_t>(field(v, "after_ms"), "after_ms", "an i64")};
-    if (kind == "ssh") return resource::Ssh{text(v, "host")};
-    if (kind == "surface") return resource::Surface{text(v, "uri")};
-    if (kind == "sandbox") return resource::Sandbox{};
-    if (kind == "folder") return resource::Folder{text(v, "path")};
-    fail(K::json, std::format("unknown variant `{}`", kind));
-}
-
-Scope scope_of(const json::Value& value) {
-    if (!value.is_object()) fail(K::json, "scope is not an object");
-    auto resource = resource_of(field(value, "resource"));
-    const auto* actions = field(value, "actions").as_array();
-    if (!actions) fail(K::json, "`actions` is not an array");
-    Scope scope{std::move(resource), {}};
-    for (const auto& item : *actions) {
-        const auto action = item.as_string() ? parse_action(*item.as_string()) : std::nullopt;
-        if (!action) fail(K::json, "unknown action");
-        scope.actions.insert(*action);
-    }
-    return scope;
-}
-
-json::Value scopes_to_json(const std::vector<Scope>& scopes) {
-    json::Array out;
-    for (const auto& scope : scopes) out.push_back(scope_to_json(scope));
-    return out;
-}
-
-std::vector<Scope> scopes_of(const json::Value& v) {
-    const auto* array = v.as_array();
-    if (!array) fail(K::json, "`scopes` is not an array");
-    std::vector<Scope> out;
-    for (const auto& item : *array) out.push_back(scope_of(item));
-    return out;
-}
-
-Definition definition_of(std::string_view source) {
-    auto value = json::parse(source);
-    if (!value) fail(K::json, value.error().message());
-    if (!value->is_object()) fail(K::json, "definition is not an object");
-    const auto kind = text(*value, "kind");
-    const auto ttl_ms = typed<std::int64_t>(field(*value, "ttl_ms"), "ttl_ms", "an i64");
-    const auto reshare = typed<bool>(field(*value, "reshare"), "reshare", "a bool");
-    const auto* scopes = value->find("scopes");
-    if (kind == "root") {
-        auto list = scopes_of(field(*value, "scopes"));
-        std::optional<std::int64_t> until_ms;
-        if (const auto* until = value->find("until_ms"); until && !until->is_null())
-            until_ms = typed<std::int64_t>(*until, "until_ms", "an i64");
-        return GrantSpec{std::move(list), ttl_ms, reshare, until_ms};
-    }
-    if (kind == "reshare") {
-        std::optional<std::vector<Scope>> list;
-        if (scopes && !scopes->is_null()) list = scopes_of(*scopes);
-        return Narrowing{std::move(list), ttl_ms, reshare};
-    }
-    fail(K::json, std::format("unknown variant `{}`", kind));
-}
-
-TrustError sql_error(sqlite3* db) { return TrustError(K::sql, sqlite3_errmsg(db)); }
-
-using sqlite::Bind;
-using sqlite::Row;
-
-int execute(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds) {
-    return must(sqlite::execute(db, sql, {binds.begin(), binds.size()}, sql_error));
-}
-
-template <class Parse>
-auto rows(sqlite3* db, std::string_view sql, std::initializer_list<Bind> binds, Parse parse) {
-    std::vector<decltype(parse(std::declval<const Row&>()))> out;
-    must(sqlite::query(db, sql, {binds.begin(), binds.size()}, sql_error, [&](const Row& r) -> Result<void> {
-        out.push_back(parse(r));
-        return {};
-    }));
-    return out;
-}
-
-bool exists(sqlite3* db, std::string_view sql, std::string_view id) {
-    auto found = rows(db, sql, {id}, [](const Row& r) { return r.integer(0) != 0; });
-    return !found.empty() && found.front();
-}
-
-[[noreturn]] void conversion(int index, const TrustError& e) {
-    fail(K::sql, std::format("conversion error from type Text at index: {}, {}", index, e.to_string()));
-}
-
-PublicKey row_key(const Row& r, int i) {
-    auto key = PublicKey::from_hex(r.text(i));
-    if (!key) conversion(i, key.error());
+PublicKey key_of(const std::string& hex) {
+    auto key = PublicKey::from_hex(hex);
+    if (!key) bad("stored key " + hex + " is not hex");
     return *key;
 }
 
-ReceivedGrant received_from_row(const Row& r) {
-    return ReceivedGrant{GrantId{r.text(0)}, row_key(r, 1), row_key(r, 2), r.blob(3), r.integer(4), r.integer(5) != 0,
-                         r.opt_integer(6)};
-}
-
-struct IssuedRow {
-    GrantId id;
-    PublicKey holder;
-    Definition definition;
-    std::optional<GrantId> parent;
-    std::int64_t created_ms;
-    std::optional<std::int64_t> revoked_ms;
-};
-
-IssuedRow issued_from_row(const Row& r) {
-    auto holder = row_key(r, 1);
-    auto definition = definition_from_json(r.text(2));
-    if (!definition) conversion(2, definition.error());
-    std::optional<GrantId> parent;
-    if (auto p = r.opt_text(3)) parent = GrantId{std::move(*p)};
-    return IssuedRow{GrantId{r.text(0)}, holder, std::move(*definition), std::move(parent), r.integer(4), r.opt_integer(5)};
-}
-
-void check_ttl(std::int64_t ttl_ms) {
-    if (ttl_ms <= 0) fail(K::ttl, std::to_string(ttl_ms));
-}
-
-IssuedGrant mint_root(const NodeIdentity& issuer, const GrantId& id, const PublicKey& holder, const GrantSpec& spec,
-                      std::int64_t now_ms) {
-    for (const auto& scope : spec.scopes) must(scope.validate());
-    auto expires_ms = detail::saturating_add(now_ms, spec.ttl_ms);
-    if (spec.until_ms) {
-        if (*spec.until_ms <= now_ms) fail(K::expired, id.value);
-        expires_ms = std::min(expires_ms, *spec.until_ms);
+IssuedRecord issued_of(const Row& r) {
+    IssuedRecord record{GrantId{r.text(0)}, key_of(r.text(1))};
+    auto value = json::parse(r.text(2));
+    if (!value || !value->is_object()) bad("not an object for " + record.id.value);
+    const auto *kind = value->find("kind"), *ttl = value->find("ttl_ms"), *reshare = value->find("reshare"), *until = value->find("until_ms");
+    if (!kind || !ttl || !ttl->as_i64() || !reshare || !reshare->as_bool()) bad("malformed for " + record.id.value);
+    if (const auto* scopes = value->find("scopes"); scopes && !scopes->is_null()) {
+        auto parsed = scopes_of(*scopes);
+        if (!parsed) throw parsed.error();
+        record.scopes = std::move(*parsed);
     }
-    return IssuedGrant{id, holder, detail::mint(issuer, id, holder, spec.scopes, expires_ms, spec.reshare), expires_ms};
+    record.ttl_ms = *ttl->as_i64();
+    record.reshare = *reshare->as_bool();
+    if (until && until->as_i64()) record.until_ms = *until->as_i64();
+    if (auto p = r.opt_text(3)) record.parent = GrantId{std::move(*p)};
+    record.created_ms = r.integer(4);
+    record.revoked_ms = r.opt_integer(5);
+    const bool root = kind->as_string() && *kind->as_string() == "root";
+    if (root == record.parent.has_value() || (root && !record.scopes)) bad("inconsistent for " + record.id.value);
+    return record;
 }
 
-// The issued grant `id`, live.
-IssuedRow active(sqlite3* db, std::mutex& lock, const GrantId& id) {
-    std::vector<IssuedRow> found;
-    {
-        std::scoped_lock guard(lock);
-        found = rows(db, std::string(ISSUED) + " WHERE id = ?1", {std::string_view(id.value)}, issued_from_row);
+ReceivedGrant received_of(const Row& r) {
+    return ReceivedGrant{GrantId{r.text(0)}, key_of(r.text(1)), key_of(r.text(2)), r.blob(3), r.integer(4),
+                         r.integer(5) != 0, r.opt_integer(6)};
+}
+
+// Runs `f`, turning a thrown `Error` back into a result.
+template <class F>
+auto guard(F&& f) -> Result<typename std::invoke_result_t<F>::value_type> {
+    try {
+        return f();
+    } catch (const Error& e) {
+        return std::unexpected(e);
     }
-    if (found.empty()) fail(K::unknown_grant, id.value);
-    if (found.back().revoked_ms) fail(K::revoked, id.value);
-    return std::move(found.back());
+}
+
+template <class T, class Parse>
+Result<std::vector<T>> rows(runtime::Db& db, std::string_view sql, std::initializer_list<runtime::Value> binds, Parse parse) {
+    std::vector<T> out;
+    auto ok = guard([&]() -> Result<> {
+        return db.query(sql, binds, [&](const Row& r) { out.push_back(parse(r)); });
+    });
+    if (!ok) return std::unexpected(ok.error());
+    return out;
+}
+
+std::unexpected<Error> denied(std::string what, const GrantId& id) {
+    return fail(Errc::permission_denied, std::format("grant {} {}", id.value, what));
+}
+
+// The live grant `id` this node issued.
+Result<IssuedRecord> issued_record(runtime::Db& db, const GrantId& id) {
+    auto found = rows<IssuedRecord>(db, std::string(ISSUED) + " WHERE id = ?1", {id.value}, issued_of);
+    if (!found) return std::unexpected(found.error());
+    if (found->empty()) return fail(Errc::not_found, "grant " + id.value + " is unknown");
+    if (found->front().revoked_ms) return denied("is revoked", id);
+    return std::move(found->front());
+}
+
+// Checks what a new grant or re-share asks for; `scopes` none keeps the parent's.
+Result<> check_new(const std::optional<std::vector<Scope>>& scopes, std::int64_t ttl_ms) {
+    if (ttl_ms <= 0) return fail(Errc::invalid_argument, std::format("token lifetime {} is not positive", ttl_ms));
+    if (scopes && scopes->empty()) return fail(Errc::invalid_argument, "a grant needs at least one scope");
+    for (const auto& scope : scopes.value_or(std::vector<Scope>{}))
+        if (auto ok = scope.validate(); !ok) return std::unexpected(ok.error());
+    return {};
+}
+
+// A fresh token of root grant `r`, until its end.
+Result<IssuedGrant> mint_root(const NodeIdentity& identity, const IssuedRecord& r, std::int64_t now_ms) {
+    if (r.until_ms && *r.until_ms <= now_ms) return denied("has ended", r.id);
+    const auto expires_ms = std::min(saturating_add(now_ms, r.ttl_ms), r.until_ms.value_or(INT64_MAX));
+    auto token = mint(identity, r.id, r.holder, *r.scopes, expires_ms, r.reshare);
+    if (!token) return std::unexpected(token.error());
+    return IssuedGrant{r.id, r.holder, std::move(*token), expires_ms};
 }
 
 } // namespace
 
-json::Value scope_to_json(const Scope& scope) {
-    json::Array actions;
-    for (const auto action : scope.actions) actions.emplace_back(as_str(action));
-    return json::Object{{"resource", resource_to_json(scope.resource)}, {"actions", std::move(actions)}};
+Result<std::unique_ptr<Store>> Store::open(const std::filesystem::path& path, NodeIdentity identity) {
+    auto db = runtime::Db::open(path);
+    if (!db) return std::unexpected(db.error());
+    if (auto ok = db->migrate(SCHEMA); !ok) return std::unexpected(ok.error());
+    return std::unique_ptr<Store>(new Store(std::move(*db), std::move(identity)));
 }
 
-std::string definition_to_json(const Definition& definition) {
-    if (const auto* spec = std::get_if<GrantSpec>(&definition)) {
-        return json::dump(json::Object{{"kind", "root"},
-                                       {"scopes", scopes_to_json(spec->scopes)},
-                                       {"ttl_ms", spec->ttl_ms},
-                                       {"reshare", spec->reshare},
-                                       {"until_ms", spec->until_ms ? json::Value(*spec->until_ms) : json::Value()}});
-    }
-    const auto& n = std::get<Narrowing>(definition);
-    return json::dump(json::Object{{"kind", "reshare"},
-                                   {"scopes", n.scopes ? scopes_to_json(*n.scopes) : json::Value()},
-                                   {"ttl_ms", n.ttl_ms},
-                                   {"reshare", n.reshare}});
-}
-
-Result<Definition> definition_from_json(std::string_view text) {
-    return guard([&] { return definition_of(text); });
-}
-
-struct GrantStore::Impl {
-    mutable std::mutex lock;
-    sqlite3* db = nullptr;
-    ~Impl() { sqlite3_close(db); }
-};
-
-GrantStore::GrantStore(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-GrantStore::GrantStore(GrantStore&&) noexcept = default;
-GrantStore& GrantStore::operator=(GrantStore&&) noexcept = default;
-GrantStore::~GrantStore() = default;
-
-sqlite3* GrantStore::connection() const noexcept { return impl_->db; }
-
-Result<GrantStore> GrantStore::open(const std::filesystem::path& path) {
-    auto impl = std::make_unique<Impl>();
-    const auto rc = sqlite3_open(path.string().c_str(), &impl->db);
-    if (rc != SQLITE_OK) return std::unexpected(TrustError(K::sql, impl->db ? sqlite3_errmsg(impl->db) : sqlite3_errstr(rc)));
-    if (sqlite3_exec(impl->db, std::string(SCHEMA).c_str(), nullptr, nullptr, nullptr) != SQLITE_OK)
-        return std::unexpected(sql_error(impl->db));
-    return GrantStore(std::move(impl));
-}
-
-Result<IssuedGrant> GrantStore::insert_issued(const IssuedGrant& issued, const Definition& definition,
-                                              const GrantId* parent, std::int64_t now_ms) const {
-    return guard([&] {
-        const auto holder = issued.holder.to_string();
-        const auto spec = definition_to_json(definition);
-        std::scoped_lock lock(impl_->lock);
-        execute(impl_->db, "INSERT INTO grants_issued (id, holder, spec, parent, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-                {std::string_view(issued.id.value), std::string_view(holder), std::string_view(spec),
-                 parent ? Bind(std::string_view(parent->value)) : Bind(nullptr), now_ms});
-        return issued;
-    });
-}
-
-Result<IssuedGrant> GrantStore::issue(const NodeIdentity& issuer, const PublicKey& holder, GrantSpec spec,
-                                      std::int64_t now_ms) const {
-    auto issued = guard([&] {
-        if (spec.scopes.empty()) fail(K::no_scopes);
-        check_ttl(spec.ttl_ms);
-        return mint_root(issuer, GrantId::random(), holder, spec, now_ms);
-    });
+Result<IssuedGrant> Store::issue(const PublicKey& holder, GrantSpec spec, std::int64_t now_ms) {
+    if (auto ok = check_new(spec.scopes, spec.ttl_ms); !ok) return std::unexpected(ok.error());
+    const IssuedRecord record{GrantId::random(), holder, spec.scopes, spec.ttl_ms, spec.reshare, spec.until_ms};
+    auto issued = mint_root(identity_, record, now_ms);
     if (!issued) return issued;
-    return insert_issued(*issued, Definition{std::move(spec)}, nullptr, now_ms);
+    const auto holder_hex = holder.to_string(), definition = definition_json(record);
+    std::scoped_lock lock(mutex_);
+    auto ok = db_.exec("INSERT INTO grants_issued (id, holder, spec, parent, created_ms) VALUES (?1, ?2, ?3, NULL, ?4)",
+                       {record.id.value, holder_hex, definition, now_ms});
+    if (!ok) return std::unexpected(ok.error());
+    return issued;
 }
 
-Result<IssuedGrant> GrantStore::renew(const NodeIdentity& issuer, const GrantId& id, const PublicKey& requester,
-                                      std::int64_t now_ms) const {
-    return guard([&] {
-        auto row = active(impl_->db, impl_->lock, id);
-        if (row.holder != requester) fail(K::not_holder, id.value);
-        if (const auto* spec = std::get_if<GrantSpec>(&row.definition); spec && !row.parent)
-            return mint_root(issuer, id, row.holder, *spec, now_ms);
-        if (const auto* narrowing = std::get_if<Narrowing>(&row.definition); narrowing && row.parent)
-            return attenuate_from(issuer, *row.parent, id, row.holder, *narrowing, now_ms);
-        fail(K::malformed, std::format("grant {} has a parent only when it is a re-share", id.value));
-    });
+Result<IssuedGrant> Store::renew(const GrantId& id, const PublicKey& requester, std::int64_t now_ms) {
+    std::scoped_lock lock(mutex_);
+    auto r = issued_record(db_, id);
+    if (!r) return std::unexpected(r.error());
+    if (r->holder != requester) return denied("is not held by the requester", id);
+    if (r->parent) return reshare_token(*r->parent, id, r->holder, Narrowing{r->scopes, r->ttl_ms, r->reshare}, now_ms);
+    return mint_root(identity_, *r, now_ms);
 }
 
-Result<IssuedGrant> GrantStore::extend(const NodeIdentity& issuer, const GrantId& id,
-                                       std::optional<std::int64_t> until_ms, std::int64_t now_ms) const {
-    return guard([&] {
-        auto row = active(impl_->db, impl_->lock, id);
-        auto* spec = std::get_if<GrantSpec>(&row.definition);
-        if (!spec || row.parent)
-            fail(K::malformed, std::format("only root grants can be extended, {} is a re-share", id.value));
-        spec->until_ms = until_ms;
-        auto issued = mint_root(issuer, id, row.holder, *spec, now_ms);
-        const auto text = definition_to_json(row.definition);
-        std::scoped_lock lock(impl_->lock);
-        execute(impl_->db, "UPDATE grants_issued SET spec = ?2 WHERE id = ?1", {std::string_view(id.value), std::string_view(text)});
-        return issued;
-    });
+Result<IssuedGrant> Store::extend(const GrantId& id, std::optional<std::int64_t> until_ms, std::int64_t now_ms) {
+    std::scoped_lock lock(mutex_);
+    auto found = issued_record(db_, id);
+    if (!found) return std::unexpected(found.error());
+    auto& r = *found;
+    if (r.parent) return fail(Errc::invalid_argument, "only root grants can be extended, " + id.value + " is a re-share");
+    r.until_ms = until_ms;
+    const auto definition = definition_json(r);
+    if (auto ok = db_.exec("UPDATE grants_issued SET spec = ?2 WHERE id = ?1", {id.value, definition}); !ok)
+        return std::unexpected(ok.error());
+    return renew(id, r.holder, now_ms);
 }
 
-Result<IssuedGrant> GrantStore::reshare(const NodeIdentity& holder, const GrantId& parent, const PublicKey& new_holder,
-                                        Narrowing narrowing, std::int64_t now_ms) const {
-    auto issued = guard([&] {
-        check_ttl(narrowing.ttl_ms);
-        if (narrowing.scopes) {
-            if (narrowing.scopes->empty()) fail(K::no_scopes);
-            for (const auto& scope : *narrowing.scopes) must(scope.validate());
-        }
-        return attenuate_from(holder, parent, GrantId::random(), new_holder, narrowing, now_ms);
-    });
+Result<IssuedGrant> Store::reshare(const GrantId& parent, const PublicKey& new_holder, Narrowing narrowing,
+                                   std::int64_t now_ms) {
+    if (auto ok = check_new(narrowing.scopes, narrowing.ttl_ms); !ok) return std::unexpected(ok.error());
+    std::scoped_lock lock(mutex_);
+    auto issued = reshare_token(parent, GrantId::random(), new_holder, narrowing, now_ms);
     if (!issued) return issued;
-    return insert_issued(*issued, Definition{std::move(narrowing)}, &parent, now_ms);
+    const IssuedRecord record{issued->id, new_holder, narrowing.scopes, narrowing.ttl_ms, narrowing.reshare, std::nullopt, parent};
+    const auto holder_hex = new_holder.to_string(), definition = definition_json(record);
+    auto ok = db_.exec("INSERT INTO grants_issued (id, holder, spec, parent, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                       {issued->id.value, holder_hex, definition, parent.value, now_ms});
+    if (!ok) return std::unexpected(ok.error());
+    return issued;
 }
 
-IssuedGrant GrantStore::attenuate_from(const NodeIdentity& holder, const GrantId& parent, GrantId id,
-                                       const PublicKey& new_holder, const Narrowing& narrowing, std::int64_t now_ms) const {
-    const auto found = must(received(parent));
-    if (!found) fail(K::unknown_grant, parent.value);
-    if (!found->reshare) fail(K::reshare_forbidden, parent.value);
-    if (found->expires_ms <= now_ms) fail(K::parent_expired, parent.value);
-    auto chain = detail::Chain::parse(found->token, found->root);
-    if (!chain) fail(K::malformed, chain.error().to_string());
-    if (chain->last().holder != holder.public_key()) fail(K::not_holder, parent.value);
-    const auto expires_ms = std::min(detail::saturating_add(now_ms, narrowing.ttl_ms), chain->expires_ms());
+Result<IssuedGrant> Store::reshare_token(const GrantId& parent, GrantId id, const PublicKey& new_holder,
+                                         const Narrowing& narrowing, std::int64_t now_ms) const {
+    auto found = received(parent);
+    if (!found) return std::unexpected(found.error());
+    if (!*found) return fail(Errc::not_found, "grant " + parent.value + " is unknown");
+    const auto& held = **found;
+    if (!held.reshare) return denied("may not be re-shared", parent);
+    if (held.expires_ms <= now_ms) return denied("has no current token to re-share from", parent);
+    auto chain = Chain::parse(held.token, held.root);
+    if (!chain) return fail(Errc::corrupt, "held grant " + parent.value + ": " + chain.error().msg);
+    if (chain->last().holder != key()) return denied("is not held by this node", parent);
+    const auto expires_ms = std::min(saturating_add(now_ms, narrowing.ttl_ms), chain->expires_ms());
     std::optional<std::span<const Scope>> scopes;
     if (narrowing.scopes) scopes = std::span<const Scope>(*narrowing.scopes);
-    auto token = detail::attenuate(*chain, holder, id, new_holder, scopes, expires_ms, narrowing.reshare);
-    return IssuedGrant{std::move(id), new_holder, std::move(token), expires_ms};
+    auto token = attenuate(*chain, identity_, id, new_holder, scopes, expires_ms, narrowing.reshare);
+    if (!token) return std::unexpected(token.error());
+    return IssuedGrant{std::move(id), new_holder, std::move(*token), expires_ms};
 }
 
-Result<void> GrantStore::revoke(const PublicKey& issuer, const GrantId& id, std::int64_t now_ms) const {
-    auto changed = guard([&] {
-        std::scoped_lock lock(impl_->lock);
-        return execute(impl_->db, "UPDATE grants_issued SET revoked_ms = ?2 WHERE id = ?1 AND revoked_ms IS NULL",
-                       {std::string_view(id.value), now_ms});
-    });
+Result<> Store::revoke(const GrantId& id, std::int64_t now_ms) {
+    std::scoped_lock lock(mutex_);
+    auto changed = db_.exec("UPDATE grants_issued SET revoked_ms = ?2 WHERE id = ?1 AND revoked_ms IS NULL", {id.value, now_ms});
     if (!changed) return std::unexpected(changed.error());
-    if (*changed > 0) return record_revocation(id, issuer, now_ms);
-    return guard([&] {
-        std::scoped_lock lock(impl_->lock);
-        if (!exists(impl_->db, "SELECT EXISTS(SELECT 1 FROM grants_issued WHERE id = ?1)", id.value))
-            fail(K::unknown_grant, id.value);
-    });
+    if (*changed > 0) return record_revocation(id, key(), now_ms);
+    bool known = false;
+    auto ok = db_.query("SELECT 1 FROM grants_issued WHERE id = ?1", {id.value}, [&](const Row&) { known = true; });
+    if (!ok) return ok;
+    if (!known) return fail(Errc::not_found, "grant " + id.value + " is unknown");
+    return {};
 }
 
-Result<void> GrantStore::record_revocation(const GrantId& id, const PublicKey& issuer, std::int64_t revoked_ms) const {
-    return guard([&] {
-        const auto key = issuer.to_string();
-        std::scoped_lock lock(impl_->lock);
-        execute(impl_->db, "INSERT OR IGNORE INTO grants_revocations (id, issuer, revoked_ms) VALUES (?1, ?2, ?3)",
-                {std::string_view(id.value), std::string_view(key), revoked_ms});
-    });
+Result<std::vector<IssuedRecord>> Store::issued() const {
+    std::scoped_lock lock(mutex_);
+    return rows<IssuedRecord>(db_, std::string(ISSUED) + " ORDER BY created_ms, id", {}, issued_of);
 }
 
-Result<std::vector<IssuedRecord>> GrantStore::issued() const {
-    return guard([&] {
-        std::scoped_lock lock(impl_->lock);
-        return rows(impl_->db, std::string(ISSUED) + " ORDER BY created_ms, id", {}, [](const Row& r) {
-            auto row = issued_from_row(r);
-            IssuedRecord record{row.id, row.holder, std::nullopt, 0, false, std::nullopt, row.parent, row.created_ms, row.revoked_ms};
-            if (auto* spec = std::get_if<GrantSpec>(&row.definition)) {
-                record.scopes = std::move(spec->scopes);
-                record.ttl_ms = spec->ttl_ms;
-                record.reshare = spec->reshare;
-                record.until_ms = spec->until_ms;
-            } else {
-                auto& n = std::get<Narrowing>(row.definition);
-                record.scopes = std::move(n.scopes);
-                record.ttl_ms = n.ttl_ms;
-                record.reshare = n.reshare;
-            }
-            return record;
-        });
-    });
+Result<> Store::record_revocation(const GrantId& id, const PublicKey& issuer, std::int64_t revoked_ms) {
+    const auto hex = issuer.to_string();
+    std::scoped_lock lock(mutex_);
+    auto ok = db_.exec("INSERT OR IGNORE INTO grants_revocations (id, issuer, revoked_ms) VALUES (?1, ?2, ?3)",
+                       {id.value, hex, revoked_ms});
+    if (!ok) return std::unexpected(ok.error());
+    return {};
 }
 
-Result<ReceivedGrant> GrantStore::receive(const PublicKey& own, const PublicKey& root,
-                                          std::span<const std::uint8_t> token) const {
-    return guard([&] { return receive_checked(own, root, token, nullptr); });
+bool Store::is_revoked(const GrantId& grant) const {
+    std::scoped_lock lock(mutex_);
+    bool revoked = false;
+    auto ok = db_.query("SELECT 1 FROM grants_revocations WHERE id = ?1", {grant.value}, [&](const Row&) { revoked = true; });
+    return revoked || !ok;
 }
 
-Result<ReceivedGrant> GrantStore::receive_renewal(const PublicKey& own, const PublicKey& root, const GrantId& expected,
-                                                  std::span<const std::uint8_t> token) const {
-    return guard([&] { return receive_checked(own, root, token, &expected); });
-}
-
-ReceivedGrant GrantStore::receive_checked(const PublicKey& own, const PublicKey& root, std::span<const std::uint8_t> token,
-                                          const GrantId* expected) const {
-    auto chain = detail::Chain::parse(token, root);
-    if (!chain) fail(K::malformed, chain.error().to_string());
-    const auto& last = chain->last();
-    if (last.holder != own) fail(K::not_holder, last.grant.value);
-    if (expected) {
-        if (*expected != last.grant) fail(K::malformed, "renewal returned a different grant");
-        const auto old = must(received(*expected));
-        if (!old) fail(K::unknown_grant, expected->value);
-        if (chain->expires_ms() <= old->expires_ms || last.issuer != old->issuer)
-            fail(K::malformed, "renewal did not extend the original grant");
-    }
-    ReceivedGrant grant{last.grant, last.issuer, root, std::vector<std::uint8_t>(token.begin(), token.end()),
-                        chain->expires_ms(), last.reshare, std::nullopt};
-    const auto issuer = grant.issuer.to_string();
-    const auto root_hex = root.to_string();
-    std::scoped_lock lock(impl_->lock);
-    execute(impl_->db,
-            "INSERT INTO grants_received (id, issuer, root, token, expires_ms, reshare, refused_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)\n"
-            "             ON CONFLICT(id) DO UPDATE SET token = excluded.token, expires_ms = excluded.expires_ms, reshare = excluded.reshare, refused_ms = NULL\n"
-            "             WHERE excluded.issuer = grants_received.issuer AND excluded.root = grants_received.root",
-            {std::string_view(grant.id.value), std::string_view(issuer), std::string_view(root_hex),
-             std::span<const std::uint8_t>(grant.token), grant.expires_ms, std::int64_t{grant.reshare ? 1 : 0}});
+Result<VerifiedGrant> Store::verify(std::span<const std::uint8_t> token, const Proof& proof, const PublicKey& requester,
+                                    const Challenge& challenge, std::int64_t now_ms) const {
+    auto chain = Chain::parse(token, key());
+    if (!chain) return std::unexpected(chain.error());
+    const auto holder = chain->last().holder;
+    if (holder != requester)
+        return fail(Errc::permission_denied,
+                    std::format("the token was issued to {}, not to {}", holder.to_string(), requester.to_string()));
+    if (!proof_valid(requester, challenge, token, proof))
+        return fail(Errc::permission_denied, "the holder's proof doesn't match the challenge");
+    for (const auto& link : chain->links)
+        if (is_revoked(link.grant)) return denied("is revoked", link.grant);
+    VerifiedGrant grant(std::make_shared<const Chain>(std::move(*chain)));
+    if (now_ms >= grant.expires_ms()) return fail(Errc::permission_denied, std::format("the token expired at {}", grant.expires_ms()));
     return grant;
 }
 
-Result<void> GrantStore::mark_refused(const GrantId& id, std::int64_t now_ms) const {
-    return guard([&] {
-        std::scoped_lock lock(impl_->lock);
-        execute(impl_->db, "UPDATE grants_received SET refused_ms = ?2 WHERE id = ?1", {std::string_view(id.value), now_ms});
-    });
+Result<ReceivedGrant> Store::receive(const PublicKey& root, std::span<const std::uint8_t> token, const GrantId* renewal_of) {
+    auto chain = Chain::parse(token, root);
+    if (!chain) return fail(Errc::rejected, "malformed grant token: " + chain.error().msg);
+    const auto& last = chain->last();
+    if (last.holder != key()) return denied("is not held by this node", last.grant);
+    std::scoped_lock lock(mutex_);
+    if (renewal_of) {
+        if (*renewal_of != last.grant) return fail(Errc::rejected, "renewal returned a different grant");
+        auto old = received(*renewal_of);
+        if (!old) return std::unexpected(old.error());
+        if (!*old) return fail(Errc::not_found, "grant " + renewal_of->value + " is unknown");
+        if (chain->expires_ms() <= (*old)->expires_ms || last.issuer != (*old)->issuer)
+            return fail(Errc::rejected, "renewal did not extend the original grant");
+    }
+    ReceivedGrant grant{last.grant, last.issuer, root, {token.begin(), token.end()}, chain->expires_ms(), last.reshare, {}};
+    const auto issuer = grant.issuer.to_string(), root_hex = root.to_string();
+    auto ok = db_.exec(
+        "INSERT INTO grants_received (id, issuer, root, token, expires_ms, reshare, refused_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)"
+        " ON CONFLICT(id) DO UPDATE SET token = excluded.token, expires_ms = excluded.expires_ms, reshare = excluded.reshare,"
+        " refused_ms = NULL WHERE excluded.issuer = grants_received.issuer AND excluded.root = grants_received.root",
+        {grant.id.value, issuer, root_hex, std::span<const std::uint8_t>(grant.token), grant.expires_ms,
+         std::int64_t{grant.reshare}});
+    if (!ok) return std::unexpected(ok.error());
+    return grant;
 }
 
-Result<std::optional<ReceivedGrant>> GrantStore::received(const GrantId& id) const {
-    return guard([&] {
-        std::scoped_lock lock(impl_->lock);
-        auto found = rows(impl_->db, std::string(RECEIVED) + " WHERE id = ?1", {std::string_view(id.value)}, received_from_row);
-        return found.empty() ? std::optional<ReceivedGrant>() : std::optional<ReceivedGrant>(std::move(found.back()));
-    });
+Result<> Store::mark_refused(const GrantId& id, std::int64_t now_ms) {
+    std::scoped_lock lock(mutex_);
+    auto ok = db_.exec("UPDATE grants_received SET refused_ms = ?2 WHERE id = ?1", {id.value, now_ms});
+    if (!ok) return std::unexpected(ok.error());
+    return {};
 }
 
-Result<std::vector<ReceivedGrant>> GrantStore::received_all() const {
-    return guard([&] {
-        std::scoped_lock lock(impl_->lock);
-        return rows(impl_->db, std::string(RECEIVED) + " ORDER BY expires_ms, id", {}, received_from_row);
-    });
+Result<std::optional<ReceivedGrant>> Store::received(const GrantId& id) const {
+    std::scoped_lock lock(mutex_);
+    auto found = rows<ReceivedGrant>(db_, std::string(RECEIVED) + " WHERE id = ?1", {id.value}, received_of);
+    if (!found) return std::unexpected(found.error());
+    if (found->empty()) return std::optional<ReceivedGrant>();
+    return std::optional(std::move(found->front()));
 }
 
-bool GrantStore::is_revoked(const GrantId& grant) const {
-    return guard([&] {
-               std::scoped_lock lock(impl_->lock);
-               return exists(impl_->db, "SELECT EXISTS(SELECT 1 FROM grants_revocations WHERE id = ?1)", grant.value);
-           })
-        .value_or(true);
+Result<std::vector<ReceivedGrant>> Store::received_all() const {
+    std::scoped_lock lock(mutex_);
+    return rows<ReceivedGrant>(db_, std::string(RECEIVED) + " ORDER BY expires_ms, id", {}, received_of);
+}
+
+std::optional<std::int64_t> Store::next_renewal(std::int64_t margin_ms) const {
+    auto all = received_all();
+    std::optional<std::int64_t> next;
+    for (const auto& grant : all.value_or(std::vector<ReceivedGrant>{}))
+        if (!grant.refused_ms) next = std::min(next.value_or(INT64_MAX), saturating_add(grant.expires_ms, -margin_ms));
+    return next;
+}
+
+Result<std::vector<RenewOutcome>> Store::renew_due(const FetchRenewal& fetch, std::int64_t now_ms, std::int64_t margin_ms) {
+    auto all = received_all();
+    if (!all) return std::unexpected(all.error());
+    std::vector<RenewOutcome> outcomes;
+    for (const auto& grant : *all) {
+        if (grant.refused_ms || saturating_add(grant.expires_ms, -margin_ms) > now_ms) continue;
+        auto token = fetch(grant.issuer, grant.id);
+        if (token) {
+            auto fresh = receive(grant.root, *token, &grant.id);
+            if (fresh) outcomes.push_back({grant.id, RenewOutcome::Kind::renewed, fresh->expires_ms, {}});
+            else outcomes.push_back({grant.id, RenewOutcome::Kind::failed, 0, fresh.error().msg});
+        } else if (token.error().code == Errc::rejected) {
+            if (auto marked = mark_refused(grant.id, now_ms); !marked) return std::unexpected(marked.error());
+            outcomes.push_back({grant.id, RenewOutcome::Kind::refused, 0, token.error().msg});
+        } else {
+            outcomes.push_back({grant.id, RenewOutcome::Kind::failed, 0, token.error().msg});
+        }
+    }
+    return outcomes;
 }
 
 } // namespace loa::trust

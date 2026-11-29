@@ -1,0 +1,79 @@
+// Peer protocol frames: each is length-prefixed (4 bytes, big endian, at most 1 MiB) on its stream.
+syntax = "proto3";
+option optimize_for = LITE_RUNTIME;
+package loa.p2p.pb;
+
+// Accepted when `error` is empty.
+message Ack { string error = 1; }
+
+// ---- omp/control/1 ----
+message ProtocolVersion { string name = 1; uint32 version = 2; }
+// Both sides send it first on a control stream; `name` is a display hint.
+message Hello { string app_version = 1; repeated ProtocolVersion protocols = 2; string name = 3; }
+message Presence { bool online = 1; optional int64 last_seen_ms = 2; }
+// An opaque Biscuit; `root` is empty when the sender minted it.
+message GrantDelivery { bytes token = 1; bytes root = 2; }
+message GrantRenewal { bytes grant_id = 1; }
+message GrantRenewalResult { optional bytes token = 1; string refusal = 2; }
+message GrantRevocation { bytes grant_id = 1; }
+message ControlFrame {
+  oneof body {
+    Hello hello = 1;
+    Presence presence = 2;
+    GrantDelivery delivery = 3;
+    GrantRenewal renewal = 4;
+    GrantRenewalResult renewal_result = 5;
+    GrantRevocation revocation = 6;
+    Ack ack = 7;
+  }
+}
+
+// ---- omp/session/1 (and the grant handshake of added protocols) ----
+// A nonce the requester signs over each grant it presents.
+message Challenge { bytes nonce = 1; }
+message PresentedGrant { bytes token = 1; bytes proof = 2; }
+message Present { repeated PresentedGrant grants = 1; }
+message ListSessions {}
+message SessionEntry {
+  string id = 1;
+  string title = 2; // empty unless the grant covers the whole session
+  string harness = 3;
+  int64 created_ms = 4;
+  repeated string actions = 5;
+  bool partial = 6;
+  uint64 last_seq = 7;
+}
+message SessionList { repeated SessionEntry sessions = 1; }
+// The requester's visible DOM at the owner's `source_seq`, as bus patches from 1.
+message Seed { uint64 source_seq = 1; repeated bytes patches = 2; repeated string actions = 3; }
+message DriveResult { optional bytes patch = 1; optional uint64 conflict_current = 2; string error = 3; }
+message Prompt { string session = 1; string text = 2; }
+// An answer to a waiting decision, by its id in the peer's view.
+message Answer { string session = 1; uint64 decision = 2; repeated string values = 3; optional string reason = 4; }
+message Subscribe { string session = 1; uint64 after_source_seq = 2; }
+message Update { uint64 source_seq = 1; optional bytes patch = 2; }
+// A draft (a bus patch with seq 0) against the owner's `base_seq`.
+message Drive { string session = 1; uint64 base_seq = 2; bytes draft = 3; int64 ts = 4; }
+message Frame {
+  oneof body {
+    Subscribe subscribe = 1;
+    Update update = 2;
+    Drive drive = 3;
+    Challenge challenge = 4;
+    Present present = 5;
+    ListSessions list = 6;
+    SessionList sessions = 7;
+    Seed seed = 8;
+    DriveResult drive_result = 9;
+    Prompt prompt = 10;
+    Ack ack = 11;
+    Answer answer = 12;
+  }
+}
+
+// ---- omp/folder/1 ----
+// A request (`list`, `read`, `write`) and each later chunk of a write (`data` only).
+message FolderRequest { string op = 1; string folder = 2; string path = 3; uint64 size = 4; bytes data = 5; }
+message FolderEntry { string name = 1; bool dir = 2; uint64 size = 3; }
+// Refused (`error`), go ahead (`ready`), then the result; a read's last chunk is `done`.
+message FolderReply { string error = 1; bool ready = 2; repeated FolderEntry entries = 3; bytes data = 4; bool done = 5; }

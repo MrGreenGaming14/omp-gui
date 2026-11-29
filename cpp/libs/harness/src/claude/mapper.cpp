@@ -1,18 +1,14 @@
-#include "loa/harness/claude/mapper.hpp"
+#include "mapper.hpp"
+#include "claude.hpp"
 
-#include <algorithm>
 #include <array>
 #include <sstream>
-
-#include "loa/harness/claude/driver.hpp"
-#include "../kit/json_util.hpp"
-#include "../kit/try.hpp"
 
 namespace loa::harness::claude {
 namespace {
 using namespace loa::core;
-using loa::contracts::AdapterError;
-using loa::contracts::Result;
+using loa::Error;
+using loa::Result;
 using loa::runtime::json::Array;
 using loa::runtime::json::Object;
 const Json& field(const Json& v, std::string_view key) { static const Json null; auto p = v.find(key); return p ? *p : null; }
@@ -57,23 +53,18 @@ void put(Attrs& attrs, std::string_view key, Value v) { attrs.emplace(std::strin
 Json obj(std::initializer_list<std::pair<std::string,Json>> pairs) { return Json(Object(pairs)); }
 using kit::jx::sort_json;
 }
-
 Json control_response(std::string_view request_id, std::expected<Json,std::string> outcome) {
-    Json response = outcome ? obj({{"subtype","success"},{"response",std::move(*outcome)}})
-                            : obj({{"subtype","error"},{"error",std::move(outcome.error())}});
+    Json response = outcome ? obj({{"subtype","success"},{"response",std::move(*outcome)}}) : obj({{"subtype","error"},{"error",std::move(outcome.error())}});
     response.set("request_id",Json(request_id));
     Json line=obj({{"response",std::move(response)},{"type","control_response"}});
-    sort_json(line);
-    return line;
+    sort_json(line); return line;
 }
-
-
-Result<Mapper> Mapper::create(std::shared_ptr<PatchSink> sink, const loa::contracts::SessionConfig& config) {
+Result<Mapper> Mapper::create(PatchSink* sink, const loa::contracts::SessionConfig& config) {
     LOA_BIND(root, kit::insert_root(DomWriter(*sink),HARNESS,config));
     return Mapper(std::move(sink),*root,{},config.model,config.mode);
 }
-Result<Mapper> Mapper::attach(std::shared_ptr<PatchSink> sink, const Dom& dom) {
-    auto root=dom.root(); if (!root) return std::unexpected(AdapterError(AdapterError::Format{"the session DOM has no root"}));
+Result<Mapper> Mapper::attach(PatchSink* sink, const Dom& dom) {
+    auto root=dom.root(); if (!root) return kit::format("the session DOM has no root");
     auto optional_str=[&](std::string_view name)->std::optional<std::string>{ auto x=root->str_attr(name); return x ? std::optional(std::string(*x)) : std::nullopt; };
     auto mode=root->str_attr(attr::MODE);
     Mapper mapper(std::move(sink),root->id,optional_str(attr::NATIVE_ID),optional_str(attr::MODEL),mode ? parse<SessionMode>(*mode) : std::nullopt);
@@ -99,11 +90,10 @@ Result<NodeId> Mapper::begin_turn(std::string_view id) {
     NodeId node=*result;
     LOA_CHECK_COMMIT(w().set(node,attr::STARTED,now_ms()));
     if(!id.empty()) LOA_CHECK_COMMIT(w().set(node,attr::ID,std::string(id)));
-    uncompacted_.push_back(node);
-    return node;
+    uncompacted_.push_back(node); return node;
 }
 Result<NodeId> Mapper::open_turn(std::string_view text, std::string_view by, std::string_view uuid) {
-    if(turn_open()) return std::unexpected(AdapterError(AdapterError::Busy{}));
+    if(turn_open()) return kit::busy();
     LOA_BIND(begun, begin_turn(uuid));
     LOA_CHECK_COMMIT(w().insert(*begun,ElementKind::Message,Attrs{{std::string(attr::ROLE),Role::User},{std::string(attr::STATUS),MessageStatus::Done},{std::string(attr::ID),std::string(uuid)},{std::string(attr::BY),std::string(by)}},std::string(text)));
     return *begun;
@@ -124,7 +114,7 @@ Result<> Mapper::end_turn(TurnStatus status) {
         if(auto child=std::get_if<kit::end_event::Child<Key>>(&event); child && child->key->starts_with("c:"))
             calls.emplace_back(child->key->substr(2),child->node);
     });
-    if(!ended) return std::unexpected(AdapterError(AdapterError::Commit{std::move(ended).error()}));
+    if(!ended) return std::unexpected(::loa::Error(std::move(ended).error()));
     for(auto& [id,node]:calls) { calls_.erase(id); LOA_CHECK_COMMIT(w().set(node,attr::ENDED,now_ms())); }
     pending_.clear(); stream_.reset(); return {};
 }
@@ -140,9 +130,7 @@ Result<> Mapper::interrupt() {
     if(!turn_open()) return {};
     ++draining_; return end_turn(TurnStatus::Cancelled);
 }
-Result<> Mapper::exited() {
-    draining_=0; LOA_CHECK(end_turn(TurnStatus::Error)); ledger_.close(); return {};
-}
+Result<> Mapper::exited() { draining_=0; LOA_CHECK(end_turn(TurnStatus::Error)); ledger_.close(); return {}; }
 Result<std::optional<Output>> Mapper::handle(Json raw) {
     sort_json(raw);
     auto kind=text(raw,"type");
@@ -160,8 +148,7 @@ Result<std::optional<Output>> Mapper::handle(Json raw) {
     return std::nullopt;
 }
 Result<> Mapper::ext(std::string_view kind, const Json& raw) {
-    LOA_CHECK_COMMIT(w().ext(turn().value_or(ledger_.session),HARNESS,kind,loa::runtime::json::dump(raw)));
-    return {};
+    LOA_CHECK_COMMIT(w().ext(turn().value_or(ledger_.session),HARNESS,kind,loa::runtime::json::dump(raw))); return {};
 }
 Result<> Mapper::on_system(const Json& raw) {
     auto subtype=text(raw,"subtype"); auto task=s(raw,"task_id");
@@ -218,9 +205,7 @@ Result<> Mapper::end_task(const std::string* task, JobStatus status, const std::
     if(summary && !summary->empty()) LOA_CHECK_COMMIT(w().append(it->second,*summary));
     LOA_CHECK_COMMIT(w().close(it->second,status)); return {};
 }
-
-Result<Mapper::StreamBlock> Mapper::open_message(NodeId turn, std::string_view kind,
-                                                  const std::optional<std::string>& model, std::string_view content) {
+Result<Mapper::StreamBlock> Mapper::open_message(NodeId turn, std::string_view kind, const std::optional<std::string>& model, std::string_view content) {
     Attrs attrs{{std::string(attr::ROLE),Role::Assistant},{std::string(attr::STATUS),MessageStatus::Streaming}};
     if(kind=="thinking") put(attrs,attr::KIND,MessageKind::Thinking);
     if(model) put(attrs,attr::MODEL,*model);
@@ -232,8 +217,7 @@ Result<> Mapper::finish_message(NodeId node) {
     if(ledger_.take(msgkey(node))) LOA_CHECK_COMMIT(w().set(node,attr::STATUS,MessageStatus::Done));
     return {};
 }
-Result<Mapper::StreamBlock> Mapper::open_call(NodeId turn, std::string_view id,
-                                                std::string_view tool, std::string_view input_text) {
+Result<Mapper::StreamBlock> Mapper::open_call(NodeId turn, std::string_view id, std::string_view tool, std::string_view input_text) {
     Attrs attrs{{std::string(attr::TOOL),std::string(tool)},{std::string(attr::CALL_ID),std::string(id)},
                 {std::string(attr::STATUS),CallStatus::Running},{std::string(attr::STARTED),now_ms()}};
     LOA_COMMIT(call, w().insert(turn,ElementKind::Call,std::move(attrs)));
@@ -271,8 +255,7 @@ Result<> Mapper::on_stream(const Json& event) {
         }
         // Claude streams index-aligned blocks. A gap is filled with empty entries.
         if(stream_->blocks.size()<i) stream_->blocks.resize(i);
-        stream_->blocks.push_back(std::move(entry));
-        return {};
+        stream_->blocks.push_back(std::move(entry)); return {};
     }
     if(!stream_ || i>=stream_->blocks.size() || !stream_->blocks[i]) return {};
     auto& block=*stream_->blocks[i];
@@ -309,8 +292,7 @@ std::optional<Mapper::StreamBlock> Mapper::next_streamed(std::string_view id, st
     if(stream_->finalized>=stream_->blocks.size()) return {};
     auto block=stream_->blocks[stream_->finalized];
     if(!block || block->kind!=kind) return {};
-    ++stream_->finalized;
-    return block;
+    ++stream_->finalized; return block;
 }
 Result<> Mapper::on_assistant(const Json& raw) {
     auto& body=field(raw,"message");
@@ -348,15 +330,13 @@ Result<> Mapper::on_assistant(const Json& raw) {
     }
     return {};
 }
-
 Result<> Mapper::on_user(const Json& raw) {
     if(!field(raw,"parent_tool_use_id").is_null() || draining_ || yes(field(raw,"isReplay"))) return {};
     auto& content=field(field(raw,"message"),"content");
     if(content.is_null()) return {};
     if(open_compaction_ && yes(field(raw,"isCompactSummary"))) {
         auto compact=*open_compaction_; open_compaction_.reset();
-        LOA_CHECK_COMMIT(w().set_text(compact,content_text(content).value_or(loa::runtime::json::dump(content))));
-        return {};
+        LOA_CHECK_COMMIT(w().set_text(compact,content_text(content).value_or(loa::runtime::json::dump(content)))); return {};
     }
     auto blocks=content.as_array();
     if(!blocks) return ext("user",raw);
@@ -369,8 +349,7 @@ Result<> Mapper::on_user(const Json& raw) {
     Json remainder=raw;
     Json message=field(remainder,"message");
     message.set("content",Json(std::move(rest)));
-    remainder.set("message",std::move(message));
-    return ext("user",remainder);
+    remainder.set("message",std::move(message)); return ext("user",remainder);
 }
 Result<> Mapper::on_tool_result(const Json& block, const std::string* uuid) {
     auto id=text(block,"tool_use_id");
@@ -468,18 +447,14 @@ Result<std::optional<Output>> Mapper::on_can_use_tool(std::string_view request_i
     }
     if(pending.decisions.empty()) return std::optional<Output>(Write{control_response(request_id,permission_response(pending))});
     pending_.push_back(std::move(pending));
-    LOA_CHECK_COMMIT(w().set(**current,attr::STATUS,TurnStatus::Waiting));
-    return std::nullopt;
+    LOA_CHECK_COMMIT(w().set(**current,attr::STATUS,TurnStatus::Waiting)); return std::nullopt;
 }
 Result<> Mapper::on_cancel(std::string_view request_id) {
     auto it=std::find_if(pending_.begin(),pending_.end(),[&](const Pending& p){return p.request_id==request_id;});
     if(it==pending_.end()) return {};
     auto decisions=std::move(it->decisions);
     pending_.erase(it);
-    for(auto& [node,answer]:decisions) if(!answer) {
-        LOA_CHECK_COMMIT(w().close(node,DecisionStatus::Cancelled));
-        ledger_.answered(node);
-    }
+    for(auto& [node,answer]:decisions) if(!answer) { LOA_CHECK_COMMIT(w().close(node,DecisionStatus::Cancelled)); ledger_.answered(node); }
     return resume_turn();
 }
 Result<> Mapper::resume_turn() {
@@ -527,12 +502,11 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
     for(;at<pending_.size() && !found;++at)
         for(slot=0;slot<pending_[at].decisions.size();++slot)
             if(pending_[at].decisions[slot].first==decision && !pending_[at].decisions[slot].second) {found=true;break;}
-    if(!found) return std::unexpected(AdapterError(AdapterError::UnknownDecision{decision}));
+    if(!found) return kit::unknown_decision(decision);
     --at;
     auto kind=pending_[at].kind;
     if(kind==DecisionKind::Approval || kind==DecisionKind::Plan) {
-        auto allowed=kind==DecisionKind::Approval ?
-            std::array<std::string_view,3>{answer::ALLOW_ONCE,answer::ALLOW_SESSION,answer::DENY} :
+        auto allowed=kind==DecisionKind::Approval ? std::array<std::string_view,3>{answer::ALLOW_ONCE,answer::ALLOW_SESSION,answer::DENY} :
             std::array<std::string_view,3>{answer::APPROVE,answer::EDIT,answer::REJECT};
         if(response.values.empty() || std::find(allowed.begin(),allowed.end(),response.values.front())==allowed.end()) {
             // Rust `{:?}` of a string slice: `["a", "b"]`.
@@ -552,8 +526,7 @@ Result<std::optional<Json>> Mapper::answer(NodeId decision, const loa::contracts
                 }
                 return out+"]";
             };
-            return std::unexpected(AdapterError(AdapterError::Protocol{
-                "the answer must be one of "+debug(allowed)+", got "+debug(response.values)}));
+            return kit::protocol("the answer must be one of "+debug(allowed)+", got "+debug(response.values));
         }
     }
     LOA_CHECK_COMMIT(w().set(decision,attr::ANSWER,Value(response.values)));
