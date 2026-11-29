@@ -183,7 +183,8 @@ class Session final : public HarnessSession {
         if (!split)
             co_return std::unexpected(AdapterError(AdapterError::Protocol{
                 std::format("omp2 models are `provider/model`, got `{}`", selection.model)}));
-        auto result = co_await call("set_model", Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}});
+        Value params = Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}};
+        auto result = co_await call("set_model", std::move(params));
         if (!result) co_return std::unexpected(std::move(result).error());
         co_return set_root(attr::MODEL, selection.model);
     }
@@ -206,7 +207,8 @@ class Session final : public HarnessSession {
     }
 
     Awaitable<Result<>> set_effort(std::string effort) const override {
-        auto result = co_await call("set_thinking_level", Object{{"level", effort}});
+        Value params = Object{{"level", effort}};
+        auto result = co_await call("set_thinking_level", std::move(params));
         if (!result) co_return std::unexpected(std::move(result).error());
         co_return set_root(attr::EFFORT, effort);
     }
