@@ -249,13 +249,16 @@ class Edge final : public QWidget {
     std::function<void(layout::Message)> send_;
 };
 
+// Rust `rule::horizontal(1)` / `rule::vertical(1)`: dividers and the palette's border inset are one pixel.
+constexpr int RULE_WIDTH = 1;
+
 // A 1px horizontal divider (`rule::horizontal(1).style(style::rule)`).
 QWidget* hrule(std::string_view name) {
     auto* r = new QFrame;
     static int serial = 0;
     r->setObjectName(QStringLiteral("hrule-%1").arg(++serial));
     r->setAccessibleName(qs(name));
-    r->setFixedHeight(1);
+    r->setFixedHeight(RULE_WIDTH);
     r->setStyleSheet(QStringLiteral("#%1 { background: %2; border: none; }")
                          .arg(r->objectName(), qs(kit::qt::css(kit::theme::tokens()->color(kit::theme::ColorRole::Line)))));
     return r;
@@ -611,13 +614,7 @@ QWidget* ShellView::build_sidebar(const layout::State& frame) {
     col->addWidget(scroll, 1);
 
     // Footer: a rule, then updates, usage (meter and label trailing), configs, settings.
-    auto* rule = new QFrame;
-    rule->setAccessibleName(QStringLiteral("footer rule"));
-    rule->setObjectName(QStringLiteral("sidebar-footer-rule"));
-    rule->setFixedHeight(1);
-    rule->setStyleSheet(QStringLiteral("#sidebar-footer-rule { background: %1; border: none; }")
-                            .arg(qs(kit::qt::css(kit::theme::tokens()->color(kit::theme::ColorRole::Line)))));
-    col->addWidget(rule);
+    col->addWidget(hrule("footer rule"));
     auto* items = new QWidget;
     items->setAccessibleName(QStringLiteral("sidebar footer"));
     auto* fl = column(items, spx(SpaceRole::Xs) / 2);
@@ -770,7 +767,7 @@ PaletteView::PaletteView(QWidget* parent) : QWidget(parent) {
     setFixedWidth(px(kit::theme::width(kit::theme::LayoutRole::PopupWidth)));
     // Inset past the 1px border so children never paint over it.
     auto* col = column(this);
-    col->setContentsMargins(1, 1, 1, 1);
+    col->setContentsMargins(RULE_WIDTH, RULE_WIDTH, RULE_WIDTH, RULE_WIDTH);
     auto* search = new QWidget;
     search->setAccessibleName(QStringLiteral("palette search"));
     auto* sl = row(search, spx(SpaceRole::S));
