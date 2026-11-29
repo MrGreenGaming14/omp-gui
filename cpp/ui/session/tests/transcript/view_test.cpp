@@ -9,6 +9,7 @@
 
 #include <set>
 
+#include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/session/transcript/view.hpp"
 #include "loa/ui/session/transcript/rows.hpp"
@@ -227,4 +228,24 @@ TEST_CASE("transcript view: a new session's first reply renders frame after fram
     for (const auto& i : s.chat.items()) users += i.kind == ItemKind::User ? 1 : 0;
     CHECK(users == 2);
     CHECK(v.shows("ping"));
+}
+
+// A narrow layout pass (the window starting small, a resume) must not leave the user's bubble
+// wrapped once there is room: its hint is the unwrapped width.
+TEST_CASE("transcript view: a user bubble unwraps after a narrow pass") {
+    S s;
+    const auto t = s.turn();
+    s.msg(t, "user", "run the shell command: echo hi");
+    V v(s);
+    v.view.resize(200, 700);
+    settle();
+    v.view.resize(800, 700);
+    v.render();
+    settle();
+    QWidget* bubble = nullptr;
+    for (auto* w : v.view.findChildren<QWidget*>(QStringLiteral("transcript-user")))
+        if (w->isVisibleTo(&v.view)) bubble = w;
+    REQUIRE(bubble);
+    const int line = QFontMetrics(loa::ui::kit::qt::font(loa::ui::kit::theme::TextRole::Body)).height();
+    CHECK(bubble->height() < 3 * line);
 }
