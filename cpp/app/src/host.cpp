@@ -220,10 +220,13 @@ void AppView::keyPressEvent(QKeyEvent* event) {
 
 void AppView::place_overlays() {
     scrim_->setGeometry(rect());
+    // Overlay windows hang NavWidth / 4 below the top, centred, Xl clear of the edges, at their own size.
     const int top = px(theme::width(theme::LayoutRole::NavWidth) / 4.0F);
-    const int w = std::min(width(), px(theme::width(theme::LayoutRole::WindowWidth)));
-    const int h = std::min(height() - top, px(theme::width(theme::LayoutRole::WindowHeight)));
-    overlay_->setGeometry((width() - w) / 2, top, w, std::max(0, h));
+    const int edge = px(theme::sp(theme::SpaceRole::Xl));
+    const auto hint = overlay_->sizeHint();
+    const int w = std::max(0, std::min(width() - 2 * edge, hint.width()));
+    const int h = std::max(0, std::min(height() - top - edge, hint.height()));
+    overlay_->setGeometry((width() - w) / 2, top, w, h);
     // The palette hangs Xl * 5 below the top, as tall as its rows.
     const int ptop = px(theme::sp(theme::SpaceRole::Xl) * 5.0F);
     const int pw = std::min(width(), px(theme::width(theme::LayoutRole::PopupWidth)));
@@ -381,8 +384,16 @@ void AppView::render_overlay(const App& app) {
     frame->setAccessibleName(QStringLiteral("Window"));
     kit::qt::style_container(*frame, kit::Surface::Popup);
     auto* body = column(frame, theme::SpaceRole::M);
-    const int pad = px(theme::sp(theme::SpaceRole::Xl));
-    body->setContentsMargins(pad, pad, pad, pad);
+    // Usage is a dialog as tall as its rows, padded L; Settings and Configs are fixed windows whose
+    // side nav brings its own padding (Rust `usage::view`, `window_frame`).
+    if (std::holds_alternative<overlay::Usage>(*overlay)) {
+        const int pad = px(theme::sp(theme::SpaceRole::L));
+        body->setContentsMargins(pad, pad, pad, pad);
+        frame->setFixedWidth(px(theme::width(theme::LayoutRole::DialogWidth)));
+        frame->setMaximumHeight(px(theme::width(theme::LayoutRole::TallHeight)));
+    } else {
+        frame->setFixedSize(px(theme::width(theme::LayoutRole::WindowWidth)), px(theme::width(theme::LayoutRole::WindowHeight)));
+    }
     layout->addWidget(frame);
     auto header = [&](QVBoxLayout* into, std::string_view title) {
         into->addWidget(widgets::section_header(title, {widgets::icon_button(loa::view::theme::Icon::X, "Close", close)}));
@@ -479,6 +490,8 @@ void AppView::render_overlay(const App& app) {
                    },
                },
                *overlay);
+    // Shown now so `place_overlays` sizes the window to it (a pending show leaves the layout empty).
+    frame->show();
     scrim_->raise();
     overlay_->raise();
 }
