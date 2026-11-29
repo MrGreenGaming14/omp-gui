@@ -169,7 +169,7 @@ std::expected<Value, loa::Error> parse(std::string_view text) {
     std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read_opts(const_cast<char*>(text.data()), text.size(), 0, nullptr, &err), &yyjson_doc_free);
     if (!doc) {
-        return std::unexpected(loa::Error(ErrorCode::parse,
+        return std::unexpected(loa::Error(Errc::parse,
                                           std::string("json: ") + (err.msg ? err.msg : "parse error") + " at byte " + std::to_string(err.pos)));
     }
     return from_yy(yyjson_doc_get_root(doc.get()));

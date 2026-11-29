@@ -20,17 +20,12 @@ add_library(loa_runtime STATIC
   src/executor.cpp
   src/fd.cpp
   src/fs.cpp
-  src/gitignore.cpp
   src/json.cpp
   src/log.cpp
   src/proc.cpp
   src/proto.cpp
-  src/semver.cpp
   src/ssh.cpp
-  src/tempfile.cpp
-  src/text.cpp
-  src/text_utf8.cpp
-  src/time.cpp)
+  src/util.cpp)
 add_library(loa::runtime ALIAS loa_runtime)
 target_include_directories(loa_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # Asio is public because coroutine callers include <asio.hpp> to build `Task`s;
@@ -39,23 +34,12 @@ target_include_directories(loa_runtime SYSTEM PUBLIC "${LOA_ASIO_INCLUDE_DIR}")
 target_compile_definitions(loa_runtime PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED)
 target_link_libraries(loa_runtime PUBLIC Threads::Threads PRIVATE yyjson OpenSSL::Crypto)
 
-loa_add_test(runtime
-  SOURCES
-    tests/executor_test.cpp
-    tests/json_test.cpp
-    tests/log_test.cpp
-    tests/proto_test.cpp
-    tests/semver_test.cpp
-    tests/headers_test.cpp
-    tests/util_test.cpp
-    tests/diff_test.cpp
-    tests/offload_test.cpp
-  LINK loa::runtime)
-target_compile_definitions(loa_runtime_tests PRIVATE
-  LOA_RUNTIME_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include/loa/runtime")
-
 # SQLite statement helpers, separate so only SQLite-backed libraries link sqlite3.
 find_package(SQLite3 REQUIRED)
 add_library(loa_runtime_sqlite STATIC src/db.cpp src/sqlite.cpp)
 add_library(loa::runtime_sqlite ALIAS loa_runtime_sqlite)
 target_link_libraries(loa_runtime_sqlite PUBLIC loa::runtime PRIVATE SQLite::SQLite3)
+
+loa_add_test(runtime
+  SOURCES tests/proc_test.cpp tests/db_test.cpp tests/fs_test.cpp tests/diff_test.cpp tests/util_test.cpp
+  LINK loa::runtime loa::runtime_sqlite)

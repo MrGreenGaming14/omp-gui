@@ -6,7 +6,7 @@ namespace loa::runtime::proto {
 namespace {
 
 std::unexpected<loa::Error> truncated(std::string_view what) {
-    return std::unexpected(loa::Error(ErrorCode::parse, "proto: truncated " + std::string(what)));
+    return std::unexpected(loa::Error(Errc::parse, "proto: truncated " + std::string(what)));
 }
 
 } // namespace
@@ -85,11 +85,11 @@ std::expected<std::uint64_t, loa::Error> Reader::varint() {
     for (int shift = 0; shift < 70; shift += 7) {
         if (pos_ >= data_.size()) return truncated("varint");
         const std::uint8_t b = data_[pos_++];
-        if (shift == 63 && b > 1) return std::unexpected(loa::Error(ErrorCode::parse, "proto: varint overflow"));
+        if (shift == 63 && b > 1) return std::unexpected(loa::Error(Errc::parse, "proto: varint overflow"));
         v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
         if ((b & 0x80) == 0) return v;
     }
-    return std::unexpected(loa::Error(ErrorCode::parse, "proto: varint too long"));
+    return std::unexpected(loa::Error(Errc::parse, "proto: varint too long"));
 }
 
 std::expected<std::uint64_t, loa::Error> Reader::fixed(int bytes, std::string_view what) {
@@ -104,8 +104,8 @@ std::expected<Tag, loa::Error> Reader::tag() {
     if (!key) return std::unexpected(key.error());
     const auto field = *key >> 3;
     const auto type = static_cast<std::uint8_t>(*key & 7);
-    if (field == 0 || field > 0x1fffffff) return std::unexpected(loa::Error(ErrorCode::parse, "proto: invalid field number"));
-    if (type > 5) return std::unexpected(loa::Error(ErrorCode::parse, "proto: invalid wire type " + std::to_string(type)));
+    if (field == 0 || field > 0x1fffffff) return std::unexpected(loa::Error(Errc::parse, "proto: invalid field number"));
+    if (type > 5) return std::unexpected(loa::Error(Errc::parse, "proto: invalid wire type " + std::to_string(type)));
     return Tag{static_cast<std::uint32_t>(field), static_cast<WireType>(type)};
 }
 
@@ -130,14 +130,14 @@ std::expected<void, loa::Error> Reader::skip(Tag tag) {
             auto inner = this->tag();
             if (!inner) return std::unexpected(inner.error());
             if (inner->type == WireType::end_group) {
-                if (inner->field != tag.field) return std::unexpected(loa::Error(ErrorCode::parse, "proto: mismatched end group"));
+                if (inner->field != tag.field) return std::unexpected(loa::Error(Errc::parse, "proto: mismatched end group"));
                 return {};
             }
             if (auto r = skip(*inner); !r) return r;
         }
-    case WireType::end_group: return std::unexpected(loa::Error(ErrorCode::parse, "proto: unexpected end group"));
+    case WireType::end_group: return std::unexpected(loa::Error(Errc::parse, "proto: unexpected end group"));
     }
-    return std::unexpected(loa::Error(ErrorCode::parse, "proto: invalid wire type"));
+    return std::unexpected(loa::Error(Errc::parse, "proto: invalid wire type"));
 }
 
 } // namespace loa::runtime::proto

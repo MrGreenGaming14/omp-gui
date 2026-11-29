@@ -8,7 +8,7 @@
 
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
-#include "utf8.hpp"
+#include "loa/runtime/util.hpp"
 
 namespace loa::runtime::ssh {
 
@@ -16,7 +16,7 @@ namespace stdfs = std::filesystem;
 
 namespace {
 
-bool ws_at(std::string_view s, std::size_t i, std::size_t& width) { return detail::is_whitespace(detail::decode(s, i, width)); }
+bool ws_at(std::string_view s, std::size_t i, std::size_t& width) { return text::is_whitespace(text::decode(s, i, width)); }
 
 std::vector<std::string_view> split_whitespace(std::string_view s) {
     std::vector<std::string_view> out;
@@ -77,8 +77,8 @@ void scan(const stdfs::path& file, const stdfs::path& base, std::size_t depth, s
     if (!in) return;
     const std::string text{std::istreambuf_iterator<char>(in), {}};
     if (in.bad()) return;
-    for (auto raw : detail::lines(text)) {
-        const auto line = detail::trim(raw);
+    for (auto raw : text::lines(text)) {
+        const auto line = text::trim(raw);
         if (line.empty() || line.starts_with('#')) continue;
         std::size_t cut = 0, width = 1;
         while (cut < line.size()) {
@@ -153,22 +153,22 @@ std::expected<ResolvedHost, Error> resolve_with(const stdfs::path& program, cons
     cmd.args.emplace_back("--");
     cmd.args.emplace_back(host);
     auto out = exec::output(cmd);
-    if (!out && out.error().code() == ErrorCode::not_found)
-        return std::unexpected(Error(ErrorCode::not_found, "no OpenSSH client found (`" + program.string() +
+    if (!out && out.error().code == Errc::not_found)
+        return std::unexpected(Error(Errc::not_found, "no OpenSSH client found (`" + program.string() +
                                                                "` is not installed or not on PATH); install OpenSSH to use Remote hosts"));
     if (!out) return std::unexpected(out.error());
     if (!out->status.success())
-        return std::unexpected(Error(ErrorCode::io, "ssh -G " + std::string(host) + ": " + std::string(detail::trim(out->err))));
+        return std::unexpected(Error(Errc::io, "ssh -G " + std::string(host) + ": " + std::string(text::trim(out->err))));
     auto resolved = parse(out->out);
     if (resolved.hostname.empty() || resolved.port == 0)
-        return std::unexpected(Error(ErrorCode::io, "ssh -G " + std::string(host) + " printed no hostname or port"));
+        return std::unexpected(Error(Errc::io, "ssh -G " + std::string(host) + " printed no hostname or port"));
     return resolved;
 }
 
 ResolvedHost parse(std::string_view text) {
     ResolvedHost out;
-    for (auto raw : detail::lines(text)) {
-        const auto line = detail::trim(raw);
+    for (auto raw : text::lines(text)) {
+        const auto line = text::trim(raw);
         const auto sp = line.find(' ');
         if (sp == std::string_view::npos) continue;
         const auto key = line.substr(0, sp);
