@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 #include <mutex>
-#include <type_traits>
 
 #include "de.hpp"
 #include "loa/runtime/log.hpp"
@@ -27,20 +26,14 @@ template <> RpcResult<Chunk> decode_as<Chunk>(const Json& value) {
     return out;
 }
 
-std::string ChunkError::message() const {
-    return std::visit([](const auto& e) -> std::string {
-        using E = std::decay_t<decltype(e)>;
-        if constexpr (std::is_same_v<E, chunk_error::OutOfOrder>)
-            return "chunk " + std::to_string(e.index) + " of `" + e.chunk_id + "` arrived out of order";
-        else if constexpr (std::is_same_v<E, chunk_error::Interrupted>)
-            return "chunk sequence `" + e.chunk_id + "` was interrupted by another frame";
-        else if constexpr (std::is_same_v<E, chunk_error::TooLarge>)
-            return "chunk sequence declares " + std::to_string(e.bytes) + " bytes, over the reassembly limit";
-        else if constexpr (std::is_same_v<E, chunk_error::Length>)
-            return "chunk sequence `" + e.chunk_id + "` decoded to " + std::to_string(e.got) + " bytes, declared " + std::to_string(e.declared);
-        else return "chunk data isn't valid base64";
-    }, kind_);
+namespace {
+ChunkError out_of_order(const Chunk& c) {
+    return {ChunkError::OutOfOrder, "chunk " + std::to_string(c.index) + " of `" + c.chunk_id + "` arrived out of order"};
 }
+ChunkError length(const std::string& id, std::uint64_t got, std::uint64_t declared) {
+    return {ChunkError::Length, "chunk sequence `" + id + "` decoded to " + std::to_string(got) + " bytes, declared " + std::to_string(declared)};
+}
+} // namespace
 
 bool base64_decode(std::string_view text, std::string& out) {
     // Strict standard alphabet, four-character groups, canonical padding and trailing bits.
@@ -67,9 +60,9 @@ bool base64_decode(std::string_view text, std::string& out) {
 
 std::optional<ChunkError> Reassembler::interrupt() {
     if (!partial_) return std::nullopt;
-    auto id = std::move(partial_->chunk_id);
+    ChunkError error{ChunkError::Interrupted, "chunk sequence `" + partial_->chunk_id + "` was interrupted by another frame"};
     partial_.reset();
-    return ChunkError(chunk_error::Interrupted{std::move(id)});
+    return error;
 }
 
 std::expected<std::optional<std::string>, ChunkError> Reassembler::push(const Chunk& chunk) {
@@ -78,23 +71,23 @@ std::expected<std::optional<std::string>, ChunkError> Reassembler::push(const Ch
         return std::unexpected(std::move(e));
     };
     if (!partial_) {
-        if (chunk.index != 0 || chunk.count == 0) return fail(chunk_error::OutOfOrder{chunk.chunk_id, chunk.index});
+        if (chunk.index != 0 || chunk.count == 0) return fail(out_of_order(chunk));
         if (chunk.byte_length > max_bytes_ || chunk.byte_length > std::numeric_limits<std::size_t>::max())
-            return fail(chunk_error::TooLarge{chunk.byte_length});
+            return fail({ChunkError::TooLarge, "chunk sequence declares " + std::to_string(chunk.byte_length) + " bytes, over the reassembly limit"});
         partial_ = Partial{chunk.chunk_id, chunk.count, 0, chunk.byte_length, {}};
         partial_->bytes.reserve(static_cast<std::size_t>(chunk.byte_length));
     } else if (partial_->chunk_id != chunk.chunk_id || partial_->next != chunk.index || partial_->count != chunk.count ||
                partial_->byte_length != chunk.byte_length) {
-        return fail(chunk_error::OutOfOrder{chunk.chunk_id, chunk.index});
+        return fail(out_of_order(chunk));
     }
     auto& partial = *partial_;
     // Bound the decoded size before decoding; malformed large base64 must not allocate past the cap.
     if (chunk.data.size() / 4 > (partial.byte_length - partial.bytes.size()) / 3 + 1)
-        return fail(chunk_error::Length{partial.chunk_id, partial.bytes.size() + chunk.data.size() / 4 * 3, partial.byte_length});
-    if (!base64_decode(chunk.data, partial.bytes)) return fail(chunk_error::Base64{});
+        return fail(length(partial.chunk_id, partial.bytes.size() + chunk.data.size() / 4 * 3, partial.byte_length));
+    if (!base64_decode(chunk.data, partial.bytes)) return fail({ChunkError::Base64, "chunk data isn't valid base64"});
     const std::uint64_t got = partial.bytes.size();
     if (got > partial.byte_length || (partial.next + 1 == partial.count && got != partial.byte_length))
-        return fail(chunk_error::Length{partial.chunk_id, got, partial.byte_length});
+        return fail(length(partial.chunk_id, got, partial.byte_length));
     if (++partial.next < partial.count) return std::optional<std::string>{};
     auto bytes = std::move(partial.bytes);
     partial_.reset();
@@ -141,7 +134,7 @@ std::optional<Json> OmpFrames::chunk(const Json& msg) const {
         std::scoped_lock lock(state_->mutex);
         assembled = state_->reassembler.push(*parsed);
     }
-    if (!assembled) return dropped(assembled.error().message());
+    if (!assembled) return dropped(assembled.error().message);
     if (!*assembled) return std::nullopt;
     auto frame = json::parse(**assembled);
     if (!frame) return dropped(frame.error().message());
@@ -167,7 +160,7 @@ std::optional<kit::Incoming> OmpFrames::classify(Json msg) const {
     {
         std::scoped_lock lock(state_->mutex);
         if (auto err = state_->reassembler.interrupt())
-            loa::runtime::log::warn("loa_harness", "dropped an interrupted chunk sequence: " + err->message());
+            loa::runtime::log::warn("loa_harness", "dropped an interrupted chunk sequence: " + err->message);
         if (const auto* bytes = msg.find("maxReassembledFrameBytes"); kind == "ready" && bytes && bytes->as_u64())
             state_->reassembler = Reassembler(*bytes->as_u64());
     }

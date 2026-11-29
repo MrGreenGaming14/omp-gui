@@ -9,7 +9,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <variant>
 
 #include "loa/harness/omp/rpc/command.hpp"
 
@@ -32,34 +31,10 @@ struct Chunk {
 
 template <> RpcResult<Chunk> decode_as<Chunk>(const Json& data);
 
-namespace chunk_error {
-struct OutOfOrder { std::string chunk_id; std::uint32_t index = 0; friend bool operator==(const OutOfOrder&, const OutOfOrder&) = default; };
-struct Interrupted { std::string chunk_id; friend bool operator==(const Interrupted&, const Interrupted&) = default; };
-struct TooLarge { std::uint64_t bytes = 0; friend bool operator==(const TooLarge&, const TooLarge&) = default; };
-struct Length {
-    std::string chunk_id;
-    std::uint64_t got = 0;
-    std::uint64_t declared = 0;
-    friend bool operator==(const Length&, const Length&) = default;
-};
-struct Base64 { friend bool operator==(const Base64&, const Base64&) = default; };
-} // namespace chunk_error
-
-class ChunkError {
-  public:
-    using Kind = std::variant<chunk_error::OutOfOrder, chunk_error::Interrupted, chunk_error::TooLarge,
-                              chunk_error::Length, chunk_error::Base64>;
-    template <typename K>
-        requires std::is_constructible_v<Kind, K&&>
-    ChunkError(K&& kind) : kind_(std::forward<K>(kind)) {}
-
-    template <typename K>
-    [[nodiscard]] const K* get() const noexcept { return std::get_if<K>(&kind_); }
-    [[nodiscard]] std::string message() const;
+struct ChunkError {
+    enum Kind { OutOfOrder, Interrupted, TooLarge, Length, Base64 } kind;
+    std::string message;
     friend bool operator==(const ChunkError&, const ChunkError&) = default;
-
-  private:
-    Kind kind_;
 };
 
 // Decodes standard base64 with canonical padding, appending to `out`; false on bad input.

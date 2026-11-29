@@ -13,7 +13,7 @@
 #include "loa/harness/kit/ledger.hpp"
 #include "loa/harness/kit/mapper.hpp"
 #include "loa/harness/kit/rpc.hpp"
-#include "loa/harness/registry/registry.hpp"
+#include "loa/runtime/exec.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/text.hpp"
 #include "../kit/try.hpp"
@@ -119,133 +119,129 @@ Result<> discard(Result<Value> r) {
     return {};
 }
 
-} // namespace
+class Session final : public HarnessSession {
+  public:
+    Session(std::shared_ptr<Shared> shared, kit::StdioRpc<Frames> rpc) : shared_(std::move(shared)), rpc_(std::move(rpc)) {}
 
-struct Omp2Session::Impl {
-    std::shared_ptr<Shared> shared;
-    kit::StdioRpc<Frames> rpc;
+    Awaitable<Result<Value>> call(std::string method, Value params) const {
+        auto result = co_await rpc_.request_as(Value(rpc_.next_id()), std::move(method), std::move(params));
+        if (!result) co_return std::unexpected(rpc_error(std::move(result).error()));
+        co_return *result;
+    }
 
-    Impl(std::shared_ptr<Shared> s, kit::StdioRpc<Frames> r) : shared(std::move(s)), rpc(std::move(r)) {}
+    Awaitable<RpcResult<Value>> subscribe() const {
+        co_return co_await rpc_.request_as(Value(rpc_.next_id()), "set_dom_subscription", Object{{"enabled", true}});
+    }
+
+    Awaitable<Result<>> send(Prompt prompt) const override {
+        if (auto refused = kit::admit(state())) co_return std::unexpected(std::move(*refused));
+        Object params{{"message", prompt.text}};
+        Array images;
+        for (const auto& attachment : prompt.attachments) {
+            std::optional<std::string_view> mime = attachment.mime ? std::optional<std::string_view>(*attachment.mime)
+                                                                    : loa::runtime::text::mime_of(attachment.path);
+            if (!mime || !mime->starts_with("image/"))
+                co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "attachments other than images"}));
+            auto encoded = kit::read_base64(attachment.path);
+            if (!encoded) co_return std::unexpected(AdapterError::io(std::format("cannot read {}", attachment.path.string())));
+            images.emplace_back(Object{{"data", std::move(*encoded)}, {"mimeType", *mime}});
+        }
+        if (!images.empty()) params.emplace_back("images", std::move(images));
+        auto begun = shared_->with<NodeId>([&](Omp2Mapper& m, const DomWriter& w) { return m.begin(w, prompt); });
+        if (!begun) co_return std::unexpected(std::move(begun).error());
+        auto reply = co_await call("prompt", std::move(params));
+        if (reply) co_return Result<>{};
+        auto finished = shared_->with<void>([](Omp2Mapper& m, const DomWriter& w) { return m.finish(w, TurnStatus::Error); });
+        if (!finished) co_return std::unexpected(std::move(finished).error());
+        co_return std::unexpected(std::move(reply).error());
+    }
+
+    Awaitable<Result<>> interrupt() const override {
+        if (state() != SessionState::Running && state() != SessionState::Waiting) co_return Result<>{};
+        co_return discard(co_await call("abort", Object{}));
+    }
+
+    Awaitable<Result<>> answer(NodeId decision, Answer answer) const override {
+        auto reply = shared_->with<std::optional<wire::Reply>>([&](Omp2Mapper& m, const DomWriter& w) {
+            return m.answer(decision, answer, w);
+        });
+        if (!reply) co_return std::unexpected(std::move(reply).error());
+        if (!*reply) co_return Result<>{};
+        auto frame = wire::to_json(**reply);
+        if (std::holds_alternative<wire::reply::Approve>(**reply)) co_return discard(co_await call("approve", std::move(frame)));
+        auto sent = rpc_.send(frame);
+        if (!sent) co_return std::unexpected(sent.error().to_adapter_error());
+        co_return Result<>{};
+    }
+
+    Awaitable<Result<>> set_model(ModelSelection selection) const override {
+        if (selection.role)
+            co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "setting a model role over RPC"}));
+        auto split = kit::split_model(selection.model);
+        if (!split)
+            co_return std::unexpected(AdapterError(AdapterError::Protocol{
+                std::format("omp2 models are `provider/model`, got `{}`", selection.model)}));
+        auto result = co_await call("set_model", Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}});
+        if (!result) co_return std::unexpected(std::move(result).error());
+        co_return set_root(attr::MODEL, selection.model);
+    }
+
+    Awaitable<Result<std::vector<HarnessModel>>> models() const override {
+        auto data = co_await call("get_available_models", Object{});
+        if (!data) co_return std::unexpected(std::move(data).error());
+        const Value* raw = data->find("models");
+        auto models = wire::decode_models(raw ? *raw : Value{});
+        if (!models) co_return std::unexpected(AdapterError(AdapterError::Protocol{"get_available_models: " + models.error()}));
+        std::vector<HarnessModel> out;
+        for (auto& m : *models) {
+            auto& entry = out.emplace_back();
+            entry.id = m.provider + "/" + m.id;
+            entry.name = m.name.empty() ? m.id : m.name;
+            entry.provider = std::move(m.provider);
+            if (m.reasoning) entry.efforts.assign(THINKING_LEVELS.begin(), THINKING_LEVELS.end());
+        }
+        co_return out;
+    }
+
+    Awaitable<Result<>> set_effort(std::string effort) const override {
+        auto result = co_await call("set_thinking_level", Object{{"level", effort}});
+        if (!result) co_return std::unexpected(std::move(result).error());
+        co_return set_root(attr::EFFORT, effort);
+    }
+
+    Awaitable<Result<>> compact(std::optional<std::string> instructions) const override {
+        Object params;
+        if (instructions) params.emplace_back("customInstructions", std::move(*instructions));
+        co_return discard(co_await call("compact", std::move(params)));
+    }
+
+    std::string_view harness() const override { return HARNESS; }
+    SessionState state() const override { return shared_->state.get(); }
+    Awaitable<Result<>> wait_idle() const override { co_return kit::settled(co_await shared_->state.wait_settled()); }
+
+    Awaitable<Result<>> shutdown() const override {
+        (void)rpc_.send(Object{{"type", "quit"}, {"id", "loa-quit"}});
+        (void)co_await rpc_.shutdown(std::chrono::seconds(5));
+        co_return shared_->with<void>([](Omp2Mapper& m, const DomWriter&) -> Result<> {
+            m.ledger_mut().close();
+            return {};
+        });
+    }
+
+  private:
+    Result<> set_root(std::string_view name, std::string_view value) const {
+        return shared_->with<void>([&](Omp2Mapper& m, const DomWriter& w) -> Result<> {
+            LOA_COMMIT(result, w.set(m.ledger().session, name, std::string(value)));
+            return {};
+        });
+    }
+
+    std::shared_ptr<Shared> shared_;
+    kit::StdioRpc<Frames> rpc_;
 };
 
-Omp2Session::Omp2Session(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-Omp2Session::~Omp2Session() = default;
-
-Awaitable<Result<Value>> Omp2Session::call(std::string method, Value params) const {
-    auto result = co_await impl_->rpc.request_as(Value(impl_->rpc.next_id()), std::move(method), std::move(params));
-    if (!result) co_return std::unexpected(rpc_error(std::move(result).error()));
-    co_return *result;
-}
-
-Result<> Omp2Session::set_root(std::string_view name, std::string_view value) const {
-    return impl_->shared->with<void>([&](Omp2Mapper& m, const DomWriter& w) -> Result<> {
-        LOA_COMMIT(result, w.set(m.ledger().session, name, std::string(value)));
-        return {};
-    });
-}
-
-Awaitable<Result<>> Omp2Session::send(Prompt prompt) const {
-    if (auto refused = kit::admit(state())) co_return std::unexpected(std::move(*refused));
-    Object params{{"message", prompt.text}};
-    Array images;
-    for (const auto& attachment : prompt.attachments) {
-        std::optional<std::string_view> mime = attachment.mime ? std::optional<std::string_view>(*attachment.mime)
-                                                                : loa::runtime::text::mime_of(attachment.path);
-        if (!mime || !mime->starts_with("image/"))
-            co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "attachments other than images"}));
-        auto encoded = kit::read_base64(attachment.path);
-        if (!encoded) co_return std::unexpected(AdapterError::io(std::format("cannot read {}", attachment.path.string())));
-        images.emplace_back(Object{{"data", std::move(*encoded)}, {"mimeType", *mime}});
-    }
-    if (!images.empty()) params.emplace_back("images", std::move(images));
-    auto begun = impl_->shared->with<NodeId>([&](Omp2Mapper& m, const DomWriter& w) { return m.begin(w, prompt); });
-    if (!begun) co_return std::unexpected(std::move(begun).error());
-    auto reply = co_await call("prompt", std::move(params));
-    if (reply) co_return Result<>{};
-    auto finished = impl_->shared->with<void>([](Omp2Mapper& m, const DomWriter& w) { return m.finish(w, TurnStatus::Error); });
-    if (!finished) co_return std::unexpected(std::move(finished).error());
-    co_return std::unexpected(std::move(reply).error());
-}
-
-Awaitable<Result<>> Omp2Session::interrupt() const {
-    if (state() != SessionState::Running && state() != SessionState::Waiting) co_return Result<>{};
-    co_return discard(co_await call("abort", Object{}));
-}
-
-Awaitable<Result<>> Omp2Session::answer(NodeId decision, Answer answer) const {
-    auto reply = impl_->shared->with<std::optional<wire::Reply>>([&](Omp2Mapper& m, const DomWriter& w) {
-        return m.answer(decision, answer, w);
-    });
-    if (!reply) co_return std::unexpected(std::move(reply).error());
-    if (!*reply) co_return Result<>{};
-    auto frame = wire::to_json(**reply);
-    if (std::holds_alternative<wire::reply::Approve>(**reply)) co_return discard(co_await call("approve", std::move(frame)));
-    auto sent = impl_->rpc.send(frame);
-    if (!sent) co_return std::unexpected(sent.error().to_adapter_error());
-    co_return Result<>{};
-}
-
-Awaitable<Result<>> Omp2Session::set_model(ModelSelection selection) const {
-    if (selection.role)
-        co_return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, "setting a model role over RPC"}));
-    auto split = kit::split_model(selection.model);
-    if (!split)
-        co_return std::unexpected(AdapterError(AdapterError::Protocol{
-            std::format("omp2 models are `provider/model`, got `{}`", selection.model)}));
-    Value params = Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}};
-    auto result = co_await call("set_model", std::move(params));
-    if (!result) co_return std::unexpected(std::move(result).error());
-    co_return set_root(attr::MODEL, selection.model);
-}
-
-Awaitable<Result<std::vector<HarnessModel>>> Omp2Session::models() const {
-    auto data = co_await call("get_available_models", Object{});
-    if (!data) co_return std::unexpected(std::move(data).error());
-    const Value* raw = data->find("models");
-    auto models = wire::decode_models(raw ? *raw : Value{});
-    if (!models) co_return std::unexpected(AdapterError(AdapterError::Protocol{"get_available_models: " + models.error()}));
-    std::vector<HarnessModel> out;
-    for (auto& m : *models) {
-        auto& entry = out.emplace_back();
-        entry.id = m.provider + "/" + m.id;
-        entry.name = m.name.empty() ? m.id : m.name;
-        entry.provider = std::move(m.provider);
-        if (m.reasoning) entry.efforts.assign(THINKING_LEVELS.begin(), THINKING_LEVELS.end());
-    }
-    co_return out;
-}
-
-Awaitable<Result<>> Omp2Session::set_effort(std::string effort) const {
-    Value params = Object{{"level", effort}};
-    auto result = co_await call("set_thinking_level", std::move(params));
-    if (!result) co_return std::unexpected(std::move(result).error());
-    co_return set_root(attr::EFFORT, effort);
-}
-
-Awaitable<Result<>> Omp2Session::compact(std::optional<std::string> instructions) const {
-    Object params;
-    if (instructions) params.emplace_back("customInstructions", std::move(*instructions));
-    co_return discard(co_await call("compact", std::move(params)));
-}
-
-SessionState Omp2Session::state() const { return impl_->shared->state.get(); }
-
-Awaitable<Result<>> Omp2Session::wait_idle() const {
-    co_return kit::settled(co_await impl_->shared->state.wait_settled());
-}
-
-Awaitable<Result<>> Omp2Session::shutdown() const {
-    (void)impl_->rpc.send(Object{{"type", "quit"}, {"id", "loa-quit"}});
-    (void)co_await impl_->rpc.shutdown(std::chrono::seconds(5));
-    co_return impl_->shared->with<void>([](Omp2Mapper& m, const DomWriter&) -> Result<> {
-        m.ledger_mut().close();
-        return {};
-    });
-}
-
-Omp2Adapter::Omp2Adapter(std::filesystem::path executable) : executable_(std::move(executable)) {}
-
-Result<loa::runtime::exec::Command> Omp2Adapter::command(const SessionConfig& config, std::optional<std::string_view> resume) const {
+Result<loa::runtime::exec::Command> command(const std::filesystem::path& executable, const SessionConfig& config,
+                                            std::optional<std::string_view> resume) {
     auto refuse = [](std::string_view what) -> Result<loa::runtime::exec::Command> {
         return std::unexpected(AdapterError(AdapterError::Unsupported{HARNESS, what}));
     };
@@ -255,7 +251,7 @@ Result<loa::runtime::exec::Command> Omp2Adapter::command(const SessionConfig& co
     if (config.instructions) return refuse("system instructions over omp2 RPC");
     if (config.model_role || (config.mode && *config.mode != SessionMode::Normal))
         return refuse("model roles or mode over omp2 RPC");
-    auto cmd = loa::runtime::exec::command(config.executable.value_or(executable_));
+    auto cmd = loa::runtime::exec::command(config.executable.value_or(executable));
     cmd.args = {"--mode", "rpc"};
     cmd.current_dir = config.cwd;
     cmd.env.assign(config.env.begin(), config.env.end());
@@ -265,19 +261,17 @@ Result<loa::runtime::exec::Command> Omp2Adapter::command(const SessionConfig& co
     return cmd;
 }
 
-Awaitable<Result<std::pair<std::unique_ptr<Omp2Session>, std::optional<std::string>>>> Omp2Adapter::launch(
-    const SessionConfig& config, std::shared_ptr<PatchSink> sink, Omp2Mapper mapper,
-    std::optional<std::string_view> resume) const {
-    auto cmd = command(config, resume);
+// The running session and omp2's native session id.
+Awaitable<Result<std::pair<std::unique_ptr<Session>, std::optional<std::string>>>> launch(
+    const std::filesystem::path& executable, const SessionConfig& config, std::shared_ptr<PatchSink> sink, Omp2Mapper mapper,
+    std::optional<std::string_view> resume) {
+    auto cmd = command(executable, config, resume);
     if (!cmd) co_return std::unexpected(std::move(cmd).error());
     auto shared = std::make_shared<Shared>(std::move(mapper), std::move(sink));
-    auto executor = co_await asio::this_coro::executor;
-    auto rpc = kit::StdioRpc<Frames>::spawn(executor, *cmd, Frames{}, shared);
+    auto rpc = kit::StdioRpc<Frames>::spawn(co_await asio::this_coro::executor, *cmd, Frames{}, shared);
     if (!rpc) co_return std::unexpected(rpc_error(std::move(rpc).error()));
-    auto session = std::unique_ptr<Omp2Session>(new Omp2Session(std::make_unique<Omp2Session::Impl>(shared, std::move(*rpc))));
-    Value sub_id(session->impl_->rpc.next_id());
-    Value sub_params = Object{{"enabled", true}};
-    auto subscribed = co_await session->impl_->rpc.request_as(std::move(sub_id), "set_dom_subscription", std::move(sub_params));
+    auto session = std::make_unique<Session>(shared, std::move(*rpc));
+    auto subscribed = co_await session->subscribe();
     if (!subscribed) {
         const auto* refused = subscribed.error().get<RpcError::Command>();
         AdapterError error = refused ? AdapterError(AdapterError::Version{
@@ -297,6 +291,8 @@ Awaitable<Result<std::pair<std::unique_ptr<Omp2Session>, std::optional<std::stri
     co_return std::pair{std::move(session), std::move(native)};
 }
 
+} // namespace
+
 Awaitable<Availability> Omp2Adapter::availability() const {
     auto found = Availability::probe(executable_);
     if (!found.is_ready() || !found.executable) co_return found;
@@ -307,11 +303,11 @@ Awaitable<Availability> Omp2Adapter::availability() const {
     config.cwd = std::move(cwd);
     config.executable = found.executable;
     config.session_id = "availability-probe";
-    auto probe = [this, config = std::move(config)]() -> Awaitable<Result<>> {
+    auto probe = [exe = executable_, config = std::move(config)]() -> Awaitable<Result<>> {
         auto sink = std::make_shared<MemorySink>();
         auto root = kit::insert_root(DomWriter(*sink), HARNESS, config);
         if (!root) co_return std::unexpected(std::move(root).error());
-        auto launched = co_await launch(config, sink, Omp2Mapper(*root), std::nullopt);
+        auto launched = co_await launch(executable_, config, sink, Omp2Mapper(*root), std::nullopt);
         if (!launched) co_return std::unexpected(std::move(launched).error());
         co_return co_await launched->first->shutdown();
     };
@@ -345,11 +341,11 @@ Capabilities Omp2Adapter::capabilities() const {
 }
 
 Awaitable<Result<SessionPtr>> Omp2Adapter::start(SessionConfig config, std::shared_ptr<PatchSink> sink) const {
-    if (auto cmd = command(config, std::nullopt); !cmd) co_return std::unexpected(std::move(cmd).error());
+    if (auto cmd = command(executable_, config, std::nullopt); !cmd) co_return std::unexpected(std::move(cmd).error());
     DomWriter w(*sink);
     auto root = kit::insert_root(w, HARNESS, config);
     if (!root) co_return std::unexpected(std::move(root).error());
-    auto launched = co_await launch(config, sink, Omp2Mapper(*root), std::nullopt);
+    auto launched = co_await launch(executable_, config, sink, Omp2Mapper(*root), std::nullopt);
     if (!launched) co_return std::unexpected(std::move(launched).error());
     if (launched->second) {
         auto set = w.set(*root, attr::NATIVE_ID, *launched->second);
@@ -363,17 +359,9 @@ Awaitable<Result<SessionPtr>> Omp2Adapter::resume(SessionConfig config, const Do
     const auto* root = dom.root();
     auto native = root ? root->str_attr(attr::NATIVE_ID) : std::nullopt;
     if (!native) co_return std::unexpected(AdapterError(AdapterError::Format{"missing omp2 native session id"}));
-    auto launched = co_await launch(config, std::move(sink), Omp2Mapper::from_dom(dom), *native);
+    auto launched = co_await launch(executable_, config, std::move(sink), Omp2Mapper::from_dom(dom), *native);
     if (!launched) co_return std::unexpected(std::move(launched).error());
     co_return SessionPtr(std::move(launched->first));
-}
-
-void register_factory() {
-    registry::register_build(HARNESS, registry::HarnessBuild{
-        [](const registry::HarnessEnv&, std::optional<std::filesystem::path> exe) -> std::shared_ptr<Adapter> {
-            return std::make_shared<Omp2Adapter>(exe.value_or(std::filesystem::path(EXECUTABLE)));
-        },
-        {}});
 }
 
 } // namespace loa::harness::omp2
