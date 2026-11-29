@@ -58,6 +58,9 @@ class ShellView : public QWidget {
     QWidget* center_slot_ = nullptr;
     QWidget* panel_body_ = nullptr;
     QWidget* panel_slot_ = nullptr;
+    // The splitter grab areas, kept across renders so a drag keeps its mouse grab.
+    QWidget* sidebar_edge_ = nullptr;
+    QWidget* panel_edge_ = nullptr;
     // Focus the search once the next render has placed it again.
     bool focus_search_ = false;
 };
