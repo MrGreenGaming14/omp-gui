@@ -158,17 +158,53 @@ std::vector<std::uint8_t> datagram(const Key& to, std::span<const std::uint8_t> 
 } // namespace relay_frame
 } // namespace
 
-void RelayClient::wake() const {
-    const std::uint64_t one = 1;
-    (void)::write(wake_, &one, sizeof one);
-}
+namespace {
 
-void RelayClient::drain() const {
-    std::uint64_t count = 0;
-    (void)::read(wake_, &count, sizeof count);
-}
+class RelayClient final : public Relay {
+  public:
+    RelayClient(RelayUrl url, trust::NodeIdentity identity, OnDatagram on_datagram)
+        : url_(std::move(url)), identity_(std::move(identity)), on_datagram_(std::move(on_datagram)),
+          wake_(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {
+        thread_ = std::thread([this] { run(); });
+    }
+    ~RelayClient() override {
+        stop();
+        if (wake_ >= 0) ::close(wake_);
+    }
+    void send(const Key& to, std::span<const std::uint8_t> packet) override {
+        {
+            std::scoped_lock lock(mutex_);
+            if (queue_.size() >= MAX_QUEUE) return;
+            queue_.push_back(relay_frame::datagram(to, packet));
+        }
+        wake();
+    }
+    void stop() override {
+        if (stopping_.exchange(true)) return;
+        wake();
+        if (thread_.joinable()) thread_.join();
+    }
+    void wake() const {
+        const std::uint64_t one = 1;
+        (void)::write(wake_, &one, sizeof one);
+    }
+    void drain() const {
+        std::uint64_t count = 0;
+        (void)::read(wake_, &count, sizeof count);
+    }
+    void run();
 
-struct RelayClient::Session {
+    RelayUrl url_;
+    trust::NodeIdentity identity_;
+    OnDatagram on_datagram_;
+    int wake_ = -1; // eventfd: queued frames or stop
+    std::atomic<bool> stopping_{false};
+    std::mutex mutex_;
+    std::deque<std::vector<std::uint8_t>> queue_;
+    std::thread thread_;
+};
+
+struct Session {
     RelayClient& client;
     int fd = -1;
     gnutls_certificate_credentials_t creds = nullptr;
@@ -459,32 +495,6 @@ struct RelayClient::Session {
     }
 };
 
-RelayClient::RelayClient(RelayUrl url, trust::NodeIdentity identity, OnDatagram on_datagram)
-    : url_(std::move(url)), identity_(std::move(identity)), on_datagram_(std::move(on_datagram)),
-      wake_(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {
-    thread_ = std::thread([this] { run(); });
-}
-
-RelayClient::~RelayClient() {
-    stop();
-    if (wake_ >= 0) ::close(wake_);
-}
-
-void RelayClient::send(const Key& to, std::span<const std::uint8_t> packet) {
-    {
-        std::scoped_lock lock(mutex_);
-        if (queue_.size() >= MAX_QUEUE) return;
-        queue_.push_back(relay_frame::datagram(to, packet));
-    }
-    wake();
-}
-
-void RelayClient::stop() {
-    if (stopping_.exchange(true)) return;
-    wake();
-    if (thread_.joinable()) thread_.join();
-}
-
 void RelayClient::run() {
     auto delay = 500ms;
     while (!stopping_.load()) {
@@ -509,6 +519,12 @@ void RelayClient::run() {
         }
         delay = std::min(delay * 2, std::chrono::milliseconds(10s));
     }
+}
+
+} // namespace
+
+std::unique_ptr<Relay> Relay::start(RelayUrl url, trust::NodeIdentity identity, OnDatagram on_datagram) {
+    return std::make_unique<RelayClient>(std::move(url), std::move(identity), std::move(on_datagram));
 }
 
 } // namespace loa::p2p::quic
