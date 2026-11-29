@@ -1,10 +1,11 @@
 #pragma once
 
+// C++ wrapper over the biscuit-capi fork. Every failing call throws `Error`.
+
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <map>
 #include <memory>
 #include <optional>
@@ -26,28 +27,28 @@ struct LoaBscAuthorizer;
 
 namespace loa::biscuit_ffi {
 
-/// Biscuit error variants (mirrors `LoaBscStatus`).
+// Mirrors `LoaBscStatus`.
 enum class Status : int {
-  ok = 0,
-  invalid_argument = 1,
-  internal = 2,
-  format = 3,
-  format_signature = 4,
-  format_unknown_public_key = 5,
-  append_on_sealed = 6,
-  already_sealed = 7,
-  no_matching_policy = 8,
-  unauthorized = 9,
-  invalid_block_rule = 10,
-  authorizer_not_empty = 11,
-  language = 12,
-  too_many_facts = 13,
-  too_many_iterations = 14,
-  timeout = 15,
-  unexpected_query_result = 16,
-  conversion = 17,
-  base64 = 18,
-  execution = 19,
+  ok,
+  invalid_argument,
+  internal,
+  format,
+  format_signature,
+  format_unknown_public_key,
+  append_on_sealed,
+  already_sealed,
+  no_matching_policy,
+  unauthorized,
+  invalid_block_rule,
+  authorizer_not_empty,
+  language,
+  too_many_facts,
+  too_many_iterations,
+  timeout,
+  unexpected_query_result,
+  conversion,
+  base64,
+  execution,
 };
 
 struct FailedCheck {
@@ -60,25 +61,21 @@ struct FailedCheck {
 struct Error {
   Status status = Status::internal;
   std::string message;
-  /// Set for `no_matching_policy` and `unauthorized`.
+  // Set for `no_matching_policy` and `unauthorized`.
   std::vector<FailedCheck> checks;
 };
 
-template <class T>
-using Result = std::expected<T, Error>;
-
-/// A Datalog term: string, integer or set (sets are kept in Biscuit order).
+// A Datalog term: string, integer or set (sets are kept in Biscuit order).
 struct Term {
   std::variant<std::string, std::int64_t, std::vector<Term>> value;
 
   static Term string(std::string s) { return Term{std::move(s)}; }
   static Term integer(std::int64_t v) { return Term{v}; }
   static Term set(std::vector<Term> elements) { return Term{std::move(elements)}; }
-
   bool operator==(const Term&) const = default;
 };
 
-/// `{name}` parameters for Datalog source.
+// `{name}` parameters for Datalog source.
 using Params = std::map<std::string, Term>;
 
 struct Fact {
@@ -88,144 +85,116 @@ struct Fact {
 };
 
 namespace detail {
-template <class T, void (*Free)(T*)>
-struct Deleter {
-  void operator()(T* p) const noexcept { Free(p); }
+void destroy(LoaBscKeyPair*);
+void destroy(LoaBscPublicKey*);
+void destroy(LoaBscBiscuitBuilder*);
+void destroy(LoaBscBlockBuilder*);
+void destroy(LoaBscBiscuit*);
+void destroy(LoaBscThirdPartyRequest*);
+void destroy(LoaBscThirdPartyBlock*);
+void destroy(LoaBscAuthorizerBuilder*);
+void destroy(LoaBscAuthorizer*);
+struct Free {
+  template <class T>
+  void operator()(T* p) const noexcept { destroy(p); }
 };
-template <class T, void (*Free)(T*)>
-using Handle = std::unique_ptr<T, Deleter<T, Free>>;
-void free_key_pair(LoaBscKeyPair*);
-void free_public_key(LoaBscPublicKey*);
-void free_biscuit_builder(LoaBscBiscuitBuilder*);
-void free_block_builder(LoaBscBlockBuilder*);
-void free_biscuit(LoaBscBiscuit*);
-void free_request(LoaBscThirdPartyRequest*);
-void free_third_party_block(LoaBscThirdPartyBlock*);
-void free_authorizer_builder(LoaBscAuthorizerBuilder*);
-void free_authorizer(LoaBscAuthorizer*);
+// An owned FFI object; null raw pointers throw the FFI's last error.
+template <class T>
+struct Handle {
+  std::unique_ptr<T, Free> handle;
+  Handle() = default;
+  explicit Handle(T* raw);
+  const T* raw() const { return handle.get(); }
+  T* raw() { return handle.get(); }
+};
 }  // namespace detail
 
-class PublicKey {
+class PublicKey : public detail::Handle<LoaBscPublicKey> {
  public:
-  static Result<PublicKey> from_bytes(std::span<const std::uint8_t> bytes);
+  using Handle::Handle;
+  static PublicKey from_bytes(std::span<const std::uint8_t> bytes);
   std::array<std::uint8_t, 32> bytes() const;
   bool operator==(const PublicKey& other) const { return bytes() == other.bytes(); }
-  const LoaBscPublicKey* raw() const { return handle_.get(); }
-  explicit PublicKey(LoaBscPublicKey* raw) : handle_(raw) {}
-
- private:
-  detail::Handle<LoaBscPublicKey, detail::free_public_key> handle_;
 };
 
-/// Ed25519 key pair, the same key Biscuit signs with.
-class KeyPair {
+// Ed25519 key pair, the same key Biscuit signs with.
+class KeyPair : public detail::Handle<LoaBscKeyPair> {
  public:
-  /// From the 32-byte secret seed.
-  static Result<KeyPair> from_seed(std::span<const std::uint8_t> seed);
+  using Handle::Handle;
+  // From the 32-byte secret seed.
+  static KeyPair from_seed(std::span<const std::uint8_t> seed);
   PublicKey public_key() const;
-  Result<std::array<std::uint8_t, 64>> sign(std::span<const std::uint8_t> data) const;
-  const LoaBscKeyPair* raw() const { return handle_.get(); }
+  std::array<std::uint8_t, 64> sign(std::span<const std::uint8_t> data) const;
+};
 
- private:
-  explicit KeyPair(LoaBscKeyPair* raw) : handle_(raw) {}
-  detail::Handle<LoaBscKeyPair, detail::free_key_pair> handle_;
+// Shared by the authority, attenuation and authorizer builders.
+template <class Raw>
+class Builder : public detail::Handle<Raw> {
+ public:
+  Builder();
+  void fact(const Fact& fact);
+  void code(std::string_view source, const Params& params = {});
 };
 
 class Biscuit;
 
-/// Attenuation block (signed by a third party via `ThirdPartyRequest`).
-class BlockBuilder {
+// Attenuation block (signed by a third party via `ThirdPartyRequest`).
+class BlockBuilder : public Builder<LoaBscBlockBuilder> {
  public:
-  BlockBuilder();
-  Result<void> fact(const Fact& fact);
-  Result<void> code(std::string_view source, const Params& params = {});
-  Result<void> context(std::string_view context);
-  const LoaBscBlockBuilder* raw() const { return handle_.get(); }
-
- private:
-  detail::Handle<LoaBscBlockBuilder, detail::free_block_builder> handle_;
+  void context(std::string_view context);
 };
 
-/// Authority block.
-class BiscuitBuilder {
+// Authority block.
+class BiscuitBuilder : public Builder<LoaBscBiscuitBuilder> {
  public:
-  BiscuitBuilder();
-  Result<void> fact(const Fact& fact);
-  Result<void> code(std::string_view source, const Params& params = {});
-  Result<void> context(std::string_view context);
-  Result<Biscuit> build(const KeyPair& root) const;
-
- private:
-  detail::Handle<LoaBscBiscuitBuilder, detail::free_biscuit_builder> handle_;
+  void context(std::string_view context);
+  Biscuit build(const KeyPair& root) const;
 };
 
-class ThirdPartyBlock {
- public:
-  const LoaBscThirdPartyBlock* raw() const { return handle_.get(); }
-  explicit ThirdPartyBlock(LoaBscThirdPartyBlock* raw) : handle_(raw) {}
+using ThirdPartyBlock = detail::Handle<LoaBscThirdPartyBlock>;
 
- private:
-  detail::Handle<LoaBscThirdPartyBlock, detail::free_third_party_block> handle_;
+class ThirdPartyRequest : public detail::Handle<LoaBscThirdPartyRequest> {
+ public:
+  using Handle::Handle;
+  // Signs `block` with `signer`'s private key. Consumes the request.
+  ThirdPartyBlock create_block(const KeyPair& signer, const BlockBuilder& block) &&;
 };
 
-class ThirdPartyRequest {
+class Biscuit : public detail::Handle<LoaBscBiscuit> {
  public:
-  /// Signs `block` with `signer`'s private key. Consumes the request.
-  Result<ThirdPartyBlock> create_block(const KeyPair& signer, const BlockBuilder& block) &&;
-  explicit ThirdPartyRequest(LoaBscThirdPartyRequest* raw) : handle_(raw) {}
-
- private:
-  detail::Handle<LoaBscThirdPartyRequest, detail::free_request> handle_;
-};
-
-class Biscuit {
- public:
-  /// Parses and verifies every signature against `root`.
-  static Result<Biscuit> from(std::span<const std::uint8_t> token, const PublicKey& root);
-  Result<std::vector<std::uint8_t>> to_vec() const;
+  using Handle::Handle;
+  // Parses and verifies every signature against `root`.
+  static Biscuit from(std::span<const std::uint8_t> token, const PublicKey& root);
+  std::vector<std::uint8_t> to_vec() const;
   std::size_t block_count() const;
-  /// Each block's context, authority first.
+  // Each block's context, authority first.
   std::vector<std::optional<std::string>> context() const;
-  /// Each block's third-party signer, authority first.
+  // Each block's third-party signer, authority first.
   std::vector<std::optional<PublicKey>> external_public_keys() const;
-  Result<ThirdPartyRequest> third_party_request() const;
-  Result<Biscuit> append_third_party(const PublicKey& signer, const ThirdPartyBlock& block) const;
-  const LoaBscBiscuit* raw() const { return handle_.get(); }
-  explicit Biscuit(LoaBscBiscuit* raw) : handle_(raw) {}
-
- private:
-  detail::Handle<LoaBscBiscuit, detail::free_biscuit> handle_;
+  ThirdPartyRequest third_party_request() const;
+  Biscuit append_third_party(const PublicKey& signer, const ThirdPartyBlock& block) const;
 };
 
-/// Authorizer run limits; defaults are biscuit-auth's.
+// Authorizer run limits; defaults are biscuit-auth's.
 struct Limits {
   std::uint64_t max_facts = 1000;
   std::uint64_t max_iterations = 100;
   std::chrono::microseconds max_time{1000};
 };
 
-class Authorizer {
+class Authorizer : public detail::Handle<LoaBscAuthorizer> {
  public:
-  /// Index of the matched allow policy.
-  Result<std::size_t> authorize();
-  /// Facts produced by `rule`, e.g. `r($a) <- right($a)`.
-  Result<std::vector<Fact>> query(std::string_view rule);
-  explicit Authorizer(LoaBscAuthorizer* raw) : handle_(raw) {}
-
- private:
-  detail::Handle<LoaBscAuthorizer, detail::free_authorizer> handle_;
+  using Handle::Handle;
+  // Index of the matched allow policy.
+  std::size_t authorize();
+  // Facts produced by `rule`, e.g. `r($a) <- right($a)`.
+  std::vector<Fact> query(std::string_view rule);
 };
 
-class AuthorizerBuilder {
+class AuthorizerBuilder : public Builder<LoaBscAuthorizerBuilder> {
  public:
-  AuthorizerBuilder();
-  Result<void> code(std::string_view source, const Params& params = {});
-  Result<void> fact(const Fact& fact);
-  Result<void> set_limits(const Limits& limits);
-  Result<Authorizer> build(const Biscuit& token) const;
-
- private:
-  detail::Handle<LoaBscAuthorizerBuilder, detail::free_authorizer_builder> handle_;
+  void set_limits(const Limits& limits);
+  Authorizer build(const Biscuit& token) const;
 };
 
 }  // namespace loa::biscuit_ffi

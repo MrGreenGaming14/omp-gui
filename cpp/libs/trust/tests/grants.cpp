@@ -304,10 +304,12 @@ TEST_CASE("renewal_driver_refreshes_honours_the_end_and_stops_after_refusal") {
 }
 
 TEST_CASE("renew failures from the issuer: final ones refuse, others retry") {
-    for (const auto& e : {TrustError::revoked("g"), TrustError::expired("g"), TrustError::unknown_grant("g"),
-                          TrustError::not_holder("g"), TrustError::reshare_forbidden("g")})
+    using K = TrustError::Kind;
+    for (const auto kind : {K::revoked, K::expired, K::unknown_grant, K::not_holder, K::reshare_forbidden}) {
+        const TrustError e(kind, "g");
         CHECK(RenewFailure::from_issuer(e) == RenewFailure::refused(e.to_string()));
-    CHECK(RenewFailure::from_issuer(TrustError::sql("x")).kind == RenewFailure::Kind::unreachable);
+    }
+    CHECK(RenewFailure::from_issuer(TrustError(K::sql, "x")).kind == RenewFailure::Kind::unreachable);
     CHECK(RenewFailure::refused("grant g is revoked").to_string() == "the issuer refused to renew: grant g is revoked");
 }
 

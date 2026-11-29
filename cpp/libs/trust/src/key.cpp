@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <format>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -18,29 +17,21 @@
 namespace loa::trust {
 namespace {
 
-std::string openssl_error() {
-    const auto code = ERR_get_error();
-    if (code == 0) return "unknown error";
-    char buf[256];
-    ERR_error_string_n(code, buf, sizeof buf);
-    return buf;
-}
-
 Result<void> fill_random(std::span<std::uint8_t> out) {
-    if (RAND_bytes(out.data(), static_cast<int>(out.size())) != 1) return std::unexpected(TrustError::random(openssl_error()));
-    return {};
+    if (RAND_bytes(out.data(), static_cast<int>(out.size())) == 1) return {};
+    char buf[256] = "unknown error";
+    if (const auto code = ERR_get_error()) ERR_error_string_n(code, buf, sizeof buf);
+    return std::unexpected(TrustError(TrustError::Kind::random, buf));
 }
 
-std::string quoted(std::string_view text) {
-    std::string out = "\"";
+std::unexpected<TrustError> not_a_key(std::string_view text) {
+    std::string quoted = "\"";
     for (const char c : text) {
-        if (c == '"' || c == '\\') out += '\\';
-        out += c;
+        if (c == '"' || c == '\\') quoted += '\\';
+        quoted += c;
     }
-    return out + '"';
+    return std::unexpected(TrustError(TrustError::Kind::key, "not a public key: " + quoted + '"'));
 }
-
-TrustError not_a_key(std::string_view text) { return TrustError::key("not a public key: " + quoted(text)); }
 
 int hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -49,11 +40,9 @@ int hex_digit(char c) {
     return -1;
 }
 
+// RFC 4648 base32 without padding; trailing bits must be zero.
 std::optional<std::vector<std::uint8_t>> base32_decode(std::string_view text) {
-    switch (text.size() % 8) {
-        case 1: case 3: case 6: return std::nullopt;
-        default: break;
-    }
+    if (const auto rest = text.size() % 8; rest == 1 || rest == 3 || rest == 6) return std::nullopt;
     std::vector<std::uint8_t> out;
     std::uint32_t acc = 0;
     int bits = 0;
@@ -77,6 +66,7 @@ std::optional<std::vector<std::uint8_t>> base32_decode(std::string_view text) {
 using Bn = std::unique_ptr<BIGNUM, decltype(&BN_free)>;
 Bn bn() { return Bn(BN_new(), &BN_free); }
 
+// Whether the compressed Edwards y coordinate decodes to a curve point.
 bool on_curve(const std::array<std::uint8_t, 32>& bytes) {
     std::array<std::uint8_t, 32> le = bytes;
     le[31] &= 0x7f;
@@ -121,10 +111,9 @@ bool small_order(std::span<const std::uint8_t, 32> point) {
         {0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
          0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
     };
-    for (const auto& b : blocked) {
-        if (std::equal(point.begin(), point.begin() + 31, b) && (point[31] & 0x7f) == b[31]) return true;
-    }
-    return false;
+    return std::ranges::any_of(blocked, [&](const auto& b) {
+        return std::equal(point.begin(), point.begin() + 31, b) && (point[31] & 0x7f) == b[31];
+    });
 }
 
 std::vector<std::uint8_t> proof_message(const Challenge& challenge, std::span<const std::uint8_t> token) {
@@ -138,11 +127,11 @@ std::vector<std::uint8_t> proof_message(const Challenge& challenge, std::span<co
 } // namespace
 
 Result<PublicKey> PublicKey::from_hex(std::string_view text) {
-    if (text.size() != 64) return std::unexpected(not_a_key(text));
+    if (text.size() != 64) return not_a_key(text);
     PublicKey key;
     for (std::size_t i = 0; i < 32; ++i) {
         const int hi = hex_digit(text[2 * i]), lo = hex_digit(text[2 * i + 1]);
-        if (hi < 0 || lo < 0) return std::unexpected(not_a_key(text));
+        if (hi < 0 || lo < 0) return not_a_key(text);
         key.bytes[i] = static_cast<std::uint8_t>(hi << 4 | lo);
     }
     return key;
@@ -158,10 +147,10 @@ Result<PublicKey> PublicKey::parse(std::string_view text) {
         std::string upper(text);
         std::ranges::transform(upper, upper.begin(), [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c; });
         auto bytes = base32_decode(upper);
-        if (!bytes || bytes->size() != 32) return std::unexpected(not_a_key(upper));
+        if (!bytes || bytes->size() != 32) return not_a_key(upper);
         std::ranges::copy(*bytes, key.bytes.begin());
     }
-    if (!on_curve(key.bytes)) return std::unexpected(TrustError::key("not an ed25519 point"));
+    if (!on_curve(key.bytes)) return std::unexpected(TrustError(TrustError::Kind::key, "not an ed25519 point"));
     return key;
 }
 
@@ -174,15 +163,12 @@ bool PublicKey::verify(std::span<const std::uint8_t> message, std::span<const st
 std::string PublicKey::to_string() const {
     static constexpr char digits[] = "0123456789abcdef";
     std::string out;
-    out.reserve(64);
     for (const auto b : bytes) {
         out += digits[b >> 4];
         out += digits[b & 15];
     }
     return out;
 }
-
-std::string PublicKey::debug() const { return "PublicKey(" + to_string() + ")"; }
 
 PublicKey from_bus(const bus::NodeKey& key) { return PublicKey{key.bytes}; }
 bus::NodeKey to_bus(const PublicKey& key) { return bus::NodeKey{key.bytes}; }
@@ -227,8 +213,6 @@ Signature NodeIdentity::sign(std::span<const std::uint8_t> message) const {
     if (!signature) std::abort();
     return *signature;
 }
-
-std::string NodeIdentity::debug() const { return "NodeIdentity(" + public_.to_string() + ")"; }
 
 Result<std::array<std::uint8_t, SECRET_KEY_LENGTH>> seed_of(std::span<const std::uint8_t> secret) {
     if (secret.size() != SECRET_KEY_LENGTH) return std::unexpected(TrustError::wrong_length(secret.size()));

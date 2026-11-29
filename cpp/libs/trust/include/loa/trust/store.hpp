@@ -75,7 +75,7 @@ struct ReceivedGrant {
     // When the issuer refused to renew it.
     std::optional<std::int64_t> refused_ms;
 
-    // The rights its root signed into it; see `token_scopes`.
+    // The rights its root signed into it.
     [[nodiscard]] Result<std::vector<Scope>> scopes() const { return token_scopes(token, root); }
 
     friend bool operator==(const ReceivedGrant&, const ReceivedGrant&) = default;
@@ -106,10 +106,7 @@ class GrantStore final : public Revocations {
     static const std::string_view SCHEMA;
 
     [[nodiscard]] static Result<GrantStore> open(const std::filesystem::path& path);
-    // A private in-memory database.
-    [[nodiscard]] static Result<GrantStore> open_in_memory();
-    // Takes ownership of an open connection, creating the tables if needed.
-    [[nodiscard]] static Result<GrantStore> with_connection(sqlite3* db);
+    [[nodiscard]] static Result<GrantStore> open_in_memory() { return open(":memory:"); }
 
     GrantStore(GrantStore&&) noexcept;
     GrantStore& operator=(GrantStore&&) noexcept;
@@ -156,11 +153,11 @@ class GrantStore final : public Revocations {
     struct Impl;
     explicit GrantStore(std::unique_ptr<Impl> impl);
 
-    Result<IssuedGrant> attenuate_from(const NodeIdentity& holder, const GrantId& parent, GrantId id,
-                                       const PublicKey& new_holder, const Narrowing& narrowing,
-                                       std::int64_t now_ms) const;
-    Result<ReceivedGrant> receive_checked(const PublicKey& own, const PublicKey& root,
-                                          std::span<const std::uint8_t> token, const GrantId* expected) const;
+    // These throw `TrustError`.
+    IssuedGrant attenuate_from(const NodeIdentity& holder, const GrantId& parent, GrantId id,
+                               const PublicKey& new_holder, const Narrowing& narrowing, std::int64_t now_ms) const;
+    ReceivedGrant receive_checked(const PublicKey& own, const PublicKey& root, std::span<const std::uint8_t> token,
+                                  const GrantId* expected) const;
 
     std::unique_ptr<Impl> impl_;
 };

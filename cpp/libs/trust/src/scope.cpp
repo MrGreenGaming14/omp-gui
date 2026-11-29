@@ -80,18 +80,19 @@ Result<Scope> Scope::make(Resource resource, std::span<const Action> actions) {
 }
 
 Result<void> Scope::validate() const {
+    using K = TrustError::Kind;
     const auto& kind = kind_of(resource);
-    if (actions.empty()) return std::unexpected(TrustError::no_actions());
+    if (actions.empty()) return std::unexpected(TrustError(K::no_actions));
     for (const auto action : actions)
-        if (!kind.takes(action)) return std::unexpected(TrustError::action(std::string(kind.name), std::string(as_str(action))));
+        if (!kind.takes(action)) return std::unexpected(TrustError(K::action, std::string(as_str(action)), std::string(kind.name)));
     if (const auto* prompt = std::get_if<resource::Prompt>(&resource)) {
         if (prompt->turn.value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
-            return std::unexpected(TrustError::node_id(prompt->turn.value));
+            return std::unexpected(TrustError(K::node_id, std::to_string(prompt->turn.value)));
     }
     if (const auto* folder = std::get_if<resource::Folder>(&resource)) {
         const auto ancestors = folder_ancestors(folder->path);
         if (!ancestors || ancestors->empty() || ancestors->back() != folder->path)
-            return std::unexpected(TrustError::folder_path(folder->path));
+            return std::unexpected(TrustError(K::folder_path, folder->path));
     }
     return {};
 }
@@ -100,32 +101,18 @@ std::optional<std::vector<std::string>> folder_ancestors(std::string_view path) 
 #ifdef _WIN32
     const auto is_sep = [](char c) { return c == '\\' || c == '/'; };
     constexpr char SEP = '\\';
-    std::string current;
-    std::vector<std::string> out;
-    std::size_t pos = 0;
-    if (path.size() >= 2 && path[1] == ':' && std::isalpha(static_cast<unsigned char>(path[0]))) {
-        current.assign(path.substr(0, 2));
-        pos = 2;
-    }
-    const bool prefixed = !current.empty();
-    const bool rooted = pos < path.size() && is_sep(path[pos]);
-    if (rooted) {
-        current += SEP;
-        out.push_back(current);
-    }
+    const bool prefixed = path.size() >= 2 && path[1] == ':' && std::isalpha(static_cast<unsigned char>(path[0]));
+    if (!prefixed) return std::nullopt;
 #else
     const auto is_sep = [](char c) { return c == '/'; };
     constexpr char SEP = '/';
-    std::string current;
-    std::vector<std::string> out;
-    std::size_t pos = 0;
-    const bool rooted = !path.empty() && path[0] == '/';
-    if (rooted) {
-        current = "/";
-        out.push_back(current);
-    }
+    constexpr bool prefixed = false;
 #endif
-    bool first = true;
+    std::string current(prefixed ? path.substr(0, 2) : std::string_view());
+    std::size_t pos = current.size();
+    if (pos >= path.size() || !is_sep(path[pos])) return std::nullopt;
+    current += SEP;
+    std::vector<std::string> out{current};
     while (pos < path.size()) {
         while (pos < path.size() && is_sep(path[pos])) ++pos;
         if (pos >= path.size()) break;
@@ -134,21 +121,11 @@ std::optional<std::vector<std::string>> folder_ancestors(std::string_view path) 
         const auto part = path.substr(pos, end - pos);
         pos = end;
         if (part == "..") return std::nullopt;
-        if (part == ".") {
-            if (first && !rooted) return std::nullopt;
-            first = false;
-            continue;
-        }
-        first = false;
-        if (!current.empty() && !is_sep(current.back())) current += SEP;
+        if (part == ".") continue;
+        if (!is_sep(current.back())) current += SEP;
         current += part;
         out.push_back(current);
     }
-#ifdef _WIN32
-    if (!(prefixed && rooted)) return std::nullopt;
-#else
-    if (!rooted) return std::nullopt;
-#endif
     return out;
 }
 

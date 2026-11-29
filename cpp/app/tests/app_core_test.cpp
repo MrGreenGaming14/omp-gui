@@ -167,7 +167,7 @@ TEST_CASE("startup creates the data directory with the Rust layout") {
 TEST_CASE("a broken key store falls back to a memory key with a warning") {
     auto dir = std::move(*loa::runtime::TempDir::create());
     auto broken = [](const fs::path&) -> loa::trust::Result<std::pair<loa::trust::NodeIdentity, loa::trust::KeySource>> {
-        return std::unexpected(loa::trust::TrustError::unavailable("no keychain"));
+        return std::unexpected(loa::trust::TrustError(loa::trust::TrustError::Kind::unavailable, "no keychain"));
     };
     auto loaded = Services::load_in(dir.path() / "loa", broken, std::nullopt, Host::system());
     REQUIRE(loaded.has_value());

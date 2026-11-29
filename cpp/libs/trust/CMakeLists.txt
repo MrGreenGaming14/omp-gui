@@ -6,7 +6,6 @@ add_library(loa_trust STATIC
   src/key.cpp
   src/keystore.cpp
   src/os_keychain.cpp
-  src/private_file.cpp
   src/renew.cpp
   src/scope.cpp
   src/store.cpp

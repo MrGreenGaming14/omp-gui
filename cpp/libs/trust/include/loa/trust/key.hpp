@@ -27,14 +27,14 @@ struct PublicKey {
 
     // The key from 64 hex characters (either case), as stored; no curve check.
     [[nodiscard]] static Result<PublicKey> from_hex(std::string_view text);
+    // 64 hex or 52 base32 characters, checked to be a curve point.
     [[nodiscard]] static Result<PublicKey> parse(std::string_view text);
 
     [[nodiscard]] bool verify(std::span<const std::uint8_t> message, std::span<const std::uint8_t, 64> signature) const;
 
     // 64 lowercase hex (Rust `Display`).
     [[nodiscard]] std::string to_string() const;
-    // `PublicKey(<hex>)` (Rust `Debug`).
-    [[nodiscard]] std::string debug() const;
+    [[nodiscard]] std::string debug() const { return "PublicKey(" + to_string() + ")"; }
 
     friend bool operator==(const PublicKey&, const PublicKey&) = default;
     friend auto operator<=>(const PublicKey&, const PublicKey&) = default;
@@ -49,7 +49,7 @@ using Signature = std::array<std::uint8_t, 64>;
 class NodeIdentity {
   public:
     [[nodiscard]] static Result<NodeIdentity> load_or_create(const KeyStore& store);
-    // A fresh key from the OS random source (RAND_bytes), stored nowhere.
+    // A fresh key from the OS random source, stored nowhere.
     [[nodiscard]] static Result<NodeIdentity> generate();
     [[nodiscard]] static NodeIdentity from_secret_bytes(std::span<const std::uint8_t, SECRET_KEY_LENGTH> seed);
 
@@ -57,14 +57,12 @@ class NodeIdentity {
     NodeIdentity& operator=(const NodeIdentity&) = default;
     ~NodeIdentity();
 
-    // The seed; the network layer builds its iroh secret key from it.
     [[nodiscard]] const std::array<std::uint8_t, SECRET_KEY_LENGTH>& secret_bytes() const noexcept { return seed_; }
     [[nodiscard]] const PublicKey& public_key() const noexcept { return public_; }
     // Signs `message` (pure Ed25519, RFC 8032).
     [[nodiscard]] Signature sign(std::span<const std::uint8_t> message) const;
-
-    // `NodeIdentity(<public hex>)`; never the secret.
-    [[nodiscard]] std::string debug() const;
+    // Never shows the secret.
+    [[nodiscard]] std::string debug() const { return "NodeIdentity(" + public_.to_string() + ")"; }
 
   private:
     NodeIdentity() = default;

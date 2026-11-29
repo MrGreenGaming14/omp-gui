@@ -33,7 +33,7 @@ TrustError keychain_error(OSStatus status) {
         if (CFStringGetCString(message, buf, sizeof buf, kCFStringEncodingUTF8)) text = buf;
         CFRelease(message);
     }
-    return TrustError::unavailable(text);
+    return TrustError(TrustError::Kind::unavailable, text);
 }
 
 CFMutableDictionaryRef query() {
@@ -95,7 +95,7 @@ constexpr const wchar_t* TARGET = L"node-key.loa";
 constexpr const wchar_t* USER_W = L"node-key";
 
 TrustError keychain_error(DWORD code) {
-    return TrustError::unavailable("Windows error " + std::to_string(code));
+    return TrustError(TrustError::Kind::unavailable, "Windows error " + std::to_string(code));
 }
 
 } // namespace
@@ -158,7 +158,7 @@ struct Attributes {
 TrustError keychain_error(GError* error) {
     std::string text = error && error->message ? error->message : "secret service failure";
     if (error) g_error_free(error);
-    return TrustError::unavailable(std::move(text));
+    return TrustError(TrustError::Kind::unavailable, std::move(text));
 }
 
 struct Items {
@@ -174,7 +174,7 @@ Result<GList*> find(Items& items, bool load) {
     items.list = secret_password_searchv_sync(schema(), attrs.table, static_cast<SecretSearchFlags>(flags), nullptr, &error);
     if (error) return std::unexpected(keychain_error(error));
     if (g_list_length(items.list) > 1)
-        return std::unexpected(TrustError::store("Entry is matched by multiple credentials"));
+        return std::unexpected(TrustError(TrustError::Kind::store, "Entry is matched by multiple credentials"));
     return items.list;
 }
 
@@ -188,7 +188,7 @@ Result<std::optional<SecretBytes>> OsKeychain::load() const {
     GError* error = nullptr;
     SecretValue* value = secret_retrievable_retrieve_secret_sync(SECRET_RETRIEVABLE((*found)->data), nullptr, &error);
     if (error) return std::unexpected(keychain_error(error));
-    if (!value) return std::unexpected(TrustError::unavailable("the secret service returned no secret"));
+    if (!value) return std::unexpected(TrustError(TrustError::Kind::unavailable, "the secret service returned no secret"));
     gsize len = 0;
     const gchar* data = secret_value_get(value, &len);
     SecretBytes secret(std::span(reinterpret_cast<const std::uint8_t*>(data), len));
