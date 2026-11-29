@@ -26,6 +26,7 @@
 #include "session/sessions.hpp"
 #include "session/transcript.hpp"
 #include "settings/projects.hpp"
+#include "settings/peers.hpp"
 #include "settings/settings.hpp"
 #include "surface/surfaces.hpp"
 #include "terminal/terminal.hpp"
@@ -191,9 +192,12 @@ Application::Application(std::unique_ptr<Services> services)
 Application::~Application() {
     services_->config.watch([](const settings::Config&) {});
     runtime_->shutdown();
+    // The hub outlives the Surfaces screen; stop it once nothing shows its surfaces.
+    auto hub = wb_->surfaces ? wb_->surfaces->hub() : nullptr;
     window_.reset();
     for (auto& w : loose_)
         if (w && !w->parent()) delete w.data();
+    if (hub) hub->shutdown();
     services_->mcp->shutdown();
     executor_->stop();
     g_executor = nullptr;
@@ -216,6 +220,8 @@ void Application::build_features() {
     auto& wb = *wb_;
     new Sessions(wb);
     wb.sessions->setParent(window_.get());
+    // The p2p node opens with the app, after the sessions and decisions it serves.
+    loose_.emplace_back(new Peers(wb));
     new Tools(wb);
     wb.terminals = new Terminals(&wb.tools->remote());
     wb.terminals->set_cwd(runtime_->cwd());
