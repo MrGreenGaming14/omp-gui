@@ -47,6 +47,7 @@ class SessionTree : public QWidget {
 
   private:
     QTreeWidget* tree_;
+    QWidget* empty_;
 };
 
 } // namespace loa::ui

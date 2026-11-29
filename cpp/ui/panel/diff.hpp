@@ -1,6 +1,6 @@
 #pragma once
 
-// The Changes tab (the working tree's `git diff HEAD` in unified or split view, long unchanged runs
+// The Changes tab (the working tree's `git diff HEAD` plus untracked files, in unified or split view, long unchanged runs
 // folded, changed words emphasized) and the Files tab (a lazy, gitignore-aware tree of the folder).
 
 #include <filesystem>
@@ -11,6 +11,7 @@
 
 #include <QWidget>
 
+#include "kit/icons.hpp"
 #include "loa/runtime/error.hpp"
 
 class QListWidget;
@@ -56,6 +57,8 @@ class DiffPane : public QWidget {
     // Reads `git diff HEAD` in `dir` off the GUI thread.
     void refresh(const std::filesystem::path& dir);
     void show_diff(Result<std::vector<FileDiff>> files);
+    // The empty state's icon and hint, for hosts other than the Changes tab.
+    void set_empty(Icon icon, QString hint) { empty_icon_ = icon, empty_hint_ = std::move(hint), rebuild(); }
 
   Q_SIGNALS:
     void openFile(const QString& path);
@@ -64,6 +67,8 @@ class DiffPane : public QWidget {
     void rebuild();
     std::vector<FileDiff> files_;
     QString note_;
+    Icon empty_icon_ = Icon::GitCompare;
+    QString empty_hint_ = QStringLiteral("Changes in the folder show here");
     std::size_t selected_ = 0;
     bool split_ = false;
     std::set<std::size_t> open_;
@@ -80,9 +85,6 @@ class FilesPane : public QWidget {
     void refresh();
     // The listed files, relative to the root, `/` separated.
     [[nodiscard]] QStringList visible() const;
-
-  Q_SIGNALS:
-    void openFile(const QString& path);
 
   private:
     void load(QTreeWidgetItem* dir);

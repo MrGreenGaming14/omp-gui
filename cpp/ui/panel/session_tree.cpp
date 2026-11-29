@@ -29,14 +29,20 @@ TreeSession links_of(const std::string& id, const core::Dom& dom) {
 
 } // namespace
 
+// The turn's first user line, else the first line of any message in it.
 std::string first_line(const core::Dom& dom, core::NodeId turn) {
+    std::string fallback;
     for (const auto* m : dom.children_of_kind(turn, core::ElementKind::Message)) {
-        if (m->str_attr(attr::ROLE) != "user") continue;
+        const bool user = m->str_attr(attr::ROLE) == "user";
+        if (!user && !fallback.empty()) continue;
         for (const auto& line : qs(m->text).split(QLatin1Char('\n')))
-            if (!line.trimmed().isEmpty()) return line.trimmed().toStdString();
-        return {};
+            if (!line.trimmed().isEmpty()) {
+                if (user) return line.trimmed().toStdString();
+                fallback = line.trimmed().toStdString();
+                break;
+            }
     }
-    return {};
+    return fallback;
 }
 
 std::vector<TreeSession> family(const std::map<std::string, TreeSession>& links, const std::string& current) {
@@ -90,6 +96,9 @@ SessionTree::SessionTree(QWidget* parent) : QWidget(parent) {
     tree_->setFrameShape(QFrame::NoFrame);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     box->addWidget(tree_);
+    empty_ = empty_state(Icon::GitFork, QStringLiteral("No session open"), QStringLiteral("Open a session to see its turns and forks"));
+    box->addWidget(empty_);
+    tree_->hide();
     const auto at = [this](QTreeWidgetItem* item) {
         return std::pair{item->data(0, Qt::UserRole).toString(), core::NodeId{item->data(0, Qt::UserRole + 1).toULongLong()}};
     };
@@ -112,14 +121,17 @@ SessionTree::SessionTree(QWidget* parent) : QWidget(parent) {
 
 void SessionTree::show_family(const std::vector<TreeSession>& fam, const std::string& current) {
     tree_->clear();
+    tree_->setVisible(!fam.empty());
+    empty_->setVisible(fam.empty());
     std::map<std::string, QTreeWidgetItem*> items;
     for (const auto& s : fam) {
         // A fork sits under its parent's turn that started at or before its fork point.
         QTreeWidgetItem* parent = nullptr;
         if (s.parent && items.contains(*s.parent)) {
-            parent = items.at(*s.parent);
-            for (int i = 0; i < parent->childCount(); ++i)
-                if (parent->child(i)->data(0, Qt::UserRole + 2).toULongLong() <= s.forked_at.value_or(0)) parent = parent->child(i);
+            auto* fam_item = items.at(*s.parent);
+            parent = fam_item;
+            for (int i = 0; i < fam_item->childCount(); ++i)
+                if (fam_item->child(i)->data(0, Qt::UserRole + 2).toULongLong() <= s.forked_at.value_or(0)) parent = fam_item->child(i);
                 else break;
         }
         auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree_);
@@ -128,7 +140,7 @@ void SessionTree::show_family(const std::vector<TreeSession>& fam, const std::st
         items.emplace(s.id, item);
         for (const auto& [node, seq, line] : s.turns) {
             auto* turn = new QTreeWidgetItem(item);
-            turn->setText(0, qs(line.empty() ? "(turn)" : line));
+            turn->setText(0, line.empty() ? QStringLiteral("Turn %1").arg(item->childCount()) : qs(line));
             turn->setData(0, Qt::UserRole, qs(s.id));
             turn->setData(0, Qt::UserRole + 1, quint64(node.value));
             turn->setData(0, Qt::UserRole + 2, quint64(seq));

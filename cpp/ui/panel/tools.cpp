@@ -187,8 +187,12 @@ Tools::Tools(Workbench& wb) : wb_(wb), project_(wb.runtime.project().value_or(""
     auto* box = column(this, Size::s, Size::s);
     std::vector<QWidget*> tabs;
     for (auto [id, name] : {std::pair{"builtin", "Built in"}, {"servers", "MCP servers"}, {"hosts", "Remote hosts"},
-                            {"peers", "Peers"}, {"projects", "Per project"}})
-        tabs.push_back(button(QString::fromLatin1(name), "ghost", [this, id = QString::fromLatin1(id)] { open(id); }));
+                            {"peers", "Peers"}, {"projects", "Per project"}}) {
+        auto* tab = button(QString::fromLatin1(name), "tab", [this, id = QString::fromLatin1(id)] { open(id); });
+        tab->setCheckable(true);
+        tabs_.emplace_back(QString::fromLatin1(id), tab);
+        tabs.push_back(tab);
+    }
     box->addWidget(row(std::move(tabs)));
     auto* content = new QWidget;
     body_ = flush(content, Size::m);
@@ -314,6 +318,8 @@ void Tools::load_omp_tools() {
 void Tools::rebuild() {
     clear(body_);
     const auto s = section_;
+    // The import list lives on the servers page.
+    for (auto& [id, tab] : tabs_) tab->setChecked(id == (s == QStringLiteral("import") ? QStringLiteral("servers") : s));
     QWidget* page = s == QStringLiteral("builtin")   ? builtin_page()
                     : s == QStringLiteral("hosts")   ? hosts_page()
                     : s == QStringLiteral("peers")   ? peers_page()

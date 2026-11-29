@@ -24,6 +24,7 @@
 #include "kit/theme.hpp"
 #include "session/runtime.hpp"
 
+class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
 
@@ -88,6 +89,7 @@ class Tools : public QWidget {
     std::shared_ptr<std::atomic<bool>> mcp_changed_ = std::make_shared<std::atomic<bool>>(false);
     QTimer poll_;
     QVBoxLayout* body_;
+    std::vector<std::pair<QString, QPushButton*>> tabs_;
 };
 
 } // namespace loa::ui

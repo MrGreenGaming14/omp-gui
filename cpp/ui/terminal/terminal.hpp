@@ -35,6 +35,8 @@ class Terminal : public QWidget {
 
     [[nodiscard]] const term::Emulator& emulator() const { return emulator_; }
     [[nodiscard]] QString title() const { return title_; }
+    // Keeps the given title over the ones the program sets.
+    void set_fixed_title(bool on) { fixed_title_ = on; }
     // Connecting, the program's exit or why the PTY failed; empty while running.
     [[nodiscard]] QString status() const { return status_; }
     // Feeds program output (the reader thread's, or a test's) and acts on what it asked.
@@ -76,7 +78,7 @@ class Terminal : public QWidget {
     std::chrono::steady_clock::time_point last_click_;
     QPoint last_cell_;
     int clicks_ = 0;
-    std::jthread reader_;
+    bool fixed_title_ = false;
 };
 
 class Terminals : public QWidget {

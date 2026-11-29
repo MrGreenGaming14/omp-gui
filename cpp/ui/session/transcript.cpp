@@ -199,13 +199,18 @@ Transcript::Transcript(QWidget* parent) : QScrollArea(parent) {
     setWidget(content);
     jump_ = button(QStringLiteral("Jump to latest \u2193"), "secondary", [this] { verticalScrollBar()->setValue(verticalScrollBar()->maximum()); }, this);
     jump_->hide();
-    const auto update_jump = [this] {
+    // Following tracks whether the user left the bottom; growth while following re-pins it.
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
         auto* bar = verticalScrollBar();
-        jump_->setVisible(bar->value() < bar->maximum() - theme().size(Size::s));
+        following_ = bar->value() >= bar->maximum() - theme().size(Size::s);
+        jump_->setVisible(!following_);
         place_jump();
-    };
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, update_jump);
-    connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, update_jump);
+    });
+    connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int max) {
+        if (following_) verticalScrollBar()->setValue(max);
+        jump_->setVisible(!following_);
+        place_jump();
+    });
     // Ctrl+C copies the selection of whichever transcript label holds it.
     auto* copy = new QShortcut(QKeySequence::Copy, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
     connect(copy, &QShortcut::activated, this, [this] {
@@ -235,7 +240,7 @@ void Transcript::load(const core::Dom& dom) {
     session_ = id ? std::optional(std::string(*id)) : std::nullopt;
     if (other) expanded_.clear();
     rebuild(dom, std::nullopt);
-    if (other) QTimer::singleShot(0, this, [this] { verticalScrollBar()->setValue(verticalScrollBar()->maximum()); });
+    if (other) following_ = true, verticalScrollBar()->setValue(verticalScrollBar()->maximum());
 }
 
 void Transcript::apply(const core::Dom& dom, const core::Patch& patch) {
@@ -251,7 +256,6 @@ void Transcript::toggle(core::NodeId key) {
 // Replaces the widgets of `top`'s rows (every row without one), keeping the others.
 void Transcript::rebuild(const core::Dom& dom, std::optional<core::NodeId> top) {
     dom_ = &dom;
-    follow_after();
     auto rows = flatten(dom);
     std::map<core::NodeId, QWidget*> keep;
     for (auto& [key, w] : widgets_) {
@@ -269,13 +273,6 @@ void Transcript::rebuild(const core::Dom& dom, std::optional<core::NodeId> top) 
         if (!w || (top && row.top == *top)) w = view(dom, row);
         if (w) column_->insertWidget(at++, w);
     }
-}
-
-// Keeps the newest content in view when the view was at the bottom before a change.
-void Transcript::follow_after() {
-    auto* bar = verticalScrollBar();
-    if (bar->value() < bar->maximum() - theme().size(Size::s)) return;
-    QTimer::singleShot(0, this, [bar] { bar->setValue(bar->maximum()); });
 }
 
 QWidget* Transcript::foldable(const QString& title, const std::vector<QWidget*>& parts, core::NodeId key, QWidget* body) {

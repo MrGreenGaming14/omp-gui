@@ -86,7 +86,8 @@ class RemotePty final : public term::Pty {
     explicit RemotePty(std::shared_ptr<remote::Shell> shell) : shell_(std::move(shell)) {}
     Result<term::Read> read(std::chrono::milliseconds wait) override {
         auto r = shell_->read_for(wait);
-        if (r) return term::Read{std::move(*r)};
+        // A finished shell reads as empty data, so check for the end before handing data on.
+        if (r && !r->empty()) return term::Read{std::move(*r)};
         if (shell_->closed()) return term::Read{{}, true, shell_->exit_status()};
         return term::Read{};
     }
@@ -166,7 +167,7 @@ void Terminal::feed(const std::string& bytes) {
     auto events = emulator_.take_events();
     if (!events.reply.empty()) send(events.reply);
     if (events.title) {
-        title_ = events.title->empty() ? default_title_ : QString::fromStdString(*events.title);
+        if (!fixed_title_) title_ = events.title->empty() ? default_title_ : QString::fromStdString(*events.title);
         Q_EMIT titleChanged();
     }
     if (events.clipboard) QGuiApplication::clipboard()->setText(QString::fromStdString(*events.clipboard));
@@ -367,12 +368,15 @@ Terminal* Terminals::open_local(term::LocalShell shell) {
 
 Terminal* Terminals::open_remote(const QString& host) {
     auto* remote = remote_;
-    return add(new Terminal(host, [remote, h = host.toStdString()](term::Grid g) -> Result<std::unique_ptr<term::Pty>> {
+    // SSH tabs keep their host label: the remote prompt's title looks just like a local one.
+    auto* t = new Terminal(QStringLiteral("SSH \u00b7 %1").arg(host), [remote, h = host.toStdString()](term::Grid g) -> Result<std::unique_ptr<term::Pty>> {
         if (!remote) return fail(Errc::unsupported, "remote shells are not available");
         auto shell = remote->open_shell(h, std::uint16_t(g.cols), std::uint16_t(g.rows));
         if (!shell) return fail(Errc::io, h + ": " + shell.error().msg);
         return std::make_unique<RemotePty>(std::move(*shell));
-    }));
+    });
+    t->set_fixed_title(true);
+    return add(t);
 }
 
 Terminal* Terminals::add(Terminal* t) {
