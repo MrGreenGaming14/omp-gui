@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QWidget>
 
+#include "loa/ui/kit/theme.hpp"
 #include "loa/ui/session/transcript/rows.hpp"
 #include "loa/ui/session/transcript/selection.hpp"
 #include "loa/ui/session/transcript/state.hpp"
@@ -24,6 +25,10 @@ class QScrollArea;
 class QTextLayout;
 
 namespace loa::ui::session::transcript {
+
+// The height iced gives a text button: its line (1.3 × the text size) plus `pad_y` above and
+// below. Qt would size it by the font's natural height instead.
+[[nodiscard]] int iced_button_height(kit::theme::TextRole text, float pad_y);
 
 // A ghost caption button that copies what `value` returns when clicked.
 class CopyButton : public QPushButton {
@@ -39,8 +44,10 @@ class SelectionArea : public QWidget {
   public:
     SelectionArea(Emit post, QWidget* parent = nullptr);
 
-    // A block of `text` with inline formats; `spans` partitions `text` as md spans do.
-    SelectableText* text(const md::Text& spans, float size, float line_height, bool mono, QWidget* parent);
+    // A block of `text` with inline formats; `spans` partitions `text` as md spans do. Inline
+    // code takes `code_size` when it is set, else `size`.
+    SelectableText* text(const md::Text& spans, float size, float line_height, bool mono, QWidget* parent,
+                         float code_size = 0);
     [[nodiscard]] const Selection& selection() const { return selection_; }
     // Copies the selection as Ctrl+C does: emits `Copy` unless nothing is selected.
     bool copy();

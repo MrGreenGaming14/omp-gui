@@ -141,6 +141,8 @@ AppView::AppView(Emit send, QWidget* parent) : QWidget(parent), emit_(std::move(
     center_ = new QWidget;
     center_->setAccessibleName(QStringLiteral("Center"));
     auto* center = column(center_, theme::SpaceRole::Xs);
+    // Rust stacks the notice right under the center content (`column![center, notice]`).
+    center->setSpacing(0);
     pages_ = new QStackedWidget(center_);
     center->addWidget(pages_, 1);
     notice_ = widgets::label("", theme::TextRole::Caption, kit::Tone::Muted, center_);

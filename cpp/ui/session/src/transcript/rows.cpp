@@ -60,6 +60,11 @@ const std::vector<Verb>& verbs() {
     return VERBS;
 }
 
+// iced's container border is drawn over its padding; a Qt stylesheet border insets the content.
+constexpr int CONTAINER_BORDER = 1;
+// iced's default button padding, which the Rewind button keeps.
+constexpr float ICED_BUTTON_PADDING_Y = 5.0F;
+
 bool iequals(std::string_view a, std::string_view b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
                const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
@@ -281,7 +286,8 @@ class User final : public RowRenderer {
         bubble->setAccessibleName(QStringLiteral("user message"));
         kit::qt::style_container(*bubble, kit::Surface::Raised);
         auto* inner = new QVBoxLayout(bubble);
-        inner->setContentsMargins(spi(SpaceRole::M), spi(SpaceRole::S), spi(SpaceRole::M), spi(SpaceRole::S));
+        inner->setContentsMargins(spi(SpaceRole::M) - CONTAINER_BORDER, spi(SpaceRole::S) - CONTAINER_BORDER,
+                                  spi(SpaceRole::M) - CONTAINER_BORDER, spi(SpaceRole::S) - CONTAINER_BORDER);
         inner->addWidget(selectable(value, post));
         auto* actions = new QHBoxLayout;
         actions->setSpacing(spi(SpaceRole::Xs));
@@ -289,6 +295,9 @@ class User final : public RowRenderer {
         if (!cx.read_only) {
             const auto node = cx.node->id;
             auto* rewind = kit::widgets::text_button("Rewind", ButtonKind::row(false), [post, node] { post(msg::Rewind{node}); });
+            // Rust: a caption-size label in iced's default button padding.
+            rewind->setFont(kit::qt::font(TextRole::Caption));
+            rewind->setFixedHeight(iced_button_height(TextRole::Caption, ICED_BUTTON_PADDING_Y));
             actions->addWidget(rewind);
         }
         actions->addWidget(new CopyButton("Copy message", [value] { return value; }, post));
