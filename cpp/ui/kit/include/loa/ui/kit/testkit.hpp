@@ -9,10 +9,15 @@
 #include <string_view>
 #include <vector>
 
+class QApplication;
 class QKeyEvent;
 class QWidget;
 
 namespace loa::ui::kit::testkit {
+
+// The test binary's one QApplication (offscreen unless QT_QPA_PLATFORM is set), created on first
+// use; reuses one that already exists. Leaked: destroying it during static destruction crashes.
+QApplication& app();
 
 // Feeds `messages` to `update` in order, collecting the events it returns.
 template <typename S, typename M, typename F>

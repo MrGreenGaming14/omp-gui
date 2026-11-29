@@ -179,8 +179,8 @@ float RowRenderer::estimate(const Item& item, const RowCtx& cx) const {
 
 namespace {
 
-int spi(SpaceRole r) { return static_cast<int>(std::lround(kit::theme::sp(r))); }
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+using loa::ui::kit::qt::spi;
+using loa::ui::kit::qt::qs;
 
 QLabel* label(std::string_view s, TextRole role, Tone tone, bool wrap = false) {
     auto* l = kit::widgets::label(s, role, tone);

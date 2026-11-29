@@ -10,7 +10,7 @@
 #include <QPushButton>
 #include <QImage>
 
-#include "fixture.hpp"
+#include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/widgets.hpp"
@@ -147,7 +147,7 @@ TEST_CASE("screens reduce locals and guard emitted events; deliver collects even
 }
 
 TEST_CASE("widget factories: callbacks fire, missing callbacks disable") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     QWidget root;
     int clicks = 0;
     auto* ok = text_button("Save", ButtonKind::primary(), [&] { ++clicks; }, &root);
@@ -183,7 +183,7 @@ TEST_CASE("widget factories: callbacks fire, missing callbacks disable") {
 
 // A fixed-width popup keeps its width once placed, and follows an ancestor that moves.
 TEST_CASE("popover: own width keeps a fixed-width popup, follows ancestor moves") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     QWidget window;
     window.resize(800, 600);
     auto* column = new QWidget(&window);
@@ -203,7 +203,7 @@ TEST_CASE("popover: own width keeps a fixed-width popup, follows ancestor moves"
 // A container whose object name is not a CSS identifier ("picker menu") must still get its
 // surface: `#picker menu` is an invalid selector, and Qt drops an unparsable stylesheet whole.
 TEST_CASE("style_container paints the surface whatever the object name") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     const auto center = [](const char* name) {
         QWidget w;
         w.setObjectName(QString::fromLatin1(name));
@@ -228,7 +228,7 @@ TEST_CASE("style_container paints the surface whatever the object name") {
 // A checked box carries Rust's check mark (Lucide `check` in the on-accent colour over the accent
 // fill), not Fusion's dot, and the mark follows the theme: each variant gets its own tinted image.
 TEST_CASE("app stylesheet: checked boxes draw a tinted check mark per theme") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     using namespace loa::ui::kit::theme;
     std::vector<std::string> marks;
     for (auto v : {Variant::Dark, Variant::Light}) {

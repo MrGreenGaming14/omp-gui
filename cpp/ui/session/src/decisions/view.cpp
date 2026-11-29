@@ -38,7 +38,7 @@ namespace {
 constexpr int CONTROL_WIDTH = 240;
 constexpr int TIMEOUT_WIDTH = 96;
 constexpr int PLAN_EDITOR_HEIGHT = 320;
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+using loa::ui::kit::qt::qs;
 // Rust's card fields: Label text padded [S, M] around one line of iced's default line height.
 void pad_field(QLineEdit& input) {
     input.setFont(kit::qt::font(TextRole::Label));

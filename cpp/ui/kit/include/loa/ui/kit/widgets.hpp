@@ -24,6 +24,8 @@
 #include <QLabel>
 #include <QPushButton>
 
+class QScrollArea;
+
 namespace loa::ui::kit::widgets {
 
 // A right-panel tab the frame lists and draws: its id, title and icon (Rust kit trait
@@ -96,5 +98,15 @@ struct NavItem {
 
 // Width of a splitter grab area.
 [[nodiscard]] float splitter_width();
+
+// A flat `height`-pixel row button holding `content`, as `ButtonKind::Row` (named "row").
+[[nodiscard]] QPushButton* row_button(QWidget* content, bool selected, Callback on, int height);
+// A frameless, transparent scroll area filling `owner` (iced's scrollable: the owner's surface
+// shows through).
+[[nodiscard]] QScrollArea* scroll_area(QWidget* owner, std::string_view name);
+// Shows `rows` as a column in `scroll`, `inset` pixels from the left and right, replacing the
+// previous column. The old column is deleted later: a render can run inside Qt's own walk over
+// its widgets (a resize while showing).
+void set_rows(QScrollArea* scroll, const std::vector<QWidget*>& rows, int inset);
 
 } // namespace loa::ui::kit::widgets

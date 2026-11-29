@@ -9,6 +9,7 @@
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 
+#include "areas/result.hpp"
 #include "loa/app/adapters/peer_sessions.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/app/watch.hpp"
@@ -19,6 +20,8 @@ namespace loa::app::areas::peers {
 
 namespace {
 
+using loa::app::areas::to_status;
+
 template <class... F>
 struct overloaded : F... {
     using F::operator()...;
@@ -26,11 +29,6 @@ struct overloaded : F... {
 
 // How long the node event feed sleeps when no event waits.
 constexpr std::chrono::milliseconds EVENT_POLL{50};
-
-std::expected<void, std::string> plain(p2p::Result<> result) {
-    if (!result) return std::unexpected(result.error().to_string());
-    return {};
-}
 
 // `[network]` from the central config; the defaults when it can't be read.
 settings::app::NetworkSettings network_settings(Ctx& ctx) {
@@ -154,7 +152,7 @@ Task State::open(Ctx& ctx, p2p::NodeConfig config) {
     node_ = node;
     refresh(ctx);
     std::vector<Task> tasks;
-    tasks.push_back(blocking([node] { return plain(node->start()); },
+    tasks.push_back(blocking([node] { return to_status(node->start()); },
                              [](std::expected<void, std::string> result) { return message(msg::Started{std::move(result)}); }));
     tasks.push_back(resources(ctx));
     return Task::batch(std::move(tasks));

@@ -21,15 +21,6 @@ using namespace transcript_test;
 
 namespace {
 
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_session_tests";
-    static char* argv[] = {name, nullptr};
-    if (auto* a = qobject_cast<QApplication*>(QCoreApplication::instance())) return *a;
-    static auto* a = new QApplication(argc, argv);
-    return *a;
-}
-
 void settle() {
     for (int i = 0; i < 3; ++i) {
         QApplication::processEvents();
@@ -45,7 +36,7 @@ struct V {
     bool live = false;
 
     explicit V(S& s, bool live = false) : s(s), live(live) {
-        app();
+        loa::ui::kit::testkit::app();
         view.set_slot([](Slot slot) { return new QLabel(QString::fromStdString("card for " + loa::core::to_string(slot.node))); });
         view.resize(800, 700);
         QObject::connect(&view, &TranscriptView::message, [this](const Message& m) {
@@ -255,7 +246,7 @@ TEST_CASE("transcript view: a user bubble unwraps after a narrow pass") {
 // Rust draws a tool row's label and duration muted and a failure count in danger: the header
 // button's stylesheet must not turn its labels to the plain text colour.
 TEST_CASE("transcript view: tool row headers keep their tones") {
-    app();
+    loa::ui::kit::testkit::app();
     loa::ui::kit::qt::apply_active_theme();
     S s;
     const auto t = s.turn();
@@ -317,7 +308,7 @@ TEST_CASE("transcript view: a table's columns are as wide as their content") {
 
 // A reply wider than the transcript wraps inside it rather than running past the edge.
 TEST_CASE("transcript view: a long reply wraps to the transcript width") {
-    app();
+    loa::ui::kit::testkit::app();
     S s;
     const auto t = s.turn();
     s.msg(t, "user", "queued one");
@@ -337,7 +328,7 @@ TEST_CASE("transcript view: a long reply wraps to the transcript width") {
 // area's `Copy` binding), the way a user does it: real mouse events, then the key event delivered
 // to whichever widget holds focus.
 TEST_CASE("transcript view: a dragged selection copies with Ctrl+C") {
-    app();
+    loa::ui::kit::testkit::app();
     S s;
     const auto t = s.turn();
     s.msg(t, "assistant", "select these words");

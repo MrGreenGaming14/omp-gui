@@ -9,6 +9,7 @@
 
 #include "loa/core/testkit.hpp"
 #include "loa/ui/session/decisions/view.hpp"
+#include "loa/ui/kit/testkit.hpp"
 
 using namespace loa::ui::session::decisions;
 using loa::core::Attrs;
@@ -16,14 +17,6 @@ using loa::core::ElementKind;
 using loa::core::testkit::DomFixture;
 
 namespace {
-
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_session_tests";
-    static char* argv[] = {name, nullptr};
-    static auto* a = new QApplication(argc, argv);
-    return *a;
-}
 
 bool shows(const QWidget& root, const QString& text) {
     for (auto* l : root.findChildren<QLabel*>())
@@ -42,7 +35,7 @@ QPushButton* button(const QWidget& root, const QString& accessible) {
 } // namespace
 
 TEST_CASE("decision cards render every kind and report clicks") {
-    app();
+    loa::ui::kit::testkit::app();
     auto f = DomFixture::new_session();
     f.turn().call("bash");
     const auto call = f.last;
@@ -84,7 +77,7 @@ TEST_CASE("decision cards render every kind and report clicks") {
 }
 
 TEST_CASE("the unattended settings list every kind and report edits") {
-    app();
+    loa::ui::kit::testkit::app();
     UnattendedSettingsView view;
     std::vector<unattended::Message> got;
     QObject::connect(&view, &UnattendedSettingsView::message, &view, [&](const unattended::Message& m) { got.push_back(m); });

@@ -17,14 +17,6 @@ namespace vs = loa::view::surface;
 
 namespace {
 
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_surface_tests";
-    static char* argv[] = {name, nullptr};
-    static auto* a = qApp ? static_cast<QApplication*>(qApp) : new QApplication(argc, argv);
-    return *a;
-}
-
 QLineEdit* field(QWidget& root, const QString& name) {
     for (auto* e : root.findChildren<QLineEdit*>())
         if (e->accessibleName() == name) return e;
@@ -34,7 +26,7 @@ QLineEdit* field(QWidget& root, const QString& name) {
 } // namespace
 
 TEST_CASE("the launcher view opens a typed URL") {
-    app();
+    loa::ui::kit::testkit::app();
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
     Panel panel(support::options(), vs::browser_status::Ready{"/usr/bin/chromium", true}, dir->path());
@@ -57,7 +49,7 @@ TEST_CASE("the launcher view opens a typed URL") {
 }
 
 TEST_CASE("the pixel viewer takes clicks and typing once focused") {
-    app();
+    loa::ui::kit::testkit::app();
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
     Panel panel(support::options(), vs::browser_status::Missing{}, dir->path());
@@ -104,7 +96,7 @@ TEST_CASE("the pixel viewer takes clicks and typing once focused") {
 }
 
 TEST_CASE("document tabs render their pages and zoom from the header") {
-    app();
+    loa::ui::kit::testkit::app();
     auto dir = loa::runtime::TempDir::create();
     REQUIRE(dir);
     Panel panel(support::options(), vs::browser_status::Missing{}, dir->path());

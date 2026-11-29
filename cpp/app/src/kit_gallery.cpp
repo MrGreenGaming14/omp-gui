@@ -26,7 +26,7 @@ using namespace loa::ui::kit;
 using theme::SpaceRole;
 using theme::TextRole;
 
-int spi(SpaceRole r) { return static_cast<int>(std::lround(theme::sp(r))); }
+using loa::ui::kit::qt::spi;
 
 struct Choice {
     std::string name;

@@ -9,19 +9,12 @@
 
 #include "loa/ui/kit/qt.hpp"
 #include "loa/ui/session/composer/view.hpp"
+#include "loa/ui/kit/testkit.hpp"
 #include "support.hpp"
 
 using namespace composer_test;
 
 namespace {
-
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_session_tests";
-    static char* argv[] = {name, nullptr};
-    static auto* a = new QApplication(argc, argv);
-    return *a;
-}
 
 // A view wired to `state`: every message updates it and re-renders, as the app does.
 struct Harness {
@@ -67,7 +60,7 @@ bool shows_text(QWidget& root, const QString& text) {
 } // namespace
 
 TEST_CASE("typing, undo and send run through the state") {
-    app();
+    loa::ui::kit::testkit::app();
     Harness h;
     h.render();
     h.view.show();
@@ -91,7 +84,7 @@ TEST_CASE("typing, undo and send run through the state") {
 }
 
 TEST_CASE("the slash popup opens, filters and dismisses") {
-    app();
+    loa::ui::kit::testkit::app();
     Harness h;
     h.state.set_commands({Command{"review", "review it"}, Command{"rewind", "go back"}, Command{"compact", "squash"}});
     h.render();
@@ -114,7 +107,7 @@ TEST_CASE("the slash popup opens, filters and dismisses") {
 }
 
 TEST_CASE("queued messages, image cards and the working indicator render") {
-    app();
+    loa::ui::kit::testkit::app();
     Harness h;
     h.type("first");
     h.render();
@@ -150,7 +143,7 @@ TEST_CASE("queued messages, image cards and the working indicator render") {
 }
 
 TEST_CASE("a picker chip opens its menu and picks") {
-    app();
+    loa::ui::kit::testkit::app();
     Harness h;
     h.state.set_efforts({"low", "high"}, "low");
     h.state.set_access({AccessOption{"ask", "Ask", "asks first"}, AccessOption{"full", "Full", "never asks"}}, "ask");
@@ -176,7 +169,7 @@ TEST_CASE("a picker chip opens its menu and picks") {
 // The view half of `unsupported_harness_cannot_pick_or_open_rules`: the disabled workflow chip
 // and Rules button still show.
 TEST_CASE("an unsupported harness still shows Rules and the workflow, disabled") {
-    app();
+    loa::ui::kit::testkit::app();
     Harness h;
     const std::vector<WorkflowOption> options{
         {"DEEP", "Deep", loa::view::session::composer::WorkflowKind::HandWritten, true},
@@ -207,7 +200,7 @@ TEST_CASE("an unsupported harness still shows Rules and the workflow, disabled")
 // The effort card's slider survives re-renders mid-drag: it previews locally and reports the
 // level on release, which picks it.
 TEST_CASE("the effort slider picks the level released on") {
-    app();
+    loa::ui::kit::testkit::app();
     Harness h;
     h.state.set_efforts({"low", "medium", "high"}, "low");
     h.view.resize(800, 400);
@@ -228,7 +221,7 @@ TEST_CASE("the effort slider picks the level released on") {
 
 // Rust keeps an unavailable option's label at full colour; only its detail is muted.
 TEST_CASE("an unavailable harness row keeps its label at full colour") {
-    app();
+    loa::ui::kit::testkit::app();
     loa::ui::kit::qt::apply_active_theme();
     Harness h;
     h.state.set_harnesses({{"omp", "omp", true, "19.2.1"}, {"claude-code", "Claude Code", false, "`claude` not found"}}, "omp");

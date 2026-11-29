@@ -12,7 +12,7 @@
 #include <QFontMetricsF>
 #include <QRawFont>
 
-#include "fixture.hpp"
+#include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/kit/qt.hpp"
 
 using namespace loa::ui::kit;
@@ -32,7 +32,7 @@ QFont original(TextRole r) {
 } // namespace
 
 TEST_CASE("each text role's line box is iced's 1.3 em") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     for (const auto r : ROLES) {
         const QFont f = qt::font(r);
         const float size = theme::text_size(r);
@@ -53,7 +53,7 @@ TEST_CASE("each text role's line box is iced's 1.3 em") {
 }
 
 TEST_CASE("text roles keep the glyphs of iced's family") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     for (const auto r : ROLES) {
         const QFontMetricsF patched(qt::font(r));
         const QFontMetricsF system(original(r));
@@ -67,13 +67,13 @@ TEST_CASE("text roles keep the glyphs of iced's family") {
 }
 
 TEST_CASE("the baseline sits where cosmic-text centres the face in the line box") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     // Noto Sans: ascent 1.069 em, descent 0.293 em; centred in 1.3 em the baseline is 1.038 em down.
     const QFontMetricsF m(qt::font(TextRole::Body));
     CHECK(m.ascent() == doctest::Approx(1.038 * theme::text_size(TextRole::Body)).epsilon(0.05));
 }
 
 TEST_CASE("the application font is the body role's") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     CHECK(QFontInfo(qt::font(TextRole::Body)).family() == qt::family(theme::Font::Default));
 }

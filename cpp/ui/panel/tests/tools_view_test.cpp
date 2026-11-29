@@ -23,14 +23,6 @@ using loa::ui::kit::testkit::click_label;
 
 namespace {
 
-QApplication& app() {
-    static int argc = 1;
-    static char name[] = "loa_ui_panel_tests";
-    static char* argv[] = {name, nullptr};
-    static auto* a = qApp ? static_cast<QApplication*>(qApp) : new QApplication(argc, argv);
-    return *a;
-}
-
 bool shows_text(QWidget& root, std::string_view text) {
     const auto want = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
     for (auto* l : root.findChildren<QLabel*>())
@@ -51,7 +43,7 @@ tools::McpServer server(std::string name, tools::ServerKind kind, tools::ServerS
 } // namespace
 
 TEST_CASE("every tools section renders and its controls click") {
-    app();
+    loa::ui::kit::testkit::app();
     tools::State s;
     s.set_servers({server("remote", tools::ServerKind::AppHosted, tools::server_status::Running{}, {"remote_bash", "remote_file"}),
                    server("browser", tools::ServerKind::Surface, tools::server_status::Stopped{}, {"surface_click", "read"}),
@@ -95,7 +87,7 @@ TEST_CASE("every tools section renders and its controls click") {
 }
 
 TEST_CASE("agents view lists subagents and their controls") {
-    app();
+    loa::ui::kit::testkit::app();
     namespace core = loa::core;
     namespace attr = core::attr;
     core::Dom dom;
@@ -134,7 +126,7 @@ TEST_CASE("agents view lists subagents and their controls") {
 // Every keystroke renders the page again; the field being typed in must keep its focus and its
 // cursor, or typing a host name lands one character in the field and the rest elsewhere.
 TEST_CASE("a form field keeps focus and cursor across renders") {
-    app();
+    loa::ui::kit::testkit::app();
     tools::State s;
     (void)s.update(tools::msg::SectionSelected{tools::Section::Hosts});
     (void)s.update(tools::msg::FormOpen{tools::FormId::Host});
@@ -178,7 +170,7 @@ TEST_CASE("a form field keeps focus and cursor across renders") {
 }
 
 TEST_CASE("host row actions keep their width, errors wrap and the body shows the panel surface") {
-    app();
+    loa::ui::kit::testkit::app();
     tools::State s;
     s.set_hosts({{"build", "build.lan", std::string("tai"), std::uint16_t{22}, std::nullopt, {}}});
     (void)s.update(tools::msg::SectionSelected{tools::Section::Hosts});
@@ -208,7 +200,7 @@ TEST_CASE("host row actions keep their width, errors wrap and the body shows the
 }
 
 TEST_CASE("tool row checkboxes are only as wide as their box") {
-    app();
+    loa::ui::kit::testkit::app();
     tools::State s;
     s.set_servers({server("echo", tools::ServerKind::External, tools::server_status::Running{}, {"echo"})});
     (void)s.update(tools::msg::SectionSelected{tools::Section::Servers});

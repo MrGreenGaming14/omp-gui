@@ -8,7 +8,7 @@
 #include <QImage>
 #include <QPixmap>
 
-#include "fixture.hpp"
+#include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/kit/icons.hpp"
 
 using namespace loa::ui::kit;
@@ -25,7 +25,7 @@ TEST_CASE("the icon table lists every icon in discriminant order with unique res
 }
 
 TEST_CASE("every icon renders with the tone tint") {
-    qt_app();
+    loa::ui::kit::testkit::app();
     const auto tint = theme::Color::rgb8(0x7f, 0xb7, 0xa4);
     for (const Icon i : all_icons()) {
         INFO(icon_file(i));

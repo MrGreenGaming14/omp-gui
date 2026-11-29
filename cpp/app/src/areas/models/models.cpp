@@ -13,6 +13,7 @@
 
 #include "areas/models/session.hpp"
 #include "areas/sessions/sessions.hpp"
+#include "loa/ui/kit/qt.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/app/view/settings/models.hpp"
 #include "loa/core/schema.hpp"
@@ -52,7 +53,7 @@ constexpr std::array<ActionRow, 3> ACTIONS{{
 // Effort levels offered for omp before a session runs and lists its own.
 constexpr std::array<std::string_view, 4> PRE_SESSION_EFFORTS{"low", "medium", "high", "xhigh"};
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
+using loa::ui::kit::qt::px;
 
 // Whether `harness` has model roles, read through the omp models backend.
 bool has_roles(const Ctx& ctx, std::string_view harness) { return ctx.runtime.harnesses().traits(harness).has_roles; }

@@ -10,6 +10,7 @@
 #include <QWindow>
 
 #include "areas/tools/tools.hpp"
+#include "loa/ui/kit/qt.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/app/view/session.hpp"
 #include "loa/core/schema.hpp"
@@ -35,8 +36,8 @@ namespace widgets = loa::ui::kit::widgets;
 using theme::SpaceRole;
 using theme::TextRole;
 
-int px(float v) { return static_cast<int>(v + 0.5F); }
-int gap(SpaceRole role) { return px(theme::sp(role)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::spi;
 
 constexpr std::string_view ON_TITLE = "Unattended prompts: deny approvals and reject plans after 5 min";
 constexpr std::string_view OFF_TITLE = "Unattended prompts: wait for someone";
@@ -236,7 +237,7 @@ QWidget* State::view_screen(const Ctx&, const Emit& send) const {
     body->setMaximumWidth(px(theme::width(theme::LayoutRole::ContentWidth)));
     auto* layout = new QVBoxLayout(body);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(gap(SpaceRole::L));
+    layout->setSpacing(spi(SpaceRole::L));
     auto* done = widgets::text_button("Done", kit::ButtonKind::secondary(), [send] { send(message(msg::CloseSettings{})); });
     layout->addWidget(widgets::section_header("Unattended prompts", {done}));
     auto* settings = new desk::UnattendedSettingsView;
@@ -250,7 +251,7 @@ QWidget* State::view_screen(const Ctx&, const Emit& send) const {
 
     auto* center = new QWidget;
     auto* row = new QHBoxLayout(center);
-    row->setContentsMargins(gap(SpaceRole::Xl), gap(SpaceRole::Xl), gap(SpaceRole::Xl), gap(SpaceRole::Xl));
+    row->setContentsMargins(spi(SpaceRole::Xl), spi(SpaceRole::Xl), spi(SpaceRole::Xl), spi(SpaceRole::Xl));
     // Rust centres a column capped at ContentWidth: the column takes the width first, the
     // stretches only what is left beyond its cap.
     row->addStretch(0);

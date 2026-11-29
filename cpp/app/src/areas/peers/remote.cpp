@@ -3,12 +3,15 @@
 
 #include "areas/peers/peers.hpp"
 
+#include "areas/result.hpp"
 #include "loa/app/perform.hpp"
 #include "loa/contracts/session.hpp"
 
 namespace loa::app::areas::peers {
 
 namespace {
+
+using loa::app::areas::to_status;
 
 template <class... F>
 struct overloaded : F... {
@@ -17,11 +20,6 @@ struct overloaded : F... {
 
 core::Dom mirror(const p2p::RemoteView& view) {
     return view.writer()->with_dom([](const core::Dom& dom) { return dom; });
-}
-
-std::expected<void, std::string> plain(p2p::Result<> result) {
-    if (!result) return std::unexpected(result.error().to_string());
-    return {};
 }
 
 // The transcript's clipboard writes; its scroll operations act on the session view only.
@@ -133,7 +131,7 @@ Task State::remote_update(RemoteMessage m, Ctx& ctx) {
                                        tasks.push_back(blocking(
                                            [view, decision, values = std::move(a.answer.values),
                                             reason = std::move(a.answer.reason)]() mutable {
-                                               return plain(view->answer(decision, std::move(values), std::move(reason)));
+                                               return to_status(view->answer(decision, std::move(values), std::move(reason)));
                                            },
                                            [decision](std::expected<void, std::string> result) {
                                                return message(msg::Remote{remote_msg::Answered{decision, std::move(result)}});
@@ -166,7 +164,7 @@ Task State::remote_update(RemoteMessage m, Ctx& ctx) {
                 if (text.empty() || remote.sending || !remote.can_drive()) return Task::none();
                 remote.sending = true;
                 auto view = remote.view;
-                return blocking([view, text = std::move(text)] { return plain(view->prompt(text)); },
+                return blocking([view, text = std::move(text)] { return to_status(view->prompt(text)); },
                                 [](std::expected<void, std::string> result) {
                                     return message(msg::Remote{remote_msg::Sent{std::move(result)}});
                                 });

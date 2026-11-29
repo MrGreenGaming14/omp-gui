@@ -22,12 +22,15 @@
 #include <QWidget>
 
 namespace loa::ui::kit::qt {
+
+int px(float v) { return static_cast<int>(std::lround(v)); }
+int spi(theme::SpaceRole r) { return px(theme::sp(r)); }
+QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+
 namespace {
 
 using theme::ColorRole;
 using theme::TokenSet;
-
-int px(float v) { return static_cast<int>(std::lround(v)); }
 
 // A PNG of `icon` in `color` at `size` pixels, for stylesheet `image` properties (stylesheets
 // take files only). One file per icon, colour and size in the temp directory, written once.

@@ -42,8 +42,8 @@ namespace {
 constexpr auto MULTI_CLICK = std::chrono::milliseconds(400);
 constexpr float LINE_HEIGHT = 1.25F;
 
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
-int px(float f) { return static_cast<int>(std::lround(f)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::qs;
 QColor qcolor(Color c) { return loa::ui::kit::qt::qcolor(c); }
 
 Named named_key(int key) {

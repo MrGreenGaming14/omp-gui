@@ -51,9 +51,8 @@ constexpr const char* PICKER_PROPERTY = "loa_picker";
 constexpr int ICED_INPUT_RADIUS = 2;
 constexpr int ICED_INPUT_PADDING = 5;
 
-QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
-
-int px(float f) { return static_cast<int>(std::lround(f)); }
+using loa::ui::kit::qt::px;
+using loa::ui::kit::qt::qs;
 
 // UTF-16 position of byte `column` in `line`, and back.
 int utf16_of(std::string_view line, std::size_t column) {
