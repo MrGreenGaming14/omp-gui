@@ -13,6 +13,8 @@
 #include <format>
 #include <limits>
 #include <mutex>
+#include <optional>
+#include <string_view>
 
 namespace loa::surfaces::docs {
 
@@ -20,6 +22,9 @@ struct PdfDoc::Impl {
     QByteArray bytes;
     QBuffer buffer;
     QPdfDocument document;
+    // Text per page, extracted once: Qt 6.4's getAllText leaks the pdfium page
+    // when a page has no characters, so each page is asked at most once.
+    mutable std::vector<std::optional<std::string>> texts;
     // QPdfDocument is not reentrant; one call at a time per document.
     mutable std::mutex mutex;
 };
@@ -139,10 +144,28 @@ json::Value strings(const std::vector<std::string>& texts) {
 
 } // namespace
 
+// Text of `page`, extracted on first use. Callers hold `impl.mutex`.
+template <class Impl>
+const std::string& cached_text(Impl& impl, int page) {
+    auto& slot = impl.texts.at(static_cast<std::size_t>(page));
+    if (!slot) slot = extract_text(impl.document, page);
+    return *slot;
+}
+
+// pdfium looks for the `%PDF-` header in the first 1024 bytes. Qt 6.4 leaks
+// the pdfium availability context when a load fails (`close()` returns early
+// without a document), so input without the header is turned away before it
+// reaches QPdfDocument.
+static bool has_pdf_header(std::span<const std::uint8_t> bytes) {
+    const std::string_view head(reinterpret_cast<const char*>(bytes.data()), std::min<std::size_t>(bytes.size(), 1024));
+    return head.find("%PDF-") != std::string_view::npos;
+}
+
 PdfDoc::PdfDoc(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 PdfDoc::~PdfDoc() = default;
 
 Result<std::unique_ptr<PdfDoc>> PdfDoc::parse(std::span<const std::uint8_t> bytes) {
+    if (!has_pdf_header(bytes)) return std::unexpected(DocsError::invalid(Format::Pdf, "not a readable PDF document"));
     auto impl = std::make_unique<Impl>();
     impl->bytes = QByteArray(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
     impl->buffer.setBuffer(&impl->bytes);
@@ -157,13 +180,14 @@ Result<std::unique_ptr<PdfDoc>> PdfDoc::parse(std::span<const std::uint8_t> byte
     }
     if (impl->document.status() != QPdfDocument::Status::Ready)
         return std::unexpected(DocsError::invalid(Format::Pdf, "not a readable PDF document"));
+    impl->texts.resize(static_cast<std::size_t>(std::max(impl->document.pageCount(), 0)));
     return std::unique_ptr<PdfDoc>(new PdfDoc(std::move(impl)));
 }
 
 std::vector<std::string> PdfDoc::text() const {
     std::lock_guard lock(impl_->mutex);
     std::vector<std::string> out;
-    for (int i = 0; i < impl_->document.pageCount(); ++i) out.push_back(extract_text(impl_->document, i));
+    for (int i = 0; i < impl_->document.pageCount(); ++i) out.push_back(cached_text(*impl_, i));
     return out;
 }
 
@@ -188,7 +212,7 @@ std::optional<Result<json::Value>> PdfDoc::query(const DataQuery& query) const {
     std::lock_guard lock(impl_->mutex);
     const auto count = static_cast<std::size_t>(std::max(impl_->document.pageCount(), 0));
     if (*text_query->page >= count) return Result<json::Value>(std::unexpected(DocsError::page_range(*text_query->page, count)));
-    return Result<json::Value>(json::Value(extract_text(impl_->document, static_cast<int>(*text_query->page))));
+    return Result<json::Value>(json::Value(cached_text(*impl_, static_cast<int>(*text_query->page))));
 }
 
 Result<Rgba> PdfDoc::render(std::size_t index, float scale, const Fonts&, const RenderOpts&) const {

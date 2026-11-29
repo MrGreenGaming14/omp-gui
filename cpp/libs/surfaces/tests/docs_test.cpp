@@ -10,6 +10,8 @@
 #include <iterator>
 #include <sstream>
 
+#include <malloc.h>
+
 #include <gif_lib.h>
 #include <jpeglib.h>
 #include <webp/encode.h>
@@ -242,6 +244,28 @@ TEST_CASE("DataQuery JSON round-trips the serde golden") {
     CHECK(*missing == docs::DataQuery{docs::query::Cells{std::nullopt, "A1"}});
     CHECK_FALSE(docs::DataQuery::from_json(*json::parse(R"({"kind":"cells"})")));
     CHECK_FALSE(docs::DataQuery::from_json(*json::parse(R"({"kind":"pages"})")));
+}
+
+// Qt 6.4 leaks pdfium state when getAllText meets a page without characters
+// and when a load fails; repeated queries and rejected input must not grow the heap.
+TEST_CASE("a PDF does not leak on text-less pages or rejected input") {
+    const auto heap = [] { return mallinfo2().uordblks; };
+    constexpr int ROUNDS = 500;
+    auto doc = docs::PdfDoc::parse(read_bytes(GOLDEN / "sample.pdf"));
+    REQUIRE(doc);
+    const auto first = (*doc)->text();
+    REQUIRE(first.size() == 4);
+    CHECK(first[1].empty());
+    const auto before_text = heap();
+    for (int i = 0; i < ROUNDS; ++i) CHECK((*doc)->text() == first);
+    const auto text_growth = heap() - std::min(heap(), before_text);
+    CHECK(text_growth < ROUNDS * 24 / 2);
+
+    const auto garbage = bytes_of("not a pdf");
+    const auto before_parse = heap();
+    for (int i = 0; i < ROUNDS; ++i) CHECK_FALSE(docs::PdfDoc::parse(garbage));
+    const auto parse_growth = heap() - std::min(heap(), before_parse);
+    CHECK(parse_growth < ROUNDS * 24 / 2);
 }
 
 TEST_CASE("a PDF matches the Rust page sizes, render sizes, text and pixels") {
