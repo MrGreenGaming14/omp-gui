@@ -1,9 +1,8 @@
 #pragma once
 
 // XLSX workbooks: cell queries for the agent, and a grid renderer with one
-// page per worksheet. Port of `loa-surfaces/src/docs/xlsx.rs`; the workbook
-// reader replaces calamine 0.38 with the same cell semantics (types, dates,
-// durations, errors, shared formulas).
+// page per worksheet. The reader has calamine 0.38's cell semantics (types,
+// dates, durations, errors, shared formulas).
 
 #include <cstdint>
 #include <memory>
@@ -50,54 +49,37 @@ struct SheetInfo {
     std::uint32_t columns = 0;
     // Top left cell of the used range, like `A1`; none for an empty sheet.
     std::optional<std::string> start;
-
-    [[nodiscard]] json::Value to_json() const;
     friend bool operator==(const SheetInfo&, const SheetInfo&) = default;
 };
 
-// A cell value with its type. JSON: `{"type": "float", "value": 1.5}`;
-// `empty` has no `value`.
+// A cell value with its type. JSON: `{"type": "float", "value": 1.5}`; `empty` has no `value`.
 struct Cell {
+    template <typename T, int Kind>
+    struct Of {
+        T value{};
+        friend bool operator==(const Of&, const Of&) = default;
+    };
+    // The Excel serial number when stored, and ISO 8601.
+    template <int Kind>
+    struct Time {
+        std::optional<double> serial;
+        std::string iso;
+        friend bool operator==(const Time&, const Time&) = default;
+    };
     struct Empty {
         friend bool operator==(const Empty&, const Empty&) = default;
     };
-    struct String {
-        std::string value;
-        friend bool operator==(const String&, const String&) = default;
-    };
-    struct Float {
-        double value = 0;
-        friend bool operator==(const Float&, const Float&) = default;
-    };
-    struct Int {
-        std::int64_t value = 0;
-        friend bool operator==(const Int&, const Int&) = default;
-    };
-    struct Bool {
-        bool value = false;
-        friend bool operator==(const Bool&, const Bool&) = default;
-    };
+    using String = Of<std::string, 0>;
+    using Float = Of<double, 1>;
+    using Int = Of<std::int64_t, 2>;
+    using Bool = Of<bool, 3>;
     // An error value such as `#DIV/0!`.
-    struct Error {
-        std::string value;
-        friend bool operator==(const Error&, const Error&) = default;
-    };
-    // A date and/or time: the Excel serial number when stored, and ISO 8601.
-    struct DateTime {
-        std::optional<double> serial;
-        std::string iso;
-        friend bool operator==(const DateTime&, const DateTime&) = default;
-    };
-    // A time span: serial days when stored, and an ISO 8601 duration such as `PT1H30M0S`.
-    struct Duration {
-        std::optional<double> serial;
-        std::string iso;
-        friend bool operator==(const Duration&, const Duration&) = default;
-    };
+    using Error = Of<std::string, 4>;
+    using DateTime = Time<0>;
+    // A time span; `iso` is an ISO 8601 duration such as `PT1H30M0S`.
+    using Duration = Time<1>;
 
     std::variant<Empty, String, Float, Int, Bool, Error, DateTime, Duration> v;
-
-    [[nodiscard]] json::Value to_json() const;
     friend bool operator==(const Cell&, const Cell&) = default;
 };
 
@@ -107,8 +89,6 @@ struct CellOut {
     Cell value;
     // Formula without the leading `=`; `value` is its cached result.
     std::optional<std::string> formula;
-
-    [[nodiscard]] json::Value to_json() const;
     friend bool operator==(const CellOut&, const CellOut&) = default;
 };
 
@@ -118,8 +98,6 @@ struct CellBlock {
     // The rectangle returned, in A1 notation.
     std::string range;
     std::vector<std::vector<CellOut>> rows;
-
-    [[nodiscard]] json::Value to_json() const;
     friend bool operator==(const CellBlock&, const CellBlock&) = default;
 };
 
