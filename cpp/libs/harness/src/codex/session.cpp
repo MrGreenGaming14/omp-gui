@@ -346,12 +346,15 @@ loa::contracts::Awaitable<Result<>> CodexSession::send(loa::contracts::Prompt pr
     co_return Result<>{};
 }
 loa::contracts::Awaitable<Result<>> CodexSession::interrupt() const {
-    auto turn = shared_->mapped<std::optional<std::string>>([](Mapper& mapper, const loa::core::DomWriter&) {
-        return Result<std::optional<std::string>>(mapper.turn_id());
-    });
+    auto turn = shared_->mapped<std::optional<std::string>>(
+        [](Mapper& mapper, const loa::core::DomWriter&) -> Result<std::optional<std::string>> {
+            if (auto id = mapper.turn_id()) return std::optional<std::string>(std::string(*id));
+            return std::optional<std::string>{};
+        });
     if (!turn) co_return std::unexpected(std::move(turn).error());
     if (!*turn) co_return Result<>{};
-    co_return done(co_await request("turn/interrupt", Object{{"threadId", thread_id_}, {"turnId", **turn}}));
+    Value params = Object{{"threadId", thread_id_}, {"turnId", **turn}};
+    co_return done(co_await request("turn/interrupt", std::move(params)));
 }
 loa::contracts::Awaitable<Result<>> CodexSession::answer(loa::core::NodeId decision, loa::contracts::Answer answer) const {
     auto reply = shared_->mapped<std::optional<Reply>>([&](Mapper& mapper, const loa::core::DomWriter& writer) {
@@ -393,7 +396,8 @@ loa::contracts::Awaitable<Result<>> CodexSession::set_effort(std::string effort)
 }
 loa::contracts::Awaitable<Result<>> CodexSession::compact(std::optional<std::string> instructions) const {
     if (instructions) co_return std::unexpected(AdapterError::Unsupported{HARNESS, "compaction instructions"});
-    co_return done(co_await request("thread/compact/start", Object{{"threadId", thread_id_}}));
+    Value params = Object{{"threadId", thread_id_}};
+    co_return done(co_await request("thread/compact/start", std::move(params)));
 }
 std::string_view CodexSession::harness() const { return HARNESS; }
 SessionState CodexSession::state() const { return shared_->state.get(); }

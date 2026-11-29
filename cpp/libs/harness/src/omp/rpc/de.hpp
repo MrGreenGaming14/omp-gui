@@ -45,6 +45,7 @@ inline bool get(const Json& v, Json& out) {
     out = v;
     return true;
 }
+template <typename T> bool get(const Json& v, std::vector<T>& out);
 template <typename T> bool get(const Json& v, std::optional<T>& out) {
     if (v.is_null()) return out.reset(), true;
     return get(v, out.emplace());

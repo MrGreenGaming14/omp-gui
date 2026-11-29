@@ -55,6 +55,7 @@ bool get(const Json& v, SnapshotNode& out);
 bool get(const Json& v, SnapshotStream& out);
 bool get(const Json& v, Op& out);
 
+template <typename T> bool get(const Json& v, std::vector<T>& out);
 template <typename T> bool get(const Json& v, std::optional<T>& out) {
     if (v.is_null()) return out.reset(), true;
     return get(v, out.emplace());
@@ -129,7 +130,7 @@ bool get(const Json& v, Op& out) {
     return true;
 }
 
-std::optional<DomEvent> dom_event(const Json& msg) {
+std::optional<DomEvent> decode_dom(const Json& msg) {
     const Json* kind = msg.find("kind");
     if (!msg.is_object() || !kind || !kind->as_string()) return {};
     const auto& k = *kind->as_string();
@@ -154,7 +155,7 @@ std::optional<DomEvent> dom_event(const Json& msg) {
     return {};
 }
 
-std::optional<Frame> frame(const Json& msg) {
+std::optional<Frame> decode_frame(const Json& msg) {
     const Json* type = msg.find("type");
     if (!msg.is_object() || !type || !type->as_string()) return {};
     const auto& t = *type->as_string();
@@ -205,8 +206,8 @@ std::string prop_from_wire(std::string_view wire) {
 }
 
 std::expected<Input, std::string> decode_input(const Json& msg) {
-    if (auto dom = dom_event(msg)) return Input{std::move(*dom)};
-    if (auto fr = frame(msg)) return Input{std::move(*fr)};
+    if (auto dom = decode_dom(msg)) return Input{std::move(*dom)};
+    if (auto fr = decode_frame(msg)) return Input{std::move(*fr)};
     return std::unexpected(std::string("data did not match any variant of untagged enum Input"));
 }
 

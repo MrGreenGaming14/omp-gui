@@ -559,7 +559,7 @@ struct Omp2Mapper::Impl {
         attrs.insert_or_assign(std::string(HANDLE_ATTR), handle_value(h));
         if (!validate_insert(app->second, kind(e), attrs)) return insert_ext(w, h);
         auto str_attr = [&](std::string_view name) -> std::optional<std::string> {
-            if (auto it = attrs.find(name); it != attrs.end()) if (auto s = it->second.as_str()) return *s;
+            if (auto it = attrs.find(name); it != attrs.end()) if (auto s = it->second.as_str()) return std::string(*s);
             return std::nullopt;
         };
         auto status = str_attr(attr::STATUS);

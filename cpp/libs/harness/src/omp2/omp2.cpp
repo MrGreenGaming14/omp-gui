@@ -192,7 +192,8 @@ Awaitable<Result<>> Omp2Session::set_model(ModelSelection selection) const {
     if (!split)
         co_return std::unexpected(AdapterError(AdapterError::Protocol{
             std::format("omp2 models are `provider/model`, got `{}`", selection.model)}));
-    auto result = co_await call("set_model", Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}});
+    Value params = Object{{"provider", std::move(split->first)}, {"modelId", std::move(split->second)}};
+    auto result = co_await call("set_model", std::move(params));
     if (!result) co_return std::unexpected(std::move(result).error());
     co_return set_root(attr::MODEL, selection.model);
 }
@@ -215,7 +216,8 @@ Awaitable<Result<std::vector<HarnessModel>>> Omp2Session::models() const {
 }
 
 Awaitable<Result<>> Omp2Session::set_effort(std::string effort) const {
-    auto result = co_await call("set_thinking_level", Object{{"level", effort}});
+    Value params = Object{{"level", effort}};
+    auto result = co_await call("set_thinking_level", std::move(params));
     if (!result) co_return std::unexpected(std::move(result).error());
     co_return set_root(attr::EFFORT, effort);
 }
@@ -273,8 +275,9 @@ Awaitable<Result<std::pair<std::unique_ptr<Omp2Session>, std::optional<std::stri
     auto rpc = kit::StdioRpc<Frames>::spawn(executor, *cmd, Frames{}, shared);
     if (!rpc) co_return std::unexpected(rpc_error(std::move(rpc).error()));
     auto session = std::unique_ptr<Omp2Session>(new Omp2Session(std::make_unique<Omp2Session::Impl>(shared, std::move(*rpc))));
-    auto subscribed = co_await session->impl_->rpc.request_as(Value(session->impl_->rpc.next_id()), "set_dom_subscription",
-                                                              Object{{"enabled", true}});
+    Value sub_id(session->impl_->rpc.next_id());
+    Value sub_params = Object{{"enabled", true}};
+    auto subscribed = co_await session->impl_->rpc.request_as(std::move(sub_id), "set_dom_subscription", std::move(sub_params));
     if (!subscribed) {
         const auto* refused = subscribed.error().get<RpcError::Command>();
         AdapterError error = refused ? AdapterError(AdapterError::Version{
