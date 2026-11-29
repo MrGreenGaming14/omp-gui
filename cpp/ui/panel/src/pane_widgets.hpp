@@ -57,7 +57,12 @@ inline void stretch(QWidget* parent) { static_cast<QBoxLayout*>(parent->layout()
 // A ghost caption button with an optional icon; disabled without `on`.
 inline QPushButton* ghost(std::string_view label, std::optional<Icon> icon, std::function<void()> on) {
     auto* b = kw::text_button(label, ButtonKind::ghost(), std::move(on));
-    if (icon) b->setIcon(kit::qicon(*icon, TextRole::Caption, Tone::Normal));
+    b->setFont(loa::ui::kit::qt::font(TextRole::Caption)); // Rust: `text(label).size(Caption)`
+    if (icon) {
+        b->setIcon(kit::qicon(*icon, TextRole::Caption, Tone::Normal));
+        const int s = static_cast<int>(std::lround(theme::text_size(TextRole::Caption)));
+        b->setIconSize(QSize(s, s));
+    }
     b->setAccessibleName(qs(label));
     return b;
 }

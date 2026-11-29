@@ -6,6 +6,7 @@
 #include <optional>
 
 #include <QWidget>
+#include <QPointer>
 
 #include "loa/ui/shell/keymap.hpp"
 #include "loa/ui/shell/layout.hpp"
@@ -16,6 +17,7 @@ class QLineEdit;
 class QVBoxLayout;
 class QHBoxLayout;
 class QScrollArea;
+class QScrollBar;
 
 namespace loa::ui::shell {
 
@@ -58,6 +60,10 @@ class ShellView : public QWidget {
     QWidget* center_slot_ = nullptr;
     QWidget* panel_body_ = nullptr;
     QWidget* panel_slot_ = nullptr;
+    // The panel tab bar's scroll offset, kept across rebuilds; a `SnapTo` waiting for the bar's range.
+    QPointer<QScrollBar> panel_tabs_bar_;
+    int panel_tabs_offset_ = 0;
+    std::optional<float> panel_tabs_snap_;
     // The splitter grab areas, kept across renders so a drag keeps its mouse grab.
     QWidget* sidebar_edge_ = nullptr;
     QWidget* panel_edge_ = nullptr;

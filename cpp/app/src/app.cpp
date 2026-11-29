@@ -274,7 +274,7 @@ App::App(Services services, rt::RuntimeParts runtime, Backends backends, shell::
           ui::session::composer::State{}, shell::Keymap::defaults(palette::current_platform())),
       palette(palette::current_platform()),
       files(ctx.runtime.cwd(), std::make_shared<ui::app::LocalFs>()),
-      terminal(ui::terminal::Metrics{}, ui::terminal::LocalShell::login_shell(ctx.runtime.cwd())),
+      terminal(ui::terminal::Metrics{.font_size = ui::kit::theme::text_size(ui::kit::theme::TextRole::Label)}, ui::terminal::LocalShell::login_shell(ctx.runtime.cwd())),
       usage(ctx.services.host.usage) {}
 
 std::pair<std::unique_ptr<App>, Task> App::build(Services services, AppParts parts) {

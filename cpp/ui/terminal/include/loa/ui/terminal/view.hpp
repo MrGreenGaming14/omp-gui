@@ -22,9 +22,10 @@ namespace loa::ui::terminal {
 // The kit `PanelPane` of the terminal tab.
 inline constexpr loa::ui::kit::widgets::PanelPane TERMINAL_PANE{"terminal", "Terminal", loa::view::theme::Icon::Terminal};
 
-// The grid metrics of a monospaced `font` (cell width from a sample run, line height 1.25).
-[[nodiscard]] Metrics measure(const QFont& font);
-// `measure` of the kit `Mono` font.
+// The grid metrics of the kit monospace family at `font_size` px, unhinted (cell width from a sample
+// run, line height 1.25), as Rust's `Metrics::measure` gets them from cosmic-text.
+[[nodiscard]] Metrics measure(float font_size);
+// `measure` at the `Label` size, the panel terminal's font (Rust `app.rs`).
 [[nodiscard]] Metrics default_metrics();
 
 // One terminal's grid, drawn from its emulator; mouse and keys become `CanvasEvent`s.
@@ -57,6 +58,7 @@ class Canvas : public QWidget {
     TabId tab_;
     const Emulator* emulator_ = nullptr;
     Metrics metrics_;
+    bool measured_ = false;
     bool selecting_ = false;
     std::optional<GridSize> sent_grid_;
     // A resize report is queued to the end of the event-loop turn (see `resizeEvent`).

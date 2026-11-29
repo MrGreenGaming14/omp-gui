@@ -68,22 +68,34 @@ void AgentsView::render(const agents::State& state) {
         }
         if (job.running()) add(head, action("Cancel", send(m::Cancel{n})));
         if (!job.output().empty()) add(head, action(job.expanded() ? "Collapse" : "Expand", send(m::Toggle{n})));
-        head->setMinimumHeight(px(list_row_height()));
-        col->addWidget(head);
+        head->setFixedHeight(px(list_row_height()));
+        // Rust: a `Column` of the head and what shows below it, without spacing between them.
+        auto* block = vcol({head});
+        col->addWidget(block);
 
         if (job.expanded()) {
             const bool full = state.is_full(n);
             const std::string_view out = job.output();
-            auto* body = vcol({kw::label(full ? out : out.substr(job.tail_start()), TextRole::Mono, Tone::Normal)}, spi(SpaceRole::S));
+            // Rust: monospace at the `Label` size, padded [S, M].
+            auto* text = kw::label(full ? out : out.substr(job.tail_start()), TextRole::Mono, Tone::Normal);
+            auto font = text->font();
+            font.setPixelSize(px(theme::text_size(TextRole::Label)));
+            text->setFont(font);
+            text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // Rust clips; never widens the list
+            auto* body = vcol({text}, spi(SpaceRole::S));
             if (job.line_count() > agents::TAIL_LINES) {
                 const auto label = full ? std::format("Show last {} lines", agents::TAIL_LINES) : std::format("Show all {} lines", job.line_count());
                 add(body, action(label, send(m::ToggleFull{n})));
             }
-            col->addWidget(surface(body, Surface::Raised, spi(SpaceRole::S)));
+            auto* box = surface(body, Surface::Raised, 0);
+            box->layout()->setContentsMargins(spi(SpaceRole::M), spi(SpaceRole::S), spi(SpaceRole::M), spi(SpaceRole::S));
+            add(block, box);
         } else if (const auto last = job.last_line(); !last.empty()) {
-            auto* line = hrow({kw::label(last, TextRole::Caption, Tone::Muted)});
+            auto* last_label = kw::label(last, TextRole::Caption, Tone::Muted);
+            last_label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            auto* line = hrow({last_label});
             line->layout()->setContentsMargins(spi(SpaceRole::Xl), 0, 0, 0);
-            col->addWidget(line);
+            add(block, line);
         }
     }
     col->addStretch(1);

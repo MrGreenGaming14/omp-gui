@@ -46,6 +46,8 @@ constexpr std::chrono::milliseconds FEED_POLL{100};
 // The section of the palette's commands.
 constexpr std::string_view SECTION = "Tools";
 constexpr std::string_view WAITING = "Remote host question waiting: ";
+// The remote shell's font size (Rust `tools/mod.rs` measures its grid at 13 px).
+constexpr float REMOTE_FONT_SIZE = 13.0F;
 
 loa::app::Message wrap(tools::Message m) { return State::message(std::move(m)); }
 
@@ -114,7 +116,7 @@ State::State(Ctx& ctx, Remote remote, SshPaths ssh)
       ssh_(std::move(ssh)),
       // No active project: toggles apply to the empty project key, the defaults.
       project_(ctx.runtime.project().value_or("")),
-      terminal_(terminal::Metrics{}, terminal::LocalShell::login_shell(ctx.runtime.cwd())) {
+      terminal_(terminal::Metrics{.font_size = REMOTE_FONT_SIZE}, terminal::LocalShell::login_shell(ctx.runtime.cwd())) {
     terminal_.with_remote(std::make_shared<adapters::SshPty>(remote_.service));
 }
 
