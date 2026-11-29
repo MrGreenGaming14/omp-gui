@@ -1,7 +1,7 @@
 #pragma once
 
-// Audit log of every remote action, refused and denied ones included, behind the `AuditSink`
-// port: `SqliteAudit` (table `remote_audit`) for the app, `MemoryAudit` for tests.
+// Audit log of every remote action, refused and denied ones included, in the SQLite table
+// `remote_audit` (`MemoryAudit`: the same log in an in-memory database).
 
 #include <array>
 #include <chrono>
@@ -30,7 +30,7 @@ inline constexpr std::array<Action, 6> ALL_ACTIONS{Action::read, Action::write, 
 [[nodiscard]] std::string_view to_string(Action action) noexcept;
 [[nodiscard]] std::optional<Action> parse_action(std::string_view text) noexcept;
 // Whether the action changes the host (writes, edits, commands, terminals).
-[[nodiscard]] bool mutates(Action action) noexcept;
+[[nodiscard]] constexpr bool mutates(Action action) noexcept { return action != Action::read && action != Action::list; }
 
 // How an action ended; `ok` includes a command's non-zero exit.
 enum class Outcome { ok, error, refused, denied, cancelled, timed_out };
@@ -73,55 +73,38 @@ struct AuditQuery {
     // Only rows with a smaller id (paging backwards).
     std::optional<std::int64_t> before_id;
     std::size_t limit = 0;
-
-    [[nodiscard]] std::size_t effective_limit() const noexcept { return limit == 0 ? 200 : limit; }
-    [[nodiscard]] bool matches(const AuditRecord& r) const;
-};
-
-// Milliseconds since the Unix epoch (0 before it), as the `at_ms` column stores them.
-[[nodiscard]] std::int64_t to_ms(Time t) noexcept;
-[[nodiscard]] Time from_ms(std::int64_t ms) noexcept;
-
-// Where audit rows go. Thread-safe.
-class AuditSink {
-  public:
-    virtual ~AuditSink() = default;
-    // Appends a row and returns its id.
-    [[nodiscard]] virtual Result<std::int64_t> record(NewRecord r) = 0;
-    [[nodiscard]] virtual Result<std::vector<AuditRecord>> query(const AuditQuery& q) const = 0;
-    [[nodiscard]] Result<std::optional<AuditRecord>> last() const;
-};
-
-// Rows kept in memory.
-class MemoryAudit final : public AuditSink {
-  public:
-    [[nodiscard]] Result<std::int64_t> record(NewRecord r) override;
-    [[nodiscard]] Result<std::vector<AuditRecord>> query(const AuditQuery& q) const override;
-
-  private:
-    mutable std::mutex mu_;
-    std::vector<AuditRecord> rows_;
 };
 
 // The `CREATE TABLE remote_audit` and index statements, byte for byte the Rust `SCHEMA`.
 extern const std::string_view AUDIT_SCHEMA;
 
-// Rows in the `remote_audit` table of an SQLite database.
-class SqliteAudit final : public AuditSink {
+// Rows in the `remote_audit` table of an SQLite database. Thread-safe.
+class AuditSink {
   public:
     // Opens (and creates) the log in the database at `path`.
-    [[nodiscard]] static Result<std::unique_ptr<SqliteAudit>> open(const std::filesystem::path& path);
-    ~SqliteAudit() override;
-    SqliteAudit(const SqliteAudit&) = delete;
-    SqliteAudit& operator=(const SqliteAudit&) = delete;
+    [[nodiscard]] static Result<std::unique_ptr<AuditSink>> open(const std::filesystem::path& path);
+    ~AuditSink();
+    AuditSink(const AuditSink&) = delete;
+    AuditSink& operator=(const AuditSink&) = delete;
 
-    [[nodiscard]] Result<std::int64_t> record(NewRecord r) override;
-    [[nodiscard]] Result<std::vector<AuditRecord>> query(const AuditQuery& q) const override;
+    // Appends a row and returns its id.
+    [[nodiscard]] Result<std::int64_t> record(NewRecord r);
+    [[nodiscard]] Result<std::vector<AuditRecord>> query(const AuditQuery& q) const;
+    [[nodiscard]] Result<std::optional<AuditRecord>> last() const;
+
+  protected:
+    explicit AuditSink(sqlite3* db) : db_(db) {}
 
   private:
-    explicit SqliteAudit(sqlite3* db) : db_(db) {}
     mutable std::mutex mu_;
     sqlite3* db_;
+};
+using SqliteAudit = AuditSink;
+
+// A log in a private in-memory database.
+class MemoryAudit final : public AuditSink {
+  public:
+    MemoryAudit();
 };
 
 } // namespace loa::remote

@@ -29,13 +29,16 @@ struct FileAttributes {
     std::optional<std::uint32_t> atime;
     std::optional<std::uint32_t> mtime;
 
-    [[nodiscard]] bool is_symlink() const noexcept;
-    [[nodiscard]] bool is_dir() const noexcept;
-    [[nodiscard]] bool is_regular() const noexcept;
+    [[nodiscard]] bool is_type(std::uint32_t bits) const noexcept { return permissions && (*permissions & 0170000) == bits; }
+    [[nodiscard]] bool is_symlink() const noexcept { return is_type(0120000); }
+    [[nodiscard]] bool is_dir() const noexcept { return is_type(0040000); }
+    [[nodiscard]] bool is_regular() const noexcept { return is_type(0100000); }
 };
 
 // Whether the error is the server answering (the channel still works).
-[[nodiscard]] bool is_server_status(const Error& e) noexcept;
+[[nodiscard]] inline bool is_server_status(const Error& e) noexcept {
+    return e.kind() == ErrorKind::sftp && e.reason().starts_with("status:");
+}
 
 class Sftp {
   public:
@@ -60,10 +63,15 @@ class Sftp {
   private:
     Sftp(std::shared_ptr<Link> link, ssh_channel channel, std::string host) : link_(std::move(link)), channel_(channel), host_(std::move(host)) {}
 
-    Result<void> send(const std::string& packet);
-    Result<std::string> receive();
-    // One request (type, body after the id) and its reply.
-    Result<Reply> request(std::uint8_t type, const std::string& body);
+    // Sends a packet and receives the next one (`mu_` held).
+    Result<std::string> exchange(const std::string& packet);
+    // One request for `what path`: a reply of type `want`, or a status listed in `pass`; other
+    // statuses and replies are errors.
+    Result<Reply> call(std::uint8_t type, const std::string& body, std::string_view what, std::string_view path, std::uint8_t want,
+                       std::initializer_list<std::uint32_t> pass = {});
+    // `call` for a reply whose body starts with a string (a handle, data).
+    Result<std::string> call_string(std::uint8_t type, const std::string& body, std::string_view what, std::string_view path,
+                                    std::uint8_t want);
 
     std::shared_ptr<Link> link_;
     ssh_channel channel_;
