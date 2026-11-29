@@ -397,6 +397,17 @@ float splitter_width() { return theme::sp(SpaceRole::Xs) + 2.0F; }
 
 // ---- form.hpp ------------------------------------------------------------------------------
 
+// iced's default text size, for widgets Rust leaves unsized.
+constexpr float ICED_TEXT_SIZE = 16.0F;
+
+namespace {
+// Rust `text_input` without `.size()`, padded `S`.
+void iced_input(QLineEdit& input) {
+    input.setFont(qt::family_font(theme::tokens()->font(TextRole::Body), ICED_TEXT_SIZE));
+    input.setStyleSheet(QString::fromStdString("QLineEdit { " + qt::line_edit_padding(theme::sp(SpaceRole::S), theme::sp(SpaceRole::S)) + "}"));
+}
+} // namespace
+
 QWidget* form_view(const Form& form, const std::map<std::string, std::string, std::less<>>& errors,
                    std::function<void(std::string_view, std::string)> on_edit, std::function<void()> on_submit, QWidget* parent) {
     const auto t = theme::tokens();
@@ -416,6 +427,7 @@ QWidget* form_view(const Form& form, const std::map<std::string, std::string, st
         auto* field = new QVBoxLayout;
         field->setSpacing(0);
         auto* input = new QLineEdit(QString::fromStdString(form.get(f.key)));
+        iced_input(*input);
         input->setPlaceholderText(qs(f.placeholder));
         input->setAccessibleName(qs(f.label));
         const std::string_view key = f.key;
@@ -426,7 +438,12 @@ QWidget* form_view(const Form& form, const std::map<std::string, std::string, st
             if (*submit) (*submit)();
         });
         field->addWidget(input);
-        if (const auto e = errors.find(f.key); e != errors.end()) field->addWidget(label(e->second, TextRole::Caption, Tone::Danger));
+        if (const auto e = errors.find(f.key); e != errors.end()) {
+            // iced wraps a long error under its field instead of widening the form.
+            auto* error = label(e->second, TextRole::Caption, Tone::Danger);
+            error->setWordWrap(true);
+            field->addWidget(error);
+        }
         row->addLayout(field, 1);
         col->addLayout(row);
     }
@@ -468,6 +485,7 @@ QWidget* list_editor(std::span<const std::string> items, std::function<void(std:
     add_row->setSpacing(spi(SpaceRole::S));
     auto* input = new QLineEdit(qs(draft));
     input->setAccessibleName(QStringLiteral("new item"));
+    iced_input(*input);
     auto add = std::make_shared<std::function<void()>>(std::move(on_add));
     if (on_draft) QObject::connect(input, &QLineEdit::textEdited, input, [on_draft = std::move(on_draft)](const QString& v) { on_draft(v.toStdString()); });
     QObject::connect(input, &QLineEdit::returnPressed, input, [add] {
