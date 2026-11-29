@@ -22,7 +22,7 @@
 #include "loa/app/routes.hpp"
 #include "loa/settings/updates.hpp"
 #include "loa/ui/settings/updates/state.hpp"
-#include "loa/updater/service.hpp"
+#include "loa/updater/updater.hpp"
 
 namespace loa::p2p {
 struct PeerInfo;

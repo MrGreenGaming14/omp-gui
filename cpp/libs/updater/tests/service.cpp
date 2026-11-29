@@ -13,10 +13,7 @@
 
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/tempfile.hpp"
-#include "loa/updater/feeds.hpp"
-#include "loa/updater/service.hpp"
-#include "loa/updater/state.hpp"
-#include "loa/updater/unpack.hpp"
+#include "loa/updater/updater.hpp"
 
 using namespace loa::updater;
 using loa::settings::ArchiveFormat;

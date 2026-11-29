@@ -1,17 +1,12 @@
-#include "loa/updater/gates.hpp"
-
 #include <algorithm>
 #include <deque>
 #include <future>
-#include <limits>
 
 #include "util.hpp"
 
 namespace loa::updater {
 
 using namespace detail;
-
-// ---- JSON ----------------------------------------------------------------------------------
 
 bool json_equal(const Json& a, const Json& b) {
     const auto* oa = a.as_object();
@@ -38,61 +33,6 @@ bool json_equal(const Json& a, const Json& b) {
     return a == b;
 }
 
-namespace {
-
-Json strings(const auto& items) {
-    Array out;
-    for (const auto& s : items) out.emplace_back(s);
-    return out;
-}
-
-} // namespace
-
-Json to_json(const ToolSchema& v) { return Object{{"name", v.name}, {"input_schema", v.input_schema}}; }
-
-Json to_json(const ConfigSchema& v) {
-    Object renamed;
-    for (const auto& [k, to] : v.renamed) renamed.emplace_back(k, to);
-    return Object{{"keys", strings(v.keys)}, {"open", strings(v.open)}, {"renamed", std::move(renamed)}};
-}
-
-Json to_json(const ContractFailure& v) { return Object{{"test", v.test}, {"diff", v.diff}}; }
-
-Json to_json(const ChangelogReview& v) { return Object{{"breaking", strings(v.breaking)}, {"removed", strings(v.removed)}}; }
-
-Json to_json(const OmpGates& v) {
-    Object used;
-    for (const auto& [tool, fields] : v.used_tools) used.emplace_back(tool, strings(fields));
-    Array migrations;
-    for (const auto& [from, to] : v.migrations) migrations.emplace_back(Array{Json(std::uint64_t{from}), Json(std::uint64_t{to})});
-    return Object{{"used_tools", std::move(used)},
-                  {"written_keys", strings(v.written_keys)},
-                  {"migrations", std::move(migrations)},
-                  {"rpc_supported", Object{{"start", std::uint64_t{v.rpc_supported.first}}, {"end", std::uint64_t{v.rpc_supported.second}}}}};
-}
-
-std::expected<OmpGates, std::string> omp_gates_from_json(const Json& v) {
-    return decoding([&] {
-        const auto& o = object(v, "struct OmpGates");
-        OmpGates g;
-        for (const auto& [tool, fields] : object(required(o, "used_tools"), "a map")) {
-            auto& set = g.used_tools[tool];
-            for (const auto& f : array(fields)) set.insert(string(f));
-        }
-        for (const auto& k : array(required(o, "written_keys"))) g.written_keys.insert(string(k));
-        for (const auto& m : array(required(o, "migrations"))) {
-            const auto& pair = array(m);
-            if (pair.size() != 2) throw DecodeError{"invalid length, expected a tuple of size 2"};
-            g.migrations.emplace(u32(pair[0]), u32(pair[1]));
-        }
-        const auto& range = object(required(o, "rpc_supported"), "struct RangeInclusive");
-        g.rpc_supported = {u32(required(range, "start")), u32(required(range, "end"))};
-        return g;
-    });
-}
-
-// ---- OmpGates and ConfigSchema ----------------------------------------------------------------
-
 OmpGates OmpGates::defaults() {
     OmpGates g;
     // Tools the app calls (bash command and todo for jobs, the bridged tools with omp's own schemas).
@@ -111,8 +51,6 @@ bool ConfigSchema::accepts(std::string_view key) const {
         if (open.contains(std::string(key.substr(0, at)))) return true;
     return false;
 }
-
-// ---- Tool schema diff ----------------------------------------------------------------------
 
 namespace {
 
@@ -139,12 +77,6 @@ std::set<std::string> required_of(const Json& schema) {
     return out;
 }
 
-const Json* prop(const Object& o, std::string_view key) {
-    for (const auto& [k, v] : o)
-        if (k == key) return &v;
-    return nullptr;
-}
-
 const Json* resolve(const Json& schema, std::span<const std::string> segments);
 
 // The schema at `segments`, descending through properties and array items; empty is the schema itself.
@@ -157,7 +89,7 @@ const Json* resolve(const Json& schema, std::span<const std::string> segments) {
     const auto* parent = resolve_node(schema, segments.first(segments.size() - 1));
     if (!parent) return nullptr;
     const auto* props = properties(*parent);
-    return props ? prop(*props, segments.back()) : nullptr;
+    return props ? detail::field(*props, segments.back()) : nullptr;
 }
 
 std::string join(std::span<const std::string> parent, std::string_view field) {
@@ -186,7 +118,7 @@ std::optional<std::string> find_rename(const Json& old_schema, const Json& new_s
     const auto* after = properties(*new_parent);
     if (!before || !after) return std::nullopt;
     for (const auto& [name, schema] : *after)
-        if (!prop(*before, name) && json_equal(schema, field)) return name;
+        if (!detail::field(*before, name) && json_equal(schema, field)) return name;
     return std::nullopt;
 }
 
@@ -265,7 +197,7 @@ CheckResult check_tool_schemas(const std::vector<ToolSchema>& old_tools, const s
         const auto required = required_of(tool.input_schema);
         const auto r = renamed.find(tool.name);
         for (const auto& [field, _] : *new_props) {
-            if (prop(*old_props, field) || (r != renamed.end() && r->second.contains(field))) continue;
+            if (detail::field(*old_props, field) || (r != renamed.end() && r->second.contains(field))) continue;
             const bool is_required = required.contains(field);
             // A newly required field of a used tool is already harmful.
             if (!(is_required && used.contains(tool.name)))
@@ -276,8 +208,6 @@ CheckResult check_tool_schemas(const std::vector<ToolSchema>& old_tools, const s
     harmful.insert(harmful.end(), info.begin(), info.end());
     return clean ? CheckResult::pass(GateCheck::ToolSchemas, std::move(harmful)) : CheckResult::harmful(GateCheck::ToolSchemas, std::move(harmful));
 }
-
-// ---- Other checks --------------------------------------------------------------------------
 
 CheckResult check_session_format(std::uint32_t old_version, std::uint32_t new_version,
                                  const std::set<std::pair<std::uint32_t, std::uint32_t>>& migrations) {
@@ -357,8 +287,6 @@ CheckResult check_changelog(const ChangelogReview& review) {
     return CheckResult::flag(GateCheck::Changelog, std::move(details));
 }
 
-// ---- Changelog review ----------------------------------------------------------------------
-
 const std::string_view REVIEW_PROMPT =
     "You review a changelog for an app that drives this coding agent through its "
     "tools, its RPC protocol, its session file format and its config keys. Reply "
@@ -420,19 +348,20 @@ std::string changelog_text(const std::vector<std::pair<Version, std::string>>& n
     return out;
 }
 
-// ---- run_gates -----------------------------------------------------------------------------
-
 namespace {
 
-// Runs `check` over both versions' answers, or fails naming the version whose port failed.
-template <typename A, typename B, typename F>
-CheckResult pair(GateCheck check, PortResult<A> old_answer, PortResult<B> new_answer, F&& f) {
+// Runs `f` over both versions' answers, or fails naming the version whose port failed.
+template <typename A, typename F>
+CheckResult both(GateCheck check, PortResult<A> old_answer, PortResult<A> new_answer, F&& f) {
     if (!old_answer) return CheckResult::failed_to_run(check, "current version: " + old_answer.error());
     if (!new_answer) return CheckResult::failed_to_run(check, "staged version: " + new_answer.error());
     return f(std::move(*old_answer), std::move(*new_answer));
 }
 
-struct Unit {};
+template <typename A, typename F>
+CheckResult staged(GateCheck check, PortResult<A> answer, F&& f) {
+    return answer ? f(*answer) : CheckResult::failed_to_run(check, "staged version: " + answer.error());
+}
 
 template <typename F>
 auto spawn(F&& f) {
@@ -451,25 +380,20 @@ GateReport run_gates(std::string_view product, const Version& from, const Versio
         running.push_back(spawn([&] {
             auto o = spawn([&] { return probe.tools(old_exe); });
             auto n = probe.tools(new_exe);
-            return pair(GateCheck::ToolSchemas, o.get(), std::move(n), [&](auto a, auto b) { return check_tool_schemas(a, b, gates.used_tools); });
+            return both(GateCheck::ToolSchemas, o.get(), std::move(n), [&](auto a, auto b) { return check_tool_schemas(a, b, gates.used_tools); });
         }));
         running.push_back(spawn([&] {
             auto o = spawn([&] { return probe.session_version(old_exe); });
             auto n = probe.session_version(new_exe);
-            return pair(GateCheck::SessionFormat, o.get(), std::move(n), [&](auto a, auto b) { return check_session_format(a, b, gates.migrations); });
+            return both(GateCheck::SessionFormat, o.get(), std::move(n), [&](auto a, auto b) { return check_session_format(a, b, gates.migrations); });
         }));
         running.push_back(spawn([&] {
-            return pair(GateCheck::ConfigSchema, PortResult<Unit>(Unit{}), probe.config_keys(new_exe),
-                        [&](Unit, const ConfigSchema& s) { return check_config_schema(gates.written_keys, s); });
+            return staged(GateCheck::ConfigSchema, probe.config_keys(new_exe), [&](const auto& s) { return check_config_schema(gates.written_keys, s); });
         }));
         running.push_back(spawn([&] {
-            return pair(GateCheck::RpcProtocol, PortResult<Unit>(Unit{}), probe.protocol_versions(new_exe),
-                        [&](Unit, const std::vector<std::uint32_t>& o) { return check_rpc_protocol(o, gates.rpc_supported); });
+            return staged(GateCheck::RpcProtocol, probe.protocol_versions(new_exe), [&](const auto& o) { return check_rpc_protocol(o, gates.rpc_supported); });
         }));
-        running.push_back(spawn([&] {
-            return pair(GateCheck::ContractTests, PortResult<Unit>(Unit{}), probe.run(new_exe),
-                        [&](Unit, const std::vector<ContractFailure>& f) { return check_contract(f); });
-        }));
+        running.push_back(spawn([&] { return staged(GateCheck::ContractTests, probe.run(new_exe), [](const auto& f) { return check_contract(f); }); }));
     }
     if (inputs.reviewer) {
         running.push_back(spawn([&] {

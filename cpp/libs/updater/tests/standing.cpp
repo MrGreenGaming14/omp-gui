@@ -1,7 +1,6 @@
 #include <doctest/doctest.h>
 
-#include "loa/updater/decision.hpp"
-#include "loa/updater/peers.hpp"
+#include "loa/updater/updater.hpp"
 
 using namespace loa::updater;
 using loa::settings::CheckResult;

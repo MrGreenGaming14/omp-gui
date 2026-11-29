@@ -19,8 +19,7 @@
 #include "loa/ui/kit/theme.hpp"
 #include "loa/ui/kit/widgets.hpp"
 #include "loa/ui/settings/updates/view.hpp"
-#include "loa/updater/peers.hpp"
-#include "loa/updater/signature.hpp"
+#include "loa/updater/updater.hpp"
 
 namespace loa::app::areas::updater {
 
