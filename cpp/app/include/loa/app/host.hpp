@@ -59,6 +59,7 @@ class AppView : public QWidget {
     void apply(const UiOp& op);
 
     [[nodiscard]] ui::shell::ShellView* shell() const { return shell_; }
+    [[nodiscard]] ui::shell::PaletteView* palette() const { return palette_; }
     [[nodiscard]] ui::session::composer::ComposerView* composer() const { return composer_; }
 
   protected:
