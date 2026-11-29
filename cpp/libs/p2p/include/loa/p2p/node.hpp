@@ -51,7 +51,7 @@ inline constexpr std::size_t EVENT_CAPACITY = 256;
 [[nodiscard]] std::vector<std::string> local_protocols();
 
 // Default directory of the node's stores inside the app data directory.
-[[nodiscard]] std::filesystem::path data_dir(const std::filesystem::path& app_data);
+[[nodiscard]] inline std::filesystem::path data_dir(const std::filesystem::path& app_data) { return app_data / "node"; }
 
 // How the node runs. `NodeConfig::make` gives the app defaults.
 struct NodeConfig {
@@ -117,7 +117,7 @@ struct Changed {
 } // namespace node_event
 using NodeEvent = std::variant<node_event::Changed, PromptRequested, AnswerRequested>;
 
-// One subscriber of a node's events (Rust `broadcast::Receiver<NodeEvent>`).
+// One subscriber of a node's events.
 class NodeEvents {
   public:
     struct Queue {
@@ -132,8 +132,7 @@ class NodeEvents {
 
     // The next event, or how many were skipped after falling behind; none on timeout.
     [[nodiscard]] std::optional<std::expected<NodeEvent, std::uint64_t>> recv(std::chrono::milliseconds timeout);
-    // `recv` without waiting.
-    [[nodiscard]] std::optional<std::expected<NodeEvent, std::uint64_t>> try_recv();
+    [[nodiscard]] std::optional<std::expected<NodeEvent, std::uint64_t>> try_recv() { return recv(std::chrono::milliseconds(0)); }
 
   private:
     std::shared_ptr<Queue> queue_;

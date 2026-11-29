@@ -15,6 +15,25 @@ using trust::Request;
 
 NodeError grant_error(const trust::TrustError& error) { return NodeError(NodeError::Kind::grant, error.to_string()); }
 
+namespace {
+
+// The value of a grant store call; its error thrown as a `grant` error.
+template <class T>
+T granted(trust::Result<T> r) {
+    if (!r) throw grant_error(r.error());
+    if constexpr (!std::is_void_v<T>) return std::move(*r);
+}
+
+// Copies `bytes` into a fixed-size array; false when the sizes differ.
+template <class A>
+bool fill(A& out, const Bytes& bytes) {
+    if (bytes.size() != out.size()) return false;
+    std::ranges::copy(bytes, out.begin());
+    return true;
+}
+
+} // namespace
+
 bool GrantGate::allows(const bus::NodeKey& peer, const Request& request, std::int64_t now) const {
     auto grants = live_grants(peer, now);
     return std::ranges::any_of(grants, [&](const trust::VerifiedGrant& g) { return g.authorize(request, now).has_value(); });
@@ -89,46 +108,42 @@ GrantService::GrantService(std::shared_ptr<trust::GrantStore> store_, trust::Nod
       renew_margin_ms(renew_margin_ms_) {}
 
 Result<> GrantService::challenge(const NodeId& peer, Stream& stream) const {
-    auto challenge = trust::Challenge::random();
-    if (!challenge) return std::unexpected(grant_error(challenge.error()));
-    wire::Frame frame{wire::Body(wire::Challenge{Bytes(challenge->bytes.begin(), challenge->bytes.end())})};
-    auto reply = wire::call<wire::Frame>(stream, frame);
-    if (!reply) return std::unexpected(reply.error());
-    const auto* present = reply->body ? std::get_if<wire::Present>(&*reply->body) : nullptr;
-    if (!present) return fail(NodeError::Kind::protocol, "expected the requester's grants");
-    const trust::Verifier verifier(key(), *store);
-    const auto now = now_ms();
-    std::vector<trust::VerifiedGrant> proven;
-    for (const auto& grant : present->grants) {
-        trust::Proof proof;
-        if (grant.proof.size() != proof.bytes.size()) continue;
-        std::ranges::copy(grant.proof, proof.bytes.begin());
-        auto verified = verifier.verify(trust::Presented{grant.token, &proof}, peer, *challenge, now);
-        if (verified) proven.push_back(std::move(*verified));
-        else loa::runtime::log::debug("p2p", "presented grant from " + peer.to_string() + " refused: " + verified.error().to_string());
-    }
-    access->set(trust::to_bus(peer), std::move(proven));
-    return {};
+    return guard([&] {
+        const auto challenge = granted(trust::Challenge::random());
+        wire::Frame frame{wire::Body(wire::Challenge{Bytes(challenge.bytes.begin(), challenge.bytes.end())})};
+        auto reply = must(wire::call<wire::Frame>(stream, frame));
+        const auto* present = reply.body ? std::get_if<wire::Present>(&*reply.body) : nullptr;
+        if (!present) raise(NodeError::Kind::protocol, "expected the requester's grants");
+        const trust::Verifier verifier(key(), *store);
+        const auto now = now_ms();
+        std::vector<trust::VerifiedGrant> proven;
+        for (const auto& grant : present->grants) {
+            trust::Proof proof;
+            if (!fill(proof.bytes, grant.proof)) continue;
+            auto verified = verifier.verify(trust::Presented{grant.token, &proof}, peer, challenge, now);
+            if (verified) proven.push_back(std::move(*verified));
+            else loa::runtime::log::debug("p2p", "presented grant from " + peer.to_string() + " refused: " + verified.error().to_string());
+        }
+        access->set(trust::to_bus(peer), std::move(proven));
+    });
 }
 
 Result<> GrantService::present(const NodeId& peer, Stream& stream) const {
-    auto frame = wire::expect<wire::Frame>(*stream.recv);
-    if (!frame) return std::unexpected(frame.error());
-    const auto* nonce = frame->body ? std::get_if<wire::Challenge>(&*frame->body) : nullptr;
-    if (!nonce) return fail(NodeError::Kind::protocol, "expected a challenge");
-    trust::Challenge challenge;
-    if (nonce->nonce.size() != challenge.bytes.size()) return fail(NodeError::Kind::protocol, "challenge is not 32 bytes");
-    std::ranges::copy(nonce->nonce, challenge.bytes.begin());
-    auto held = store->received_all();
-    if (!held) return std::unexpected(grant_error(held.error()));
-    const auto now = now_ms();
-    wire::Present out;
-    for (auto& g : *held) {
-        if (g.root != peer || g.refused_ms || g.expires_ms <= now) continue;
-        auto proof = trust::prove(identity, challenge, g.token);
-        out.grants.push_back({std::move(g.token), Bytes(proof.bytes.begin(), proof.bytes.end())});
-    }
-    return wire::send(*stream.send, wire::Frame{wire::Body(std::move(out))});
+    return guard([&] {
+        auto frame = must(wire::expect<wire::Frame>(*stream.recv));
+        const auto* nonce = frame.body ? std::get_if<wire::Challenge>(&*frame.body) : nullptr;
+        if (!nonce) raise(NodeError::Kind::protocol, "expected a challenge");
+        trust::Challenge challenge;
+        if (!fill(challenge.bytes, nonce->nonce)) raise(NodeError::Kind::protocol, "challenge is not 32 bytes");
+        const auto now = now_ms();
+        wire::Present out;
+        for (auto& g : granted(store->received_all())) {
+            if (g.root != peer || g.refused_ms || g.expires_ms <= now) continue;
+            auto proof = trust::prove(identity, challenge, g.token);
+            out.grants.push_back({std::move(g.token), Bytes(proof.bytes.begin(), proof.bytes.end())});
+        }
+        must(wire::send(*stream.send, wire::Frame{wire::Body(std::move(out))}));
+    });
 }
 
 bool GrantService::covers(const NodeId& peer, const trust::Resource& resource, Action action) const {
@@ -138,8 +153,7 @@ bool GrantService::covers(const NodeId& peer, const trust::Resource& resource, A
     else if (auto* ssh = std::get_if<r::Ssh>(&resource)) request = Request::ssh(action, ssh->host);
     else if (auto* surface = std::get_if<r::Surface>(&resource)) request = Request::surface(action, surface->uri);
     else if (auto* folder = std::get_if<r::Folder>(&resource)) request = Request::folder(action, folder->path);
-    if (!request) return false;
-    return access->GrantGate::allows(trust::to_bus(peer), *request, now_ms());
+    return request && access->GrantGate::allows(trust::to_bus(peer), *request, now_ms());
 }
 
 std::vector<GrantInfo> GrantService::infos() const {
@@ -151,24 +165,18 @@ std::vector<GrantInfo> GrantService::infos() const {
                                     .direction = GrantDirection::given,
                                     .scopes = r.scopes.value_or(std::vector<trust::Scope>{}),
                                     .until_ms = r.until_ms,
-                                    .expires_ms = std::nullopt,
-                                    .renews_at_ms = std::nullopt,
                                     .reshare = r.reshare,
                                     .ended = r.revoked_ms.has_value()});
     if (auto received = store->received_all())
-        for (auto& r : *received) {
-            auto scopes = r.scopes();
+        for (auto& r : *received)
             out.push_back(GrantInfo{.id = r.id,
                                     .peer = r.issuer,
                                     .direction = GrantDirection::received,
-                                    .scopes = scopes ? std::move(*scopes) : std::vector<trust::Scope>{},
-                                    .until_ms = std::nullopt,
+                                    .scopes = r.scopes().value_or(std::vector<trust::Scope>{}),
                                     .expires_ms = r.expires_ms,
-                                    .renews_at_ms = r.refused_ms ? std::nullopt
-                                                                 : std::optional(r.expires_ms - renew_margin_ms),
+                                    .renews_at_ms = r.refused_ms ? std::nullopt : std::optional(r.expires_ms - renew_margin_ms),
                                     .reshare = r.reshare,
                                     .ended = r.refused_ms.has_value()});
-        }
     return out;
 }
 
@@ -179,25 +187,23 @@ bool GrantService::holds_from(const NodeId& peer) const {
 
 Result<> GrantService::receive(const NodeId& sender, std::span<const std::uint8_t> token,
                                std::span<const std::uint8_t> root_bytes) const {
-    trust::PublicKey root = sender;
-    if (!root_bytes.empty()) {
-        if (root_bytes.size() != root.bytes.size()) return fail(NodeError::Kind::protocol, "root key is not 32 bytes");
-        std::ranges::copy(root_bytes, root.bytes.begin());
-    }
-    auto received = store->receive(key(), root, token);
-    if (!received) return std::unexpected(grant_error(received.error()));
-    if (received->issuer != sender) return fail(NodeError::Kind::refused, "only a grant's issuer may deliver it");
-    return {};
+    return guard([&] {
+        trust::PublicKey root = sender;
+        if (!root_bytes.empty() && !fill(root.bytes, Bytes(root_bytes.begin(), root_bytes.end())))
+            raise(NodeError::Kind::protocol, "root key is not 32 bytes");
+        if (granted(store->receive(key(), root, token)).issuer != sender)
+            raise(NodeError::Kind::refused, "only a grant's issuer may deliver it");
+    });
 }
 
 Result<> GrantService::revoked_by(const NodeId& sender, const trust::GrantId& id) const {
-    auto held = store->received(id);
-    if (!held) return std::unexpected(grant_error(held.error()));
-    if (!*held) return {};
-    if ((*held)->issuer != sender) return fail(NodeError::Kind::refused, "only a grant's issuer may revoke it");
-    if (auto r = store->record_revocation(id, (*held)->issuer, now_ms()); !r) return std::unexpected(grant_error(r.error()));
-    if (auto r = store->mark_refused(id, now_ms()); !r) return std::unexpected(grant_error(r.error()));
-    return {};
+    return guard([&] {
+        const auto held = granted(store->received(id));
+        if (!held) return;
+        if (held->issuer != sender) raise(NodeError::Kind::refused, "only a grant's issuer may revoke it");
+        granted(store->record_revocation(id, held->issuer, now_ms()));
+        granted(store->mark_refused(id, now_ms()));
+    });
 }
 
 } // namespace loa::p2p
