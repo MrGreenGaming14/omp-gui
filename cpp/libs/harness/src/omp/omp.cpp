@@ -14,7 +14,6 @@
 #include "loa/settings/models.hpp"
 #include "mapper.hpp"
 #include "native.hpp"
-#include "rpc/frames.hpp"
 
 namespace loa::harness::omp {
 
@@ -26,6 +25,13 @@ using kit::jx::str_at;
 namespace {
 
 constexpr std::string_view HARNESS = "omp";
+
+// `provider/id` of an omp `ModelInfo`.
+std::optional<std::string> selector(const Json* model) {
+    auto provider = str_at(model, "provider"), id = str_at(model, "id");
+    if (!provider || !id) return std::nullopt;
+    return std::string(*provider) + "/" + std::string(*id);
+}
 constexpr std::uint32_t MIN_PROTOCOL = 1, MAX_PROTOCOL = 2;
 constexpr std::string_view APPROVAL_MODES[] = {"always-ask", "always-ask-cached", "write", "yolo"};
 // omp's default-on built-in tools; host tools are independent of this list.
@@ -89,12 +95,67 @@ Result<runtime::ProcSpec> spawn_spec(const contracts::SessionConfig& c, std::opt
     return spec;
 }
 
+// Decodes standard base64 with canonical padding, appending to `out`; false on bad input.
+bool base64_decode(std::string_view text, std::string& out) {
+    if (text.size() % 4 != 0) return false;
+    static constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const auto value = [&](char c) { const auto pos = alphabet.find(c); return pos == std::string_view::npos ? -1 : static_cast<int>(pos); };
+    for (std::size_t i = 0; i < text.size(); i += 4) {
+        const int a = value(text[i]), b = value(text[i + 1]);
+        const bool pad2 = text[i + 2] == '=', pad3 = text[i + 3] == '=';
+        const int c = pad2 ? 0 : value(text[i + 2]), d = pad3 ? 0 : value(text[i + 3]);
+        if (a < 0 || b < 0 || c < 0 || d < 0 || (pad2 && !pad3) || ((pad2 || pad3) && i + 4 != text.size()) ||
+            (pad2 && (b & 0x0f)) || (pad3 && !pad2 && (c & 0x03)))
+            return false;
+        out.push_back(static_cast<char>((a << 2) | (b >> 4)));
+        if (!pad2) out.push_back(static_cast<char>((b << 4) | (c >> 2)));
+        if (!pad3) out.push_back(static_cast<char>((c << 6) | d));
+    }
+    return true;
+}
+
+// Reassembles one `rpc_chunk` sequence at a time (protocol v2): no interleaving, no gaps, the
+// declared length, and at most `max` bytes (`maxReassembledFrameBytes`).
+struct Chunks {
+    std::uint64_t max = 64ull * 1024 * 1024;
+    std::optional<std::string> id;
+    std::uint64_t count = 0, next = 0, length = 0;
+    std::string bytes;
+
+    std::optional<std::string> interrupt() {
+        if (!id) return std::nullopt;
+        return "chunk sequence `" + *std::exchange(id, std::nullopt) + "` was interrupted by another frame";
+    }
+    // The whole frame once its last chunk arrived; an error drops the sequence.
+    std::expected<std::optional<std::string>, std::string> push(const Json& c) {
+        const auto cid = str_at(&c, "chunkId"), data = str_at(&c, "data");
+        const auto num = [&](std::string_view k) { const Json* v = c.find(k); return v ? v->as_u64() : std::nullopt; };
+        const auto index = num("index"), n = num("count"), len = num("byteLength");
+        const auto drop = [&](std::string why) { id.reset(); return std::unexpected(std::move(why)); };
+        if (!cid || !data || !index || !n || !len) return drop("bad chunk");
+        if (!id) {
+            if (*index != 0 || *n == 0) return drop("chunk " + std::to_string(*index) + " of `" + std::string(*cid) + "` arrived out of order");
+            if (*len > max) return drop("chunk sequence declares " + std::to_string(*len) + " bytes, over the reassembly limit");
+            id = std::string(*cid), count = *n, next = 0, length = *len, bytes.clear();
+        } else if (*id != *cid || next != *index || count != *n || length != *len) {
+            return drop("chunk " + std::to_string(*index) + " of `" + std::string(*cid) + "` arrived out of order");
+        }
+        // Bound the decoded size before decoding.
+        if (data->size() / 4 > (length - bytes.size()) / 3 + 1 || !base64_decode(*data, bytes) || bytes.size() > length ||
+            (next + 1 == count && bytes.size() != length))
+            return drop("chunk sequence `" + *id + "` doesn't decode to its declared " + std::to_string(length) + " bytes");
+        if (++next < count) return std::optional<std::string>();
+        id.reset();
+        return std::optional(std::move(bytes));
+    }
+};
+
 // What the reader thread learns before `open` may look: the `ready` frame and chunk state.
 struct Wire {
     std::mutex mutex;
     std::condition_variable cv;
-    std::optional<rpc::Ready> ready;
-    rpc::Reassembler reassembler{rpc::DEFAULT_REASSEMBLY_LIMIT};
+    std::optional<Json> ready;
+    Chunks chunks;
 };
 
 Framing framing(const std::shared_ptr<Wire>& wire) {
@@ -121,23 +182,21 @@ Framing framing(const std::shared_ptr<Wire>& wire) {
         std::unique_lock lock(wire->mutex);
         const auto kind = str_at(&msg, "type").value_or("");
         if (kind == "rpc_chunk") {
-            auto chunk = rpc::decode_as<rpc::Chunk>(msg);
-            auto bytes = chunk ? wire->reassembler.push(*chunk) : std::unexpected(rpc::ChunkError{rpc::ChunkError::Length, "bad chunk"});
+            auto bytes = wire->chunks.push(msg);
             if (!bytes || !*bytes) {
-                if (!bytes) runtime::log::warn("loa::harness", "dropped a chunk sequence: " + bytes.error().message);
+                if (!bytes) runtime::log::warn("loa::harness", "dropped a chunk sequence: " + bytes.error());
                 return std::nullopt;
             }
             auto frame = json::parse(**bytes);
             if (!frame || str_at(&*frame, "type") == "rpc_chunk") return std::nullopt;
             msg = std::move(*frame);
-        } else if (auto err = wire->reassembler.interrupt()) {
-            runtime::log::warn("loa::harness", "dropped an interrupted chunk sequence: " + err->message);
+        } else if (auto err = wire->chunks.interrupt()) {
+            runtime::log::warn("loa::harness", "dropped an interrupted chunk sequence: " + *err);
         }
         if (str_at(&msg, "type") == "ready") {
             if (const Json* bytes = msg.find("maxReassembledFrameBytes"); bytes && bytes->as_u64())
-                wire->reassembler = rpc::Reassembler(*bytes->as_u64());
-            auto ready = rpc::decode_as<rpc::Ready>(msg);
-            wire->ready = ready ? *ready : rpc::Ready{};
+                wire->chunks.max = *bytes->as_u64();
+            wire->ready = msg;
             wire->cv.notify_all();
             return std::nullopt;
         }
@@ -151,21 +210,23 @@ Result<> handshake(Engine& e, Wire& wire) {
     std::unique_lock lock(wire.mutex);
     if (!wire.cv.wait_for(lock, std::chrono::seconds(60), [&] { return wire.ready.has_value(); }))
         return fail(Errc::timeout, "omp didn't report ready within 60s");
-    std::uint32_t chosen = 0;
-    const auto offered = wire.ready->offered_versions();
+    // Servers that predate negotiation speak v1 only.
+    std::uint64_t chosen = 0;
+    std::vector<std::uint64_t> offered;
+    if (const Json* list = wire.ready->find("supportedProtocolVersions"); list && list->as_array())
+        for (const auto& v : *list->as_array())
+            if (v.as_u64()) offered.push_back(*v.as_u64());
+    if (offered.empty()) offered.push_back(wire.ready->find("protocolVersion") ? wire.ready->find("protocolVersion")->as_u64().value_or(1) : 1);
     for (auto v : offered)
         if (v >= MIN_PROTOCOL && v <= MAX_PROTOCOL) chosen = std::max(chosen, v);
     lock.unlock();
     if (!chosen) return fail(Errc::unsupported, "omp offers no RPC protocol in 1..=2");
-    if (chosen >= 2) LOA_CHECK(e.request("negotiate_protocol", rpc::to_json(rpc::command::NegotiateProtocol{chosen})));
+    if (chosen >= 2) LOA_CHECK(e.request("negotiate_protocol", Object{{"protocolVersion", chosen}}));
     return {};
 }
 
-Result<Json> command(Engine& e, const rpc::Command& c) {
-    Json frame = rpc::to_json(c);
-    const auto type = std::string(str_at(&frame, "type").value_or(""));
-    return e.request(type, std::move(frame));
-}
+// Command `type` with `fields` (the framing adds `type` and `id`); the response's `data`.
+Result<Json> command(Engine& e, std::string_view type, Object fields = {}) { return e.request(type, Json(std::move(fields))); }
 
 struct State {
     std::shared_ptr<Wire> wire = std::make_shared<Wire>();
@@ -177,60 +238,57 @@ struct State {
 void apply(Engine& e, State& s, Input input) {
     auto replies = s.mapper->apply(std::move(input), e.writer());
     if (!replies) return runtime::log::warn("omp", "couldn't record omp's activity: " + replies.error().msg);
-    for (const auto& reply : *replies) (void)e.write(rpc::to_json(reply.response));
+    for (const auto& reply : *replies) (void)e.write(reply.response);
     if (s.mapper->take_rename()) {
         // omp titles the session once a turn completed; the mapper hides the command's output.
         e.spawn([&e, &s] {
-            auto ack = e.request("prompt", rpc::to_json(rpc::command::Prompt{std::string(RENAME), {}, std::nullopt}), RENAME_ACK);
+            auto ack = e.request("prompt", Object{{"message", RENAME}}, RENAME_ACK);
             if (!ack) e.locked([&] { s.mapper->rename_failed(); });
         });
     }
 }
 
 void host_tool(Engine& e, const Json& frame) {
-    auto call = rpc::decode_as<rpc::HostToolCall>(frame);
     const auto id = std::string(str_at(&frame, "id").value_or(""));
-    e.spawn([&e, call = std::move(call), id] {
-        rpc::HostToolOutput out = rpc::HostToolOutput::error("invalid host tool call");
-        if (call) {
-            auto r = kit::host_tool(e, call->tool_name, json::dump(call->arguments));
-            if (!r) out = rpc::HostToolOutput::error(r.error().msg);
-            else {
-                std::vector<rpc::ToolContent> blocks;
-                for (auto& block : r->blocks) {
-                    if (auto* text = std::get_if<contracts::TextBlock>(&block)) blocks.emplace_back(rpc::TextContent{text->text});
-                    else if (auto* img = std::get_if<contracts::ImageBlock>(&block))
-                        blocks.emplace_back(rpc::ImageContent{
-                            core::base64::encode({reinterpret_cast<const std::uint8_t*>(img->data.data()), img->data.size()}), img->mime});
-                }
-                out = rpc::HostToolOutput::blocks(std::move(blocks));
+    const auto tool = str_at(&frame, "toolName");
+    Json args = frame.find("arguments") ? *frame.find("arguments") : Json();
+    e.spawn([&e, id, tool = tool && str_at(&frame, "toolCallId") ? std::optional(std::string(*tool)) : std::nullopt, args = std::move(args)] {
+        auto r = tool ? kit::host_tool(e, *tool, json::dump(args)) : fail(Errc::protocol, "invalid host tool call");
+        json::Array content;
+        if (!r) content.emplace_back(Object{{"type", "text"}, {"text", r.error().msg}});
+        else
+            for (auto& block : r->blocks) {
+                if (auto* text = std::get_if<contracts::TextBlock>(&block)) content.emplace_back(Object{{"type", "text"}, {"text", text->text}});
+                else if (auto* img = std::get_if<contracts::ImageBlock>(&block))
+                    content.emplace_back(Object{{"type", "image"},
+                                                {"data", core::base64::encode({reinterpret_cast<const std::uint8_t*>(img->data.data()), img->data.size()})},
+                                                {"mimeType", img->mime}});
             }
-        }
-        (void)e.write(out.result_json(id));
+        Json out = Object{{"type", "host_tool_result"}, {"id", id}, {"result", Object{{"content", std::move(content)}}}};
+        if (!r) out.set("isError", true);
+        (void)e.write(out);
     });
 }
 
 Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     const auto& config = e.config();
     LOA_CHECK(handshake(e, *s.wire));
-    for (const rpc::Command& c : {rpc::Command(rpc::command::SetEventFilter{std::nullopt, rpc::MessageUpdates::Delta}),
-                                  rpc::Command(rpc::command::SetSubagentSubscription{rpc::SubagentLevel::Events}),
-                                  rpc::Command(rpc::command::SetAskDialog{true})})
-        LOA_CHECK(command(e, c));
+    LOA_CHECK(command(e, "set_event_filter", {{"events", Json()}, {"messageUpdates", "delta"}}));
+    LOA_CHECK(command(e, "set_subagent_subscription", {{"level", "events"}}));
+    LOA_CHECK(command(e, "set_ask_dialog", {{"enabled", true}}));
     if (!config.host_tools.empty()) {
-        std::vector<rpc::HostToolDefinition> tools;
+        json::Array tools;
         for (const auto& tool : config.host_tools) {
             LOA_BIND(schema, json::parse(tool.input_schema));
-            tools.push_back({tool.name, std::nullopt, tool.description, std::move(*schema), std::nullopt, "essential"});
+            tools.emplace_back(Object{{"name", tool.name}, {"description", tool.description}, {"parameters", std::move(*schema)}, {"loadMode", "essential"}});
         }
-        LOA_CHECK(command(e, rpc::command::SetHostTools{std::move(tools)}));
+        LOA_CHECK(command(e, "set_host_tools", {{"tools", std::move(tools)}}));
     }
     if (mode == contracts::Mode::fork) {
-        LOA_BIND(forked, command(e, rpc::command::Fork{}));
-        if (auto r = rpc::decode_as<rpc::CancellationResult>(*forked); r && r->cancelled) return kit::protocol("omp cancelled the fork");
+        LOA_BIND(forked, command(e, "fork"));
+        if (const Json* c = forked->find("cancelled"); c && c->as_bool() && *c->as_bool()) return kit::protocol("omp cancelled the fork");
     }
-    LOA_BIND(raw, command(e, rpc::command::GetState{}));
-    LOA_BIND(state, rpc::decode_as<rpc::SessionState>(*raw));
+    LOA_BIND(state, command(e, "get_state"));
     const auto w = e.writer();
     core::NodeId root;
     if (mode == contracts::Mode::start) {
@@ -239,9 +297,9 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
     } else {
         root = dom.root()->id;
     }
-    if (!state->session_id.empty()) LOA_CHECK(w.set(root, core::attr::NATIVE_ID, state->session_id));
-    if (state->session_file) LOA_CHECK(w.set(root, native::X_SESSION_FILE, *state->session_file));
-    if (state->model) LOA_CHECK(w.set(root, core::attr::MODEL, state->model->selector()));
+    if (auto id = str_at(&*state, "sessionId"); id && !id->empty()) LOA_CHECK(w.set(root, core::attr::NATIVE_ID, std::string(*id)));
+    if (auto file = str_at(&*state, "sessionFile")) LOA_CHECK(w.set(root, native::X_SESSION_FILE, std::string(*file)));
+    if (auto model = selector(state->find("model"))) LOA_CHECK(w.set(root, core::attr::MODEL, *model));
     const auto title = mode == contracts::Mode::start ? std::nullopt : dom.root()->str_attr(core::attr::TITLE);
     s.mapper.emplace(root);
     s.mapper->titled((title && !title->empty()) || config.named);
@@ -249,30 +307,33 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
 }
 
 Result<> prompt(Engine& e, State& s, const contracts::Prompt& p) {
-    std::vector<rpc::ImageContent> images;
+    json::Array images;
     for (const auto& a : p.attachments) {
         if (!a.mime || !a.mime->starts_with("image/")) continue;
         auto encoded = kit::read_base64(a.path);
         if (!encoded) return fail(Errc::io, "reading " + a.path.string());
-        images.push_back({std::move(*encoded), *a.mime});
+        images.emplace_back(Object{{"type", "image"}, {"data", std::move(*encoded)}, {"mimeType", *a.mime}});
     }
     const std::string id = "p" + std::to_string(s.next++);
     apply(e, s, Sent{id, p});
-    Json frame = rpc::to_json(rpc::command::Prompt{p.text, std::move(images), rpc::StreamingBehavior::FollowUp});
+    Json frame = Object{{"message", p.text}};
+    if (!images.empty()) frame.set("images", std::move(images));
+    frame.set("streamingBehavior", "followUp");
     frame.set("id", id);
     auto ack = e.request("prompt", std::move(frame));
     if (!ack) {
         s.mapper->withdraw(id);
         return std::unexpected(ack.error());
     }
-    if (auto parsed = rpc::decode_as<rpc::PromptAck>(*ack); parsed && parsed->agent_invoked == false)
-        apply(e, s, InputFrame{rpc::Frame{rpc::Event{rpc::event::PromptResult{id, false, rpc::PromptStatus::Completed, std::nullopt, true}}}});
+    // `agentInvoked: false`: no `prompt_result` follows.
+    if (const Json* invoked = ack->find("agentInvoked"); invoked && invoked->as_bool() && !*invoked->as_bool())
+        apply(e, s, InputFrame{Object{{"type", "prompt_result"}, {"id", id}, {"agentInvoked", false}, {"status", "completed"}, {"sessionSettled", true}}});
     return {};
 }
 
 Result<> message_subagent(Engine& e, const contracts::SubagentSend& c) {
     if (kit::trim(c.text).empty()) return kit::protocol("empty message");
-    auto result = command(e, rpc::command::SteerSubagent{c.id, c.text});
+    auto result = command(e, "steer_subagent", {{"subagentId", c.id}, {"message", c.text}});
     std::string error;
     if (result) {
         const Json* ok = result->find("success");
@@ -297,26 +358,29 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
             if constexpr (std::is_same_v<T, contracts::Prompt>) return prompt(e, s, c);
             else if constexpr (std::is_same_v<T, contracts::Interrupt>) {
                 if (s.mapper->state() == contracts::SessionState::Idle) return {};
-                return command(e, rpc::command::AbortAndRestoreQueue{}).transform([](auto&&) {});
+                return command(e, "abort_and_restore_queue").transform([](auto&&) {});
             } else if constexpr (std::is_same_v<T, contracts::Answer>) {
                 LOA_BIND(reply, s.mapper->answer(c.decision, c, w));
                 if (!*reply) return {};
-                LOA_CHECK(e.write(rpc::to_json((*reply)->response)));
-                if ((*reply)->steer) LOA_CHECK(command(e, rpc::command::Steer{*(*reply)->steer}));
+                LOA_CHECK(e.write((*reply)->response));
+                if ((*reply)->steer) LOA_CHECK(command(e, "steer", {{"message", *(*reply)->steer}}));
                 return {};
             } else if constexpr (std::is_same_v<T, contracts::SetModel>) {
                 if (c.role) return kit::unsupported(HARNESS, "model role updates over RPC");
                 auto parts = kit::split_model(c.model);
                 if (!parts || parts->first.empty() || parts->second.empty())
                     return kit::protocol("model `" + c.model + "` isn't a provider/model selector");
-                LOA_BIND(raw, command(e, rpc::command::SetModel{parts->first, parts->second}));
-                LOA_BIND(info, rpc::decode_as<rpc::ModelInfo>(*raw));
-                return w.set(s.mapper->session(), core::attr::MODEL, info->selector());
+                LOA_BIND(info, command(e, "set_model", {{"provider", parts->first}, {"modelId", parts->second}}));
+                auto model = selector(&*info);
+                if (!model) return kit::protocol("omp answered set_model without a model");
+                return w.set(s.mapper->session(), core::attr::MODEL, *model);
             } else if constexpr (std::is_same_v<T, contracts::SetEffort>) {
-                LOA_CHECK(command(e, rpc::command::SetThinkingLevel{c.effort}));
+                LOA_CHECK(command(e, "set_thinking_level", {{"level", c.effort}}));
                 return w.set(s.mapper->session(), core::attr::EFFORT, c.effort);
             } else if constexpr (std::is_same_v<T, contracts::Compact>) {
-                return command(e, rpc::command::Compact{c.instructions}).transform([](auto&&) {});
+                Object fields;
+                if (c.instructions) fields.emplace_back("customInstructions", *c.instructions);
+                return command(e, "compact", std::move(fields)).transform([](auto&&) {});
             } else if constexpr (std::is_same_v<T, contracts::SubagentSend>) {
                 return message_subagent(e, c);
             } else {
@@ -327,32 +391,41 @@ Result<> send(Engine& e, State& s, const contracts::Command& cmd) {
 }
 
 Result<std::vector<contracts::HarnessModel>> models(Engine& e) {
-    LOA_BIND(raw, command(e, rpc::command::GetAvailableModels{}));
-    LOA_BIND(list, rpc::decode_as<rpc::ModelList>(*raw));
+    LOA_BIND(raw, command(e, "get_available_models"));
     std::vector<contracts::HarnessModel> out;
-    for (const auto& m : list->models) {
-        contracts::HarnessModel model{m.selector(), m.name.empty() ? m.id : m.name, m.provider, {}};
-        if (const Json* efforts = Json(m.extra).find("thinking"); m.reasoning && efforts)
-            if (const Json* levels = efforts->find("efforts"); levels && levels->as_array())
-                for (const auto& level : *levels->as_array())
-                    if (level.as_string()) model.efforts.push_back(*level.as_string());
-        out.push_back(std::move(model));
-    }
+    if (const Json* list = raw->find("models"); list && list->as_array())
+        for (const auto& m : *list->as_array()) {
+            auto id = selector(&m);
+            if (!id) continue;
+            auto name = str_at(&m, "name").value_or("");
+            contracts::HarnessModel model{*id, std::string(name.empty() ? str_at(&m, "id").value_or("") : name),
+                                          std::string(str_at(&m, "provider").value_or("")), {}};
+            const Json* reasoning = m.find("reasoning");
+            if (const Json* thinking = m.find("thinking"); thinking && reasoning && reasoning->as_bool() && *reasoning->as_bool())
+                if (const Json* levels = thinking->find("efforts"); levels && levels->as_array())
+                    for (const auto& level : *levels->as_array())
+                        if (level.as_string()) model.efforts.push_back(*level.as_string());
+            out.push_back(std::move(model));
+        }
     return out;
 }
 
 Result<contracts::SubagentTranscript> subagent(Engine& e, State& s, const std::string& id) {
-    LOA_BIND(raw_agents, command(e, rpc::command::GetSubagents{}));
-    LOA_BIND(agents, rpc::decode_as<rpc::SubagentList>(*raw_agents));
-    const bool addressable = std::ranges::any_of(agents->subagents, [&](const auto& a) {
-        return a.id == id && a.status != "completed" && a.status != "failed" && a.status != "aborted" && a.status != "cancelled";
-    });
+    LOA_BIND(agents, command(e, "get_subagents"));
+    bool addressable = false;
+    if (const Json* list = agents->find("subagents"); list && list->as_array())
+        for (const auto& a : *list->as_array()) {
+            const auto status = str_at(&a, "status").value_or("");
+            addressable |= str_at(&a, "id") == id && status != "completed" && status != "failed" && status != "aborted" && status != "cancelled";
+        }
     auto& [next, records] = s.transcripts[id];
-    LOA_BIND(raw, command(e, rpc::command::GetSubagentMessages{id, next}));
-    LOA_BIND(page, rpc::decode_as<rpc::SubagentMessages>(*raw));
-    if (page->reset) records.clear();
-    for (const auto& entry : page->entries) records += json::dump(entry) + '\n';
-    next = page->next_byte;
+    LOA_BIND(page, command(e, "get_subagent_messages", {{"subagentId", id}, {"fromByte", next}}));
+    const Json* entries = page->find("entries");
+    const Json* next_byte = page->find("nextByte");
+    if (!entries || !entries->as_array() || !next_byte || !next_byte->as_u64()) return kit::protocol("invalid subagent messages");
+    if (const Json* reset = page->find("reset"); reset && reset->as_bool() && *reset->as_bool()) records.clear();
+    for (const auto& entry : *entries->as_array()) records += json::dump(entry) + '\n';
+    next = *next_byte->as_u64();
     core::MemorySink sink;
     if (!records.empty()) LOA_CHECK(native::import_str(records, sink, ""));
     return contracts::SubagentTranscript{sink.dom(), addressable};
@@ -365,7 +438,7 @@ void decode(Engine& e, State& s, Json frame) {
         return (void)e.write(Object{{"type", "host_uri_result"}, {"id", frame.find("id") ? *frame.find("id") : Json()},
                                     {"isError", true}, {"error", "this host serves no URI schemes"}});
     if (kind == "host_tool_cancel" || kind == "host_uri_cancel" || !s.mapper) return;
-    apply(e, s, InputFrame{rpc::frame_from_json(std::move(frame))});
+    apply(e, s, InputFrame{std::move(frame)});
 }
 
 Dialect dialect() {
@@ -403,7 +476,7 @@ Dialect dialect() {
 struct AccountRpc {
     std::shared_ptr<Wire> wire = std::make_shared<Wire>();
     std::mutex mutex;
-    std::function<void(rpc::UiRequest)> on_ui;
+    std::function<void(const Json&)> on_ui;
 };
 
 Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::shared_ptr<AccountRpc>& a) {
@@ -417,9 +490,8 @@ Result<std::unique_ptr<Engine>> account_rpc(const fs::path& program, const std::
         };
         d.open = [a](Engine& e, contracts::Mode, const core::Dom&) { return handshake(e, *a->wire); };
         d.decode = [a](Engine&, Json frame) {
-            auto f = rpc::frame_from_json(std::move(frame));
             std::scoped_lock lock(a->mutex);
-            if (auto* ui = std::get_if<rpc::UiRequest>(&f); ui && a->on_ui) a->on_ui(std::move(*ui));
+            if (str_at(&frame, "type") == "extension_ui_request" && a->on_ui) a->on_ui(frame);
         };
         d.framing = framing(a->wire);
         return d;
@@ -434,20 +506,22 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
     std::optional<std::string> pending;
     {
         std::scoped_lock lock(a->mutex);
-        a->on_ui = [&](rpc::UiRequest ui) {
-            if (auto* url = std::get_if<rpc::ui::OpenUrl>(&ui)) {
-                channel.update(login::Url{url->url, url->launch_url, url->instructions});
-                if (auto opened = account::open_url(url->url); !opened)
+        a->on_ui = [&](const Json& ui) {
+            const auto method = str_at(&ui, "method").value_or("");
+            const auto text = [&](std::string_view key) { auto v = str_at(&ui, key); return v ? std::optional<std::string>(*v) : std::nullopt; };
+            if (method == "open_url" && text("url")) {
+                channel.update(login::Url{*text("url"), text("launchUrl"), text("instructions")});
+                if (auto opened = account::open_url(*text("url")); !opened)
                     channel.update(login::Progress{"Could not open browser: " + opened.error().msg});
-            } else if (auto* note = std::get_if<rpc::ui::Notify>(&ui)) {
-                channel.update(login::Progress{note->message});
-            } else if (auto* input = std::get_if<rpc::ui::Input>(&ui)) {
+            } else if (method == "notify") {
+                channel.update(login::Progress{text("message").value_or("")});
+            } else if (method == "input" && text("id")) {
                 std::scoped_lock p(pending_mutex);
-                pending = input->id;
-                channel.update(login::Prompt{input->title, input->placeholder});
-            } else if (auto* cancel = std::get_if<rpc::ui::Cancel>(&ui)) {
+                pending = text("id");
+                channel.update(login::Prompt{text("title").value_or(""), text("placeholder")});
+            } else if (method == "cancel") {
                 std::scoped_lock p(pending_mutex);
-                if (pending == cancel->target_id) pending.reset();
+                if (pending == text("targetId")) pending.reset();
             }
         };
     }
@@ -459,7 +533,7 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
     std::optional<Result<Json>> done;
     std::mutex done_mutex;
     std::jthread runner([&] {
-        auto r = command(**e, rpc::command::Login{provider});
+        auto r = command(**e, "login", {{"providerId", provider}});
         std::scoped_lock lock(done_mutex);
         done = std::move(r);
     });
@@ -472,9 +546,9 @@ Result<> provider_login(const fs::path& program, const std::string& provider, co
         if (!control) continue;
         std::scoped_lock p(pending_mutex);
         if (auto* input = std::get_if<contracts::SubmitInput>(&*control); input && pending) {
-            (void)(*e)->write(rpc::to_json(rpc::UiResponse(rpc::ui_response::Value{*std::exchange(pending, std::nullopt), input->text})));
+            (void)(*e)->write(Object{{"type", "extension_ui_response"}, {"id", *std::exchange(pending, std::nullopt)}, {"value", input->text}});
         } else if (!input) {
-            if (pending) (void)(*e)->write(rpc::to_json(rpc::UiResponse(rpc::ui_response::Cancelled{*pending, true})));
+            if (pending) (void)(*e)->write(Object{{"type", "extension_ui_response"}, {"id", *pending}, {"cancelled", true}, {"timedOut", true}});
             (*e)->shutdown();
             channel.update(login::Cancelled{});
             return fail(Errc::cancelled, "login cancelled");
@@ -533,7 +607,7 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     auto providers = [program]() -> Result<std::vector<contracts::Provider>> {
         auto a = std::make_shared<AccountRpc>();
         LOA_BIND(e, account_rpc(program, a));
-        LOA_BIND(raw, command(**e, rpc::command::GetLoginProviders{}));
+        LOA_BIND(raw, command(**e, "get_login_providers"));
         std::vector<contracts::Provider> out;
         if (const Json* list = raw->find("providers"); list && list->as_array())
             for (const auto& p : *list->as_array()) {
@@ -557,7 +631,7 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     ops.credentials = [program](const std::string& provider) -> Result<std::vector<contracts::StoredCredential>> {
         auto a = std::make_shared<AccountRpc>();
         LOA_BIND(e, account_rpc(program, a));
-        LOA_BIND(raw, command(**e, rpc::command::GetLogoutAccounts{provider}));
+        LOA_BIND(raw, command(**e, "get_logout_accounts", {{"providerId", provider}}));
         std::vector<contracts::StoredCredential> out;
         if (const Json* list = raw->find("accounts"); list && list->as_array())
             for (const auto& c : *list->as_array())
@@ -571,7 +645,7 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     ops.logout_credential = [program](const std::string& provider, std::int64_t id) -> Result<std::optional<std::string>> {
         auto a = std::make_shared<AccountRpc>();
         LOA_BIND(e, account_rpc(program, a));
-        LOA_BIND(raw, command(**e, rpc::command::Logout{provider, id}));
+        LOA_BIND(raw, command(**e, "logout", {{"providerId", provider}, {"credentialId", id}}));
         if (auto source = str_at(&*raw, "remainingSource")) return std::string(*source);
         return std::nullopt;
     };

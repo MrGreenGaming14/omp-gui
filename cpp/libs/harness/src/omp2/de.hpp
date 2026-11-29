@@ -1,19 +1,20 @@
 #pragma once
 
-// Private: serde-style field decoding for omp frames. Each `get` fails on a wrong JSON type.
+// Private: serde-style field decoding for omp2 frames. Each `get` fails on a wrong JSON type.
 
 #include <algorithm>
 #include <cstdint>
-#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "command.hpp"
+#include "../kit.hpp"
 
-namespace loa::harness::omp::rpc::detail {
+namespace loa::harness::omp2::detail {
+
+using Json = loa::runtime::json::Value;
 
 inline bool get(const Json& v, std::string& out) {
     const auto* s = v.as_string();
@@ -74,25 +75,4 @@ template <typename T> bool def(const Json& obj, std::string_view key, T& out) {
     return !v || get(*v, out);
 }
 
-inline loa::Error json_error(std::string_view what) { return loa::Error(loa::Errc::parse, "invalid " + std::string(what)); }
-
-// The index of `value` in `names`, as a serde unit-variant enum decodes.
-template <typename E> bool name_of(const Json& obj, std::string_view key, std::initializer_list<std::string_view> names, E& out) {
-    std::string s;
-    if (!req(obj, key, s)) return false;
-    auto it = std::ranges::find(names, s);
-    if (it == names.end()) return false;
-    out = static_cast<E>(it - names.begin());
-    return true;
-}
-
-// serde_json's flattened unknown fields, preserving insertion order.
-inline loa::runtime::json::Object extra(const Json& obj, std::initializer_list<std::string_view> known) {
-    loa::runtime::json::Object out;
-    if (!obj.as_object()) return out;
-    for (const auto& [key, value] : *obj.as_object())
-        if (std::ranges::find(known, key) == known.end()) out.emplace_back(key, value);
-    return out;
-}
-
-} // namespace loa::harness::omp::rpc::detail
+} // namespace loa::harness::omp2::detail

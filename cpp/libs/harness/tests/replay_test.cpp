@@ -126,7 +126,7 @@ std::string replay_omp(const fs::path& fixture) {
         auto out = mapper.apply(m::input_from_json(json::parse(line).value()), DomWriter(sink).at(0));
         REQUIRE_MESSAGE(out, line);
         for (const auto& r : *out) {
-            replies += "ui " + canonical(m::rpc::to_json(r.response)) + "\n";
+            replies += "ui " + canonical(r.response) + "\n";
             if (r.steer) replies += "steer " + json::dump(Json(*r.steer)) + "\n";
         }
     }

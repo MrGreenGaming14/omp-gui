@@ -19,10 +19,6 @@ add_library(loa_harness STATIC
   src/omp/native/history.cpp
   src/omp/native/import.cpp
   src/omp/native/native.cpp
-  src/omp/rpc/command.cpp
-  src/omp/rpc/event.cpp
-  src/omp/rpc/frames.cpp
-  src/omp/rpc/inbound.cpp
   src/omp2/mapper.cpp
   src/omp2/omp2.cpp
   src/omp2/wire.cpp
