@@ -79,6 +79,25 @@ F3 and F4 also need a Rust toolchain (`rustup`, stable) to prebuild the FFI stat
 - Colors come only from `loa::ui::theme` tokens, which map the iced extended palette names 1:1. No color literals.
 - Custom widgets call `setAccessibleName`.
 
+## Header hygiene
+
+Measure with `cpp/scripts/include_trace.py build <tu>` (preprocessed lines and which of our headers first pulled in Asio, Qt or toml++), `cpp/scripts/include_graph.py` (fan-in of every project header) and `cpp/scripts/ninja_stats.py build/.ninja_log` (time per area and per TU).
+
+- **Cost of one include, in preprocessed lines:** `<asio.hpp>` 210k, `<asio/awaitable.hpp>` 113k, `<asio/any_io_executor.hpp>` 100k, any Qt widget header 160k, `<QObject>` 144k, `<toml++/impl/forward_declarations.hpp>` 68k, `<format>` 57k. A header that names one of these reaches every TU that includes it, transitively.
+- **State headers stay Qt-free**, as the Qt UI rules require. For kit types, include the narrow header: `loa/ui/kit/widgets/screen.hpp` (`Msg`, `Screen`), `widgets/heights.hpp` (`Heights`, `Range`, `scroll_target`) or `widgets/form.hpp`. Never include `loa/ui/kit/widgets.hpp` or `virtual_list.hpp` from a state header.
+- **Contract and library headers stay Asio-free.** Use `contracts::Awaitable<T>` from `loa/contracts/async.hpp`, which forward-declares the type. A by-value awaitable in a template body needs a return type that depends on the template parameter. Define the body out of class and pair it with `extern template` and an explicit instantiation in the TU that runs the coroutine; `contracts::Tool<A>` is the pattern.
+- **Channels and other Asio state** live in their own header (`login_channels.hpp`, `rpc_channel.hpp`, `surface_channel.hpp`). Other headers forward-declare the struct and hold it through `std::shared_ptr`. Only the `.cpp` files that send or receive include the channel header.
+- **No umbrella `<asio.hpp>`** in new code. Include the pieces you use (`asio/steady_timer.hpp`, `asio/this_coro.hpp`, `asio/use_awaitable.hpp`, `asio/post.hpp`, `asio/co_spawn.hpp` and so on). `loa/app/perform.hpp` brings in only `asio/awaitable.hpp`.
+- **Third-party types in public headers** are forward-declared from one place. For toml++, that place is `loa/runtime/toml_fwd.hpp`.
+- **Polymorphic classes built on templates** (`TypedArea<Derived>`, `Tool<A>`) declare their destructor in the header and define it out of line (`State::~State() = default;` in the `.cpp`). Otherwise every TU that destroys a `unique_ptr<State>` instantiates the whole vtable, including the `std::visit` dispatch. `app/src/areas.cpp` used to instantiate all 12 areas this way.
+- **Inline code** in a header must stay small and non-template-heavy. Move `std::visit` dispatch and large lambdas into the `.cpp`.
+
+### Precompiled header candidates
+
+These are stable and heavy, so they are the candidates for `target_precompile_headers`:
+- **Third-party:** `<asio/awaitable.hpp>`, `<asio/steady_timer.hpp>`, `<asio/use_awaitable.hpp>` and `<asio/experimental/channel.hpp>`, used by most harness, surfaces, p2p and app TUs; `<QWidget>`, `<QObject>` and the layout headers for `ui/*` views and `app`; `<format>`, `<variant>`, `<expected>`, `<chrono>`, `<filesystem>`.
+- **Our own headers:** `loa/runtime/error.hpp`, `loa/core/value.hpp`, `loa/core/schema.hpp`, `loa/core/dom.hpp`, `loa/contracts/harness.hpp`, `loa/runtime/json.hpp`.
+
 ## Test policy
 
 - **Port** each crate's integration tests (`tests/`) and public-API unit tests to doctest in `tests/`. **Do not port** tests that only check private implementation details, or `iced_test` render and pixel tests.

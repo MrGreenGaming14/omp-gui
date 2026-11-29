@@ -67,6 +67,7 @@ class State final : public TypedArea<State> {
 
     // Opens the updater under `<data>/updates` and checks every feed.
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> make(Ctx& ctx);
+    ~State() override;
     [[nodiscard]] static std::span<const AreaCommand<State>> COMMANDS();
 
     State(std::expected<Updater, std::string> updater, Version version, std::chrono::seconds interval);

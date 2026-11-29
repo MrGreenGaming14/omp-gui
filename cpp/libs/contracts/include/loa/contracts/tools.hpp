@@ -15,11 +15,6 @@
 #include <variant>
 #include <vector>
 
-// `Tool<Args>::call` is defined here and returns an awaitable by value; the
-// awaitable class alone is light (the rest of Asio stays out).
-#include <asio/awaitable.hpp>
-#include <asio/any_io_executor.hpp>
-
 #include "loa/contracts/async.hpp"
 #include "loa/contracts/harness.hpp"
 #include "loa/runtime/json.hpp"
@@ -66,7 +61,19 @@ concept ToolArgs = requires(const Json& json) {
     { A::from_json(json) } -> std::same_as<std::expected<A, std::string>>;
 };
 
+namespace detail {
+// `T`, spelled so it depends on `U`: delays completeness checks to instantiation.
+template <typename T, typename U> struct DependentType {
+    using type = T;
+};
+} // namespace detail
+
 // A tool with typed arguments; its JSON Schema comes from `Args::schema()`.
+//
+// This header stays Asio-free: `call` returns the awaitable by value, so it is defined out of
+// class with a return type that depends on `A`. A header declaring `class X : Tool<XArgs>` adds
+// `extern template class contracts::Tool<XArgs>;` and the TU implementing `X::run` (which
+// includes Asio) adds `template class contracts::Tool<XArgs>;`.
 template <ToolArgs A>
 class Tool : public DynTool {
   public:
@@ -80,14 +87,18 @@ class Tool : public DynTool {
         return HostToolSpec{std::string(name()), std::string(description()), std::string(A::schema())};
     }
 
-    [[nodiscard]] Awaitable<ToolResult> call(const CallCtx& ctx, Json args) const final {
-        auto parsed = A::from_json(args);
-        if (!parsed) {
-            return ready(std::unexpected("invalid arguments for `" + std::string(name()) + "`: " + parsed.error()));
-        }
-        return run(ctx, std::move(*parsed));
-    }
+    [[nodiscard]] typename detail::DependentType<Awaitable<ToolResult>, A>::type call(const CallCtx& ctx,
+                                                                                      Json args) const final;
 };
+
+template <ToolArgs A>
+auto Tool<A>::call(const CallCtx& ctx, Json args) const -> typename detail::DependentType<Awaitable<ToolResult>, A>::type {
+    auto parsed = A::from_json(args);
+    if (!parsed) {
+        return ready(std::unexpected("invalid arguments for `" + std::string(name()) + "`: " + parsed.error()));
+    }
+    return run(ctx, std::move(*parsed));
+}
 
 // Tools by name; also the `HostTools` handler serving them.
 class ToolSet final : public HostTools {

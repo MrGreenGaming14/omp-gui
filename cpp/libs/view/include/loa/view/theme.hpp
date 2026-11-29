@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-#include <toml++/impl/forward_declarations.hpp>
+#include "loa/runtime/toml_fwd.hpp"
 
 namespace loa::view::theme {
 

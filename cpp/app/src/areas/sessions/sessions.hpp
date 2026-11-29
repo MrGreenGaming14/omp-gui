@@ -404,6 +404,7 @@ class State final : public TypedArea<State>, public SessionsPort {
           std::shared_ptr<const contracts::UrlOpener> opener);
 
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> make(Ctx& ctx);
+    ~State() override;
     [[nodiscard]] static std::span<const AreaCommand<State>> COMMANDS();
 
     Task update_typed(Message message, Ctx& ctx);

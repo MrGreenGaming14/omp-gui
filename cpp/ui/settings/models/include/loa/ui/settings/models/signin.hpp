@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "loa/ui/kit/style.hpp"
-#include "loa/ui/kit/widgets.hpp"
+#include "loa/ui/kit/widgets/screen.hpp"
 #include "loa/view/settings_models.hpp"
 
 namespace loa::ui::settings::models::signin {

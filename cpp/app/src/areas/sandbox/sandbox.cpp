@@ -11,7 +11,9 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <QWidget>
-#include <asio.hpp>
+#include <asio/steady_timer.hpp>
+#include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 
 #include "loa/app/perform.hpp"
 #include "loa/app/watch.hpp"

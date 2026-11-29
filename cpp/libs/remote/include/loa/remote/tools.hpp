@@ -62,6 +62,14 @@ struct FileArgs {
     [[nodiscard]] std::expected<FileRequest, std::string> into_request() &&;
 };
 
+} // namespace loa::remote
+
+// Instantiated in `tools.cpp`, which includes Asio (see `loa/contracts/tools.hpp`).
+extern template class loa::contracts::Tool<loa::remote::BashArgs>;
+extern template class loa::contracts::Tool<loa::remote::FileArgs>;
+
+namespace loa::remote {
+
 // `remote_bash`.
 class RemoteBash final : public loa::contracts::Tool<BashArgs> {
   public:

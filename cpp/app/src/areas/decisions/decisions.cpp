@@ -94,6 +94,8 @@ std::span<const AreaCommand<State>> State::COMMANDS() { return COMMAND_TABLE; }
 State::State(std::string by, desk::UnattendedView policy, std::shared_ptr<const desk::Notifier> notifier)
     : desk_(std::move(by), std::move(policy), std::move(notifier)) {}
 
+State::~State() = default;
+
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     auto config = ctx.read_config("unattended prompt settings");
     auto policy = loa::app::view::unattended_to_view(config ? config->unattended : settings::app::UnattendedSettings{});

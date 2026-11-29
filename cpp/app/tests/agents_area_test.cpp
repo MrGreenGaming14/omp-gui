@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QWidget>
 
 #include <doctest/doctest.h>
 

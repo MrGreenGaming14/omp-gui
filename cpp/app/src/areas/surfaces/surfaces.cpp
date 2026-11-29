@@ -4,7 +4,9 @@
 #include <array>
 #include <chrono>
 
-#include <asio.hpp>
+#include <asio/steady_timer.hpp>
+#include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 
 #include <QWidget>
 

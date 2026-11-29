@@ -114,6 +114,13 @@ class SandboxEvents {
     std::vector<std::weak_ptr<Receiver>> receivers_;
 };
 
+} // namespace loa::sandbox
+
+// Instantiated in `tool.cpp`, which includes Asio (see `loa/contracts/tools.hpp`).
+extern template class loa::contracts::Tool<loa::sandbox::SandboxTaskArgs>;
+
+namespace loa::sandbox {
+
 // The host-owned tool. The adapter, credentials and journal never enter a `SandboxSpec`.
 class SandboxTask final : public contracts::Tool<SandboxTaskArgs> {
   public:

@@ -2,8 +2,8 @@
 
 #include <memory>
 
-#include "loa/contracts/login_channels.hpp"
-#include "loa/settings/models/rpc_channel.hpp"
+#include "loa/contracts/account.hpp"
+#include "loa/settings/models/rpc.hpp"
 
 namespace loa::harness::omp {
 

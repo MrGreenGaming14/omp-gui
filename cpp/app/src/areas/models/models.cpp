@@ -5,6 +5,8 @@
 #include <tuple>
 
 #include <asio/as_tuple.hpp>
+#include <asio/io_context.hpp>
+#include <asio/use_awaitable.hpp>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -138,6 +140,8 @@ Failure Failure::from(const contracts::AdapterError& error) {
 }
 
 std::span<const AreaCommand<State>> State::COMMANDS() { return COMMAND_TABLE; }
+
+State::~State() = default;
 
 std::pair<std::unique_ptr<State>, Task> State::make(Ctx& ctx) {
     return {std::make_unique<State>(ctx.backends.models), Task::none()};

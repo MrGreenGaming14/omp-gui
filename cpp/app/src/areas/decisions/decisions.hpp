@@ -50,6 +50,7 @@ class State final : public TypedArea<State>, public DecisionsPort {
     using Message = decisions::Message;
 
     [[nodiscard]] static std::pair<std::unique_ptr<State>, Task> make(Ctx& ctx);
+    ~State() override;
     [[nodiscard]] static std::span<const AreaCommand<State>> COMMANDS();
 
     State(std::string by, desk::UnattendedView policy, std::shared_ptr<const desk::Notifier> notifier);

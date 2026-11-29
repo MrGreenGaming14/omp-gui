@@ -72,6 +72,16 @@ struct ListArgs {
     [[nodiscard]] static std::expected<ListArgs, std::string> from_json(const contracts::Json& json);
 };
 
+} // namespace loa::sandbox
+
+// Instantiated in `worker.cpp`, which includes Asio (see `loa/contracts/tools.hpp`).
+extern template class loa::contracts::Tool<loa::sandbox::BashArgs>;
+extern template class loa::contracts::Tool<loa::sandbox::ReadArgs>;
+extern template class loa::contracts::Tool<loa::sandbox::WriteArgs>;
+extern template class loa::contracts::Tool<loa::sandbox::ListArgs>;
+
+namespace loa::sandbox {
+
 // `sandbox_bash`: one shell command in the stub.
 class SandboxBash final : public contracts::Tool<BashArgs> {
   public:

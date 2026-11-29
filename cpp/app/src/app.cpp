@@ -19,8 +19,9 @@
 #include "loa/settings/models/keys.hpp"
 #include "loa/ui/app/local_fs.hpp"
 #include "loa/ui/kit/theme.hpp"
-#include "loa/ui/panel/view.hpp"
-#include "loa/ui/terminal/view.hpp"
+#include "loa/ui/panel/files.hpp"
+#include "loa/ui/terminal/canvas.hpp"
+#include "loa/ui/terminal/state.hpp"
 
 namespace loa::app {
 
