@@ -361,12 +361,16 @@ void DiffView::render(const diff::State& state) {
         list->setFixedHeight(std::min(px(static_cast<float>(entries.size()) * file_row_height()), FILE_LIST_HEIGHT));
         head->addWidget(list);
     }
-    if (state.collapsed()) {
-        body_->hide();
-        return;
-    }
-    if (file->binary) {
-        head->addWidget(w::label("Binary file", TextRole::Body, Tone::Muted));
+    if (state.collapsed() || file->binary) {
+        // No body: the head takes the height, its rows pinned to the top.
+        if (!state.collapsed()) {
+            auto* note = w::label("Binary file", TextRole::Body, Tone::Muted);
+            const int pad = px(theme::sp(SpaceRole::S));
+            note->setContentsMargins(pad, pad, pad, pad);
+            head->addWidget(note);
+        }
+        head->addStretch(1);
+        head_stretch = 1;
         body_->hide();
         return;
     }

@@ -30,6 +30,9 @@ void apply_label_style(QLabel& l, TextRole r, Tone tone) {
     QPalette p = l.palette();
     p.setColor(QPalette::WindowText, qt::qcolor(kit::color(tone)));
     l.setPalette(p);
+    // A stylesheet on an ancestor (a styled row button) repolishes the label with the ancestor's text
+    // colour, overriding the palette; the label's own rule keeps its tone.
+    l.setStyleSheet(QStringLiteral("color: %1;").arg(QString::fromStdString(qt::css(kit::color(tone)))));
 }
 
 QLabel* icon_label(Icon i, TextRole size, Tone tone, QWidget* parent = nullptr) {
