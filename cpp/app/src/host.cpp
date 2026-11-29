@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QFrame>
 #include <QDir>
 #include <QImage>
 #include <QImageReader>
@@ -97,6 +98,18 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> image_size(const std::fil
     return std::pair{static_cast<std::uint32_t>(size.width()), static_cast<std::uint32_t>(size.height())};
 }
 
+// The dim layer behind an overlay window; a press on it closes the window (Rust: scrim `on_press(CloseOverlay)`).
+class Scrim final : public QWidget {
+  public:
+    Scrim(QWidget* parent, std::function<void()> on_press) : QWidget(parent), on_press_(std::move(on_press)) {}
+
+  protected:
+    void mousePressEvent(QMouseEvent*) override { on_press_(); }
+
+  private:
+    std::function<void()> on_press_;
+};
+
 } // namespace
 
 // ---- AppView ---------------------------------------------------------------------------------
@@ -185,7 +198,7 @@ AppView::AppView(Emit send, QWidget* parent) : QWidget(parent), emit_(std::move(
         panel_->addWidget(w);
     shell_->set_panel_body(panel_);
 
-    scrim_ = new QWidget(this);
+    scrim_ = new Scrim(this, [this] { emit_(msg::Window{window_msg::CloseOverlay{}}); });
     scrim_->setAccessibleName(QStringLiteral("Scrim"));
     kit::qt::style_container(*scrim_, kit::Surface::Scrim);
     scrim_->hide();
@@ -438,19 +451,34 @@ void AppView::render_overlay(const App& app) {
                        QWidget* content = nullptr;
                        switch (s.tab) {
                        case SettingsTab::General: {
-                           auto* row = new QWidget;
-                           auto* choices = column(row, theme::SpaceRole::Xs);
+                           // Theme help on the left, the choices in a row on the right, a rule below (Rust `general_settings`).
+                           auto* general = new QWidget;
+                           auto* parts = column(general, theme::SpaceRole::M);
+                           auto* setting = new QHBoxLayout;
+                           setting->setSpacing(px(theme::sp(theme::SpaceRole::L)));
+                           auto* help = new QVBoxLayout;
+                           help->setSpacing(0);
+                           help->addWidget(widgets::label("Theme", theme::TextRole::Body, kit::Tone::Normal));
+                           help->addWidget(widgets::label("Follows your system unless set", theme::TextRole::Label, kit::Tone::Faint));
+                           setting->addLayout(help, 1);
+                           auto* choices = new QHBoxLayout;
+                           choices->setSpacing(px(theme::sp(theme::SpaceRole::Xs)));
                            const auto& current = ctx.shell.theme_state().preference().as_str();
-                           choices->addWidget(widgets::label("Theme", theme::TextRole::Body, kit::Tone::Normal));
-                           choices->addWidget(
-                               widgets::label("Follows your system unless set", theme::TextRole::Label, kit::Tone::Faint));
                            for (const auto& [id, name] : ctx.shell.theme_state().themes()) {
                                const auto kind = id == current ? kit::ButtonKind::primary() : kit::ButtonKind::secondary();
                                choices->addWidget(widgets::text_button(name, kind, [send = emit_, id] {
                                    send(msg::Window{window_msg::SetTheme{loa::view::theme::ThemeRef{id}}});
                                }));
                            }
-                           content = row;
+                           setting->addLayout(choices);
+                           parts->addLayout(setting);
+                           auto* rule = new QFrame;
+                           rule->setFrameShape(QFrame::HLine);
+                           rule->setFrameShadow(QFrame::Plain);
+                           rule->setStyleSheet(QString::fromStdString("color: " + kit::qt::css(theme::tokens()->color(theme::ColorRole::Line)) + ";"));
+                           parts->addWidget(rule);
+                           parts->addStretch(1);
+                           content = general;
                            break;
                        }
                        case SettingsTab::Peers:
@@ -753,6 +781,16 @@ void AppHost::query_system_theme() {
 
 bool AppHost::eventFilter(QObject* watched, QEvent* event) {
     if (watched == main_ && event->type() == QEvent::ThemeChange) query_system_theme();
+    // A press anywhere outside the open palette closes it and goes no further (Rust: the palette's
+    // backdrop `mouse_area(..).on_press(Close)` covers the window).
+    if (event->type() == QEvent::MouseButtonPress && main_ && view_ && app_->palette.is_open()) {
+        auto* w = qobject_cast<QWidget*>(watched);
+        auto* card = view_->palette();
+        if (w && w->window() == main_ && card != w && !card->isAncestorOf(w)) {
+            emitter()(msg::Palette{ui::shell::palette::msg::Close{}});
+            return true;
+        }
+    }
     // The keymap is global (Rust resolves every key event of the window): a chord with Ctrl, Alt or
     // the logo key that the keymap binds runs before the focused widget sees it, and with no focus
     // widget at all (it was rebuilt away) keys landing on the window reach the view.

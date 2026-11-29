@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 
 #include <QFrame>
 #include <QHBoxLayout>
@@ -297,6 +298,9 @@ QWidget* side_nav(std::optional<std::string_view> title, const std::vector<NavIt
     r->addWidget(nav);
     auto* divider = new QFrame;
     divider->setFrameShape(QFrame::VLine);
+    // One plain pixel in the rule colour (Rust `rule::vertical(1).style(style::rule)`).
+    divider->setFrameShadow(QFrame::Plain);
+    divider->setStyleSheet(QString::fromStdString(std::format("color: {};", qt::css(theme::tokens()->color(theme::ColorRole::Line)))));
     r->addWidget(divider);
     auto* content = new QWidget;
     auto* inner = new QVBoxLayout(content);
