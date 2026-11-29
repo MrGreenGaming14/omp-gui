@@ -229,28 +229,31 @@ QString transport_text(const std::optional<p2p::TransportKind>& kind) {
     return {};
 }
 
-QWidget* row(std::initializer_list<QWidget*> items, bool stretch_after_first = true) {
+// Items side by side; the one at `stretch` (the name column) takes the free width.
+QWidget* row(std::initializer_list<QWidget*> items, int stretch = 0) {
     auto* w = new QWidget;
     auto* box = new QHBoxLayout(w);
     box->setContentsMargins(0, 0, 0, 0);
-    bool first = true;
-    for (auto* item : items) {
-        box->addWidget(item, first && stretch_after_first ? 1 : 0);
-        first = false;
-    }
+    int i = 0;
+    for (auto* item : items) box->addWidget(item, i++ == stretch ? 1 : 0);
     return w;
 }
 
-// Title over a faint caption.
+// Title over a faint caption; both wrap, long keys at any character, so a narrow column keeps its buttons.
 QWidget* titled(const QString& title, const QString& detail) {
     auto* w = new QWidget;
     auto* box = column(w, Size::xs, Size::xs);
     box->setContentsMargins(0, 0, 0, 0);
-    box->addWidget(label(title));
-    auto* small = label(detail, "caption", "muted");
+    auto* big = label(title);
+    big->setWordWrap(true);
+    box->addWidget(big);
+    QString breakable;
+    for (const auto ch : detail) breakable += ch.isSpace() ? QString(ch) : QString(ch) + QChar(0x200B);
+    auto* small = label(breakable, "caption", "muted");
     small->setWordWrap(true);
     small->setTextInteractionFlags(Qt::TextSelectableByMouse);
     box->addWidget(small);
+    w->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     return w;
 }
 
@@ -368,7 +371,11 @@ Peers::Peers(Workbench& wb) : wb_(wb), poll_(new QTimer(this)) {
     body_ = column(content, Size::m, Size::l);
     auto* outer = column(this, Size::xs, Size::xs);
     outer->setContentsMargins(0, 0, 0, 0);
-    outer->addWidget(scroller(content));
+    auto* scroll = scroller(content);
+    outer->addWidget(scroll);
+    connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this, bar = scroll->verticalScrollBar()] {
+        if (restore_) bar->setValue(*restore_);
+    });
     wb_.peers = this;
     connect(poll_, &QTimer::timeout, this, [this] { poll(); });
     poll_->start(EVENT_POLL_MS);
@@ -587,11 +594,16 @@ void Peers::browse(const p2p::SharedFolder& folder) {
 void Peers::rebuild() {
     auto* focus = QApplication::focusWidget();
     if (focus && isAncestorOf(focus) && qobject_cast<QLineEdit*>(focus)) return; // keep what's being typed
-    // Keep the scroll position across the rebuild.
+    // Keep the scroll position across rebuilds: the first one of a burst remembers it, the final layout restores it.
     auto* scroll = qobject_cast<QScrollArea*>(body_->parentWidget()->parentWidget()->parentWidget());
-    const int at = scroll ? scroll->verticalScrollBar()->value() : 0;
-    if (scroll)
-        QTimer::singleShot(0, scroll, [scroll, at] { scroll->verticalScrollBar()->setValue(at); });
+    if (scroll && !restore_) {
+        auto* bar = scroll->verticalScrollBar();
+        restore_ = bar->value();
+        QTimer::singleShot(250, this, [this, bar] {
+            if (restore_) bar->setValue(*restore_);
+            restore_.reset();
+        });
+    }
     clear(body_);
     body_->addWidget(node_card());
     if (!node_) {
@@ -625,7 +637,9 @@ QWidget* Peers::node_card() {
     auto* form = new QFormLayout;
     const bool listening = std::holds_alternative<p2p::endpoint::Listening>(status.endpoint);
     form->addRow(QStringLiteral("Key"), label(key_source_text(status.key_source), "caption", "muted"));
-    form->addRow(QStringLiteral("Endpoint"), label(endpoint_text(status.endpoint), "caption", listening ? "ok" : "warn"));
+    auto* endpoint = label(endpoint_text(status.endpoint), "caption", listening ? "ok" : "warn");
+    endpoint->setWordWrap(true);
+    form->addRow(QStringLiteral("Endpoint"), endpoint);
     form->addRow(QStringLiteral("LAN"), label(availability(status.mdns), "caption", "muted"));
     form->addRow(QStringLiteral("Tailnet"), label(availability(status.tailscale), "caption", "muted"));
     form->addRow(QStringLiteral("Version"), label(qs(status.app_version), "caption", "muted"));
@@ -717,7 +731,7 @@ QWidget* Peers::peer_row(const p2p::PeerInfo& peer) {
             });
         });
     });
-    return row({dot(peer.online ? Role::ok : Role::text3), title, grants, rename, copy, remove}, false);
+    return row({dot(peer.online ? Role::ok : Role::text3), title, grants, rename, copy, remove}, 1);
 }
 
 QWidget* Peers::nearby_list() {
@@ -807,12 +821,12 @@ QWidget* Peers::shared_list() {
                 notify(QStringLiteral("Forked into a session on this node; it runs on this node's harness and keys"));
             });
         }) : Callback{});
-        box->addWidget(row({dot(online(s.peer) ? Role::ok : Role::text3), titled(qs(s.title.empty() ? "Session " + s.id : s.title), detail), prompt, forked}, false));
+        box->addWidget(row({dot(online(s.peer) ? Role::ok : Role::text3), titled(qs(s.title.empty() ? "Session " + s.id : s.title), detail), prompt, forked}, 1));
     }
     for (const auto& f : folders)
         box->addWidget(row({dot(online(f.peer) ? Role::ok : Role::text3),
                             titled(QStringLiteral("Folder ") + qs(f.path), qs(node_->peer_name(f.peer)) + (f.can_write ? QStringLiteral(" · read and write") : QStringLiteral(" · read only"))),
-                            button(QStringLiteral("Browse"), "ghost", [this, f] { browse(f); })}, false));
+                            button(QStringLiteral("Browse"), "ghost", [this, f] { browse(f); })}, 1));
     return w;
 }
 

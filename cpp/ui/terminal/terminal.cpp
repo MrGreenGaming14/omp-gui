@@ -132,14 +132,15 @@ void Terminal::read_loop(std::stop_token stop, Connect connect, term::Grid grid)
         }, Qt::QueuedConnection);
     };
     auto opened = connect(grid);
-    if (!opened) {
-        post([e = opened.error().msg](Terminal& t) {
-            t.status_ = QString::fromStdString(e);
-            t.update();
+    // A failure reads in the body, with the cursor hidden; the tab only says it failed.
+    const auto fail = [&](std::string e) {
+        post([e = std::move(e)](Terminal& t) {
+            t.status_ = QStringLiteral("failed");
+            t.feed("\r\n" + e + "\r\n\x1b[?25l");
             Q_EMIT t.titleChanged();
         });
-        return;
-    }
+    };
+    if (!opened) return fail(opened.error().msg);
     {
         std::lock_guard lock(pty_mutex_);
         pty_ = std::move(*opened);
@@ -152,10 +153,11 @@ void Terminal::read_loop(std::stop_token stop, Connect connect, term::Grid grid)
     while (!stop.stop_requested()) {
         auto read = pty_->read(READ_WAIT);
         if (!read || read->closed) {
-            post([e = read ? std::string() : read.error().msg](Terminal& t) {
-                t.status_ = e.empty() ? QStringLiteral("Exited") : QString::fromStdString(e);
+            if (read) post([](Terminal& t) {
+                t.status_ = QStringLiteral("Exited");
                 Q_EMIT t.exited();
             });
+            else fail(read.error().msg);
             return;
         }
         if (!read->data.empty()) post([d = std::move(read->data)](Terminal& t) { t.feed(d); });

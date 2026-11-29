@@ -201,7 +201,9 @@ QWidget* Surfaces::browser_section() {
     browser_note_ = label({}, "caption", "muted");
     browser_note_->setWordWrap(true);
     col->addWidget(browser_note_);
-    auto* row = new QHBoxLayout;
+    // Stacked, so the launcher fits a narrow pane.
+    auto* row = new QVBoxLayout;
+    row->setSpacing(theme().size(Size::xs));
     row->addWidget(label(QStringLiteral("Capture"), "caption", "muted"));
     capture_ = new QButtonGroup(w);
     for (auto [mode, text] : {std::pair{CaptureMode::Screencast, "Headless screencast"},
@@ -211,7 +213,6 @@ QWidget* Surfaces::browser_section() {
         capture_->addButton(b, static_cast<int>(mode));
         row->addWidget(b);
     }
-    row->addStretch();
     col->addLayout(row);
     capture_note_ = label({}, "caption", "muted");
     capture_note_->setWordWrap(true);
@@ -231,13 +232,18 @@ QWidget* Surfaces::video_section() {
 #endif
     connect(video_, &QAbstractButton::toggled, this, [this](bool on) { set_video(on); });
     col->addWidget(section_header(QStringLiteral("Live video"), {video_}));
-    col->addWidget(label(QStringLiteral("Encode browser and VM frames as video for peers"), "caption", "muted"));
+    auto* about = label(QStringLiteral("Encode browser and VM frames as video for peers"), "caption", "muted");
+    about->setWordWrap(true);
+    col->addWidget(about);
     video_note_ = label({}, "caption", "muted");
     video_note_->setWordWrap(true);
     hardware_note_ = label({}, "caption", "muted");
+    hardware_note_->setWordWrap(true);
     col->addWidget(video_note_);
     col->addWidget(hardware_note_);
-    col->addWidget(label(QStringLiteral("Tabs here show the source frames: no encode or decode in the way"), "caption", "faint"));
+    auto* source = label(QStringLiteral("Tabs here show the source frames: no encode or decode in the way"), "caption", "faint");
+    source->setWordWrap(true);
+    col->addWidget(source);
     render_video();
     return w;
 }
