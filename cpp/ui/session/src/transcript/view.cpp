@@ -44,12 +44,18 @@ namespace {
 constexpr float LINE_HEIGHT = 1.6F;
 // A list bullet's size against the text (Rust `settings.text_size * 0.75`).
 constexpr float BULLET_SCALE = 0.75F;
+// iced's markdown quote: a `rule::vertical(4)` bar in the default rule colour.
+constexpr int QUOTE_BAR = 4;
 
 int spi(SpaceRole r) { return static_cast<int>(std::lround(kit::theme::sp(r))); }
 QString qs(std::string_view s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 QColor color(ColorRole r) { return kit::qt::qcolor(kit::theme::tokens()->color(r)); }
 
 } // namespace
+
+int iced_button_height(TextRole text, float pad_y) {
+    return static_cast<int>(std::lround(kit::theme::text_size(text) * kit::qt::LINE_HEIGHT + 2.0F * pad_y));
+}
 
 // ---- CopyButton ----------------------------------------------------------------------------
 
@@ -60,6 +66,8 @@ CopyButton::CopyButton(std::string_view label, std::function<std::string()> valu
     setFont(kit::qt::font(TextRole::Caption));
     setCursor(Qt::PointingHandCursor);
     kit::qt::style_button(*this, ButtonKind::ghost());
+    // Rust pads it [Xs, S] around a caption line of 1.3 × its size.
+    setFixedHeight(iced_button_height(TextRole::Caption, kit::theme::sp(SpaceRole::Xs)));
     connect(this, &QPushButton::clicked, this, [value = std::move(value), post = std::move(post)] { post(msg::Copy{value()}); });
 }
 
@@ -68,7 +76,8 @@ CopyButton::CopyButton(std::string_view label, std::function<std::string()> valu
 // One block of rich text laid out once per width; the selection area hit-tests and paints it.
 class SelectableText final : public QWidget {
   public:
-    SelectableText(SelectionArea& area, std::size_t index, const md::Text& spans, float size, float line_height, bool mono, QWidget* parent)
+    SelectableText(SelectionArea& area, std::size_t index, const md::Text& spans, float size, float line_height, bool mono,
+                   float code_size, QWidget* parent)
         : QWidget(parent), area_(area), index_(index), line_height_(line_height) {
         setObjectName(QStringLiteral("transcript-text"));
         setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -84,7 +93,10 @@ class SelectableText final : public QWidget {
             if (span.emphasis) f.setFontItalic(true);
             if (span.strike) f.setFontStrikeOut(true);
             if (span.code) {
-                f.setFontFamilies({kit::qt::font(TextRole::Mono).family()});
+                // Rust's paragraphs draw inline code at the markdown code size.
+                QFont code = kit::qt::font(TextRole::Mono);
+                code.setPixelSize(static_cast<int>(std::lround(code_size > 0 ? code_size : size)));
+                f.setFont(code, QTextCharFormat::FontPropertiesSpecifiedOnly);
                 f.setBackground(color(ColorRole::Raised));
             }
             if (span.link) {
@@ -111,7 +123,10 @@ class SelectableText final : public QWidget {
         }
         bytes_.push_back(at);
         // QTextLayout breaks lines only at U+2028; same UTF-16 length, so the byte map holds.
-        layout_.setText(QString(text).replace(QLatin1Char('\n'), QChar::LineSeparator));
+        // A final newline opens no empty line, as in iced (cosmic-text).
+        QString shown = text;
+        if (shown.endsWith(QLatin1Char('\n'))) shown.chop(1);
+        layout_.setText(shown.replace(QLatin1Char('\n'), QChar::LineSeparator));
         layout_.setFont(font);
         layout_.setFormats(formats);
         QTextOption opt;
@@ -138,9 +153,11 @@ class SelectableText final : public QWidget {
     }
 
     bool hasHeightForWidth() const override { return true; }
+    // iced keeps fractional heights (22.4px lines); rounding, not ceiling, keeps a column of
+    // paragraphs from drifting a pixel further each block.
     int heightForWidth(int w) const override {
         const_cast<SelectableText*>(this)->relayout(w);
-        return static_cast<int>(std::ceil(height_));
+        return static_cast<int>(std::lround(height_));
     }
     QSize sizeHint() const override {
         // The natural width is the unwrapped one: a narrow width probed by a layout pass
@@ -153,9 +170,9 @@ class SelectableText final : public QWidget {
             if (keep > 0) self->relayout(keep);
         }
         if (width_ <= 0) self->relayout(400);
-        return {static_cast<int>(std::ceil(unwrapped_)), static_cast<int>(std::ceil(height_))};
+        return {static_cast<int>(std::ceil(unwrapped_)), static_cast<int>(std::lround(height_))};
     }
-    QSize minimumSizeHint() const override { return {10, static_cast<int>(std::ceil(line_px()))}; }
+    QSize minimumSizeHint() const override { return {10, static_cast<int>(std::lround(line_px()))}; }
 
   protected:
     void resizeEvent(QResizeEvent*) override { relayout(width()); }
@@ -229,7 +246,8 @@ SelectionArea::SelectionArea(Emit post, QWidget* parent) : QWidget(parent), emit
     setCursor(Qt::IBeamCursor);
 }
 
-SelectableText* SelectionArea::text(const md::Text& spans, float size, float line_height, bool mono, QWidget* parent) {
+SelectableText* SelectionArea::text(const md::Text& spans, float size, float line_height, bool mono, QWidget* parent,
+                                    float code_size) {
     std::vector<Selection::Link> links;
     std::string all;
     for (const auto& s : spans) {
@@ -237,7 +255,7 @@ SelectableText* SelectionArea::text(const md::Text& spans, float size, float lin
         all += s.text;
     }
     const auto index = selection_.add(std::move(all), std::move(links));
-    auto* block = new SelectableText(*this, index, spans, size, line_height, mono, parent);
+    auto* block = new SelectableText(*this, index, spans, size, line_height, mono, code_size, parent);
     blocks_.push_back(block);
     return block;
 }
@@ -328,16 +346,42 @@ struct Prose {
         auto* col = new QVBoxLayout(w);
         col->setContentsMargins(0, 0, 0, 0);
         col->setSpacing(static_cast<int>(std::lround(spacing)));
-        for (std::size_t i = 0; i < items.size(); ++i) col->addWidget(block(items[i], i, w));
+        for (std::size_t i = 0; i < items.size(); ++i) col->addWidget(block(items[i], i, spacing, w));
         return w;
     }
 
-    QWidget* block(const md::Block& b, std::size_t index, QWidget* parent) {
+    // iced's default ordered list: right-aligned numbers in a column as wide as
+    // `size × (⌈digits / 2⌉ + 1)`, spaced from the item by the spacing, rows 0.75 of it apart.
+    QWidget* ordered(const md::List& list, float spacing, QWidget* parent) {
+        const auto start = list.start.value_or(1);
+        const auto digits = std::ceil(std::log10(static_cast<float>(std::max<std::size_t>(start + list.bullets.size(), 1))));
+        const int number_width = static_cast<int>(std::lround(body() * (std::ceil(digits / 2.0F) + 1.0F)));
+        auto* w = new QWidget(parent);
+        auto* col = new QVBoxLayout(w);
+        col->setContentsMargins(0, 0, 0, 0);
+        col->setSpacing(static_cast<int>(std::lround(spacing * 0.75F)));
+        auto number = start;
+        for (const auto& bullet : list.bullets) {
+            auto* row = new QWidget(w);
+            auto* line = new QHBoxLayout(row);
+            line->setContentsMargins(0, 0, 0, 0);
+            line->setSpacing(static_cast<int>(std::lround(spacing)));
+            auto* m = kit::widgets::label(std::to_string(number++) + ".", TextRole::Body, kit::Tone::Normal, row);
+            m->setFixedSize(number_width, static_cast<int>(std::lround(body() * kit::qt::LINE_HEIGHT)));
+            m->setAlignment(Qt::AlignRight | Qt::AlignTop);
+            line->addWidget(m, 0, Qt::AlignTop);
+            line->addWidget(blocks(bullet.items, spacing * 0.6F, row), 1);
+            col->addWidget(row);
+        }
+        return w;
+    }
+
+    QWidget* block(const md::Block& b, std::size_t index, float spacing, QWidget* parent) {
         return std::visit(
             [&](const auto& x) -> QWidget* {
                 using T = std::decay_t<decltype(x)>;
                 if constexpr (std::is_same_v<T, md::Paragraph>) {
-                    return area->text(x.text, body(), LINE_HEIGHT, false, parent);
+                    return area->text(x.text, body(), LINE_HEIGHT, false, parent, kit::theme::text_size(TextRole::Mono));
                 } else if constexpr (std::is_same_v<T, md::Heading>) {
                     const float size = x.level == 1   ? body() * 2.0F
                                        : x.level == 2 ? body() * 1.75F
@@ -369,21 +413,20 @@ struct Prose {
                     col->addWidget(inner);
                     return well;
                 } else if constexpr (std::is_same_v<T, md::List>) {
+                    if (x.start) return ordered(x, spacing, parent);
                     auto* w = new QWidget(parent);
                     auto* col = new QVBoxLayout(w);
                     col->setContentsMargins(spi(SpaceRole::S), 0, spi(SpaceRole::S), 0);
-                    col->setSpacing(spi(SpaceRole::M) / 4);
-                    unsigned number = x.start.value_or(1);
+                    col->setSpacing(static_cast<int>(std::lround(spacing * 0.25F)));
                     for (const auto& bullet : x.bullets) {
                         auto* row = new QWidget(w);
                         auto* line = new QHBoxLayout(row);
                         line->setContentsMargins(0, 0, 0, 0);
                         line->setSpacing(spi(SpaceRole::S));
                         QString mark = bullet.task ? (*bullet.task ? QStringLiteral("\u2611") : QStringLiteral("\u2610"))
-                                       : x.start   ? QString::number(number++) + QLatin1Char('.')
                                                    : QStringLiteral("\u2022");
                         auto* m = kit::widgets::label(mark.toStdString(), TextRole::Body, kit::Tone::Muted, row);
-                        if (!bullet.task && !x.start) {
+                        if (!bullet.task) {
                             // Rust: a "•" at 0.75 the text size, centred on the first line.
                             QFont dot = m->font();
                             dot.setPixelSize(static_cast<int>(std::lround(body() * BULLET_SCALE)));
@@ -392,7 +435,7 @@ struct Prose {
                             m->setAlignment(Qt::AlignVCenter);
                         }
                         line->addWidget(m, 0, Qt::AlignTop);
-                        line->addWidget(blocks(bullet.items, kit::theme::sp(SpaceRole::M) * 0.5F, row), 1);
+                        line->addWidget(blocks(bullet.items, spacing * 0.5F, row), 1);
                         col->addWidget(row);
                     }
                     return w;
@@ -400,12 +443,16 @@ struct Prose {
                     auto* w = new QWidget(parent);
                     auto* line = new QHBoxLayout(w);
                     line->setContentsMargins(0, 0, 0, 0);
-                    line->setSpacing(spi(SpaceRole::M));
-                    auto* guide = new QFrame(w);
-                    guide->setFrameShape(QFrame::VLine);
-                    guide->setAccessibleName(QStringLiteral("quote"));
-                    line->addWidget(guide);
-                    line->addWidget(blocks(x.items, kit::theme::sp(SpaceRole::M), w), 1);
+                    line->setSpacing(static_cast<int>(std::lround(spacing)));
+                    auto* bar = new QWidget(w);
+                    bar->setObjectName(QStringLiteral("transcript-quote"));
+                    bar->setAccessibleName(QStringLiteral("quote"));
+                    bar->setAttribute(Qt::WA_StyledBackground);
+                    bar->setFixedWidth(QUOTE_BAR);
+                    bar->setStyleSheet(QStringLiteral("QWidget#transcript-quote { background: %1; }")
+                                           .arg(color(ColorRole::LineStrong).name(QColor::HexRgb)));
+                    line->addWidget(bar);
+                    line->addWidget(blocks(x.items, spacing, w), 1);
                     return w;
                 } else if constexpr (std::is_same_v<T, md::Rule>) {
                     auto* rule = new QFrame(parent);
@@ -573,6 +620,9 @@ TranscriptView::TranscriptView(QWidget* parent) : QWidget(parent) {
     scroll_->setFrameShape(QFrame::NoFrame);
     scroll_->setWidgetResizable(false);
     scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // Rust's transcript scrollbar floats over the rows and takes no width from them; Qt's would
+    // narrow every row by its width once the transcript overflows. The hidden bar still scrolls.
+    scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list_ = new VirtualList;
     scroll_->setWidget(list_);
     layout->addWidget(scroll_);
