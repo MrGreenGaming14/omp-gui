@@ -344,6 +344,7 @@ void TerminalView::render(const State& state) {
     bar_->hide();
     bar_->deleteLater();
     bar_ = bar;
+    bar_->show(); // replaced while shown: Qt's queued show can be overtaken by the next render
 
     auto* body = static_cast<QVBoxLayout*>(body_->layout());
     for (auto* old : body_->findChildren<QWidget*>(QStringLiteral("terminal-extra"), Qt::FindDirectChildrenOnly)) {
