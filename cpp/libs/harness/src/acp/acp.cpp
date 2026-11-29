@@ -8,7 +8,6 @@
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/log.hpp"
 #include "mapper.hpp"
-#include "wire.hpp"
 
 namespace loa::harness::acp {
 
@@ -19,6 +18,7 @@ using json::Object;
 namespace {
 
 constexpr std::string_view HARNESS = "acp", LOG = "loa::harness::acp";
+constexpr std::int64_t PROTOCOL_VERSION = 1;
 
 struct Agent {
     std::string_view name;
@@ -123,26 +123,40 @@ std::optional<std::string> mode_id(const State& s, core::SessionMode mode) {
     return std::nullopt;
 }
 
-Result<> adopt(Engine& e, State& s, wire::SessionResponse opened) {
+// The models and modes of a `session/new` or `session/load` response.
+Result<> adopt(Engine& e, State& s, const Json& opened) {
     const auto& config = e.config();
-    if (opened.models) {
+    const Json* models = opened.find("models");
+    const Json* modes = opened.find("modes");
+    auto current_model = models ? kit::jx::opt(*models, "/currentModelId") : std::nullopt;
+    auto current_mode = modes ? kit::jx::opt(*modes, "/currentModeId") : std::nullopt;
+    if ((models && !models->is_null() && !current_model) || (modes && !modes->is_null() && !current_mode))
+        return kit::protocol("malformed response: models or modes without a current id");
+    if (current_model) {
         s.models.emplace();
-        for (auto& m : opened.models->available_models)
-            s.models->push_back({m.model_id, m.name.empty() ? m.model_id : m.name, std::string(HARNESS), {}});
-        const bool wanted = config.model && *config.model != opened.models->current_model_id;
+        for (const Json& m : kit::jx::items(*models, "/availableModels")) {
+            auto id = kit::jx::opt(m, "/modelId");
+            if (!id) return kit::protocol("malformed response: a model without modelId");
+            auto name = kit::jx::str_or(m, "/name");
+            s.models->push_back({*id, name.empty() ? *id : name, std::string(HARNESS), {}});
+        }
+        const bool wanted = config.model && *config.model != *current_model;
         if (wanted && std::ranges::none_of(*s.models, [&](const auto& m) { return m.id == *config.model; }))
             return kit::protocol(std::format("the agent doesn't offer model {}", *config.model));
         if (wanted) LOA_CHECK(switch_to(e, s, "session/set_model", "modelId", *config.model));
-        else LOA_CHECK(s.mapper->model_changed(e.writer(), opened.models->current_model_id));
+        else LOA_CHECK(s.mapper->model_changed(e.writer(), *current_model));
     }
-    if (!opened.modes) return {};
-    s.modes = std::move(opened.modes->available_modes);
-    s.initial_mode = opened.modes->current_mode_id;
-    LOA_CHECK(s.mapper->mode_changed(e.writer(), opened.modes->current_mode_id));
+    if (!current_mode) return {};
+    s.modes.clear();
+    for (const Json& m : kit::jx::items(*modes, "/availableModes"))
+        if (auto id = kit::jx::opt(m, "/id")) s.modes.push_back(std::move(*id));
+        else return kit::protocol("malformed response: a mode without id");
+    s.initial_mode = current_mode;
+    LOA_CHECK(s.mapper->mode_changed(e.writer(), *current_mode));
     if (!config.mode) return {};
     auto target = mode_id(s, *config.mode);
     if (!target) return kit::unsupported(HARNESS, "the configured mode");
-    if (*target != opened.modes->current_mode_id) return switch_to(e, s, "session/set_mode", "modeId", *target);
+    if (*target != *current_mode) return switch_to(e, s, "session/set_mode", "modeId", *target);
     return {};
 }
 
@@ -164,18 +178,20 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
         s.mapper.emplace(dom.root()->id, std::move(model));
         s.mapper->adopt(dom);
     }
-    LOA_BIND(raw, e.request("initialize", Object{{"protocolVersion", std::int64_t{wire::PROTOCOL_VERSION}},
+    LOA_BIND(raw, e.request("initialize", Object{{"protocolVersion", PROTOCOL_VERSION},
                                                  {"clientCapabilities", Object{{"fs", Object{{"readTextFile", true}, {"writeTextFile", true}}},
                                                                                {"terminal", true}}},
                                                  {"clientInfo", Object{{"name", "loa"}, {"version", "0.1.0"}}}}));
-    auto init = wire::decode_initialize(*raw);
-    if (!init) return kit::protocol("malformed response: " + init.error());
-    if (init->protocol_version != wire::PROTOCOL_VERSION)
-        return fail(Errc::unsupported, std::format("the agent speaks ACP version {}, this client speaks {}", init->protocol_version,
-                                                   wire::PROTOCOL_VERSION));
-    if (init->agent) LOA_CHECK(e.writer().set(s.mapper->root(), X_AGENT, *init->agent));
-    if (native && !init->load_session) return kit::unsupported(HARNESS, "resume");
-    LOA_BIND(servers, mcp_servers(config, init->mcp_http));
+    const Json* version = raw->find("protocolVersion");
+    if (!version || !version->as_u64()) return kit::protocol("malformed response: no protocolVersion");
+    if (*version->as_u64() != PROTOCOL_VERSION)
+        return fail(Errc::unsupported, std::format("the agent speaks ACP version {}, this client speaks {}", *version->as_u64(), PROTOCOL_VERSION));
+    if (auto name = kit::jx::opt(*raw, "/agentInfo/name")) {
+        auto version_text = kit::jx::opt(*raw, "/agentInfo/version");
+        LOA_CHECK(e.writer().set(s.mapper->root(), X_AGENT, version_text ? *name + " " + *version_text : *name));
+    }
+    if (native && !kit::jx::flag(*raw, "/agentCapabilities/loadSession")) return kit::unsupported(HARNESS, "resume");
+    LOA_BIND(servers, mcp_servers(config, kit::jx::flag(*raw, "/agentCapabilities/mcpCapabilities/http")));
     Object params{{"cwd", s.host->root().string()}, {"mcpServers", std::move(*servers)}};
     if (native) {
         params.emplace(params.begin(), "sessionId", *native);
@@ -185,16 +201,14 @@ Result<> open(Engine& e, State& s, contracts::Mode mode, const core::Dom& dom) {
         LOA_CHECK(feed(e, s, input::Load{e.next_request_id()}));
         LOA_BIND(loaded, e.request("session/load", std::move(params)));
         if (loaded->is_null()) return {};
-        auto decoded = wire::decode_session(*loaded, true);
-        if (!decoded) return kit::protocol("malformed response: " + decoded.error());
-        return adopt(e, s, std::move(*decoded));
+        return adopt(e, s, *loaded);
     }
     LOA_BIND(created, e.request("session/new", std::move(params)));
-    auto decoded = wire::decode_session(*created, false);
-    if (!decoded) return kit::protocol("malformed response: " + decoded.error());
-    LOA_CHECK(s.mapper->set_native(e.writer(), decoded->session_id));
-    s.session_id = decoded->session_id;
-    return adopt(e, s, std::move(*decoded));
+    auto id = kit::jx::opt(*created, "/sessionId");
+    if (!id) return kit::protocol("malformed response: no sessionId");
+    LOA_CHECK(s.mapper->set_native(e.writer(), *id));
+    s.session_id = *id;
+    return adopt(e, s, *created);
 }
 
 Result<> send(Engine& e, State& s, const contracts::Command& cmd) {

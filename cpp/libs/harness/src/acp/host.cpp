@@ -27,7 +27,6 @@
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/fs.hpp"
 #include "loa/runtime/text_utf8.hpp"
-#include "wire.hpp"
 
 namespace loa::harness::acp {
 
@@ -60,17 +59,17 @@ loa::Error os_error(int err) {
     return loa::Error(code, std::string(std::strerror(err)) + " (os error " + std::to_string(err) + ")");
 }
 
-template <typename T>
-RpcResult<T> params(wire::Decoded<T> decoded) {
-    if (!decoded) return std::unexpected(fail(INVALID_PARAMS, std::move(decoded).error()));
-    return std::move(*decoded);
+// A required string parameter.
+RpcResult<std::string> need(const Json& v, std::string_view key) {
+    if (auto s = kit::jx::opt(v, "/" + std::string(key))) return std::move(*s);
+    return std::unexpected(fail(INVALID_PARAMS, std::format("missing or malformed field `{}`", key)));
 }
-
-// The struct `name` of a request, and its `path` (`terminalId` for terminals).
-RpcResult<std::pair<wire::Fields, std::string>> request_of(const Json& v, std::string_view name, std::string_view key = "path") {
-    return params(wire::Fields::of(v, name).and_then([&](const wire::Fields& f) {
-        return f.str(key).transform([&](std::string s) { return std::pair{f, std::move(s)}; });
-    }));
+// An optional unsigned parameter of at most `max`.
+RpcResult<std::optional<std::uint64_t>> count(const Json& v, std::string_view key, std::uint64_t max) {
+    const Json* item = v.find(key);
+    if (!item || item->is_null()) return std::nullopt;
+    if (auto n = item->as_u64(); n && *n <= max) return n;
+    return std::unexpected(fail(INVALID_PARAMS, std::format("malformed field `{}`", key)));
 }
 
 RpcError unknown(std::string_view id) { return fail(INVALID_PARAMS, std::format("unknown terminal {}", id)); }
@@ -193,17 +192,13 @@ std::expected<fs::path, loa::Error> Host::resolve(std::string_view path) const {
 
 HostResult<> Host::serve(const std::string& method, const Json& request) const {
     if (method == "fs/read_text_file") {
-        auto req = request_of(request, "ReadTextFileRequest");
-        if (!req) return std::unexpected(std::move(req).error());
-        auto line = params(req->first.opt_uint<std::uint32_t>("line", "u32"));
-        if (!line) return std::unexpected(std::move(line).error());
-        auto limit = params(req->first.opt_uint<std::uint32_t>("limit", "u32"));
-        if (!limit) return std::unexpected(std::move(limit).error());
-        const std::string& at = req->second;
-        auto path = resolve(at);
-        if (!path) return std::unexpected(io_error(at, path.error()));
+        LOA_BIND(at, need(request, "path"));
+        LOA_BIND(line, count(request, "line", std::numeric_limits<std::uint32_t>::max()));
+        LOA_BIND(limit, count(request, "limit", std::numeric_limits<std::uint32_t>::max()));
+        auto path = resolve(*at);
+        if (!path) return std::unexpected(io_error(*at, path.error()));
         auto text = read_to_string(*path);
-        if (!text) return std::unexpected(io_error(at, text.error()));
+        if (!text) return std::unexpected(io_error(*at, text.error()));
         const std::size_t skip = *line && **line > 0 ? **line - 1 : 0;
         const std::size_t take = *limit ? **limit : std::numeric_limits<std::size_t>::max();
         std::string out;
@@ -222,20 +217,17 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
         return Json(Object{{"content", std::move(out)}});
     }
     if (method == "fs/write_text_file") {
-        auto req = request_of(request, "WriteTextFileRequest");
-        if (!req) return std::unexpected(std::move(req).error());
-        auto content = params(req->first.str("content"));
-        if (!content) return std::unexpected(std::move(content).error());
-        const std::string& at = req->second;
-        auto path = resolve(at);
-        if (!path) return std::unexpected(io_error(at, path.error()));
+        LOA_BIND(at, need(request, "path"));
+        LOA_BIND(content, need(request, "content"));
+        auto path = resolve(*at);
+        if (!path) return std::unexpected(io_error(*at, path.error()));
         if (path->has_parent_path()) {
             std::error_code ec;
             fs::create_directories(path->parent_path(), ec);
-            if (ec) return std::unexpected(io_error(at, os_error(ec.value())));
+            if (ec) return std::unexpected(io_error(*at, os_error(ec.value())));
         }
         auto written = write_file(*path, *content);
-        if (!written) return std::unexpected(io_error(at, written.error()));
+        if (!written) return std::unexpected(io_error(*at, written.error()));
         return Json();
     }
     if (method == "terminal/create") return create_terminal(request);
@@ -265,10 +257,10 @@ HostResult<> Host::serve(const std::string& method, const Json& request) const {
 }
 
 RpcResult<std::shared_ptr<Host::Terminal>> Host::terminal(const Json& request, bool release) const {
-    LOA_BIND(ref, request_of(request, "TerminalRef", "terminalId"));
+    LOA_BIND(ref, need(request, "terminalId"));
     std::scoped_lock lock(mutex_);
-    auto it = terminals_.find(ref->second);
-    if (it == terminals_.end()) return std::unexpected(unknown(ref->second));
+    auto it = terminals_.find(*ref);
+    if (it == terminals_.end()) return std::unexpected(unknown(*ref));
     auto terminal = it->second;
     if (release) terminals_.erase(it);
     return terminal;
@@ -284,27 +276,34 @@ void Host::release_all() const {
 }
 
 RpcResult<Json> Host::create_terminal(const Json& raw) const {
-    LOA_BIND(req, params(wire::decode_create_terminal(raw)));
+    LOA_BIND(command, need(raw, "command"));
+    LOA_BIND(byte_limit, count(raw, "outputByteLimit", std::numeric_limits<std::uint64_t>::max()));
+    struct EnvVariable {
+        std::string name, value;
+    };
+    std::vector<EnvVariable> env;
+    for (const Json& item : kit::jx::items(raw, "/env")) {
+        LOA_BIND(name, need(item, "name"));
+        LOA_BIND(value, need(item, "value"));
+        env.push_back({std::move(*name), std::move(*value)});
+    }
+    const std::vector<std::string> args = kit::jx::strings(raw, "/args");
     fs::path cwd = root_;
-    if (req->cwd) {
-        auto resolved = resolve(*req->cwd);
-        if (!resolved) return std::unexpected(io_error(*req->cwd, resolved.error()));
+    if (auto dir = kit::jx::opt(raw, "/cwd")) {
+        auto resolved = resolve(*dir);
+        if (!resolved) return std::unexpected(io_error(*dir, resolved.error()));
         cwd = std::move(*resolved);
     }
-    const auto& env = req->env;
     // The command is looked up on the PATH it runs with; the last entry wins, as in `envs`.
     std::optional<std::string_view> path_var;
     for (auto it = env.rbegin(); it != env.rend(); ++it)
         if (loa::runtime::exec::is_path_var(it->name)) { path_var = it->value; break; }
-    const fs::path program = loa::runtime::exec::resolve_in(fs::path(req->command), path_var);
-    const auto& args = req->args;
+    const fs::path program = loa::runtime::exec::resolve_in(fs::path(*command), path_var);
     auto start_failed = [&](const loa::Error& e) {
-        return fail(INTERNAL, std::format("can't run `{}`: {}", req->command, e.message()));
+        return fail(INTERNAL, std::format("can't run `{}`: {}", *command, e.message()));
     };
     std::optional<std::size_t> limit;
-    if (req->output_byte_limit)
-        limit = *req->output_byte_limit > std::numeric_limits<std::size_t>::max() ? std::numeric_limits<std::size_t>::max()
-                                                                                    : static_cast<std::size_t>(*req->output_byte_limit);
+    if (*byte_limit) limit = static_cast<std::size_t>(std::min<std::uint64_t>(**byte_limit, std::numeric_limits<std::size_t>::max()));
     auto terminal = std::make_shared<Terminal>(limit);
 
 #if defined(_WIN32)
