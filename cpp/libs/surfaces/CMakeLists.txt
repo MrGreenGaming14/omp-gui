@@ -9,9 +9,7 @@ pkg_check_modules(OPENH264 REQUIRED IMPORTED_TARGET openh264)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 find_package(pugixml REQUIRED)
 pkg_check_modules(MINIZIP REQUIRED IMPORTED_TARGET minizip)
-pkg_check_modules(XLSXWRITER REQUIRED IMPORTED_TARGET xlsxwriter)
 pkg_check_modules(LWS REQUIRED IMPORTED_TARGET libwebsockets)
-pkg_check_modules(LOA_SURFACES_HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
 # The Rust `remote-video` feature: the hub codes live surfaces as video for network viewers.
 option(LOA_SURFACES_REMOTE_VIDEO "Build the surface hub's remote video (Rust feature remote-video)" OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -28,22 +26,16 @@ add_library(loa_surfaces STATIC
   src/docs_xlsx.cpp
   src/browser.cpp
   src/vnc.cpp
-  src/hub/dom.cpp
-  src/hub/endpoint.cpp
-  src/hub/error.cpp
-  src/hub/mcp.cpp
-  src/hub/mcp_surface.cpp
-  src/hub/service.cpp
-  src/hub/tools.cpp)
+  src/hub.cpp
+  src/hub_tools.cpp)
 add_library(loa::surfaces ALIAS loa_surfaces)
 loa_proto(loa_surfaces proto/surface.proto)
 target_include_directories(loa_surfaces PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(loa_surfaces PUBLIC loa::contracts loa::core loa::mcp loa::runtime pugixml::pugixml
   PRIVATE PNG::PNG JPEG::JPEG GIF::GIF PkgConfig::WEBP Qt6::Pdf Qt6::Gui ZLIB::ZLIB OpenSSL::Crypto PkgConfig::OPENH264 PkgConfig::MINIZIP
-    PkgConfig::LOA_SURFACES_HTTPLIB PkgConfig::LWS)
+    PkgConfig::LWS)
 if(LOA_SURFACES_REMOTE_VIDEO)
-  target_sources(loa_surfaces PRIVATE src/hub/video.cpp)
   target_compile_definitions(loa_surfaces PUBLIC LOA_SURFACES_REMOTE_VIDEO)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
