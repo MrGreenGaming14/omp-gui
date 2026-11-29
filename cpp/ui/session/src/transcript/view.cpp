@@ -127,6 +127,8 @@ class SelectableText final : public QWidget {
 
     // The caret under `p` (local coordinates), as a byte offset; past the end below the text.
     [[nodiscard]] std::size_t caret(QPointF p) const {
+        // A layout pass may have probed another width (heightForWidth) since the last resize.
+        const_cast<SelectableText*>(this)->relayout(width());
         if (p.y() >= height_) return utf8_.size();
         for (int i = 0; i < layout_.lineCount(); ++i) {
             const auto line = layout_.lineAt(i);
@@ -158,6 +160,7 @@ class SelectableText final : public QWidget {
   protected:
     void resizeEvent(QResizeEvent*) override { relayout(width()); }
     void paintEvent(QPaintEvent*) override {
+        relayout(width());
         QPainter p(this);
         if (const auto r = area_.selection().range(index_)) {
             QTextLayout::FormatRange sel;

@@ -312,3 +312,21 @@ TEST_CASE("transcript view: a table's columns are as wide as their content") {
     REQUIRE(last);
     CHECK(last->mapTo(table, QPoint()).x() < 6 * loa::ui::kit::theme::sp(loa::ui::kit::theme::SpaceRole::M));
 }
+
+// A reply wider than the transcript wraps inside it rather than running past the edge.
+TEST_CASE("transcript view: a long reply wraps to the transcript width") {
+    app();
+    S s;
+    const auto t = s.turn();
+    s.msg(t, "user", "queued one");
+    std::string reply;
+    for (int i = 0; i < 40; ++i) reply += "word" + std::to_string(i) + " ";
+    s.msg(t, "assistant", reply);
+    V v(s);
+    QWidget* text = nullptr;
+    for (auto* w : v.view.findChildren<QWidget*>(QStringLiteral("transcript-text")))
+        if (w->isVisibleTo(&v.view) && w->accessibleName().startsWith(QStringLiteral("word0"))) text = w;
+    REQUIRE(text);
+    CHECK(text->mapTo(&v.view, QPoint(text->width(), 0)).x() <= v.view.width());
+    CHECK(text->height() > 30);
+}
