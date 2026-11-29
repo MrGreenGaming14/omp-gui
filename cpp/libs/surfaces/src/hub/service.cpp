@@ -68,7 +68,6 @@ std::optional<bool> proc_flag(const char* path) {
 
 bool is_port(std::string_view s) {
     if (s.starts_with('+')) s.remove_prefix(1);
-    if (s.empty() || !std::ranges::all_of(s, [](char c) { return c >= '0' && c <= '9'; })) return false;
     std::uint16_t value = 0;
     const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
     return ec == std::errc{} && end == s.data() + s.size();
@@ -614,9 +613,7 @@ Awaitable<void> SurfaceHub::shutdown() {
 }
 
 std::string normalize_url(std::string_view url) {
-    const auto first = url.find_first_not_of(" \t\r\n\f\v");
-    const auto last = url.find_last_not_of(" \t\r\n\f\v");
-    url = first == std::string_view::npos ? std::string_view() : url.substr(first, last - first + 1);
+    url = trim(url);
     const bool has_scheme = url.find("://") != std::string_view::npos ||
                             std::ranges::any_of(std::array<std::string_view, 4>{"about:", "data:", "file:", "chrome:"},
                                                 [&](std::string_view s) { return url.starts_with(s); });
