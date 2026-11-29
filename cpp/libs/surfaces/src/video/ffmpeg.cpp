@@ -28,7 +28,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// A picture still incomplete this long after its last bytes is returned as is.
 constexpr auto QUIET = std::chrono::milliseconds(4);
 
 std::string os_error(int code) { return std::format("{} (os error {})", std::generic_category().message(code), code); }
@@ -37,7 +36,6 @@ EncoderInfo info(const KnownEncoder& known) {
     return {.name = std::string(NAME_PREFIX) + std::string(known.name), .codec = known.codec, .accel = known.accel};
 }
 
-// What the stdout reader thread hands over (Rust `mpsc::channel`).
 struct Output {
     std::mutex mutex;
     std::condition_variable ready;
@@ -47,7 +45,6 @@ struct Output {
 
 using loa::runtime::close_fd;
 
-// Writes all of `data` without dying of SIGPIPE when the child has exited.
 std::optional<int> write_all(int fd, std::span<const std::uint8_t> data) {
     sigset_t pipe_set, old;
     sigemptyset(&pipe_set);
@@ -73,7 +70,6 @@ std::optional<int> write_all(int fd, std::span<const std::uint8_t> data) {
 
 } // namespace
 
-// One running ffmpeg; destroying it kills the process.
 struct FfmpegEncoder::Process {
     pid_t pid = -1;
     int stdin_fd = -1;
@@ -193,8 +189,6 @@ std::vector<std::string> start_args(std::string_view name, Codec codec, Accel ac
         args.emplace_back("-vaapi_device");
         args.push_back(vaapi_device->string());
     }
-    // Default parallelism (VA-API, QSV) holds each picture back until the
-    // next one comes in: a frame of delay on a live surface.
     switch (accel) {
     case Accel::Vaapi: add({"-vf", "format=nv12,hwupload", "-async_depth", "1"}); break;
     case Accel::Qsv: add({"-vf", "format=nv12", "-async_depth", "1"}); break;
@@ -202,9 +196,7 @@ std::vector<std::string> start_args(std::string_view name, Codec codec, Accel ac
     case Accel::V4l2M2m: add({"-vf", "format=yuv420p"}); break;
     case Accel::Software: break;
     }
-    // Every picture goes out as it comes, never held to pace a frame rate.
     add({"-fps_mode", "passthrough"});
-    // The in-process H.264 decoder takes Constrained Baseline only.
     if (codec == Codec::H264) {
         switch (accel) {
         case Accel::Vaapi: add({"-profile:v", "constrained_baseline"}); break;
@@ -222,7 +214,6 @@ std::vector<std::string> start_args(std::string_view name, Codec codec, Accel ac
 }
 
 std::vector<ProbeResult> probe(const FfmpegConfig& config) {
-    // HEVC hardware encoders refuse pictures under 128 pixels on a side.
     static constexpr std::uint32_t SIZE = 256;
     auto try_one = [&config](std::string_view name, Codec codec) -> Result<void> {
         auto encoder = FfmpegEncoder::spawn(config, name, {SIZE, SIZE});
@@ -309,9 +300,7 @@ Result<std::vector<std::uint8_t>> FfmpegEncoder::read_picture() {
 
 Result<AccessUnit> FfmpegEncoder::encode(std::span<const std::uint8_t> rgba, bool keyframe) {
     if (auto ok = check_picture(rgba, size_.first, size_.second); !ok) return std::unexpected(ok.error());
-    // The rawvideo pipe can't force an IDR: a fresh process starts with one.
     if (keyframe && frames_ != 0) {
-        // Stopped first: a device may take one session at a time.
         process_->stop();
         auto process = start(binary_, name_, codec_, accel_, size_);
         if (!process) return std::unexpected(process.error());

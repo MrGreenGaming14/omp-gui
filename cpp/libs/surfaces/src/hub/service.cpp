@@ -28,7 +28,6 @@ namespace {
 constexpr std::size_t EVENT_CAPACITY = 64;
 constexpr std::string_view LOG = "loa_surfaces::hub";
 
-// `s` as Rust's `Debug` for `str` writes it.
 std::string debug_str(std::string_view s) {
     std::string out = "\"";
     for (const char c : s) {
@@ -67,7 +66,6 @@ std::optional<bool> proc_flag(const char* path) {
     return trim(text) == "1";
 }
 
-// Rust `str::parse::<u16>`: an optional `+`, then decimal digits that fit.
 bool is_port(std::string_view s) {
     if (s.starts_with('+')) s.remove_prefix(1);
     if (s.empty() || !std::ranges::all_of(s, [](char c) { return c >= '0' && c <= '9'; })) return false;
@@ -80,8 +78,6 @@ CaptureMode mode_of(const browser::BrowserServer& server) {
     return std::holds_alternative<browser::Screencast>(server.config().capture) ? CaptureMode::Screencast : CaptureMode::VirtualDisplay;
 }
 
-// What a declared resource says about itself; without the `omp/surface` metadata it is a
-// pixel surface (a document when it has a MIME type) of unknown size.
 cs::SurfaceInfo declared_info(cs::SurfaceUri uri, const mcp::model::Resource& resource) {
     if (auto parsed = parse_resource(resource.raw); parsed && *parsed) return std::move(**parsed);
     const auto* title = resource.raw.find("title");
@@ -168,7 +164,6 @@ std::string debug(const OpenRequest& req) {
 struct HubEventReceiver::State {
     std::mutex mutex;
     std::deque<HubEvent> queue;
-    // Created by the first `recv` on its executor; never replaced.
     std::unique_ptr<asio::experimental::channel<void(asio::error_code)>> signal;
 
     void push(const HubEvent& event) {
@@ -211,7 +206,6 @@ Awaitable<HubEvent> HubEventReceiver::recv() {
     }
 }
 
-// Browser tabs on the installed Chrome, launched on first use and relaunched to switch capture.
 class BrowserProvider {
   public:
     BrowserProvider(std::optional<browser::BrowserConfig> config, std::expected<VirtualDisplaySetup, std::string> display,
@@ -283,7 +277,6 @@ class BrowserProvider {
         return *virtual_display_;
     }
 
-    // The running browser, relaunched for another capture once its tabs are closed.
     Awaitable<Result<std::shared_ptr<browser::BrowserServer>>> server() {
         const CaptureMode mode = capture();
         if (auto running = current()) {
@@ -321,7 +314,6 @@ class BrowserProvider {
     std::shared_ptr<browser::BrowserServer> server_;
 };
 
-// RFB endpoints by `host:port`; they stay listed after closing for reconnects.
 class VncProvider {
   public:
     explicit VncProvider(vnc::RfbOptions options)
@@ -371,7 +363,6 @@ class VncProvider {
     }
 
   private:
-    // VNC passwords the user typed, kept in memory for reconnects.
     struct Passwords {
         std::mutex mutex;
         std::map<std::string, std::string> by_endpoint;
@@ -380,7 +371,6 @@ class VncProvider {
     vnc::RfbServer server_;
 };
 
-// Surfaces third party MCP servers declare, opened as `McpSurface`s.
 class McpDeclared {
   public:
     std::map<std::string, std::vector<cs::SurfaceInfo>> declared() const {
@@ -388,7 +378,6 @@ class McpDeclared {
         return declared_;
     }
 
-    // The MCP calls block, so they run on their own thread.
     Awaitable<std::vector<std::pair<std::string, std::string>>> refresh(mcp::Manager manager) {
         {
             std::lock_guard lock(mutex_);
@@ -586,7 +575,6 @@ Awaitable<Result<void>> SurfaceHub::close(cs::SurfaceUri uri) {
     co_return Result<void>{};
 }
 
-// Closed surfaces that open by uri: declared ones, then VM endpoints.
 Awaitable<std::vector<Listed>> SurfaceHub::listed() {
     std::vector<Listed> listed = mcp_->listed();
     auto vms = co_await vnc_->list();

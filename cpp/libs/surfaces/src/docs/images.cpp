@@ -8,7 +8,6 @@
 #include <gif_lib.h>
 #include <webp/decode.h>
 
-// The one TU with the stb_image implementation, BMP only and private to this file.
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_BMP
@@ -43,7 +42,6 @@ class ImageDoc final : public Paged {
     Rgba pixels_;
 };
 
-// Takes a `w` x `h` RGBA buffer allocated by a decoder, releasing it with `release`.
 template <typename Release>
 Rgba adopt(std::uint8_t* data, int w, int h, Release release) {
     Rgba out;
@@ -54,7 +52,6 @@ Rgba adopt(std::uint8_t* data, int w, int h, Release release) {
     return out;
 }
 
-// The first frame on a transparent canvas of the logical screen size.
 Decoded decode_gif(std::span<const std::uint8_t> bytes) {
     const auto read = [](GifFileType* gif, GifByteType* out, int len) {
         auto* rest = static_cast<std::span<const std::uint8_t>*>(gif->UserData);
@@ -107,18 +104,15 @@ Decoded decode_bmp(std::span<const std::uint8_t> bytes) {
     return adopt(data, w, h, stbi_image_free);
 }
 
-// One pass of the `image` crate's separable resampling along an axis, on float RGBA.
 std::vector<float> sample(const std::vector<float>& src, std::uint32_t width, std::uint32_t height, std::uint32_t new_len,
                           bool horizontal) {
     const std::uint32_t len = horizontal ? width : height;
     const std::uint32_t other = horizontal ? height : width;
     const float ratio = static_cast<float>(len) / static_cast<float>(new_len);
-    // Triangle support, widened when downscaling.
     const float sratio = std::max(ratio, 1.0F);
     const std::uint32_t out_w = horizontal ? new_len : width;
     std::vector<float> out(static_cast<std::size_t>(out_w) * (horizontal ? height : new_len) * 4);
     std::vector<float> ws;
-    // Index of channel 0 of sample `s` on line `k` in an image `w` wide.
     const auto at = [horizontal](std::size_t k, std::size_t s, std::size_t w) { return (horizontal ? k * w + s : s * w + k) * 4; };
     for (std::uint32_t o = 0; o < new_len; ++o) {
         const float center = (static_cast<float>(o) + 0.5F) * ratio;
@@ -143,7 +137,6 @@ std::vector<float> sample(const std::vector<float>& src, std::uint32_t width, st
 Rgba resize_triangle(const Rgba& image, std::uint32_t width, std::uint32_t height) {
     Rgba out = Rgba::make(width, height);
     if (image.width == 0 || image.height == 0 || width == 0 || height == 0) return out;
-    // The `image` crate samples vertically, then horizontally.
     const auto tall = sample(std::vector<float>(image.data.begin(), image.data.end()), image.width, image.height, height, false);
     const auto wide = sample(tall, image.width, height, width, true);
     std::ranges::transform(wide, out.data.begin(), [](float v) { return static_cast<std::uint8_t>(std::round(std::clamp(v, 0.0F, 255.0F))); });

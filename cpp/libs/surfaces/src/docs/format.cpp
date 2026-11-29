@@ -23,7 +23,6 @@ bool ieq(std::string_view a, std::string_view b) {
 
 std::string_view text(std::span<const std::uint8_t> bytes) { return {reinterpret_cast<const char*>(bytes.data()), bytes.size()}; }
 
-// The opener of a document type with `parse(bytes)`.
 template <typename Doc>
 Result<std::unique_ptr<Paged>> parse(Format, std::span<const std::uint8_t> bytes) {
     return Doc::parse(bytes).transform([](auto doc) { return std::unique_ptr<Paged>(std::move(doc)); });
@@ -54,7 +53,6 @@ const DocFormat FORMATS[] = {
     {Format::Bmp, "BMP", "image/bmp", BMP_EXTS, {}, {}, images::open},
 };
 
-// The `image` crate's `guess_format`, for the formats the docs server opens.
 std::optional<Format> guess_image(std::string_view s) {
     if (s.starts_with("\x89PNG\r\n\x1a\n")) return Format::Png;
     if (s.starts_with("\xff\xd8\xff")) return Format::Jpeg;
@@ -99,7 +97,6 @@ std::optional<Format> from_extension(std::string_view ext) {
 }
 
 std::optional<Format> detect(const std::filesystem::path& path, std::span<const std::uint8_t> bytes) {
-    // Rust `Path::extension`: none for dotfiles like `.pdf` and for names ending in a dot.
     const std::string ext = path.extension().string();
     if (ext.size() > 1)
         if (auto f = from_extension(std::string_view(ext).substr(1))) return f;
@@ -117,7 +114,6 @@ std::optional<Format> sniff(std::span<const std::uint8_t> bytes) {
 }
 
 std::pair<std::uint32_t, std::uint32_t> PageSize::pixels(float scale) const {
-    // Rust `as u32` saturates and maps NaN to 0.
     const auto px = [scale](float v) {
         const float r = std::round(v * scale);
         const std::uint32_t n = r >= 4294967295.0F ? UINT32_MAX : r > 0 ? static_cast<std::uint32_t>(r) : 0;

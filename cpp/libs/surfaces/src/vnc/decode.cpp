@@ -26,12 +26,10 @@ void reset(RgbaImage& out, Rect r) {
     out.data.assign(std::size_t(r.width) * r.height * BPP, 0);
 }
 
-// Wire pixels (`R G B X`) to opaque RGBA in place.
 void make_opaque(std::span<std::uint8_t> buf) {
     for (std::size_t i = 3; i < buf.size(); i += BPP) buf[i] = 255;
 }
 
-// Reads wire pixels into `buf` as opaque RGBA.
 asio::awaitable<void> read_opaque(Reader& rd, std::span<std::uint8_t> buf) {
     co_await rd.read_exact(buf);
     make_opaque(buf);
@@ -49,7 +47,6 @@ void check_inside(Rect s, std::uint32_t width, std::uint32_t height, std::string
     }
 }
 
-// Bounds checked reader over inflated ZRLE data.
 struct TileData {
     std::span<const std::uint8_t> rest;
 
@@ -64,7 +61,6 @@ struct TileData {
         const auto p = take(3);
         return {p[0], p[1], p[2], 255};
     }
-    // A run length: bytes summed until one is not 255, plus one.
     std::size_t run() {
         std::size_t len = 1;
         for (;;) {
@@ -80,7 +76,6 @@ struct TileData {
 
 RfbError bad_index(std::size_t index) { return RfbError::protocol(std::format("ZRLE palette index {}", index)); }
 
-// Decodes the inflated tiles of one ZRLE rectangle into `out`.
 void decode_zrle_tiles(std::span<const std::uint8_t> data, RgbaImage& out) {
     const std::uint32_t width = out.width;
     const std::uint32_t height = out.height;
@@ -143,8 +138,6 @@ void decode_zrle_tiles(std::span<const std::uint8_t> data, RgbaImage& out) {
 }
 
 } // namespace
-
-// ---- Reader ----
 
 Reader::Reader(std::span<const std::uint8_t> data) : data_(data.data()), end_(data.size()) {}
 
@@ -210,8 +203,6 @@ asio::awaitable<Rect> read_rect(Reader& rd) {
     co_return r;
 }
 
-// ---- Decoders ----
-
 struct Decoders::Zlib {
     z_stream z{};
     Zlib() { inflateInit(&z); }
@@ -219,7 +210,6 @@ struct Decoders::Zlib {
     Zlib(const Zlib&) = delete;
     Zlib& operator=(const Zlib&) = delete;
 
-    // Inflates all of `input` (one sync flushed chunk of the stream) into `out`.
     void inflate(std::span<const std::uint8_t> input, std::vector<std::uint8_t>& out) {
         std::size_t used = 0;
         out.resize(std::max<std::size_t>(out.capacity(), std::max<std::size_t>(input.size() * 4, 4096)));

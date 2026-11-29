@@ -16,15 +16,12 @@ namespace {
 
 namespace cs = loa::contracts::surface;
 
-// Surface coordinate to a framebuffer pixel, clamped to the framebuffer.
 std::uint16_t coordinate(float v, std::uint32_t size) {
     const auto max = float(std::min<std::uint32_t>(size == 0 ? 0 : size - 1, 0xFFFF));
-    // Truncation is the pixel the point lies in; NaN becomes 0.
     if (std::isnan(v)) return 0;
     return std::uint16_t(std::clamp(v, 0.0F, max));
 }
 
-// Adds `delta` to the accumulator and takes whole wheel clicks out of it.
 std::int32_t take_clicks(float& acc, float delta, float step) {
     if (!std::isfinite(delta) || step <= 0.0F) return 0;
     acc += delta;
@@ -46,7 +43,6 @@ void InputState::reset() {
 
 RfbResult<void> InputState::encode(const cs::Input& input, std::uint32_t width, std::uint32_t height, float scroll_step,
                                    std::vector<std::uint8_t>& buf) {
-    // Modifiers the event asks for that are not held are pressed around it, released in reverse.
     const cs::Modifiers* wanted = nullptr;
     if (const auto* b = std::get_if<cs::input::MouseButton>(&input)) wanted = &b->modifiers;
     if (const auto* s = std::get_if<cs::input::Scroll>(&input)) wanted = &s->modifiers;
@@ -98,8 +94,6 @@ RfbResult<void> InputState::encode(const cs::Input& input, std::uint32_t width, 
             Msg::key(false, *sym).write(buf);
         }
     }
-    // Resize: RFB 3.8 has no client initiated resize without the
-    // ExtendedDesktopSize extension; the surface keeps its size.
 
     for (auto it = extra.rbegin(); it != extra.rend(); ++it) {
         if (*it) Msg::key(false, **it).write(buf);

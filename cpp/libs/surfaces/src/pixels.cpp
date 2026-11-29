@@ -68,7 +68,6 @@ PixelResult<void> blit(std::span<std::uint8_t> dst, std::uint32_t width, std::ui
     const auto expected = rgba_len(width, height).value_or(std::numeric_limits<std::size_t>::max());
     if (dst.size() != expected) return std::unexpected(PixelError::target(width, height, expected, dst.size()));
     if (!region_fits(region, width, height)) return std::unexpected(PixelError::out_of_bounds(region, width, height));
-    // The region fits inside a picture whose byte length fits in size_t.
     const std::size_t row = std::size_t(region.width) * 4;
     if (src.size() != row * region.height) return std::unexpected(PixelError::length(row * region.height, src.size()));
     if (row == 0) return {};
@@ -209,8 +208,6 @@ void jpeg_fail(j_common_ptr info) {
 
 void jpeg_quiet(j_common_ptr, int) {}
 
-// Decodes into `out` (sized here) with no C++ objects created between setjmp
-// and the last libjpeg call. Returns false with `error->message` set.
 bool jpeg_decode_raw(std::span<const std::uint8_t> data, JpegError* error, jpeg_decompress_struct* info,
                      std::vector<std::uint8_t>* out, int* components, J_COLOR_SPACE* space) {
     info->err = jpeg_std_error(&error->mgr);

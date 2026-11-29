@@ -40,8 +40,6 @@ namespace {
 
 constexpr std::string_view URI_DOC = "The surface, e.g. surface://browser/tab1";
 
-// ---- argument decoding (serde style errors) -----------------------------------
-
 template <typename T>
 using Parsed = std::expected<T, std::string>;
 
@@ -51,7 +49,6 @@ using Parsed = std::expected<T, std::string>;
 
 std::string backticked(std::string_view s) { return "`" + std::string(s) + "`"; }
 
-// serde's "expected one of" list.
 std::string expected_list(std::initializer_list<std::string_view> names) {
     if (names.size() == 0) return "there are no fields";
     std::vector<std::string_view> all(names);
@@ -62,7 +59,6 @@ std::string expected_list(std::initializer_list<std::string_view> names) {
     return out;
 }
 
-// An object of only `fields` (`#[serde(deny_unknown_fields)]`).
 Parsed<void> strict(const Json& json, std::string_view what, std::initializer_list<std::string_view> fields) {
     if (auto ok = args::object(json, what); !ok) return std::unexpected(ok.error());
     for (const auto& [key, _] : *json.as_object()) {
@@ -94,8 +90,6 @@ Parsed<E> variant_of(std::string_view text, std::initializer_list<std::pair<std:
     }
     return std::unexpected("unknown variant " + backticked(text) + ", " + list);
 }
-
-// ---- argument types --------------------------------------------------------
 
 struct NoArgs {
     static std::string schema() { return s::Root("NoArgs", s::Object().deny_unknown_fields()).dump(); }
@@ -288,9 +282,6 @@ struct DataArgs {
     }
 };
 
-// ---- helpers ---------------------------------------------------------------
-
-// A float as Rust's `Display` writes it: shortest round-trip digits, never an exponent.
 std::string fmt(float v) {
     char buf[64];
     const auto res = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed);
@@ -303,7 +294,6 @@ std::size_t char_count(std::string_view s) {
 
 ToolResult pretty(const json::Value& value) { return ToolOutput::text(json::dump_pretty(value)); }
 
-// What every tool works on: the hub and the built-in server it is limited to.
 struct Ctx {
     std::shared_ptr<SurfaceHub> hub;
     std::optional<std::string> scope;
@@ -323,7 +313,6 @@ struct Ctx {
         co_return std::move(*opened);
     }
 
-    // A surface that takes input; documents are refused.
     Awaitable<Parsed<Opened>> pixel(std::string text) const {
         auto opened = co_await this->opened(std::move(text));
         if (!opened) co_return opened;
@@ -355,7 +344,6 @@ struct Ctx {
 template <typename A>
 using Run = std::function<Awaitable<ToolResult>(const Ctx&, A)>;
 
-// A tool on `Ctx` whose body is `run`.
 template <typename A>
 class FnTool final : public Tool<A> {
   public:

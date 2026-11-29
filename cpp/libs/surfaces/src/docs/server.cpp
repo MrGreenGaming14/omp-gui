@@ -13,7 +13,6 @@ namespace loa::surfaces::docs {
 
 namespace {
 
-// Scale of `surface_screenshot` pages: keeps 10 pt text legible while a Letter page stays under 1200 px.
 constexpr float SCREENSHOT_SCALE = 1.5F;
 
 Result<std::pair<Format, cs::Bytes>> read_file(const std::filesystem::path& path) {
@@ -31,8 +30,6 @@ Result<std::pair<Format, cs::Bytes>> read_file(const std::filesystem::path& path
 
 } // namespace
 
-// --- DocSurface ---
-
 DocSurface::DocSurface(cs::SurfaceUri uri, std::string name, std::filesystem::path path, Format format, Fonts fonts,
                        cs::Bytes bytes, std::unique_ptr<Paged> parsed)
     : uri_(std::move(uri)), name_(std::move(name)), path_(std::move(path)), format_(format), fonts_(std::move(fonts)),
@@ -46,7 +43,6 @@ Result<json::Value> DocSurface::answer(const DataQuery& query) const {
             if (!size) return std::unexpected(std::move(size.error()));
             pages.push_back(size->to_json());
         }
-        // `DocInfo` field order and names; the serde format name is the lowercased display name.
         std::string format(to_string(format_));
         std::ranges::transform(format, format.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return json::Value(json::Object{{"uri", uri_.as_str()}, {"name", name_}, {"path", path_.string()}, {"format", std::move(format)},
@@ -94,8 +90,6 @@ Awaitable<cs::Result<cs::Bytes>> DocSurface::screenshot() {
     co_return std::move(*png);
 }
 
-// --- DocsServer ---
-
 DocsServer::DocsServer(Fonts fonts) : fonts_(std::move(fonts)) {}
 
 Result<std::shared_ptr<DocSurface>> DocsServer::open_file_blocking(const std::filesystem::path& path) {
@@ -107,7 +101,6 @@ Result<std::shared_ptr<DocSurface>> DocsServer::open_file_blocking(const std::fi
     const auto id = next_id_.fetch_add(1, std::memory_order_relaxed);
     auto uri = cs::SurfaceUri::make(SERVER_NAME, std::to_string(id));
     if (!uri) return std::unexpected(DocsError::surface(std::move(uri.error())));
-    // Rust `Path::file_name`: none for `..` and roots, where the whole path is the name.
     const auto file_name = path.filename();
     std::string name = (file_name.empty() || file_name == "." || file_name == "..") ? path.string() : file_name.string();
     auto surface = std::make_shared<DocSurface>(*uri, std::move(name), path, format, fonts_, std::move(bytes), std::move(*parsed));

@@ -14,11 +14,8 @@ namespace loa::surfaces::docs {
 
 namespace {
 
-// English Metric Units per point.
 constexpr double EMU_PER_POINT = 12700.0;
-// Slide size when `p:sldSz` is missing (4:3).
 constexpr PageSize DEFAULT_SLIDE_SIZE{720.0F, 540.0F};
-// Default left/right and top text insets of a text body, in points.
 constexpr float INSET_X = 7.2F;
 constexpr float INSET_Y = 3.6F;
 
@@ -40,19 +37,16 @@ json::Value opt_json(const std::optional<std::string>& s) { return s ? json::Val
 
 json::Value strings_json(const std::vector<std::string>& v) { return json::Array(v.begin(), v.end()); }
 
-// A whole number attribute; a malformed one is thrown as its XML error text.
 std::optional<double> num(const pugi::xml_node& e, std::string_view name) {
     auto v = ooxml::num_attr(e, name);
     if (!v) throw std::move(v.error());
     return *v;
 }
 
-// A rectangle in EMU.
 struct Rect {
     double x = 0, y = 0, w = 0, h = 0;
 };
 
-// A group's transform from its child coordinate space to its parent's.
 struct Frame {
     Rect off, child;
 
@@ -63,26 +57,21 @@ struct Frame {
     }
 };
 
-// A shape as read from a slide, layout, master or notes part.
 struct ParsedShape {
     std::string name;
     ShapeKind kind = ShapeKind::Other;
     std::optional<std::string> placeholder;
     std::optional<std::string> ph_idx;
-    // Geometry on the slide, none when the shape has no `xfrm`.
     std::optional<Rect> rect;
     std::vector<std::string> paragraphs;
     std::vector<ParaStyle> styles;
-    // Relationship id of the picture.
     std::optional<std::string> embed;
 };
 
-// What an element was opened as.
 enum class Tag : std::uint8_t { Group, Shape, Xfrm, Paragraph, Text, TableRow, TableCell, Skip, Other };
 
 struct Builder {
     ParsedShape shape;
-    // The element the shape was opened from (`sp`, `pic`, `graphicFrame`, `cxnSp`).
     std::string_view element;
     bool is_table = false;
     bool in_paragraph = false;
@@ -94,12 +83,10 @@ struct Builder {
     std::optional<ParaStyle> row_style;
 };
 
-// Reads the shapes of a shape tree in document order, groups flattened.
 class ShapeParser {
   public:
     std::vector<ParsedShape> shapes;
 
-    // Visits `node`'s children; `parent` is what `node` was opened as, `cells` how many table cells are open.
     void walk(const pugi::xml_node& node, Tag parent, int cells) {
         for (auto child = node.first_child(); child; child = child.next_sibling()) {
             if (child.type() == pugi::node_pcdata || child.type() == pugi::node_cdata) {
@@ -114,7 +101,6 @@ class ShapeParser {
     }
 
   private:
-    // Transforms of the open groups, the shape tree first.
     std::vector<Frame> frames_;
     std::optional<Builder> current_;
 
@@ -174,7 +160,6 @@ class ShapeParser {
         (offset ? target->y : target->h) = b.value_or(0.0);
     }
 
-    // The paragraph's style comes from its first run, else its end properties.
     void run_props(const pugi::xml_node& e, bool run) {
         if (!current_ || !current_->in_paragraph || current_->style_from_run) return;
         const auto sz = num(e, "sz");
@@ -246,7 +231,6 @@ XmlResult<std::vector<ParsedShape>> parse_shapes(std::string_view xml) {
 
 using Presentation = std::pair<std::optional<PageSize>, std::vector<std::string>>;
 
-// Slide size and the slide relationship ids in presentation order.
 XmlResult<Presentation> parse_presentation(std::string_view xml) {
     Presentation out;
     auto r = ooxml::each_element(xml, [&](const pugi::xml_node& e) -> XmlResult<void> {
@@ -260,7 +244,6 @@ XmlResult<Presentation> parse_presentation(std::string_view xml) {
             if (**cx <= 0.0 || **cy <= 0.0) return std::unexpected(std::format("slide size {} x {} EMU is not positive", **cx, **cy));
             out.first = PageSize{pt(**cx), pt(**cy)};
         } else if (name == "sldId") {
-            // The relationship id is the prefixed `r:id`; the bare `id` is a number.
             auto rid = ooxml::find_attr(e, [](const pugi::xml_attribute& a) { return !ooxml::prefix(a).empty() && ooxml::local_name(a) == "id"; });
             if (!rid) return std::unexpected(std::string("p:sldId lacks r:id"));
             out.second.emplace_back(*rid);
@@ -271,7 +254,6 @@ XmlResult<Presentation> parse_presentation(std::string_view xml) {
     return out;
 }
 
-// Placeholder geometry of a slide layout or master.
 struct Placeholder {
     std::string kind;
     std::optional<std::string> idx;
@@ -288,14 +270,12 @@ const Rel* find_rel(const std::vector<Rel>& rels, std::string_view kind_suffix) 
     return it == rels.end() ? nullptr : &*it;
 }
 
-// Throws the error of a failed package read.
 template <typename T>
 T take(Result<T> r) {
     if (!r) throw std::move(r.error());
     return std::move(*r);
 }
 
-// Parses a layout or master part (and a layout's master) into `templates`.
 void load_template(Package& pkg, Templates& templates, const std::string& part) {
     if (templates.contains(part)) return;
     Template t;
@@ -305,20 +285,16 @@ void load_template(Package& pkg, Templates& templates, const std::string& part) 
     const auto rels = take(pkg.rels(part));
     if (const Rel* r = find_rel(rels, "/slideMaster")) t.parent = r->target;
     const auto parent = t.parent;
-    // Inserted before the parent is loaded so a cycle of relationships ends.
     templates.emplace(part, std::move(t));
     if (parent) load_template(pkg, templates, *parent);
 }
 
-// Placeholder types that inherit from the same master placeholder.
 std::string_view placeholder_family(std::string_view kind) {
     if (kind == "ctrTitle") return "title";
     if (kind == "subTitle" || kind == "obj") return "body";
     return kind;
 }
 
-// Geometry of a placeholder from the layout (matched by index, then type) or
-// its master (matched by type).
 std::optional<Rect> inherited_rect(const Templates& templates, const std::string* part, std::string_view kind,
                                    std::optional<std::string> idx) {
     const auto family = placeholder_family(kind);
@@ -334,7 +310,6 @@ std::optional<Rect> inherited_rect(const Templates& templates, const std::string
     return std::nullopt;
 }
 
-// Non empty paragraphs joined with newlines, none when there are none.
 std::optional<std::string> joined_text(const std::vector<std::string>& paragraphs) {
     std::optional<std::string> out;
     for (const std::string& p : paragraphs)
@@ -342,7 +317,6 @@ std::optional<std::string> joined_text(const std::vector<std::string>& paragraph
     return out;
 }
 
-// Reads one slide part with its pictures and notes.
 Slide read_slide(Package& pkg, Templates& templates, std::map<std::string, std::vector<std::uint8_t>, std::less<>>& media,
                  std::size_t index, const std::string& part) {
     auto parsed = take(pkg.parsed<std::vector<ParsedShape>>(part, parse_shapes));
@@ -385,13 +359,10 @@ Slide read_slide(Package& pkg, Templates& templates, std::map<std::string, std::
     return slide;
 }
 
-// A box in pixels: x, y, width, height.
 struct Box {
     float x, y, w, h;
 };
 
-// The box a shape is drawn in, in points. Placeholders whose geometry couldn't
-// be resolved get the usual title or body area.
 std::optional<Box> shape_box(const Shape& shape, bool title, PageSize slide) {
     if (shape.width > 0.0F && shape.height > 0.0F) return Box{shape.x, shape.y, shape.width, shape.height};
     if (!shape.placeholder || shape.paragraphs.empty()) return std::nullopt;
@@ -399,7 +370,6 @@ std::optional<Box> shape_box(const Shape& shape, bool title, PageSize slide) {
     return title ? Box{w * 0.05F, h * 0.04F, w * 0.9F, h * 0.16F} : Box{w * 0.05F, h * 0.24F, w * 0.9F, h * 0.7F};
 }
 
-// Draws a shape's paragraphs wrapped to its box, top aligned.
 void draw_paragraphs(Canvas& canvas, const Fonts& fonts, const RenderOpts& opts, const Shape& shape, bool title, Box box, float scale) {
     const float left = box.x + INSET_X * scale;
     const float max_width = std::max(box.w - 2.0F * INSET_X * scale, 1.0F);
@@ -508,7 +478,6 @@ Result<Rgba> PptxDoc::render(std::size_t index, float scale, const Fonts& fonts,
         if (!box) continue;
         const Box px{box->x * scale, box->y * scale, box->w * scale, box->h * scale};
         if (shape.kind == ShapeKind::Picture) {
-            // The picture, or a rule coloured box when it can't be decoded.
             std::optional<Rgba> decoded;
             if (const auto it = shape.image ? media_.find(*shape.image) : media_.end(); it != media_.end())
                 if (auto format = sniff(it->second); format && is_image(*format))

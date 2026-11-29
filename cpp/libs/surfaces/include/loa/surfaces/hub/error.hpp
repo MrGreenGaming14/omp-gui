@@ -11,7 +11,6 @@ namespace loa::surfaces::hub {
 
 namespace cs = loa::contracts::surface;
 
-// What the surface hub reports.
 class HubError {
   public:
     enum class Kind : std::uint8_t { NoBrowser, Address, NotFound, NoMcp, NoVirtualDisplay, Surface, Other };
@@ -26,13 +25,11 @@ class HubError {
         out.surface_ = std::move(error);
         return out;
     }
-    // A browser or docs error, by its message.
     [[nodiscard]] static HubError other(std::string message) { return {Kind::Other, std::move(message)}; }
 
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
     [[nodiscard]] const std::string& detail() const noexcept { return detail_; }
     [[nodiscard]] std::string message() const;
-    // The inner surface error, `NotFound`, else `Backend(message)`.
     [[nodiscard]] cs::SurfaceError to_surface() const;
 
   private:

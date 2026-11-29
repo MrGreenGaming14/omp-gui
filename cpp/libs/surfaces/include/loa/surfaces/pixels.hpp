@@ -1,9 +1,5 @@
 #pragma once
 
-// RGBA pictures and the still codecs every surface and viewer shares.
-//
-// Pixels are 8 bit RGBA, straight alpha, row major, no padding: the layout of `Encoding::Rgba`.
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -50,66 +46,42 @@ class PixelError {
 template <typename T>
 using PixelResult = std::expected<T, PixelError>;
 
-// Bytes of a `width` by `height` RGBA picture, `std::nullopt` on overflow.
 [[nodiscard]] std::optional<std::size_t> rgba_len(std::uint32_t width, std::uint32_t height);
-// Whether `region` lies inside a `width` by `height` picture.
 [[nodiscard]] bool region_fits(Rect region, std::uint32_t width, std::uint32_t height);
-// Copies the RGBA rows of `src` into `region` of `dst`, a `width` by `height`
-// picture. Nothing is written when the sizes don't match.
 PixelResult<void> blit(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height,
                        std::span<const std::uint8_t> src, Rect region);
-// The first and last row that differ between two pictures of `width`, or
-// `std::nullopt` when they are equal.
 [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>>
 changed_rows(std::span<const std::uint8_t> previous, std::span<const std::uint8_t> current, std::uint32_t width);
 
-// An owned RGBA picture.
 struct RgbaImage {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<std::uint8_t> data;
 
-    // A picture of one colour.
     [[nodiscard]] static RgbaImage filled(std::uint32_t width, std::uint32_t height, Pixel pixel);
-    // Transparent black.
     [[nodiscard]] static RgbaImage make(std::uint32_t width, std::uint32_t height);
 
     [[nodiscard]] Rect full() const { return {0, 0, width, height}; }
-    // The pixel at `(x, y)`.
     [[nodiscard]] std::optional<Pixel> pixel(std::uint32_t x, std::uint32_t y) const;
-    // Writes `src`, RGBA rows covering `region`.
     PixelResult<void> blit(Rect region, std::span<const std::uint8_t> src);
-    // The pixels of `region`, which lies inside the picture.
     [[nodiscard]] Bytes crop(Rect region) const;
-    // Paints `region`, clipped to the picture, with `pixel`.
     void fill(Rect region, Pixel pixel);
-    // Copies the `region` sized area at `(src_x, src_y)` to `region`. Both lie
-    // inside the picture and may overlap.
     void copy_rect(std::uint32_t src_x, std::uint32_t src_y, Rect region);
     [[nodiscard]] PixelResult<std::vector<std::uint8_t>> to_png() const;
 
     friend bool operator==(const RgbaImage&, const RgbaImage&) = default;
 };
 
-// Encodes RGBA pixels as PNG.
 [[nodiscard]] PixelResult<std::vector<std::uint8_t>> encode_png(std::uint32_t width, std::uint32_t height,
                                                                  std::span<const std::uint8_t> rgba);
 [[nodiscard]] PixelResult<RgbaImage> decode_png(std::span<const std::uint8_t> data);
-// Decodes a baseline or progressive JPEG, including Chrome's screencast
-// frames with one scan per component.
 [[nodiscard]] PixelResult<RgbaImage> decode_jpeg(std::span<const std::uint8_t> data);
 
-// Encodings `apply_still` decodes.
 inline constexpr std::array<Encoding, 3> STILL_ENCODINGS = {Encoding::Rgba, Encoding::Png, Encoding::Jpeg};
 
-// Applies an RGBA, PNG or JPEG frame at its region onto `dst`, a `width` by
-// `height` picture. `dst` is left unchanged on error.
 PixelResult<void> apply_still(std::span<std::uint8_t> dst, std::uint32_t width, std::uint32_t height, const Frame& frame);
 
-// Width and height from a PNG header.
 [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> png_size(std::span<const std::uint8_t> png);
-// Width and height of any image format the build decodes (PNG, JPEG, GIF,
-// WebP, BMP), from its header.
 [[nodiscard]] PixelResult<std::pair<std::uint32_t, std::uint32_t>> image_size(std::span<const std::uint8_t> data);
 
 } // namespace loa::surfaces

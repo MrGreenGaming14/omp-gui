@@ -14,12 +14,6 @@
 
 #include "loa/surfaces/docs/ooxml.hpp"
 
-// The reader follows docx-rs 0.4.22 `read_docx`: the parts it loads, the
-// elements it reads (anything else is scanned through, so content nested in
-// unknown elements still surfaces) and its value semantics. Its reader errors
-// keep their texts; an element it would index without attributes is a
-// "malformed document part".
-
 namespace loa::surfaces::docs {
 
 namespace docx {
@@ -31,17 +25,13 @@ constexpr float DEFAULT_MARGIN = 72.0F;
 constexpr float TWIPS_PER_POINT = 20.0F;
 constexpr float LIST_INDENT = 18.0F;
 constexpr float CELL_PADDING = 4.0F;
-// Advance of a tab, in ems, the box metric the layout is made with.
 constexpr float TAB_EM = 0.6F;
 constexpr std::size_t LIST_LEVELS = 9;
-// Bound on `basedOn` chains, which a malformed file can make cyclic.
 constexpr std::size_t MAX_STYLE_DEPTH = 16;
 
-// A docx-rs `ReaderError`, by its text.
 struct Fatal {
     std::string message;
 };
-// A docx-rs panic.
 struct Panic {};
 
 [[noreturn]] void fail(std::string_view message) { throw Fatal{std::string(message)}; }
@@ -58,7 +48,6 @@ std::optional<std::string_view> first_attr_opt(const pugi::xml_node& n) {
     return std::nullopt;
 }
 
-// `attributes[0].value`, which panics in docx-rs when the element has none.
 std::string_view first_attr(const pugi::xml_node& n) {
     if (auto v = first_attr_opt(n)) return *v;
     throw Panic{};
@@ -70,7 +59,6 @@ std::string ascii_lower(std::string_view s) {
     return out;
 }
 
-// `w:val`, else the first attribute; true without attributes.
 bool read_bool(const pugi::xml_node& n) {
     auto v = ooxml::attr(n, "val");
     if (!v) v = first_attr_opt(n);
@@ -79,7 +67,6 @@ bool read_bool(const pugi::xml_node& n) {
     return lower != "0" && lower != "false" && lower != "off";
 }
 
-// Rust's `usize::from_str`.
 std::optional<std::size_t> parse_usize(std::string_view s) {
     if (s.starts_with('+')) s.remove_prefix(1);
     std::size_t v = 0;
@@ -94,7 +81,6 @@ std::size_t usize_or_fail(std::string_view s) {
     return *v;
 }
 
-// Rust's `f64::from_str`, which rounds out of range values to infinity or zero.
 std::optional<double> parse_f64(std::string_view s) {
     if (s.starts_with('+') && !s.substr(1).starts_with('-') && !s.substr(1).starts_with('+')) s.remove_prefix(1);
     double v = 0;
@@ -105,7 +91,6 @@ std::optional<double> parse_f64(std::string_view s) {
     return v;
 }
 
-// docx-rs `value_to_dax`: twips, or points with a `pt` suffix; Rust's saturating `as i32`.
 std::int32_t value_to_dax(std::string_view v) {
     const auto number = [](std::string_view s) {
         const auto f = parse_f64(s);
@@ -118,7 +103,6 @@ std::int32_t value_to_dax(std::string_view v) {
     return static_cast<std::int32_t>(static_cast<std::uint32_t>(number(s)) * 20U);
 }
 
-// docx-rs `escape_owned`, applied to style ids, names and references.
 std::string escape_owned(std::string_view text) {
     std::string out;
     for (const char c : text) {
@@ -136,7 +120,6 @@ std::string escape_owned(std::string_view text) {
     return out;
 }
 
-// docx-rs `replace_escaped`, which run text goes through after XML decoding.
 void append_unescaped(std::string& out, std::string_view rest) {
     static constexpr std::pair<std::string_view, std::string_view> ENTITIES[] = {
         {"&lt;", "<"}, {"&gt;", ">"}, {"&amp;", "&"}, {"&quot;", "\""}, {"&#39;", "'"}, {"&apos;", "'"}, {"&nbsp;", " "},
@@ -151,8 +134,6 @@ void append_unescaped(std::string& out, std::string_view rest) {
     out.append(rest);
 }
 
-// Calls `f` on the element children of `n`; `f` returns whether it consumed
-// the child, else the scan goes through it as docx-rs's flat event loops do.
 template <typename F>
 void scan(const pugi::xml_node& n, F&& f) {
     for (const auto& child : n.children())
@@ -162,8 +143,6 @@ void scan(const pugi::xml_node& n, F&& f) {
 bool is_marker(std::string_view name) {
     return name == "bookmarkStart" || name == "bookmarkEnd" || name == "commentRangeStart" || name == "commentRangeEnd";
 }
-
-// --- What docx-rs reads ------------------------------------------------------
 
 struct RunProps {
     std::optional<std::string> style;
@@ -186,7 +165,6 @@ struct RawRun {
     RunProps props;
 };
 
-// A paragraph's props and the runs docx-rs's `each_run` visits.
 struct RawPara {
     ParaProps props;
     std::vector<RawRun> runs;
@@ -195,7 +173,6 @@ struct RawPara {
 struct Section {
     std::uint32_t w = 11906, h = 16838;
     std::int32_t top = 1985, left = 1701, bottom = 1701, right = 1701, header = 851, footer = 992, gutter = 0;
-    // Anything else docx-rs records (grid, references, type, title page, numbering).
     bool extra = false;
     friend bool operator==(const Section&, const Section&) = default;
 };
@@ -250,7 +227,6 @@ RunProps read_run_props(const pugi::xml_node& node) {
     return rp;
 }
 
-// None when an id doesn't parse.
 std::optional<NumPr> read_num_pr(const pugi::xml_node& node) {
     NumPr np;
     bool ok = true;
@@ -328,7 +304,6 @@ RawRun read_run(const pugi::xml_node& node) {
     return run;
 }
 
-// Direct, inserted, moved to and hyperlinked runs; deletions and moves away are skipped.
 RawPara read_paragraph(const pugi::xml_node& node) {
     RawPara p;
     scan(node, [&](const pugi::xml_node& e) {
@@ -362,7 +337,6 @@ std::string table_text(const Table& table) {
 
 Table read_table(const pugi::xml_node& node);
 
-// A cell's paragraphs, tables and content controls (their leaves run together), joined by `\n`.
 std::string read_cell(const pugi::xml_node& node) {
     std::string out;
     bool first = true;
@@ -537,7 +511,6 @@ std::optional<std::uint8_t> heading_level_of(std::string_view label) {
     return static_cast<std::uint8_t>(*level);
 }
 
-// A list counter in an OOXML number format (`w:numFmt`).
 std::string format_number(std::uint32_t n, std::string_view format) {
     static constexpr std::pair<std::uint32_t, std::string_view> NUMERALS[] = {
         {1000, "M"}, {900, "CM"}, {500, "D"}, {400, "CD"}, {100, "C"}, {90, "XC"}, {50, "L"},
@@ -555,9 +528,6 @@ std::string format_number(std::uint32_t n, std::string_view format) {
     return std::to_string(n);
 }
 
-// --- Package -------------------------------------------------------------------
-
-// docx-rs `read_zip`: leading `/` dropped, `\` turned into `/`.
 std::string zip_name(std::string_view name) {
     std::string out(name);
     std::ranges::replace(out, '\\', '/');
@@ -576,16 +546,13 @@ std::unique_ptr<pugi::xml_document> parse_xml(std::string_view xml) {
     return std::move(*doc);
 }
 
-// `Path::join`: an absolute `rel` replaces `dir`.
 std::string join(std::string_view dir, std::string_view rel) {
     if (rel.starts_with('/') || dir.empty()) return std::string(rel);
     return std::string(dir) + (dir.ends_with('/') ? "" : "/") + std::string(rel);
 }
 
-// Relationship targets by type, each set ordered as docx-rs's `BTreeSet`.
 using DocRels = std::map<std::string, std::set<std::pair<std::string, std::string>>, std::less<>>;
 
-// `find_rels_filename`: `<dir>/_rels/<stem>.xml.rels`, read with targets resolved against `dir`.
 DocRels read_document_rels(ooxml::Package& pkg, std::string_view path) {
     constexpr std::string_view NOT_FOUND = "Failed to find document rels.";
     if (path.empty()) fail(NOT_FOUND);
@@ -621,15 +588,11 @@ std::optional<std::string> first_target(const DocRels& rels, std::string_view ty
     return it->second.begin()->second;
 }
 
-// --- Outline -------------------------------------------------------------------
-
-// Builds the outline, resolving styles and list numbering.
 class Reader {
   public:
     std::vector<Style> styles;
     Numberings numberings;
 
-    // The body's blocks, in order; content controls give their paragraphs and tables.
     void body(const pugi::xml_node& root, Outline& out, Section& section) {
         scan(root, [&](const pugi::xml_node& e) {
             const auto name = lname(e);
@@ -647,7 +610,6 @@ class Reader {
         return it == styles.end() ? nullptr : &*it;
     }
 
-    // The style `id` followed by the styles it is based on.
     [[nodiscard]] std::vector<const Style*> style_chain(const std::optional<std::string>& id) const {
         std::vector<const Style*> chain;
         for (const Style* s = id ? find_style(*id) : nullptr; s != nullptr && chain.size() < MAX_STYLE_DEPTH;
@@ -662,7 +624,6 @@ class Reader {
         for (const auto& r : p.runs) {
             out.page_break_after |= r.page_break;
             if (r.text.empty()) continue;
-            // Each flag comes from the run, else its character style, else the paragraph style, through `basedOn`.
             auto inherited = style_chain(r.props.style);
             inherited.insert(inherited.end(), paragraph_chain.begin(), paragraph_chain.end());
             const auto flag = [&](std::optional<bool> RunProps::* field) {
@@ -681,12 +642,10 @@ class Reader {
             if (const Style* style = find_style(*out.style)) out.heading_level = heading_level_of(style->name);
             if (!out.heading_level) out.heading_level = heading_level_of(*out.style);
         }
-        // numId 0 removes numbering inherited from the style.
         if (numbering != nullptr && numbering->id.value_or(0) != 0) out.list = list_item(*numbering->id, numbering->level.value_or(0));
         return out;
     }
 
-    // Counts the item in its numbering instance and renders its marker.
     ListItem list_item(std::size_t num_id, std::size_t level) {
         level = std::min(level, LIST_LEVELS - 1);
         const auto num = std::ranges::find(numberings.nums, num_id, &Num::id);
@@ -739,17 +698,13 @@ class Reader {
         return ListItem{num_id, static_cast<std::uint8_t>(level), std::move(marker)};
     }
 
-    // Counter per level of each numbering instance; empty until used or after a shallower level reset it.
     std::unordered_map<std::size_t, std::array<std::optional<std::uint32_t>, LIST_LEVELS>> counters_;
 };
 
-// Page size and margins of the body's section properties. Section properties
-// equal to docx-rs's defaults count as absent: Letter with 1 inch margins.
 std::pair<PageSize, Margins> section_geometry(const Section& section) {
     const float m = DEFAULT_MARGIN;
     if (section == Section{} || section.w == 0 || section.h == 0) return {LETTER, Margins{m, m, m, m}};
     const PageSize page{static_cast<float>(section.w) / TWIPS_PER_POINT, static_cast<float>(section.h) / TWIPS_PER_POINT};
-    // Negative margins let text overlap the header; clamp so the text area keeps at least a third of the page.
     const auto margin = [](std::int32_t twips, float extent) {
         return std::min(static_cast<float>(std::max(twips, 0)) / TWIPS_PER_POINT, extent / 3.0F);
     };
@@ -779,7 +734,6 @@ Parsed read_docx(std::span<const std::uint8_t> bytes) {
     const DocRels rels = read_document_rels(pkg, document_path);
     const auto rel_part = [&](std::string_view type) { return first_target(rels, std::string(REL_PREFIX) + std::string(type)); };
 
-    // Comments are only parsed; a part that exists must be XML.
     for (const auto& path : {first_target(rels, "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"),
                              rel_part("comments")}) {
         if (!path) continue;
@@ -798,8 +752,6 @@ Parsed read_docx(std::span<const std::uint8_t> bytes) {
     out.geometry = section_geometry(section);
     return out;
 }
-
-// --- Layout --------------------------------------------------------------------
 
 class Layout {
   public:
@@ -852,13 +804,11 @@ class Layout {
     }
 
     Pages finish() && {
-        // A trailing page break leaves an empty last page Word would not show.
         if (pages_.size() > 1 && page_is_empty()) pages_.pop_back();
         return std::move(pages_);
     }
 
   private:
-    // `line` is a view into `source`, as `Fonts::wrap` returns.
     static op::Text text_op(float x, float y, float size, std::size_t block, std::optional<std::pair<std::size_t, std::size_t>> cell,
                             std::string_view source, std::string_view line) {
         const auto start = static_cast<std::size_t>(std::max<std::ptrdiff_t>(line.data() - source.data(), 0));
@@ -870,8 +820,6 @@ class Layout {
         y_ = margins_.top;
     }
 
-    // Takes `height` below the cursor, on a new page when it doesn't fit unless the cursor is already at the
-    // top (then it overflows). Returns the top of the taken space.
     float advance(float height) {
         if (y_ + height > bottom_ && y_ > margins_.top) new_page();
         y_ += height;
@@ -885,13 +833,11 @@ class Layout {
     float body_size_;
     Pages pages_;
     Margins margins_;
-    // Width and bottom edge of the text area.
     float width_;
     float bottom_;
     float y_;
 };
 
-// Draws one line piece, advancing tabs by `TAB_EM`. Returns the advance.
 float draw_segment(Canvas& canvas, const Fonts& fonts, TextStyle style, float x, float y, std::string_view text, bool underline) {
     float advance = 0.0F;
     for (std::size_t i = 0;; ++i) {
@@ -905,7 +851,6 @@ float draw_segment(Canvas& canvas, const Fonts& fonts, TextStyle style, float x,
     return advance;
 }
 
-// `str::get(a..b)`: the bytes when the range is in bounds on character boundaries.
 std::optional<std::string_view> substr_get(std::string_view s, std::size_t a, std::size_t b) {
     const auto boundary = [&](std::size_t i) { return i == s.size() || (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0U) != 0x80U); };
     if (a > b || b > s.size() || !boundary(a) || !boundary(b)) return std::nullopt;
@@ -1019,7 +964,6 @@ void DocxDoc::draw_op(Canvas& canvas, const Fonts& fonts, float scale, const Ren
     if (m != nullptr) {
         if (p != nullptr && p->list) draw_segment(canvas, fonts, style, m->x * scale, m->y * scale, p->list->marker, false);
     } else if (p != nullptr && !t->cell) {
-        // Run by run, so bold and underline follow the runs.
         float caret = t->x * scale;
         std::size_t run_start = 0;
         for (const auto& run : p->runs) {

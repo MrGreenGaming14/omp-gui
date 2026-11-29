@@ -1,7 +1,5 @@
 #pragma once
 
-// Surface input to RFB PointerEvent and KeyEvent messages.
-
 #include <cstdint>
 #include <vector>
 
@@ -15,16 +13,10 @@ inline constexpr std::uint8_t WHEEL_DOWN = 1U << 4U;
 inline constexpr std::uint8_t WHEEL_LEFT = 1U << 5U;
 inline constexpr std::uint8_t WHEEL_RIGHT = 1U << 6U;
 
-// What the server has been told so far: pressed buttons, pointer position,
-// held modifiers, and scroll distance not yet sent as a wheel click.
 class InputState {
   public:
-    // Forgets pressed buttons and keys, for a fresh connection.
     void reset();
 
-    // Appends the messages for `input` to `buf`. `width` and `height` are the
-    // framebuffer size, `scroll_step` the pixels per wheel click. On error
-    // `buf` may hold a partial encoding and must not be sent.
     RfbResult<void> encode(const loa::contracts::surface::Input& input, std::uint32_t width, std::uint32_t height,
                            float scroll_step, std::vector<std::uint8_t>& buf);
 

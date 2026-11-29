@@ -20,10 +20,8 @@ constexpr std::uint32_t SEC_INVALID = 0;
 constexpr std::uint8_t SEC_NONE = 1;
 constexpr std::uint8_t SEC_VNC_AUTH = 2;
 
-// Upper bound for server supplied strings (reasons, desktop name).
 constexpr std::uint32_t MAX_STRING = 1U << 16U;
 
-// Rust `{:?}` of a string.
 std::string debug_str(std::string_view s) {
     std::string out = "\"";
     for (const char32_t c : detail::utf8_decode(s)) {
@@ -45,7 +43,6 @@ std::string debug_str(std::string_view s) {
     return out + "\"";
 }
 
-// `String::from_utf8_lossy`: invalid sequences become U+FFFD.
 std::string lossy(std::string_view s) {
     std::string out;
     for (const char32_t c : detail::utf8_decode(s)) out += detail::utf8_encode(c);
@@ -75,7 +72,6 @@ void be32(std::vector<std::uint8_t>& buf, std::uint32_t v) {
     for (int shift = 24; shift >= 0; shift -= 8) buf.push_back(std::uint8_t(v >> unsigned(shift)));
 }
 
-// Reads a u32 length prefixed string.
 asio::awaitable<std::string> read_string(Reader& rd) {
     const std::uint32_t len = co_await rd.u32();
     if (len > MAX_STRING) detail::fail(RfbError::protocol(std::format("string of {} bytes", len)));
@@ -223,7 +219,6 @@ asio::awaitable<ServerInit> handshake(Reader& rd, const WriteFn& write, const st
                                       PasswordSource& passwords, bool shared) {
     std::array<std::uint8_t, 12> banner{};
     co_await rd.read_exact(banner);
-    // The protocol minor version spoken: 3, 7 or 8.
     const auto version = parse_version(banner);
     if (!version) fail(version.error());
     const std::string answer = std::format("RFB 003.{:03}\n", *version);

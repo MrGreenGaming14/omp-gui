@@ -1,8 +1,5 @@
 #pragma once
 
-// Low-latency ffmpeg hardware encoders, selected by actually coding pictures. Raw Annex B output is
-// split at inserted AUDs, or after a short quiet period so a picture needn't wait for the next one.
-
 #include <array>
 #include <filesystem>
 #include <memory>
@@ -23,7 +20,6 @@ struct KnownEncoder {
     Accel accel;
 };
 
-// Probe order.
 inline constexpr std::array<KnownEncoder, 8> KNOWN{{
     {"h264_vaapi", Codec::H264, Accel::Vaapi},
     {"hevc_vaapi", Codec::Hevc, Accel::Vaapi},
@@ -38,20 +34,14 @@ inline constexpr std::array<KnownEncoder, 8> KNOWN{{
 struct FfmpegConfig {
     std::filesystem::path binary;
 
-    // `ffmpeg` on `$PATH`.
     [[nodiscard]] static std::optional<FfmpegConfig> discover();
 };
 
-// Codes two pictures with every encoder in parallel: drivers and devices may
-// be absent even though ffmpeg advertises the encoder.
 [[nodiscard]] std::vector<ProbeResult> probe(const FfmpegConfig& config);
 
-// The arguments `start` runs ffmpeg with; `vaapi_device` is the render node
-// for VA-API encoders.
 [[nodiscard]] std::vector<std::string> start_args(std::string_view name, Codec codec, Accel accel, std::uint32_t width,
                                                   std::uint32_t height, const std::optional<std::filesystem::path>& vaapi_device);
 
-// Beginning of the second picture's AUD, if already present in the buffer.
 [[nodiscard]] std::optional<std::size_t> next_access_unit(Codec codec, std::span<const std::uint8_t> data);
 
 class FfmpegEncoder final : public VideoEncoder {

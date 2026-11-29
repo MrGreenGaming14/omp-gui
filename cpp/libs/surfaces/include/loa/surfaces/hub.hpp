@@ -1,8 +1,5 @@
 #pragma once
 
-// The app's surface service: `SurfaceHub`, the `surface_*` agent tools as host
-// tools or behind the loopback `McpEndpoint`, and the `<surface>` session elements.
-
 #include "loa/surfaces/hub/dom.hpp"
 #include "loa/surfaces/hub/endpoint.hpp"
 #include "loa/surfaces/hub/error.hpp"

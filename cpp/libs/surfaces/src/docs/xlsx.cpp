@@ -1,7 +1,3 @@
-// The workbook reader follows calamine 0.38: worksheets from the workbook
-// relationships, shared strings, number formats for date and duration
-// detection, cell types, error values and shared formulas, with calamine's
-// error texts.
 #include "loa/surfaces/docs/xlsx.hpp"
 
 #include <algorithm>
@@ -24,15 +20,12 @@ namespace {
 using xlsx::MAX_COLUMNS;
 using xlsx::MAX_ROWS;
 
-// Most `#` shown instead of a number too wide for its cell, as Excel does.
 constexpr std::size_t MAX_HASHES = 64;
 
-// Horizontal alignment as the fraction of the free cell width left of the text.
 constexpr float LEFT = 0.0F;
 constexpr float CENTER = 0.5F;
 constexpr float RIGHT = 1.0F;
 
-// A 0-based (row, column) cell position.
 using Pos = std::pair<std::uint32_t, std::uint32_t>;
 
 struct Area {
@@ -51,7 +44,6 @@ std::uint64_t key(Pos p) { return (std::uint64_t{p.first} << 32) | p.second; }
 
 [[noreturn]] void fail(std::string message) { throw DocsError::invalid(Format::Xlsx, std::move(message)); }
 
-// Rust's saturating float casts.
 std::uint64_t sat_u64(double v) {
     if (!(v > 0)) return 0;
     return v >= 18446744073709551615.0 ? std::numeric_limits<std::uint64_t>::max() : static_cast<std::uint64_t>(v);
@@ -63,10 +55,8 @@ std::int64_t sat_i64(double v) {
     return v <= -9223372036854775808.0 ? std::numeric_limits<std::int64_t>::min() : static_cast<std::int64_t>(v);
 }
 
-// Rust `f64::fract`.
 double fract(double v) { return v - std::trunc(v); }
 
-// calamine `excel_to_standard_datetime` in ISO 8601; serial 60 is Excel's fictional 1900-02-29.
 std::string iso_datetime(double v, bool is_1904) {
     const double time = fract(v);
     std::uint64_t milli = sat_u64(std::round(fract(time * 86400.0) * 1000.0));
@@ -91,7 +81,6 @@ struct Hms {
     std::uint64_t h, m, s, ms;
 };
 
-// Sign, hours, minutes, seconds and milliseconds of a span of `ms` milliseconds.
 Hms hms(std::int64_t ms) {
     const std::uint64_t abs = ms < 0 ? 0 - static_cast<std::uint64_t>(ms) : static_cast<std::uint64_t>(ms);
     return {ms < 0 ? "-" : "", abs / 3'600'000, abs / 60'000 % 60, abs / 1000 % 60, abs % 1000};
@@ -103,8 +92,6 @@ Cell duration(double v) {
     return {Cell::Duration{v, std::format("{}PT{}H{}M{}{}S", t.sign, t.h, t.m, t.s, frac)}};
 }
 
-// The text a cell shows and its alignment, Excel style: numbers and dates
-// right, booleans and errors centered, text left.
 std::pair<std::string, float> display(const Cell& cell) {
     return std::visit(
         [](const auto& x) -> std::pair<std::string, float> {
@@ -122,7 +109,6 @@ std::pair<std::string, float> display(const Cell& cell) {
             } else if constexpr (std::is_same_v<T, Cell::Error>) {
                 return {x.value, CENTER};
             } else if constexpr (std::is_same_v<T, Cell::Duration>) {
-                // Rounded to whole seconds, unlike the ISO text.
                 std::int64_t ms = 0;
                 const std::int64_t secs = sat_i64(std::round(x.serial.value_or(0.0) * 86'400.0));
                 if (__builtin_mul_overflow(secs, std::int64_t{1000}, &ms))
@@ -130,7 +116,6 @@ std::pair<std::string, float> display(const Cell& cell) {
                 const auto t = hms(ms);
                 return {std::format("{}{}:{:02}:{:02}", t.sign, t.h, t.m, t.s), RIGHT};
             } else {
-                // The ISO text (`YYYY-MM-DDTHH:MM:SS`) holds the parts a stored serial shows.
                 if (!x.serial) return {x.iso, RIGHT};
                 const std::string date = x.iso.substr(0, 10), time = x.iso.substr(11, 8);
                 if (*x.serial < 1.0) return {time, RIGHT};
@@ -139,9 +124,6 @@ std::pair<std::string, float> display(const Cell& cell) {
         },
         cell.v);
 }
-
-// ---------------------------------------------------------------------------
-// Number formats, as calamine `formats.rs`.
 
 enum class CellFormat : std::uint8_t { Other, DateTime, TimeDelta };
 
@@ -196,10 +178,6 @@ CellFormat builtin_format_by_id(std::string_view id) {
     return id == "46" ? CellFormat::TimeDelta : CellFormat::Other;
 }
 
-// ---------------------------------------------------------------------------
-// XML helpers.
-
-// Calls `f` on the elements below `n` in document order, descending where it returns true.
 template <typename F>
 void each(const pugi::xml_node& n, F&& f) {
     for (const auto& c : n.children())
@@ -208,7 +186,6 @@ void each(const pugi::xml_node& n, F&& f) {
 
 std::string_view lname(const pugi::xml_node& n) { return ooxml::local_name(n); }
 
-// All text below `node`, as quick-xml's text events up to its end tag.
 std::string text_of(const pugi::xml_node& node) {
     std::string out;
     for (const auto& c : node.children()) {
@@ -218,13 +195,11 @@ std::string text_of(const pugi::xml_node& node) {
     return out;
 }
 
-// An attribute by its exact (prefixed) name.
 std::optional<std::string_view> raw_attr(const pugi::xml_node& n, const char* name) {
     const auto a = n.attribute(name);
     return a ? std::optional<std::string_view>(a.value()) : std::nullopt;
 }
 
-// `atoi_simd::parse::<usize>`: ASCII digits only.
 std::optional<std::size_t> parse_usize(std::string_view s) {
     std::size_t v = 0;
     const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
@@ -232,7 +207,6 @@ std::optional<std::size_t> parse_usize(std::string_view s) {
     return v;
 }
 
-// One `_xHHHH_` UTF-16 escape at `i`.
 std::optional<std::uint16_t> parse_xml_escape(std::string_view s, std::size_t i) {
     std::uint16_t v = 0;
     if (i + 7 > s.size() || s[i] != '_' || s[i + 1] != 'x' || s[i + 6] != '_') return std::nullopt;
@@ -249,7 +223,6 @@ void push_utf8(std::string& out, char32_t c) {
     for (int k = n - 2; k >= 0; --k) out += static_cast<char>(0x80 | ((c >> (6 * k)) & 0x3F));
 }
 
-// calamine `unescape_xml`: Excel's `_xHHHH_` UTF-16 escapes.
 std::string unescape_xml(std::string_view s) {
     std::string out;
     for (std::size_t i = 0; i < s.size();) {
@@ -271,7 +244,6 @@ std::string unescape_xml(std::string_view s) {
     return out;
 }
 
-// calamine `read_string_with_bufs`: plain or rich text, phonetic runs skipped.
 void read_string(const pugi::xml_node& node, std::optional<std::string>& rich, bool phonetic) {
     each(node, [&](const pugi::xml_node& e) {
         const auto name = lname(e);
@@ -298,9 +270,6 @@ std::string read_string(const pugi::xml_node& node) {
     read_string(node, rich, false);
     return rich.value_or(std::string());
 }
-
-// ---------------------------------------------------------------------------
-// Cell references, as calamine's `get_row_and_optional_column` and `Reference`.
 
 std::pair<std::uint32_t, std::optional<std::uint32_t>> row_and_optional_column(std::string_view range) {
     std::size_t i = 0;
@@ -390,7 +359,6 @@ struct Reference {
     }
 };
 
-// Shifts a cell or range reference token, none when it is not one or leaves the sheet.
 std::optional<std::string> offset_range(std::string_view range, std::int64_t rows, std::int64_t cols) {
     const auto colon = range.find(':');
     const auto a = Reference::parse(range.substr(0, colon));
@@ -406,7 +374,6 @@ std::optional<std::string> offset_range(std::string_view range, std::int64_t row
     return out;
 }
 
-// calamine `expand_shared_formula`.
 std::string expand_shared_formula(std::string_view formula, Pos start, Pos end) {
     const std::int64_t rows = static_cast<std::int64_t>(end.first) - start.first;
     const std::int64_t cols = static_cast<std::int64_t>(end.second) - start.second;
@@ -434,15 +401,10 @@ std::string expand_shared_formula(std::string_view formula, Pos start, Pos end) 
     return res;
 }
 
-// ---------------------------------------------------------------------------
-// The workbook reader. Errors are thrown as `DocsError`.
-
 struct Sheet {
     std::string name;
     std::unordered_map<std::uint64_t, Cell> values;
-    // Formula text without the leading `=`, only where a cell has one.
     std::unordered_map<std::uint64_t, std::string> formulas;
-    // Bounding box of the non-empty values and formulas.
     std::optional<Area> used;
 
     [[nodiscard]] const Cell& value(std::uint32_t row, std::uint32_t col) const {
@@ -456,7 +418,6 @@ struct Sheet {
         return it == formulas.end() ? std::nullopt : std::optional(it->second);
     }
 
-    // Rows and columns drawn, from A1 to the end of the used range, capped.
     [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> render_extent() const {
         if (!used) return {1, 1};
         return {std::min(used->end.first + 1, xlsx::RENDER_ROWS), std::min(used->end.second + 1, xlsx::RENDER_COLUMNS)};
@@ -487,7 +448,6 @@ class Reader {
   private:
     using Rels = std::unordered_map<std::string, std::pair<std::string, std::string>>;
 
-    // The part as XML, none when the zip lacks it.
     Doc load(const std::string& path) {
         auto bytes = package_.read(path);
         if (!bytes) throw std::move(bytes.error());
@@ -497,7 +457,6 @@ class Reader {
         return std::move(*doc);
     }
 
-    // Each `Relationship` element of a rels part.
     template <typename F>
     void each_relationship(const std::string& path, F&& f) {
         const Doc xml = load(path);
@@ -599,7 +558,6 @@ class Reader {
         });
     }
 
-    // Calls `on_cell(c, pos)` on the cells below `n` with calamine's row and column tracking.
     template <typename OnCell>
     static void each_cell(const pugi::xml_node& n, Pos& at, OnCell& on_cell) {
         for (const auto& e : n.children()) {
@@ -669,13 +627,11 @@ class Reader {
         if (name != "v") fail("Expecting 'v, f, or is' node");
         if (type == "inlineStr" || type == "is") return {};
         if (type && type != "n" && type != "s" && type != "b" && type != "e") return read_v(text_of(e), style, type);
-        // calamine parses the first text event only.
         const auto first = e.first_child();
         if (!first || first.type() != pugi::node_pcdata) return {};
         return read_v(first.value(), style, type);
     }
 
-    // calamine `read_formula_record` with shared formulas expanded.
     static std::optional<std::string> read_formula(const pugi::xml_node& e, Pos pos, std::unordered_map<std::size_t, SharedFormula>& shared) {
         const auto name = lname(e);
         if (name != "f" && name != "is" && name != "v") fail("Expecting 'v, f, or is' node");
@@ -700,7 +656,6 @@ class Reader {
         if (!xml) fail(std::format("Worksheet '{}' not found", name));
         Sheet sheet{name, {}, {}, std::nullopt};
 
-        // Elements before `sheetData`: the dimension and the root's kind.
         pugi::xml_node sheet_data;
         std::optional<std::string> sh_type;
         each(*xml, [&](const pugi::xml_node& e) {
@@ -762,7 +717,6 @@ class Reader {
     std::vector<std::pair<std::string, std::string>> worksheets_;
 };
 
-// A compound file (encrypted OOXML) holding an `EncryptedPackage` stream.
 bool password_protected(std::span<const std::uint8_t> bytes) {
     static constexpr std::string_view MAGIC = "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
     static constexpr std::string_view NAME{"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0", 32};
@@ -770,17 +724,12 @@ bool password_protected(std::span<const std::uint8_t> bytes) {
     return hay.starts_with(MAGIC) && hay.find(NAME) != std::string_view::npos;
 }
 
-// ---------------------------------------------------------------------------
-// Ranges in A1 notation.
-
-// A1 notation: `B3` for one cell, `B3:D5` otherwise.
 std::string area_name(Area area) {
     std::string start = xlsx::address(area.start.first, area.start.second);
     if (area.start == area.end) return start;
     return start + ":" + xlsx::address(area.end.first, area.end.second);
 }
 
-// Parses an A1 cell reference (`$` markers allowed, case insensitive).
 Pos parse_cell(std::string_view text) {
     constexpr std::string_view ws = " \t\n\r\f\v";
     std::string_view s = text.substr(std::min(text.find_first_not_of(ws), text.size()));
@@ -798,7 +747,6 @@ Pos parse_cell(std::string_view text) {
     throw DocsError::request(std::format("`{}` is not a cell in A1 notation such as B3", text));
 }
 
-// The longest prefix of `text` no wider than `max` pixels.
 template <typename WidthOf>
 std::string_view fit(std::string_view text, float max, const WidthOf& width_of) {
     if (width_of(text) <= max) return text;
@@ -844,7 +792,6 @@ std::string address(std::uint32_t row, std::uint32_t col) { return column_name(c
 std::string general(double v) {
     if (std::isfinite(v) && fract(v) == 0.0 && std::abs(v) < 1e15) return std::format("{:.0f}", v);
     if (std::isfinite(v) && v != 0.0 && (std::abs(v) >= 1e15 || std::abs(v) < 1e-4)) {
-        // Rust `{:.4e}`: no `+` and no zero padding in the exponent.
         const std::string c = std::format("{:.4e}", v);
         const auto e = c.find('e');
         std::string_view exp = std::string_view(c).substr(e + 1);
@@ -866,7 +813,6 @@ std::string general(double v) {
 struct XlsxDoc::Impl {
     std::vector<Sheet> sheets;
 
-    // The sheet called `name` (exact match first, then ignoring case), or the first sheet.
     [[nodiscard]] const Sheet& sheet(std::optional<std::string_view> name) const {
         if (!name) {
             if (sheets.empty()) throw DocsError::request("the workbook has no sheets");
@@ -894,7 +840,6 @@ Result<std::unique_ptr<XlsxDoc>> XlsxDoc::parse(std::span<const std::uint8_t> by
         if (password_protected(bytes)) fail("Workbook is password protected");
         auto package = ooxml::Package::open(bytes, Format::Xlsx);
         if (!package) {
-            // calamine wraps zip failures as `Zip error: ...`.
             std::string message = package.error().message();
             const std::string prefix = std::format("invalid {} file: ", to_string(Format::Xlsx));
             if (message.starts_with(prefix)) message.erase(0, prefix.size());

@@ -156,7 +156,6 @@ Result<std::unique_ptr<SoftwareH264>> SoftwareH264::make(std::uint32_t width, st
         impl->encoder = nullptr;
         return std::unexpected(video_error("openh264: creating the encoder failed"));
     }
-    // Low latency: CAVLC, no B-frames, no lookahead, one reference.
     SEncParamExt config;
     int quiet = WELS_LOG_QUIET;
     impl->encoder->SetOption(ENCODER_OPTION_TRACE_LEVEL, &quiet);
@@ -184,7 +183,6 @@ Result<std::unique_ptr<SoftwareH264>> SoftwareH264::make(std::uint32_t width, st
     config.bEnableAdaptiveQuant = false;
     config.bEnableDenoise = false;
     config.bEnableLongTermReference = false;
-    // Smallest level whose frame size limit (in macroblocks) fits.
     const std::size_t mbs = ((width + 15) / 16) * ((height + 15) / 16);
     const ELevelIdc level = mbs <= 1620 ? LEVEL_3_0 : mbs <= 3600 ? LEVEL_3_1 : mbs <= 5120 ? LEVEL_3_2
                             : mbs <= 8192 ? LEVEL_4_1 : mbs <= 22080 ? LEVEL_5_1 : LEVEL_5_2;
