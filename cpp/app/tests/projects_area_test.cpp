@@ -13,7 +13,7 @@
 #include "loa/app/routes.hpp"
 #include "loa/core/schema.hpp"
 #include "loa/harness/omp/native.hpp"
-#include "loa/projects/links.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/ui/shell/sidebar.hpp"
 #include "support/test_app.hpp"

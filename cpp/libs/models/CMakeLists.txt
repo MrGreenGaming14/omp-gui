@@ -4,8 +4,9 @@ target_include_directories(loa_models PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/includ
 target_link_libraries(loa_models PUBLIC loa::settings loa::contracts loa::runtime)
 
 # The fakes of `loa/models/testing.hpp`, for this library's and the app's tests only.
-add_library(loa_models_testing STATIC src/testing.cpp)
+add_library(loa_models_testing STATIC tests/support/testing.cpp)
 add_library(loa::models_testing ALIAS loa_models_testing)
+target_include_directories(loa_models_testing PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/include")
 target_link_libraries(loa_models_testing PUBLIC loa::models)
 
 loa_add_test(models

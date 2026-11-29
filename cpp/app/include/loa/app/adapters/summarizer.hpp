@@ -9,7 +9,7 @@
 #include <utility>
 
 #include "loa/harness/omp/oneshot.hpp"
-#include "loa/projects/digester.hpp"
+#include "loa/projects/projects.hpp"
 
 namespace loa::app::adapters {
 

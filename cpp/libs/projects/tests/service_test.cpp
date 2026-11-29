@@ -8,9 +8,7 @@
 #include <thread>
 
 #include "loa/bus/journal.hpp"
-#include "loa/projects/links.hpp"
 #include "loa/projects/service.hpp"
-#include "loa/projects/sessions.hpp"
 #include "loa/runtime/tempfile.hpp"
 #include "testing.hpp"
 

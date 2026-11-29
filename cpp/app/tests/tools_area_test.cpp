@@ -19,7 +19,7 @@
 #include "loa/app/app.hpp"
 #include "loa/app/routes.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/projects/tools.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/remote/audit.hpp"
 #include "loa/remote/known_hosts.hpp"
 #include "loa/remote/tools.hpp"

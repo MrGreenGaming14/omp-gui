@@ -19,8 +19,7 @@
 #include "loa/app/view/settings/projects.hpp"
 #include "loa/app/watch.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/projects/settings.hpp"
-#include "loa/projects/source.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/ui/settings/projects/view.hpp"
 #include "loa/ui/shell/sidebar.hpp"
 

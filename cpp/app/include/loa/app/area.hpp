@@ -41,7 +41,7 @@
 #include "loa/contracts/host_tools.hpp"
 #include "loa/models/service.hpp"
 #include "loa/p2p/protocols/extra.hpp"
-#include "loa/projects/digester.hpp"
+#include "loa/projects/projects.hpp"
 #include "loa/ui/session/composer/state.hpp"
 #include "loa/ui/shell/command_id.hpp"
 #include "loa/ui/shell/keymap.hpp"
