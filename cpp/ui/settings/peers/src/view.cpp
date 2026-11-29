@@ -234,7 +234,8 @@ void PeersView::render(const State& state) {
                           section("Received grants", received)},
                          spi(SpaceRole::M));
     stretch(content);
-    content_ = swap_content(*this, content_, sw::scroll(content, true));
+    // Rust `crate::scroll`: the full pane width, not centred at `ContentWidth`.
+    content_ = swap_content(*this, content_, sw::scroll(content, false));
 }
 
 } // namespace loa::ui::settings::peers

@@ -2,6 +2,8 @@
 
 #include "settings_widgets.hpp"
 
+#include <algorithm>
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QFrame>
@@ -11,6 +13,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStyle>
 #include <QTextCursor>
 
 #include "loa/ui/kit/qt.hpp"
@@ -172,6 +175,13 @@ QScrollArea* scroll(QWidget* content, bool center) {
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     inner->setAutoFillBackground(false);
     area->viewport()->setAutoFillBackground(false);
+    // An iced scrollbar floats over the right padding instead of taking width: while the Qt bar
+    // shows, the right margin gives up the bar's width so the content keeps its iced width.
+    auto* bar = area->verticalScrollBar();
+    QObject::connect(bar, &QScrollBar::rangeChanged, inner, [l, bar, m](int, int max) {
+        const int right = max > 0 ? std::max(0, m - bar->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, bar)) : m;
+        if (l->contentsMargins().right() != right) l->setContentsMargins(m, m, right, m);
+    });
     return area;
 }
 
