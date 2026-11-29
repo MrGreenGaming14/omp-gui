@@ -229,17 +229,14 @@ Result<Bytes> control_call_on(Parts& parts, const Connection& conn, ControlKind 
 Result<> challenge(Parts& parts, const NodeId& peer, Stream& stream);
 Result<> present(Parts& parts, const NodeId& peer, Stream& stream);
 
-Result<std::vector<FolderEntry>> folder_list(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path);
-Result<Bytes> folder_read(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path);
-Result<> folder_write(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path,
-                      std::span<const std::uint8_t> bytes);
-Result<Stream> open_added(Parts& parts, const NodeId& peer, std::string_view label);
-
 Result<> serve_session(Parts& parts, const Connection& conn, Stream stream);
-Result<std::vector<RemoteSession>> session_list(Parts& parts, const NodeId& peer);
-Result<> session_prompt(Parts& parts, const NodeId& peer, std::string_view session, std::string_view text);
-Result<std::unique_ptr<RemoteView>> session_open(Parts& parts, const NodeId& peer, std::string_view session);
-// Copies mirrored `patches` into a new journal in `config.sessions`, re-rooted as a fork owned by this node.
-Result<> fork_into_store(const Parts& parts, std::span<const core::Patch> patches, std::string_view new_id);
+
+// `f(key)` with `text` parsed as a node key.
+template <class F>
+auto with_key(std::string_view text, F f) -> decltype(f(NodeId{})) {
+    auto key = Node::parse_key(text);
+    if (!key) return std::unexpected(key.error());
+    return f(*key);
+}
 
 } // namespace loa::p2p

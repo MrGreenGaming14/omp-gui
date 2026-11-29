@@ -8,6 +8,7 @@
 #include "loa/runtime/exec.hpp"
 #include "loa/runtime/log.hpp"
 #include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "wire.hpp"
 
 namespace loa::p2p {
@@ -75,11 +76,6 @@ template <class T>
 void sort_unique(std::vector<T>& items) {
     std::ranges::sort(items);
     items.erase(std::unique(items.begin(), items.end()), items.end());
-}
-
-std::string_view trim(std::string_view text) {
-    const auto first = text.find_first_not_of(" \t\r\n");
-    return first == std::string_view::npos ? std::string_view() : text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
 }
 
 } // namespace
@@ -248,7 +244,7 @@ void Node::stop() {
 }
 
 Result<NodeId> Node::parse_key(std::string_view text) {
-    text = trim(text);
+    text = runtime::text::trim(text);
     auto key = trust::PublicKey::parse(text.starts_with("ed25519/") ? text.substr(8) : text);
     if (!key) return fail(Errc::invalid_argument, std::format("not a node key: \"{}\"", text));
     return *key;
@@ -258,7 +254,7 @@ Result<> Node::add_peer(std::string_view key_text, std::optional<std::string_vie
     auto key = parse_key(key_text);
     if (!key) return std::unexpected(key.error());
     if (*key == parts_->key()) return fail(Errc::invalid_argument, "not a node key: \"this node's own key\"");
-    const auto where = trim(address.value_or(""));
+    const auto where = runtime::text::trim(address.value_or(""));
     auto addresses = where.empty() ? Result<std::vector<SocketAddr>>(parts_->peers->hints(*key)) : resolve(where);
     if (!addresses) return std::unexpected(addresses.error());
     std::optional<std::string> name;
@@ -271,32 +267,32 @@ Result<> Node::add_peer(std::string_view key_text, std::optional<std::string_vie
 }
 
 Result<> Node::add_nearby(std::string_view key_text) {
-    auto key = parse_key(key_text);
-    if (!key) return std::unexpected(key.error());
-    if (auto saved = parts_->peers->save_nearby(*key); !saved) return saved;
-    parts_->changed();
-    probe(*key);
-    return {};
+    return with_key(key_text, [&](const NodeId& key) -> Result<> {
+        if (auto saved = parts_->peers->save_nearby(key); !saved) return saved;
+        parts_->changed();
+        probe(key);
+        return {};
+    });
 }
 
 Result<> Node::rename_peer(std::string_view key_text, std::string_view name) {
-    auto key = parse_key(key_text);
-    if (!key) return std::unexpected(key.error());
-    if (!parts_->peers->rename(*key, trim(name))) return fail(Errc::not_found, "unknown peer " + key->to_string());
-    parts_->changed();
-    return {};
+    return with_key(key_text, [&](const NodeId& key) -> Result<> {
+        if (!parts_->peers->rename(key, runtime::text::trim(name))) return fail(Errc::not_found, "unknown peer " + key.to_string());
+        parts_->changed();
+        return {};
+    });
 }
 
 Result<> Node::remove_peer(std::string_view key_text) {
-    auto key = parse_key(key_text);
-    if (!key) return std::unexpected(key.error());
-    {
-        std::scoped_lock lock(parts_->mutex);
-        parts_->remote.erase(*key);
-    }
-    if (!parts_->peers->remove(*key)) return fail(Errc::not_found, "unknown peer " + key->to_string());
-    parts_->changed();
-    return {};
+    return with_key(key_text, [&](const NodeId& key) -> Result<> {
+        {
+            std::scoped_lock lock(parts_->mutex);
+            parts_->remote.erase(key);
+        }
+        if (!parts_->peers->remove(key)) return fail(Errc::not_found, "unknown peer " + key.to_string());
+        parts_->changed();
+        return {};
+    });
 }
 
 std::vector<PeerInfo> Node::peers() const { return parts_->peers->list(); }
@@ -494,10 +490,6 @@ void Node::add(AddedProtocol protocol) {
     parts_->added.push_back(std::move(protocol));
 }
 
-Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
-    return open_added(*parts_, peer, std::format("{}/{}", name, version));
-}
-
 std::vector<NodeId> Node::granting_peers(const std::pair<trust::Resource, trust::Action>& required) const {
     const auto now = now_ms();
     std::vector<NodeId> granting, out;
@@ -529,38 +521,6 @@ std::vector<SharedFolder> Node::shared_folders() const {
     return out;
 }
 
-Result<std::vector<FolderEntry>> Node::list_folder(std::string_view peer, std::string_view folder, std::string_view path) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder_list(*parts_, *key, folder, path);
-}
-
-Result<Bytes> Node::read_folder_file(std::string_view peer, std::string_view folder, std::string_view path) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder_read(*parts_, *key, folder, path);
-}
-
-Result<> Node::write_folder_file(std::string_view peer, std::string_view folder, std::string_view path,
-                                 std::span<const std::uint8_t> bytes) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return folder_write(*parts_, *key, folder, path, bytes);
-}
-
-Result<std::vector<RemoteSession>> Node::list_remote(std::string_view peer) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    auto sessions = session_list(*parts_, *key);
-    if (!sessions) return sessions;
-    {
-        std::scoped_lock lock(parts_->mutex);
-        parts_->remote[*key] = *sessions;
-    }
-    parts_->changed();
-    return sessions;
-}
-
 std::vector<RemoteSession> Node::remote_sessions() const {
     std::vector<RemoteSession> out;
     {
@@ -571,28 +531,6 @@ std::vector<RemoteSession> Node::remote_sessions() const {
         return a.created_ms != b.created_ms ? a.created_ms > b.created_ms : a.id < b.id;
     });
     return out;
-}
-
-Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer, std::string_view session) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return session_open(*parts_, *key, session);
-}
-
-Result<> Node::prompt_remote(std::string_view peer, std::string_view session, std::string_view text) {
-    auto key = parse_key(peer);
-    if (!key) return std::unexpected(key.error());
-    return session_prompt(*parts_, *key, session, text);
-}
-
-Result<std::string> Node::fork_remote(std::string_view peer, std::string_view session) {
-    if (!parts_->config.sessions) return fail(Errc::unsupported, "this node has no session store to fork into");
-    auto view = open_remote(peer, session);
-    if (!view) return std::unexpected(view.error());
-    if (!(*view)->can(trust::Action::fork)) return fail(Errc::rejected, "the grant does not allow forking this session");
-    auto new_id = std::format("{}-fork-{}", session, now_ms());
-    if (auto forked = fork_into_store(*parts_, (*view)->patches(), new_id); !forked) return std::unexpected(forked.error());
-    return new_id;
 }
 
 } // namespace loa::p2p

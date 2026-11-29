@@ -478,58 +478,42 @@ Result<> folder_request(Parts& parts, const NodeId& peer, std::string_view op, s
 
 } // namespace
 
-Result<std::vector<FolderEntry>> folder_list(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path) {
-    std::vector<FolderEntry> out;
-    auto r = folder_request(parts, peer, "list", folder, path, {}, [&](const pb::FolderReply& reply) {
-        for (const auto& e : reply.entries()) out.push_back({e.name(), e.dir(), e.size()});
-        return true;
+Result<std::vector<FolderEntry>> Node::list_folder(std::string_view peer, std::string_view folder, std::string_view path) {
+    return with_key(peer, [&](const NodeId& key) -> Result<std::vector<FolderEntry>> {
+        std::vector<FolderEntry> out;
+        auto r = folder_request(*parts_, key, "list", folder, path, {}, [&](const pb::FolderReply& reply) {
+            for (const auto& e : reply.entries()) out.push_back({e.name(), e.dir(), e.size()});
+            return true;
+        });
+        if (!r) return std::unexpected(r.error());
+        return out;
     });
-    if (!r) return std::unexpected(r.error());
-    return out;
 }
 
-Result<Bytes> folder_read(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path) {
-    Bytes data;
-    auto r = folder_request(parts, peer, "read", folder, path, {}, [&](const pb::FolderReply& reply) {
-        data.insert(data.end(), reply.data().begin(), reply.data().end());
-        if (data.size() > MAX_FOLDER_FILE) raise(Errc::protocol, "the file is larger than the owner said");
-        return reply.done();
+Result<Bytes> Node::read_folder_file(std::string_view peer, std::string_view folder, std::string_view path) {
+    return with_key(peer, [&](const NodeId& key) -> Result<Bytes> {
+        Bytes data;
+        auto r = folder_request(*parts_, key, "read", folder, path, {}, [&](const pb::FolderReply& reply) {
+            data.insert(data.end(), reply.data().begin(), reply.data().end());
+            if (data.size() > MAX_FOLDER_FILE) raise(Errc::protocol, "the file is larger than the owner said");
+            return reply.done();
+        });
+        if (!r) return std::unexpected(r.error());
+        return data;
     });
-    if (!r) return std::unexpected(r.error());
-    return data;
 }
 
-Result<> folder_write(Parts& parts, const NodeId& peer, std::string_view folder, std::string_view path,
-                      std::span<const std::uint8_t> data) {
-    if (data.size() > MAX_FOLDER_FILE) return fail(Errc::rejected, too_big("written"));
-    return folder_request(parts, peer, "write", folder, path, data, [](const pb::FolderReply&) { return true; });
+Result<> Node::write_folder_file(std::string_view peer, std::string_view folder, std::string_view path,
+                                 std::span<const std::uint8_t> bytes) {
+    if (bytes.size() > MAX_FOLDER_FILE) return fail(Errc::rejected, too_big("written"));
+    return with_key(peer, [&](const NodeId& key) {
+        return folder_request(*parts_, key, "write", folder, path, bytes, [](const pb::FolderReply&) { return true; });
+    });
 }
 
 // ---------------------------------------------------------------- app-added protocols
 
 namespace {
-
-// Stream halves that keep their connection open.
-class HeldSend final : public SendHalf {
-  public:
-    HeldSend(std::unique_ptr<SendHalf> half, Connection conn) : half_(std::move(half)), conn_(std::move(conn)) {}
-    Result<> write_all(std::span<const std::uint8_t> data) override { return half_->write_all(data); }
-    Result<> shutdown() override { return half_->shutdown(); }
-
-  private:
-    std::unique_ptr<SendHalf> half_;
-    Connection conn_;
-};
-
-class HeldRecv final : public RecvHalf {
-  public:
-    HeldRecv(std::unique_ptr<RecvHalf> half, Connection conn) : half_(std::move(half)), conn_(std::move(conn)) {}
-    Result<std::size_t> read(std::span<std::uint8_t> buf) override { return half_->read(buf); }
-
-  private:
-    std::unique_ptr<RecvHalf> half_;
-    Connection conn_;
-};
 
 Result<> serve_added(Parts& parts, const Connection& conn, Stream stream, const AddedProtocol& protocol) {
     return guard([&] {
@@ -549,15 +533,14 @@ Result<> serve_added(Parts& parts, const Connection& conn, Stream stream, const 
 
 } // namespace
 
-Result<Stream> open_added(Parts& parts, const NodeId& peer, std::string_view label) {
+// The stream's halves keep its transport open.
+Result<Stream> Node::open_stream(const NodeId& peer, std::string_view name, std::uint32_t version) {
     return guard([&] {
-        auto conn = must(parts.dial(peer, label));
-        auto stream = must(conn->open_stream());
+        auto stream = must(must(parts_->dial(peer, std::format("{}/{}", name, version)))->open_stream());
         must(wire::send(*stream.send, wire::ack<pb::Frame>()));
-        must(present(parts, peer, stream));
+        must(present(*parts_, peer, stream));
         must(wire::expect<pb::Frame>(*stream.recv));
-        return Stream{std::make_unique<HeldSend>(std::move(stream.send), conn),
-                      std::make_unique<HeldRecv>(std::move(stream.recv), conn)};
+        return stream;
     });
 }
 

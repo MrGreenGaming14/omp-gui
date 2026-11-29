@@ -9,6 +9,7 @@
 #include "loa/bus/bus.hpp"
 #include "loa/bus/journal.hpp"
 #include "loa/runtime/time.hpp"
+#include "loa/runtime/util.hpp"
 #include "wire.hpp"
 
 namespace loa::p2p {
@@ -22,22 +23,11 @@ using trust::Action;
 
 namespace {
 
+// The first line of the turn's user message.
 std::string preview(const core::Dom& dom, core::NodeId turn) {
-    std::string_view text;
     for (const auto& n : dom.descendants(turn))
-        if (n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == "user") {
-            text = n.text;
-            const auto first = text.find_first_not_of(" \t\n\r\f\v");
-            text = first == std::string_view::npos ? std::string_view() : text.substr(first, text.find_last_not_of(" \t\n\r\f\v") - first + 1);
-            break;
-        }
-    std::size_t chars = 0, end = 0;
-    for (; end < text.size() && chars < PREVIEW_CHARS; ++chars) {
-        const auto lead = static_cast<unsigned char>(text[end]);
-        end += lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
-    }
-    end = std::min(end, text.size());
-    return std::string(text.substr(0, end)) + (end < text.size() ? "\u2026" : "");
+        if (n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == "user") return runtime::text::first_line(n.text, PREVIEW_CHARS);
+    return {};
 }
 
 } // namespace
@@ -446,25 +436,34 @@ Result<> serve_session(Parts& parts, const Connection& conn, Stream stream) {
     });
 }
 
-Result<std::vector<RemoteSession>> session_list(Parts& parts, const NodeId& peer) {
-    return guard([&] {
-        pb::Frame frame;
-        frame.mutable_list();
-        const auto answer = once(parts, peer, frame);
-        if (!answer.has_sessions()) raise(Errc::protocol, "expected the session list");
-        std::vector<RemoteSession> out;
-        for (const auto& e : answer.sessions().sessions())
-            out.push_back({peer, e.id(), e.title(), e.harness(), e.created_ms(), wire_actions(e.actions()), e.partial(), e.last_seq()});
-        return out;
+Result<std::vector<RemoteSession>> Node::list_remote(std::string_view peer) {
+    return with_key(peer, [&](const NodeId& key) {
+        return guard([&] {
+            pb::Frame frame;
+            frame.mutable_list();
+            const auto answer = once(*parts_, key, frame);
+            if (!answer.has_sessions()) raise(Errc::protocol, "expected the session list");
+            std::vector<RemoteSession> out;
+            for (const auto& e : answer.sessions().sessions())
+                out.push_back({key, e.id(), e.title(), e.harness(), e.created_ms(), wire_actions(e.actions()), e.partial(), e.last_seq()});
+            {
+                std::scoped_lock lock(parts_->mutex);
+                parts_->remote[key] = out;
+            }
+            parts_->changed();
+            return out;
+        });
     });
 }
 
-Result<> session_prompt(Parts& parts, const NodeId& peer, std::string_view session, std::string_view text) {
-    return guard([&] {
-        pb::Frame frame;
-        frame.mutable_prompt()->set_session(std::string(session));
-        frame.mutable_prompt()->set_text(std::string(text));
-        once(parts, peer, frame);
+Result<> Node::prompt_remote(std::string_view peer, std::string_view session, std::string_view text) {
+    return with_key(peer, [&](const NodeId& key) {
+        return guard([&] {
+            pb::Frame frame;
+            frame.mutable_prompt()->set_session(std::string(session));
+            frame.mutable_prompt()->set_text(std::string(text));
+            once(*parts_, key, frame);
+        });
     });
 }
 
@@ -611,8 +610,9 @@ Result<> RemoteView::answer(core::NodeId decision, std::vector<std::string> valu
     });
 }
 
-Result<std::unique_ptr<RemoteView>> session_open(Parts& parts, const NodeId& peer, std::string_view session) {
-    return guard([&] {
+Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer_text, std::string_view session) {
+    auto& parts = *parts_;
+    return with_key(peer_text, [&](const NodeId& peer) { return guard([&] {
         pb::Frame frame;
         frame.mutable_subscribe()->set_session(std::string(session));
         auto [conn, stream] = request(parts, peer, frame);
@@ -629,7 +629,7 @@ Result<std::unique_ptr<RemoteView>> session_open(Parts& parts, const NodeId& pee
         std::thread(pump, shared, std::move(stream.recv), writer).detach();
         return std::make_unique<RemoteView>(peer, std::string(session), wire_actions(first.seed().actions()), std::move(writer),
                                             std::move(shared));
-    });
+    }); });
 }
 
 // ---------------------------------------------------------------- forks
@@ -664,8 +664,7 @@ void build_fork(bus::Journal& journal, std::span<const core::Patch> patches, std
     journaled(journal.sync());
 }
 
-} // namespace
-
+// Copies mirrored `patches` into a new journal in `config.sessions`, re-rooted as a fork owned by this node.
 Result<> fork_into_store(const Parts& parts, std::span<const core::Patch> patches, std::string_view new_id) {
     if (auto valid = bus::Journal::validate_id(new_id); !valid) return valid;
     const auto dir = *parts.config.sessions / new_id;
@@ -678,6 +677,18 @@ Result<> fork_into_store(const Parts& parts, std::span<const core::Patch> patche
     { auto drop = std::move(*created); }
     if (!built) (void)bus::Journal::remove(dir);
     return built;
+}
+
+} // namespace
+
+Result<std::string> Node::fork_remote(std::string_view peer, std::string_view session) {
+    if (!parts_->config.sessions) return fail(Errc::unsupported, "this node has no session store to fork into");
+    auto view = open_remote(peer, session);
+    if (!view) return std::unexpected(view.error());
+    if (!(*view)->can(trust::Action::fork)) return fail(Errc::rejected, "the grant does not allow forking this session");
+    auto new_id = std::format("{}-fork-{}", session, now_ms());
+    if (auto forked = fork_into_store(*parts_, (*view)->patches(), new_id); !forked) return std::unexpected(forked.error());
+    return new_id;
 }
 
 } // namespace loa::p2p
