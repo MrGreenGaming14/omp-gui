@@ -378,10 +378,14 @@ QWidget* ShellView::edge(layout::Pane pane) {
 }
 
 void ShellView::render(const layout::State& state) {
-    // The persistent pieces survive the rebuild; unparenting drops focus, so the focused one gets it back.
+    // The persistent pieces survive the rebuild. Unparenting hides them, and hiding the focused
+    // widget's ancestor makes Qt pass focus on as if Tab was pressed: a line edit deselects and the
+    // transcript drops its selection. Focus waits on the frame itself (never unparented) as for a
+    // popup, which both keep their selection across, and goes back once the pieces are placed.
     QPointer<QWidget> focused = QApplication::focusWidget();
     const auto inside = [&](QWidget* piece) { return piece && focused && (piece == focused || piece->isAncestorOf(focused)); };
     const bool keep_focus = inside(search_) || inside(center_) || inside(panel_body_);
+    if (keep_focus) setFocus(Qt::PopupFocusReason);
     search_->setParent(nullptr);
     if (center_) center_->setParent(nullptr);
     if (panel_body_) panel_body_->setParent(nullptr);
@@ -436,8 +440,11 @@ void ShellView::render(const layout::State& state) {
             if (auto* w = frame_->itemAt(i)->widget()) w->show();
     QPointer<QWidget> target = focus_search_ ? QPointer<QWidget>(search_) : keep_focus ? focused : QPointer<QWidget>();
     if (target && target->isVisible()) {
-        target->setFocus();
+        target->setFocus(focus_search_ ? Qt::OtherFocusReason : Qt::PopupFocusReason);
         focus_search_ = false;
+    } else if (keep_focus && hasFocus()) {
+        // The focused piece is no longer shown (a pane went full or closed): no widget keeps focus.
+        clearFocus();
     }
 }
 

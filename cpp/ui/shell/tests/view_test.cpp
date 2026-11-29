@@ -212,3 +212,46 @@ TEST_CASE("dragging the panel edge wide never pushes the panel past the window")
     CHECK(panel->mapTo(&view, QPoint(panel->width(), 0)).x() <= view.width());
     CHECK(panel->width() == static_cast<int>(std::lround(state.shown_panel_width())));
 }
+
+// A render rebuilds the frame around the center, the panel body and the search. The focused one
+// keeps focus and its selection: Ctrl alone re-renders the app, so a selection lost here could
+// never be copied with Ctrl+C.
+TEST_CASE("a render keeps the focused piece's focus and selection") {
+    app();
+    auto state = layout::State::make({}).first;
+    state.set_tabs({{"diff", "Diff", std::nullopt}});
+    ShellView view;
+    auto* center = new QLineEdit("select these words");
+    view.set_center(center);
+    view.resize(900, 600);
+    view.render(state);
+    view.show();
+    view.activateWindow();
+    QApplication::processEvents();
+    int focus_outs = 0;
+    struct Counter : QObject {
+        int& n;
+        explicit Counter(int& n) : n(n) {}
+        bool eventFilter(QObject*, QEvent* e) override {
+            if (e->type() == QEvent::FocusOut) ++n;
+            return false;
+        }
+    } counter(focus_outs);
+    auto* search = view.findChild<QLineEdit*>(QString::fromLatin1(sidebar::SEARCH_ID.data()));
+    REQUIRE(search != nullptr);
+    search->setText("query");
+    for (QLineEdit* piece : {center, search}) {
+        piece->setFocus();
+        piece->selectAll();
+        piece->installEventFilter(&counter);
+        focus_outs = 0;
+        view.render(state);
+        view.render(state);
+        QApplication::processEvents();
+        CHECK(QApplication::focusWidget() == piece);
+        CHECK(piece->selectedText() == piece->text());
+        CHECK(focus_outs == 2); // the parking focus changes only, as a popup would
+        piece->removeEventFilter(&counter);
+    }
+    view.close();
+}
