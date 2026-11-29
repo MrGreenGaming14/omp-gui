@@ -56,3 +56,24 @@ TEST_CASE("every pane renders") {
     REQUIRE(got);
     CHECK(std::get<files::msg::Click>(*got).node == 2);
 }
+
+TEST_CASE("diff head rendered while shown is visible") {
+    app();
+    diff::State d;
+    DiffView dv;
+    dv.resize(360, 400);
+    dv.render(d);
+    dv.show();
+    QApplication::processEvents();
+    auto parsed = diff::parse_unified("--- a\n+++ a\n@@ -1 +1,2 @@\n-x\n+y\n+z\n--- b\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n");
+    REQUIRE(parsed);
+    (void)d.set_files(std::move(*parsed));
+    dv.render(d);
+    QApplication::processEvents();
+    QWidget* bar = nullptr;
+    for (auto* c : dv.findChildren<QWidget*>())
+        if (c->accessibleName() == "diff toolbar" && !c->parentWidget()->isHidden()) bar = c;
+    REQUIRE(bar);
+    CHECK(bar->isVisible());
+    CHECK(bar->height() > 0);
+}

@@ -63,11 +63,27 @@ QWidget* spacer(float width) {
     return s;
 }
 
-// A column of rows in a scroll area, replacing the previous column.
-void set_rows(QScrollArea* scroll, const std::vector<QWidget*>& rows) {
+// Rust diff `FILE_LIST_HEIGHT` and `file_row_height()`: the changed-file list caps at 140px of rows Label + 2·Xs tall.
+constexpr int FILE_LIST_HEIGHT = 140;
+float file_row_height() { return theme::text_size(TextRole::Label) + 2.0F * theme::sp(SpaceRole::Xs); }
+
+// Rust `rule::horizontal(1).style(kit::rule)`: a 1px divider in the line colour.
+constexpr int RULE_WIDTH = 1;
+QWidget* hrule(std::string_view name) {
+    auto* r = new QFrame;
+    static int serial = 0;
+    r->setObjectName(QStringLiteral("panel-hrule-%1").arg(++serial));
+    r->setAccessibleName(qs(name));
+    r->setFixedHeight(RULE_WIDTH);
+    r->setStyleSheet(QStringLiteral("#%1 { background: %2; border: none; }").arg(r->objectName(), qs(kit::qt::css(theme::tokens()->color(ColorRole::Line)))));
+    return r;
+}
+
+// A column of rows in a scroll area, replacing the previous column; `inset` pads it left and right.
+void set_rows(QScrollArea* scroll, const std::vector<QWidget*>& rows, int inset = px(theme::sp(SpaceRole::S))) {
     auto* col = new QWidget;
     auto* l = new QVBoxLayout(col);
-    l->setContentsMargins(px(theme::sp(SpaceRole::S)), 0, px(theme::sp(SpaceRole::S)), 0);
+    l->setContentsMargins(inset, 0, inset, 0);
     l->setSpacing(0);
     for (auto* r : rows) l->addWidget(r);
     l->addStretch(1);
@@ -270,10 +286,29 @@ void DiffView::render(const diff::State& state) {
     auto* head = new QVBoxLayout(head_);
     head->setContentsMargins(0, 0, 0, 0);
     head->setSpacing(0);
-    layout_->insertWidget(0, head_);
+    // Insert the head only once it is filled: children added to an already shown widget stay hidden.
+    int head_stretch = 0;
+    struct Insert {
+        QBoxLayout* layout;
+        QWidget* widget;
+        const int& stretch;
+        ~Insert() {
+            layout->insertWidget(0, widget, stretch);
+            widget->show();     // a queued show would leave it hidden when the host re-renders before the event loop runs
+            layout->activate(); // lay the head out now rather than on the next posted LayoutRequest
+        }
+    } insert{layout_, head_, head_stretch};
     const auto* file = state.selected();
     if (!file) {
-        head->addWidget(w::label(state.note() ? std::string_view(*state.note()) : "No changes", TextRole::Body, Tone::Muted));
+        // Rust: `container(label).padding(S)` pinned top-left, text wrapping to the panel width.
+        auto* note = w::label(state.note() ? std::string_view(*state.note()) : "No changes", TextRole::Body, Tone::Muted);
+        note->setWordWrap(true);
+        note->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        const int pad = px(theme::sp(SpaceRole::S));
+        head->setContentsMargins(pad, pad, pad, pad);
+        head->addWidget(note);
+        head->addStretch(1);
+        head_stretch = 1;
         body_->hide();
         return;
     }
@@ -285,13 +320,18 @@ void DiffView::render(const diff::State& state) {
     row->setSpacing(px(theme::sp(SpaceRole::Xs)));
     row->addWidget(w::icon_button(state.collapsed() ? Icon::ChevronRight : Icon::ChevronDown, state.collapsed() ? "Expand" : "Collapse",
                                   [this] { emit message(diff::msg::ToggleCollapsed{}); }));
-    row->addWidget(w::text_button(file->path(), ButtonKind::row(false), [this] { emit message(diff::msg::Open{}); }));
+    auto* path = w::text_button(file->path(), ButtonKind::row(false), [this] { emit message(diff::msg::Open{}); });
+    path->setFont(kit::qt::font(TextRole::Body));
+    row->addWidget(path);
     row->addStretch(1);
     row->addWidget(w::label(std::format("+{}", file->added()), TextRole::Caption, Tone::Ok));
     row->addWidget(w::label(std::format("-{}", file->removed()), TextRole::Caption, Tone::Danger));
     const auto other = state.mode() == diff::Mode::Unified ? std::pair{diff::Mode::Split, "Split"} : std::pair{diff::Mode::Unified, "Unified"};
-    row->addWidget(w::text_button(other.second, ButtonKind::row(false), [this, m = other.first] { emit message(diff::msg::SetMode{m}); }));
+    auto* mode = w::text_button(other.second, ButtonKind::row(false), [this, m = other.first] { emit message(diff::msg::SetMode{m}); });
+    mode->setFont(kit::qt::font(TextRole::Caption));
+    row->addWidget(mode);
     head->addWidget(bar);
+    head->addWidget(hrule("diff toolbar rule"));
     if (state.files().size() > 1) {
         std::vector<QWidget*> entries;
         for (std::size_t i = 0; i < state.files().size(); ++i) {
@@ -301,18 +341,24 @@ void DiffView::render(const diff::State& state) {
             l->setContentsMargins(0, 0, 0, 0);
             l->setSpacing(px(theme::sp(SpaceRole::S)));
             static constexpr std::array<std::string_view, 4> MARKERS{"A", "D", "M", "R"};
-            l->addWidget(w::label(MARKERS[static_cast<std::size_t>(f.status())], TextRole::Label, Tone::Muted));
+            auto* marker = w::label(MARKERS[static_cast<std::size_t>(f.status())], TextRole::Label, Tone::Muted);
+            auto mono = kit::qt::font(TextRole::Label);
+            mono.setFamily(kit::qt::font(TextRole::Mono).family());
+            marker->setFont(mono);
+            l->addWidget(marker);
             l->addWidget(w::label(f.path(), TextRole::Label, Tone::Normal), 1);
             l->addWidget(w::label(std::format("+{}", f.added()), TextRole::Label, Tone::Ok));
             l->addWidget(w::label(std::format("-{}", f.removed()), TextRole::Label, Tone::Danger));
-            entries.push_back(row_button(line, i == state.selected_index(), [this, i] { emit message(diff::msg::SelectFile{i}); }));
+            auto* entry = row_button(line, i == state.selected_index(), [this, i] { emit message(diff::msg::SelectFile{i}); });
+            entry->setFixedHeight(px(file_row_height()));
+            entries.push_back(entry);
         }
         auto* list = new QScrollArea;
         list->setFrameShape(QFrame::NoFrame);
         list->setWidgetResizable(true);
         list->setAccessibleName(QStringLiteral("diff files"));
-        set_rows(list, entries);
-        list->setFixedHeight(std::min(px(static_cast<float>(entries.size()) * list_row_height()), 140));
+        set_rows(list, entries, 0);
+        list->setFixedHeight(std::min(px(static_cast<float>(entries.size()) * file_row_height()), FILE_LIST_HEIGHT));
         head->addWidget(list);
     }
     if (state.collapsed()) {
