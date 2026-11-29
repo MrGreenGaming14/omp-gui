@@ -1,23 +1,16 @@
-// The fake MCP server on stdio, one JSON-RPC message per line. With `LOA_MCP_FAKE_LOG` set, each
-// line read is appended to that file as it came.
+// The fixture tools served over stdio; prints a line on stderr first so tests see the stderr tail.
 
-#include <cstdlib>
-#include <fstream>
-#include <iostream>
-#include <string>
+#include <unistd.h>
 
-#include "fake.hpp"
+#include <cstdio>
+
+#include "fixture.hpp"
+#include "loa/mcp/server.hpp"
+#include "loa/runtime/executor.hpp"
 
 int main() {
-    namespace json = loa::runtime::json;
-    fake::Fake server;
-    auto send = [](const json::Value& message) { std::cout << json::dump(message) << '\n' << std::flush; };
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        if (const char* log = std::getenv("LOA_MCP_FAKE_LOG")) std::ofstream(log, std::ios::app | std::ios::binary) << line << '\n';
-        auto message = json::parse(line);
-        if (!message) continue;
-        if (auto reply = server.handle(*message, send)) send(*reply);
-    }
-    return 0;
+    std::fputs("fake server starting\n", stderr);
+    loa::runtime::Executor exec(1);
+    auto served = loa::mcp::ToolSetMcp(fixture::tools(), "fake").serve(exec, STDIN_FILENO, STDOUT_FILENO);
+    return served ? 0 : 1;
 }

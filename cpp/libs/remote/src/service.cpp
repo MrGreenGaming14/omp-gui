@@ -1,391 +1,550 @@
-#include "loa/remote/service.hpp"
+// The service: host limits, approvals and host key prompts, audited `remote_bash` /
+// `remote_file` / login shells, the tools over it and their loopback MCP server.
 
-#include <algorithm>
-#include <cstdio>
+#include <asio.hpp>
 
-#include "loa/remote/limits.hpp"
+#include <cstdlib>
+#include <format>
+#include <thread>
+
+#include "internal.hpp"
+#include "loa/core/dom.hpp"
+#include "loa/mcp/toolkit.hpp"
+#include "loa/runtime/asio/offload.hpp"
 #include "loa/runtime/exec.hpp"
-#include "ops.hpp"
-#include "sftp.hpp"
-#include "text.hpp"
-#include "wire.hpp"
+#include "loa/runtime/text.hpp"
+#include "loa/runtime/text_utf8.hpp"
 
 namespace loa::remote {
 
-using detail::FileAttributes;
-using detail::Sftp;
-using loa::runtime::json::Object;
-using loa::runtime::json::Value;
+namespace json = runtime::json;
 
-std::string_view to_string(EntryKind kind) noexcept {
-    constexpr std::string_view NAMES[] = {"file", "dir", "symlink", "other"};
-    return NAMES[static_cast<std::size_t>(kind)];
+namespace {
+constexpr std::string_view ACTION_NAMES[] = {"read", "write", "list", "edit", "command", "terminal"};
+constexpr std::string_view OUTCOME_NAMES[] = {"ok", "error", "refused", "denied", "cancelled", "timed_out"};
+} // namespace
+
+std::string_view to_string(Action action) noexcept { return ACTION_NAMES[static_cast<std::size_t>(action)]; }
+std::string_view to_string(Outcome outcome) noexcept { return OUTCOME_NAMES[static_cast<std::size_t>(outcome)]; }
+
+std::optional<Approval> approval_from_answer(std::string_view answer) {
+    if (answer == core::answer::ALLOW_ONCE) return Approval::allow_once;
+    if (answer == core::answer::ALLOW_SESSION) return Approval::allow_session;
+    if (answer == core::answer::DENY) return Approval::deny;
+    return std::nullopt;
 }
 
-std::string_view to_string(WriteMode mode) noexcept { return mode == WriteMode::atomic ? "atomic" : "in_place"; }
+// ---- prompts ----
+
+struct PromptQueue::Slot {
+    bool done = false, trust = false;
+    Approval approval = Approval::deny;
+    std::optional<std::string> reason;
+};
+
+void PromptQueue::on_change(std::function<void()> sink) {
+    std::lock_guard lock(mu_);
+    sinks_.push_back(std::move(sink));
+}
+
+void PromptQueue::changed(std::unique_lock<std::mutex>& lock) {
+    auto sinks = sinks_;
+    lock.unlock();
+    cv_.notify_all();
+    for (const auto& sink : sinks) sink();
+}
+
+std::vector<PromptView> PromptQueue::pending() const {
+    std::lock_guard lock(mu_);
+    std::vector<PromptView> out;
+    for (const auto& [id, entry] : pending_) out.push_back(PromptView{id, entry.first});
+    return out;
+}
+
+bool PromptQueue::answer(std::uint64_t id, bool trust) {
+    std::unique_lock lock(mu_);
+    const auto it = pending_.find(id);
+    if (it == pending_.end() || !std::holds_alternative<HostKeyPrompt>(it->second.first)) return false;
+    *it->second.second = Slot{true, trust};
+    pending_.erase(it);
+    changed(lock);
+    return true;
+}
+
+bool PromptQueue::answer(std::uint64_t id, Approval approval, std::optional<std::string> reason) {
+    std::unique_lock lock(mu_);
+    const auto it = pending_.find(id);
+    if (it == pending_.end() || !std::holds_alternative<ApprovalRequest>(it->second.first)) return false;
+    *it->second.second = Slot{true, false, approval, std::move(reason)};
+    pending_.erase(it);
+    changed(lock);
+    return true;
+}
+
+void PromptQueue::deny_session(std::string_view session_id) {
+    for (const auto& view : pending()) {
+        if (const auto* r = std::get_if<ApprovalRequest>(&view.prompt); r && r->session_id == session_id)
+            answer(view.id, Approval::deny, "the session ended");
+    }
+}
+
+std::shared_ptr<PromptQueue::Slot> PromptQueue::ask(Prompt prompt, std::stop_token stop) {
+    auto slot = std::make_shared<Slot>();
+    std::unique_lock lock(mu_);
+    const auto id = ++next_;
+    pending_.emplace(id, std::pair{std::move(prompt), slot});
+    changed(lock);
+    lock.lock();
+    cv_.wait(lock, stop, [&] { return slot->done; });
+    if (slot->done) return slot;
+    if (pending_.erase(id) > 0) changed(lock);
+    return nullptr;
+}
+
+bool PromptQueue::decide(HostKeyPrompt prompt, std::stop_token stop) {
+    const auto slot = ask(std::move(prompt), stop);
+    return slot && slot->trust;
+}
+
+std::pair<Approval, std::optional<std::string>> PromptQueue::approve(ApprovalRequest request, std::stop_token stop) {
+    const auto slot = ask(std::move(request), stop);
+    if (!slot) return {Approval::deny, "no answer"};
+    return {slot->approval, slot->reason};
+}
+
+// ---- results ----
+
+json::Value ExecOutput::to_json() const {
+    constexpr std::string_view ENDS[] = {"exited", "timed_out", "cancelled"};
+    return json::Object{{"stdout", out},
+                        {"stderr", err},
+                        {"exit_status", exit_status ? json::Value(std::uint64_t{*exit_status}) : json::Value()},
+                        {"exit_signal", exit_signal ? json::Value(*exit_signal) : json::Value()},
+                        {"stdout_dropped", out_dropped},
+                        {"stderr_dropped", err_dropped},
+                        {"end", std::string(ENDS[static_cast<int>(end)])}};
+}
+
+json::Value FileOutput::to_json() const {
+    json::Object o{{"op", op}, {"path", path}};
+    if (op == "read") o.insert(o.end(), {{"encoding", encoding}, {"content", content}, {"size", bytes}});
+    else if (op == "list") o.emplace_back("entries", entries);
+    else o.insert(o.end(), {{"bytes", bytes}, {"mode", atomic ? "atomic" : "in_place"}});
+    return o;
+}
+
+Result<std::string> apply_edit(std::string_view text, std::string_view old_text, std::string_view new_text) {
+    if (old_text.empty()) return fail(Errc::invalid_argument, "edit needs a non-empty `old` string");
+    const auto first = text.find(old_text);
+    if (first == std::string_view::npos) return fail(Errc::invalid_argument, "`old` string not found");
+    std::size_t count = 0;
+    for (auto at = first; at != std::string_view::npos; at = text.find(old_text, at + old_text.size())) ++count;
+    if (count > 1) return fail(Errc::invalid_argument, std::format("`old` string occurs {} times; it must be unique", count));
+    return std::string(text.substr(0, first)).append(new_text).append(text.substr(first + old_text.size()));
+}
+
+ServiceConfig ServiceConfig::from_home(const fs::path& home) {
+    ServiceConfig c;
+#if defined(_WIN32)
+    const char* data = std::getenv("ProgramData");
+    const auto system = fs::path(data && *data ? data : R"(C:\ProgramData)") / "ssh" / "ssh_known_hosts";
+    c.agent = fs::path(R"(\\.\pipe\openssh-ssh-agent)");
+#else
+    const fs::path system = "/etc/ssh/ssh_known_hosts";
+#endif
+    c.known_hosts = {home / ".ssh/known_hosts", home / ".ssh/known_hosts2", system};
+    c.known_hosts_write = home / ".ssh/known_hosts";
+    if (const char* sock = std::getenv("SSH_AUTH_SOCK"); sock && *sock) c.agent = fs::path(sock);
+    return c;
+}
+
+// ---- service ----
 
 namespace {
 
-template <typename T>
-Value opt(const std::optional<T>& v) {
-    return v ? Value(static_cast<std::uint64_t>(*v)) : Value();
-}
-
-Value entry_json(const DirEntry& e) {
-    Object o;
-    o.emplace_back("name", e.name);
-    o.emplace_back("kind", std::string(to_string(e.kind)));
-    o.emplace_back("size", opt(e.size));
-    o.emplace_back("mtime", opt(e.mtime));
-    o.emplace_back("permissions", opt(e.permissions));
-    return Value(std::move(o));
-}
-
-DirEntry dir_entry(std::string name, const FileAttributes& a) {
-    const auto kind = a.is_symlink() ? EntryKind::symlink : a.is_dir() ? EntryKind::dir : a.is_regular() ? EntryKind::file : EntryKind::other;
-    std::optional<std::uint32_t> permissions;
-    if (a.permissions) permissions = *a.permissions & 07777;
-    return DirEntry{std::move(name), kind, a.size, a.mtime, permissions};
-}
-
-// What an audit row says about a successful result.
-std::pair<Outcome, std::string> summary(const ExecOutput& out) {
-    const auto outcome = out.end == ExecEnd::exited ? Outcome::ok : out.end == ExecEnd::timed_out ? Outcome::timed_out : Outcome::cancelled;
-    std::string status;
-    if (out.exit_status) status = "exit " + std::to_string(*out.exit_status);
-    else if (out.exit_signal) status = "signal " + *out.exit_signal;
-    else status = "no exit status";
-    const auto o = out.stdout_text.size() + out.stdout_dropped;
-    const auto e = out.stderr_text.size() + out.stderr_dropped;
-    return {outcome, status + "; stdout " + std::to_string(o) + " bytes, stderr " + std::to_string(e) + " bytes"};
-}
-
-std::pair<Outcome, std::string> summary(const FileOutput& out) {
-    return std::visit(
-        [](const auto& v) -> std::pair<Outcome, std::string> {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, ReadOutput>) return {Outcome::ok, std::to_string(v.size) + " bytes"};
-            else if constexpr (std::is_same_v<T, ListOutput>) return {Outcome::ok, std::to_string(v.entries.size()) + " entries"};
-            else return {Outcome::ok, std::to_string(v.bytes) + " bytes, " + (v.mode == WriteMode::atomic ? "Atomic" : "InPlace")};
-        },
-        out);
-}
-
-std::pair<Outcome, std::string> summary(const std::pair<Shell, std::string>& shell) { return {Outcome::ok, shell.second}; }
-
 Outcome outcome_of(const Error& e) {
-    switch (e.kind()) {
-    case ErrorKind::refused:
-    case ErrorKind::unknown_host: return Outcome::refused;
-    case ErrorKind::denied: return Outcome::denied;
-    case ErrorKind::cancelled: return Outcome::cancelled;
-    case ErrorKind::timed_out: return Outcome::timed_out;
+    switch (e.code) {
+    case Errc::rejected: return Outcome::refused;
+    case Errc::permission_denied: return Outcome::denied;
+    case Errc::cancelled: return Outcome::cancelled;
+    case Errc::timeout: return Outcome::timed_out;
     default: return Outcome::error;
     }
 }
 
-// Rust's `{:?}` of a `&str`.
-std::string debug_str(std::string_view s) {
-    std::string out = "\"";
-    for (const char c : s) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        case '\0': out += "\\0"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) {
-                char buf[16];
-                std::snprintf(buf, sizeof buf, "\\u{%x}", static_cast<unsigned>(static_cast<unsigned char>(c)));
-                out += buf;
-            } else {
-                out += c;
-            }
-        }
-    }
-    return out + "\"";
+std::unexpected<Error> refused(std::string reason) { return fail(Errc::rejected, "refused by host limits: " + reason); }
+std::unexpected<Error> cancelled() { return fail(Errc::cancelled, "cancelled"); }
+
+std::pair<Outcome, std::string> summary(const ExecOutput& o) {
+    const auto status = o.exit_status ? std::format("exit {}", *o.exit_status) : o.exit_signal ? "signal " + *o.exit_signal : "no exit status";
+    const auto outcome = o.end == ExecOutput::End::exited ? Outcome::ok : o.end == ExecOutput::End::timed_out ? Outcome::timed_out : Outcome::cancelled;
+    return {outcome, std::format("{}; stdout {} bytes, stderr {} bytes", status, o.out.size() + o.out_dropped, o.err.size() + o.err_dropped)};
 }
+std::pair<Outcome, std::string> summary(const FileOutput& o) {
+    if (o.op == "list") return {Outcome::ok, std::format("{} entries", o.entries.size())};
+    return {Outcome::ok, std::format("{} bytes{}", o.bytes, o.op == "read" ? "" : o.atomic ? ", atomic" : ", in place")};
+}
+std::pair<Outcome, std::string> summary(const std::shared_ptr<Shell>&) { return {Outcome::ok, "login shell"}; }
 
-Error refused(std::string reason) { return Error::refused(std::move(reason)); }
-
-// Resolves `path` on the host and checks the real path against the (resolved) allowed prefixes,
-// so a symlink cannot lead outside them. A write to a missing file resolves its parent instead.
-Result<std::string> real_target(const Host& host, Sftp& sftp, const std::string& path, bool creating, std::string& target) {
+// Checks a path's limits, then its real path on the host against the (resolved) allowed
+// prefixes, so a symlink cannot lead outside them. A missing file to create resolves its parent.
+Result<std::string> real_target(const Host& host, detail::Conn& c, const std::string& path, bool creating, std::string& target) {
     std::string real;
-    std::optional<FileAttributes> existing;
-    if (creating) {
-        auto st = sftp.stat(path, true);
-        if (!st) return std::unexpected(st.error());
-        existing = *st;
-    }
-    if (creating && !existing) {
-        const auto [dir, name] = split(path);
-        auto parent = sftp.realpath(std::string(dir));
-        if (!parent) return std::unexpected(parent.error());
-        auto trimmed = std::string_view(*parent);
-        while (trimmed.ends_with('/')) trimmed.remove_suffix(1);
-        real = std::string(trimmed) + "/" + std::string(name);
-    } else {
-        auto resolved = sftp.realpath(path);
-        if (!resolved) return std::unexpected(resolved.error());
-        real = std::move(*resolved);
-    }
-    auto normalized = normalize(real);
-    if (!normalized) return std::unexpected(Error::sftp(host.name, "server returned an unusable real path: " + normalized.error()));
-    real = std::move(*normalized);
+    auto existing = creating ? detail::sftp_stat(c, path) : Result<std::optional<detail::Attrs>>(detail::Attrs{});
+    if (!existing) return std::unexpected(existing.error());
+    const auto slash = path.rfind('/');
+    auto resolved = detail::sftp_realpath(c, *existing ? path : slash == 0 ? "/" : path.substr(0, slash));
+    if (!resolved) return std::unexpected(resolved.error());
+    if (!*existing) resolved = (resolved->ends_with('/') ? *resolved : *resolved + "/") + path.substr(slash + 1);
+    auto normalized = normalize(*resolved);
+    if (!normalized) return fail(Errc::protocol, "sftp on " + host.name + ": server returned an unusable real path: " + normalized.error().msg);
+    real = *normalized;
     if (real != path) target = path + " -> " + real;
-    if (host.limits.allows_every_path()) return real;
     std::vector<std::string> prefixes;
-    for (auto& prefix : host.limits.prefixes()) {
-        auto p = sftp.realpath(prefix);
-        if (p) {
-            if (auto n = normalize(*p)) prefixes.push_back(std::move(*n));
-        } else if (!detail::is_server_status(p.error())) {
-            return std::unexpected(p.error());
-        }
-        prefixes.push_back(std::move(prefix));
+    for (const auto& allowed : host.limits.allowed_paths) {
+        auto prefix = normalize(allowed);
+        if (!prefix) continue;
+        if (*prefix == "/") return real;
+        auto p = detail::sftp_realpath(c, *prefix);
+        if (!p && p.error().code == Errc::io) return std::unexpected(p.error());
+        if (p) prefixes.push_back(normalize(*p).value_or(*prefix));
+        prefixes.push_back(*prefix);
     }
     if (std::ranges::any_of(prefixes, [&](const std::string& p) { return within(real, p); })) return real;
-    return std::unexpected(refused(path + " resolves to " + real + ", outside the allowed paths"));
+    return refused(path + " resolves to " + real + ", outside the allowed paths");
+}
+
+// Lexical checks before a byte is sent: the action, then the normalized path.
+Result<std::string> check(const HostLimits& l, Action action, const std::optional<std::string>& path) {
+    const bool mutates = action != Action::read && action != Action::list;
+    if (l.read_only && mutates) return refused(std::format("host is read only; {} refused", to_string(action)));
+    if (action == Action::command && !l.commands) return refused("commands are not allowed on this host");
+    if (!path) return std::string();
+    auto n = normalize(*path);
+    if (!n) return refused(n.error().msg);
+    if (l.allowed_paths.empty()) return refused(*n + " refused: no paths are allowed on this host");
+    for (const auto& p : l.allowed_paths) {
+        if (auto prefix = normalize(p); prefix && within(*n, *prefix)) return n;
+    }
+    std::string joined;
+    for (const auto& p : l.allowed_paths) joined += (joined.empty() ? "" : ", ") + p;
+    return refused(*n + " is outside the allowed paths (" + joined + ")");
 }
 
 } // namespace
 
-Value to_json(const FileOutput& output) {
-    return std::visit(
-        [](const auto& v) -> Value {
-            using T = std::decay_t<decltype(v)>;
-            Object o;
-            if constexpr (std::is_same_v<T, ReadOutput>) {
-                o.emplace_back("op", "read");
-                o.emplace_back("path", v.path);
-                o.emplace_back("encoding", v.encoding);
-                o.emplace_back("content", v.content);
-                o.emplace_back("size", Value(v.size));
-            } else if constexpr (std::is_same_v<T, ListOutput>) {
-                o.emplace_back("op", "list");
-                o.emplace_back("path", v.path);
-                loa::runtime::json::Array entries;
-                for (const auto& e : v.entries) entries.push_back(entry_json(e));
-                o.emplace_back("entries", Value(std::move(entries)));
-            } else {
-                o.emplace_back("op", std::is_same_v<T, WriteOutput> ? "write" : "edit");
-                o.emplace_back("path", v.path);
-                o.emplace_back("bytes", Value(v.bytes));
-                o.emplace_back("mode", std::string(to_string(v.mode)));
-            }
-            return Value(std::move(o));
-        },
-        output);
+Service::Service(std::shared_ptr<Audit> audit, ServiceConfig config)
+    : audit_(std::move(audit)), pool_(std::make_unique<Pool>(prompts_, std::move(config))) {}
+
+Service::~Service() = default;
+
+void Service::set_hosts(std::vector<Host> hosts) {
+    std::lock_guard lock(mu_);
+    hosts_.clear();
+    for (auto& h : hosts) hosts_.insert_or_assign(h.name, std::move(h));
 }
 
-std::expected<std::string, std::string> apply_edit(std::string_view text, std::string_view old_text, std::string_view new_text) {
-    if (old_text.empty()) return std::unexpected(std::string("edit needs a non-empty `old` string"));
-    std::size_t count = 0;
-    std::size_t first = std::string_view::npos;
-    for (auto at = text.find(old_text); at != std::string_view::npos; at = text.find(old_text, at + old_text.size())) {
-        if (count++ == 0) first = at;
-    }
-    if (count == 0) return std::unexpected(std::string("`old` string not found"));
-    if (count > 1) return std::unexpected("`old` string occurs " + std::to_string(count) + " times; it must be unique");
-    std::string out(text.substr(0, first));
-    out += new_text;
-    out += text.substr(first + old_text.size());
-    return out;
+std::optional<Host> Service::host(const std::string& name) const {
+    std::lock_guard lock(mu_);
+    const auto it = hosts_.find(name);
+    return it == hosts_.end() ? std::nullopt : std::optional(it->second);
 }
 
-std::filesystem::path system_known_hosts([[maybe_unused]] std::optional<std::string> program_data) {
-#if defined(_WIN32)
-    std::filesystem::path base = program_data && !program_data->empty() ? std::filesystem::path(*program_data)
-                                                                        : std::filesystem::path(R"(C:\ProgramData)");
-    return base / "ssh" / "ssh_known_hosts";
-#else
-    return "/etc/ssh/ssh_known_hosts";
-#endif
-}
+void Service::disconnect(const std::string& host) { pool_->disconnect(host); }
 
-RemoteServiceConfig RemoteServiceConfig::from_home(const std::filesystem::path& home) {
-    const auto user = home / ".ssh/known_hosts";
-    std::optional<std::string> program_data;
-    if (const char* v = std::getenv("ProgramData")) program_data = v;
-    return RemoteServiceConfig{{user, home / ".ssh/known_hosts2", system_known_hosts(program_data)}, user, ConnectorConfig::from_env()};
-}
-
-RemoteService::RemoteService(std::shared_ptr<HostRegistry> hosts, std::shared_ptr<AuditSink> audit, std::shared_ptr<HostKeyDecider> decider,
-                             std::shared_ptr<Approver> approver, RemoteServiceConfig config)
-    : hosts_(std::move(hosts)), audit_(std::move(audit)), approver_(std::move(approver)) {
-    auto known = std::make_shared<KnownHosts>(std::move(config.known_hosts), std::move(config.known_hosts_write));
-    connector_ = std::make_unique<Connector>(std::move(known), std::move(decider), std::move(config.connector));
-}
-
-void RemoteService::disconnect(const std::string& host) { connector_->disconnect(host); }
-
-void RemoteService::end_session(std::string_view session_id) {
-    std::lock_guard lock(grants_mu_);
+void Service::end_session(std::string_view session_id) {
+    std::lock_guard lock(mu_);
     std::erase_if(grants_, [&](const auto& g) { return std::get<0>(g) == session_id; });
 }
 
 template <typename T>
-Result<T> RemoteService::audited(std::string_view session, std::string_view host, Action action, std::string_view target, Result<T> result) {
-    auto [outcome, detail] = result ? summary(*result) : std::pair{outcome_of(result.error()), result.error().message()};
-    auto recorded = audit_->record(NewRecord{std::chrono::system_clock::now(), std::string(host), std::string(session), action,
-                                             std::string(target), outcome, std::move(detail)});
-    if (!recorded) return std::unexpected(recorded.error());
+Result<T> Service::audited(std::string_view session, std::string_view host, Action action, std::string_view target, Result<T> result) {
+    auto [outcome, detail] = result ? summary(*result) : std::pair{outcome_of(result.error()), result.error().msg};
+    auto recorded = audit_->record(AuditRecord{0, std::chrono::system_clock::now(), std::string(host), std::string(session), action,
+                                               std::string(target), outcome, std::move(detail)});
+    if (!recorded) return fail(recorded.error().code, "audit log: " + recorded.error().msg);
     return result;
 }
 
-Result<Host> RemoteService::host(const std::string& name) const {
-    if (auto h = hosts_->get(name)) return std::move(*h);
-    return std::unexpected(Error::unknown_host(name));
-}
-
-Result<void> RemoteService::approve(std::string_view session_id, const Host& host, Action action, std::string_view target, std::string detail,
-                                    const CancelToken& cancel) {
-    if (!host.limits.needs_approval(action)) return {};
-    auto key = std::tuple{std::string(session_id), host.name, action == Action::command};
+Result<> Service::approve(std::string_view session, const Host& host, Action action, std::string_view target, std::string detail,
+                          std::stop_token stop) {
+    const bool command = action == Action::command;
+    if (command ? host.limits.auto_approve_commands : host.limits.auto_approve_writes) return {};
+    auto key = std::tuple{std::string(session), host.name, command};
     {
-        std::lock_guard lock(grants_mu_);
+        std::lock_guard lock(mu_);
         if (grants_.contains(key)) return {};
     }
-    auto answer = approver_->approve(ApprovalRequest{std::string(session_id), host.name, action, std::string(target), std::move(detail)}, cancel);
-    if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-    switch (answer.kind) {
-    case Approval::Kind::allow_once: return {};
-    case Approval::Kind::allow_session: {
-        std::lock_guard lock(grants_mu_);
+    auto [answer, reason] = prompts_.approve({std::string(session), host.name, action, std::string(target), std::move(detail)}, stop);
+    if (stop.stop_requested()) return cancelled();
+    if (answer == Approval::deny) return fail(Errc::permission_denied, reason ? "denied by the user: " + *reason : "denied by the user");
+    if (answer == Approval::allow_session) {
+        std::lock_guard lock(mu_);
         grants_.insert(std::move(key));
-        return {};
     }
-    case Approval::Kind::deny: break;
-    }
-    return std::unexpected(Error::denied(std::move(answer.reason)));
+    return {};
 }
 
-Result<ExecOutput> RemoteService::bash(std::string_view session_id, const BashRequest& request, const CancelToken& cancel) {
-    const auto command = request.cwd ? "cd " + loa::runtime::exec::shell_quote(*request.cwd) + " && " + request.command : request.command;
+Result<ExecOutput> Service::bash(std::string_view session, const std::string& host_name, const std::string& command, std::optional<std::string> cwd,
+                                 std::optional<std::uint64_t> timeout_secs, std::stop_token stop) {
+    const auto full = cwd ? "cd " + runtime::exec::shell_quote(*cwd) + " && " + command : command;
     auto result = [&]() -> Result<ExecOutput> {
-        auto host = this->host(request.host);
-        if (!host) return std::unexpected(host.error());
-        const auto& limits = host->limits;
-        if (auto ok = limits.check_action(Action::command); !ok) return std::unexpected(refused(ok.error()));
-        if (std::ranges::all_of(request.command, [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; })) {
-            return std::unexpected(Error::invalid_request("command is empty"));
+        const auto host = this->host(host_name);
+        if (!host) return fail(Errc::rejected, "host `" + host_name + "` is not configured");
+        const auto& l = host->limits;
+        if (auto ok = check(l, Action::command, cwd); !ok) return std::unexpected(ok.error());
+        if (command.find_first_not_of(" \t\r\n") == std::string::npos) return fail(Errc::invalid_argument, "command is empty");
+        const auto secs = std::max<std::uint64_t>(std::min(timeout_secs.value_or(l.default_timeout_secs), l.max_timeout_secs), 1);
+        if (stop.stop_requested()) return cancelled();
+        if (auto ok = approve(session, *host, Action::command, command, (cwd ? "in " + *cwd + ", " : "") + std::format("timeout {}s", secs), stop); !ok)
+            return std::unexpected(ok.error());
+        auto conn = pool_->get(*host, stop);
+        if (stop.stop_requested()) return cancelled();
+        if (!conn) return std::unexpected(conn.error());
+        std::string ignored;
+        if (cwd) {
+            if (auto real = real_target(*host, **conn, *cwd, false, ignored); !real) return std::unexpected(real.error());
         }
-        if (request.cwd) {
-            auto normalized = normalize(*request.cwd);
-            if (!normalized) return std::unexpected(refused(normalized.error()));
-            if (auto ok = limits.check_path(*normalized); !ok) return std::unexpected(refused(ok.error()));
-        }
-        const auto secs = std::max<std::uint64_t>(std::min(request.timeout_secs.value_or(limits.default_timeout_secs), limits.max_timeout_secs), 1);
-        auto detail = request.cwd ? "in " + *request.cwd + ", timeout " + std::to_string(secs) + "s" : "timeout " + std::to_string(secs) + "s";
-        if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-        if (auto ok = approve(session_id, *host, Action::command, request.command, std::move(detail), cancel); !ok) return std::unexpected(ok.error());
-        auto session = connector_->session(*host, cancel);
-        if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-        if (!session) return std::unexpected(session.error());
-        if (request.cwd && !limits.allows_every_path()) {
-            auto sftp = (*session)->sftp();
-            if (!sftp) return std::unexpected(sftp.error());
-            std::string ignored;
-            if (auto real = real_target(*host, **sftp, *request.cwd, false, ignored); !real) return std::unexpected(real.error());
-        }
-        return detail::run(*(*session)->link, host->name, command, limits.max_output_bytes, std::chrono::seconds(secs), cancel);
+        return detail::exec(**conn, full, l.max_output_bytes, std::chrono::seconds(secs), stop);
     }();
-    return audited(session_id, request.host, Action::command, command, std::move(result));
+    return audited(session, host_name, Action::command, full, std::move(result));
 }
 
-Result<Shell> RemoteService::open_shell(const std::string& host_name, std::uint16_t cols, std::uint16_t rows) {
-    auto result = [&]() -> Result<std::pair<Shell, std::string>> {
-        auto host = this->host(host_name);
-        if (!host) return std::unexpected(host.error());
-        auto session = connector_->session(*host, CancelToken());
-        if (!session) return std::unexpected(session.error());
-        auto shell = detail::open_shell(*session, cols, rows);
-        if (!shell) return std::unexpected(shell.error());
-        return std::pair{std::move(*shell), std::to_string(cols) + "x" + std::to_string(rows)};
+Result<std::shared_ptr<Shell>> Service::open_shell(const std::string& host_name, std::uint16_t cols, std::uint16_t rows) {
+    auto result = [&]() -> Result<std::shared_ptr<Shell>> {
+        const auto host = this->host(host_name);
+        if (!host) return fail(Errc::rejected, "host `" + host_name + "` is not configured");
+        auto conn = pool_->get(*host, {});
+        if (!conn) return std::unexpected(conn.error());
+        return detail::shell(*conn, cols, rows);
     }();
-    auto audited_result = audited(TERMINAL_SESSION, host_name, Action::terminal, "login shell", std::move(result));
-    if (!audited_result) return std::unexpected(audited_result.error());
-    return std::move(audited_result->first);
+    return audited(TERMINAL_SESSION, host_name, Action::terminal, std::format("login shell {}x{}", cols, rows), std::move(result));
 }
 
-Result<FileOutput> RemoteService::file(std::string_view session_id, const FileRequest& request, const CancelToken& cancel) {
-    // `FileOp` alternatives in order: read, list, write, edit.
+Result<FileOutput> Service::file(std::string_view session, const std::string& host_name, const std::string& path_in, FileOp op, std::stop_token stop) {
     constexpr Action ACTIONS[] = {Action::read, Action::list, Action::write, Action::edit};
-    const auto action = ACTIONS[request.op.index()];
-    std::string target = request.path;
+    const auto action = ACTIONS[op.index()];
+    std::string target = path_in;
     auto result = [&]() -> Result<FileOutput> {
-        auto host = this->host(request.host);
-        if (!host) return std::unexpected(host.error());
-        if (auto ok = host->limits.check_action(action); !ok) return std::unexpected(refused(ok.error()));
-        auto normalized = normalize(request.path);
-        if (!normalized) return std::unexpected(refused(normalized.error()));
-        const auto path = std::move(*normalized);
-        target = path;
-        if (auto ok = host->limits.check_path(path); !ok) return std::unexpected(refused(ok.error()));
+        const auto host = this->host(host_name);
+        if (!host) return fail(Errc::rejected, "host `" + host_name + "` is not configured");
+        auto path = check(host->limits, action, path_in);
+        if (!path) return std::unexpected(path.error());
+        target = *path;
         const auto max = host->limits.max_file_bytes;
-        if (const auto* w = std::get_if<WriteOp>(&request.op); w && w->content.size() > max) {
-            return std::unexpected(Error::too_large(path, w->content.size(), max));
+        if (const auto* w = std::get_if<WriteOp>(&op); w && w->content.size() > max)
+            return fail(Errc::invalid_argument, std::format("file {} is {} bytes, over the {} byte limit", *path, w->content.size(), max));
+        if (const auto* e = std::get_if<EditOp>(&op); e && e->old_text.empty()) return fail(Errc::invalid_argument, "edit needs a non-empty `old` string");
+        if (stop.stop_requested()) return cancelled();
+        auto conn = pool_->get(*host, stop);
+        if (!conn) return std::unexpected(conn.error());
+        auto& c = **conn;
+        auto real = real_target(*host, c, *path, std::holds_alternative<WriteOp>(op), target);
+        if (!real) return std::unexpected(real.error());
+        FileOutput out{.op = std::string(to_string(action)), .path = *real};
+        if (action == Action::list) {
+            auto listed = detail::sftp_list(c, *real);
+            if (!listed) return std::unexpected(listed.error());
+            constexpr std::string_view KINDS[] = {"other", "file", "dir", "symlink"};
+            for (const auto& [name, a] : *listed)
+                out.entries.push_back(json::Object{{"name", name}, {"kind", KINDS[a.type <= 3 ? a.type : 0]}, {"size", a.size}, {"mtime", std::uint64_t{a.mtime}},
+                                                   {"permissions", std::uint64_t{a.permissions & 07777u}}});
+            return out;
         }
-        if (const auto* e = std::get_if<EditOp>(&request.op); e && e->old_text.empty()) {
-            return std::unexpected(Error::invalid_request("edit needs a non-empty `old` string"));
-        }
-        if (cancel.cancelled()) return std::unexpected(Error::cancelled());
-        auto session = connector_->session(*host, cancel);
-        if (!session) return std::unexpected(session.error());
-
-        auto done = [&]() -> Result<FileOutput> {
-            auto opened = (*session)->sftp();
-            if (!opened) return std::unexpected(opened.error());
-            auto& sftp = **opened;
-            const bool creating = std::holds_alternative<WriteOp>(request.op);
-            auto real = real_target(*host, sftp, path, creating, target);
-            if (!real) return std::unexpected(real.error());
-            const auto& p = *real;
-            if (std::holds_alternative<ReadOp>(request.op)) {
-                auto bytes = sftp.read(p, max);
-                if (!bytes) return std::unexpected(bytes.error());
-                const auto size = static_cast<std::uint64_t>(bytes->size());
-                if (text::valid_utf8(*bytes)) return ReadOutput{p, "utf8", std::move(*bytes), size};
-                return ReadOutput{p, "base64", wire::base64_encode(*bytes), size};
-            }
-            if (std::holds_alternative<ListOp>(request.op)) {
-                auto listed = sftp.list(p);
-                if (!listed) return std::unexpected(listed.error());
-                ListOutput out{p, {}};
-                for (auto& [name, attrs] : *listed) out.entries.push_back(dir_entry(std::move(name), attrs));
-                return out;
-            }
-            if (const auto* w = std::get_if<WriteOp>(&request.op)) {
-                if (auto ok = approve(session_id, *host, Action::write, p, std::to_string(w->content.size()) + " bytes", cancel); !ok) {
-                    return std::unexpected(ok.error());
-                }
-                auto mode = sftp.write(p, w->content);
-                if (!mode) return std::unexpected(mode.error());
-                return WriteOutput{p, w->content.size(), *mode};
-            }
-            const auto& e = std::get<EditOp>(request.op);
-            auto bytes = sftp.read(p, max);
+        std::string data;
+        if (const auto* w = std::get_if<WriteOp>(&op)) data = w->content;
+        else {
+            auto bytes = detail::sftp_read(c, *real, max);
             if (!bytes) return std::unexpected(bytes.error());
-            if (!text::valid_utf8(*bytes)) return std::unexpected(Error::edit(p, "file is not UTF-8 text"));
-            auto edited = apply_edit(*bytes, e.old_text, e.new_text);
-            if (!edited) return std::unexpected(Error::edit(p, edited.error()));
-            if (edited->size() > max) return std::unexpected(Error::too_large(p, edited->size(), max));
-            auto preview = "replace " + debug_str(text::prefix_chars(e.old_text, 200)) + " with " + debug_str(text::prefix_chars(e.new_text, 200));
-            if (auto ok = approve(session_id, *host, Action::edit, p, std::move(preview), cancel); !ok) return std::unexpected(ok.error());
-            auto mode = sftp.write(p, *edited);
-            if (!mode) return std::unexpected(mode.error());
-            return EditOutput{{p, edited->size(), *mode}};
-        }();
-        if (!done && done.error().kind() == ErrorKind::sftp && !detail::is_server_status(done.error())) {
-            (*session)->reset_sftp(); // the channel itself failed; open a fresh one next time
+            data = std::move(*bytes);
         }
-        return done;
+        const bool utf8 = runtime::text::valid_utf8(data);
+        if (action == Action::read) {
+            out.bytes = data.size();
+            out.encoding = utf8 ? "utf8" : "base64";
+            out.content = utf8 ? std::move(data) : detail::b64_encode(data);
+            return out;
+        }
+        std::string detail = std::format("{} bytes", data.size());
+        if (const auto* e = std::get_if<EditOp>(&op)) {
+            if (!utf8) return fail(Errc::invalid_argument, "edit of " + *real + ": file is not UTF-8 text");
+            auto edited = apply_edit(data, e->old_text, e->new_text);
+            if (!edited) return fail(Errc::invalid_argument, "edit of " + *real + ": " + edited.error().msg);
+            if (edited->size() > max) return fail(Errc::invalid_argument, std::format("file {} is {} bytes, over the {} byte limit", *real, edited->size(), max));
+            data = std::move(*edited);
+            detail = "replace \"" + std::string(runtime::text::clip(e->old_text, 200)) + "\" with \"" + std::string(runtime::text::clip(e->new_text, 200)) + "\"";
+        }
+        if (auto ok = approve(session, *host, action, *real, std::move(detail), stop); !ok) return std::unexpected(ok.error());
+        auto atomic = detail::sftp_write(c, *real, data);
+        if (!atomic) return std::unexpected(atomic.error());
+        out.bytes = data.size();
+        out.atomic = *atomic;
+        return out;
     }();
-    if (!result && cancel.cancelled()) result = std::unexpected(Error::cancelled());
-    return audited(session_id, request.host, action, target, std::move(result));
+    if (!result && stop.stop_requested()) result = cancelled();
+    return audited(session, host_name, action, target, std::move(result));
+}
+
+// ---- tools ----
+
+namespace {
+
+// Runs `work` on its own thread; cancelling the awaiting coroutine stops its token, so the
+// cancellation is still audited.
+template <typename T> contracts::Awaitable<T> detached(std::function<T(std::stop_token)> work) {
+    co_return co_await asio::async_initiate<const asio::use_awaitable_t<>&, void(T)>(
+        [](auto handler, std::function<T(std::stop_token)> work) {
+            std::stop_source stop;
+            auto slot = asio::get_associated_cancellation_slot(handler);
+            if (slot.is_connected()) slot.assign([stop](asio::cancellation_type) mutable { stop.request_stop(); });
+            std::thread([done = runtime::Completion(std::move(handler)), work = std::move(work), stop]() mutable {
+                T result = work(stop.get_token());
+                std::move(done).complete(std::move(result));
+            }).detach();
+        },
+        asio::use_awaitable, std::move(work));
+}
+
+std::optional<std::string> opt_str(const json::Value& v, std::string_view key) {
+    const auto* f = v.find(key);
+    return f && f->as_string() ? std::optional(*f->as_string()) : std::nullopt;
+}
+
+// One tool: `run` gets the session, the arguments and a stop token.
+class ServiceTool final : public contracts::DynTool {
+  public:
+    using Run = std::function<contracts::ToolResult(std::string session, const json::Value& args, std::stop_token stop)>;
+    ServiceTool(contracts::HostToolSpec spec, Run run) : spec_(std::move(spec)), run_(std::move(run)) {}
+    contracts::HostToolSpec spec() const override { return spec_; }
+    contracts::ToolAnnotations annotations() const override { return {std::nullopt, false, true}; }
+    contracts::Awaitable<contracts::ToolResult> call(const contracts::CallCtx& ctx, json::Value args) const override {
+        if (!args.is_object() || !opt_str(args, "host")) co_return std::unexpected(std::format("invalid arguments for `{}`: missing field `host`", spec_.name));
+        co_return co_await detached<contracts::ToolResult>([run = run_, session = ctx.session_id, args = std::move(args)](std::stop_token stop) {
+            return run(session, args, stop);
+        });
+    }
+
+  private:
+    contracts::HostToolSpec spec_;
+    Run run_;
+};
+
+// The JSON the model reads; a tool error when `failed`.
+contracts::ToolResult output(const Result<json::Value>& r, bool failed) {
+    if (!r) return contracts::ToolOutput::error(r.error().msg);
+    auto text = json::dump_pretty(*r);
+    return failed ? contracts::ToolOutput::error(std::move(text)) : contracts::ToolOutput::text(std::move(text));
+}
+
+constexpr std::string_view BASH_SCHEMA = R"j({"type":"object","properties":{"host":{"type":"string","description":"Host name from the Remote hosts list."},)j"
+    R"j("command":{"type":"string","description":"Shell command, run by the remote user's login shell."},)j"
+    R"j("cwd":{"type":["string","null"],"description":"Absolute directory to run the command in."},)j"
+    R"j("timeout_secs":{"type":["integer","null"],"minimum":0,"description":"Seconds before the command is stopped."}},"required":["host","command"]})j";
+constexpr std::string_view FILE_SCHEMA = R"j({"type":"object","properties":{"host":{"type":"string","description":"Host name from the Remote hosts list."},)j"
+    R"j("op":{"type":"string","enum":["read","write","list","edit"]},"path":{"type":"string","description":"Absolute path on the host."},)j"
+    R"j("content":{"type":["string","null"],"description":"`write`: the new file content."},)j"
+    R"j("encoding":{"type":["string","null"],"enum":["utf8","base64",null],"description":"`write`: how `content` is encoded. Defaults to `utf8`."},)j"
+    R"j("old":{"type":["string","null"],"description":"`edit`: exact text to replace; must occur exactly once."},)j"
+    R"j("new":{"type":["string","null"],"description":"`edit`: replacement text."}},"required":["host","op","path"]})j";
+
+Result<FileOp> file_op(const json::Value& a) {
+    const auto op = opt_str(a, "op").value_or("");
+    const auto missing = [&](std::string_view field) { return fail(Errc::invalid_argument, std::format("`{}` is required for op `{}`", field, op)); };
+    if (op == "read") return ReadOp{};
+    if (op == "list") return ListOp{};
+    if (op == "write") {
+        auto content = opt_str(a, "content");
+        if (!content) return missing("content");
+        const auto encoding = opt_str(a, "encoding").value_or("utf8");
+        if (encoding == "utf8") return WriteOp{std::move(*content)};
+        auto decoded = encoding == "base64" ? detail::b64_decode(*content) : std::nullopt;
+        if (!decoded) return fail(Errc::invalid_argument, encoding == "base64" ? "`content` is not valid base64" : "unknown encoding `" + encoding + "`");
+        return WriteOp{std::move(*decoded)};
+    }
+    if (op == "edit") {
+        auto old_text = opt_str(a, "old"), new_text = opt_str(a, "new");
+        if (!old_text) return missing("old");
+        if (!new_text) return missing("new");
+        return EditOp{std::move(*old_text), std::move(*new_text)};
+    }
+    return fail(Errc::invalid_argument, "unknown variant `" + op + "`, expected one of `read`, `write`, `list`, `edit`");
+}
+
+} // namespace
+
+contracts::ToolSet tool_set(std::shared_ptr<Service> service) {
+    contracts::ToolSet set;
+    set.add(std::make_shared<ServiceTool>(
+        contracts::HostToolSpec{std::string(REMOTE_BASH),
+                                "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's "
+                                "limits and the user's approval.",
+                                std::string(BASH_SCHEMA)},
+        [service](std::string session, const json::Value& a, std::stop_token stop) -> contracts::ToolResult {
+            const auto command = opt_str(a, "command");
+            if (!command) return std::unexpected(std::string("invalid arguments for `remote_bash`: missing field `command`"));
+            const auto* t = a.find("timeout_secs");
+            auto r = service->bash(session, *opt_str(a, "host"), *command, opt_str(a, "cwd"), t ? t->as_u64() : std::nullopt, stop);
+            if (!r) return output(std::unexpected(r.error()), true);
+            return output(r->to_json(), r->exit_status != std::optional<std::uint32_t>(0));
+        }));
+    set.add(std::make_shared<ServiceTool>(
+        contracts::HostToolSpec{std::string(REMOTE_FILE),
+                                "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` "
+                                "with `new`. Writes are atomic where the server allows.",
+                                std::string(FILE_SCHEMA)},
+        [service](std::string session, const json::Value& a, std::stop_token stop) -> contracts::ToolResult {
+            auto op = file_op(a);
+            if (!op) return std::unexpected(op.error().msg);
+            auto r = service->file(session, *opt_str(a, "host"), opt_str(a, "path").value_or(""), std::move(*op), stop);
+            return output(r ? Result<json::Value>(r->to_json()) : std::unexpected(r.error()), false);
+        }));
+    return set;
+}
+
+// ---- loopback MCP ----
+
+Result<RemoteHttp> RemoteHttp::start(contracts::ToolSet tools, runtime::Executor& exec) {
+    auto tokens = std::make_shared<Tokens>();
+    auto auth = [tokens](const mcp::HttpHeaders& headers) -> std::optional<contracts::CallCtx> {
+        for (const auto& [name, value] : headers) {
+            if (detail::lower(name) != "authorization") continue;
+            std::lock_guard lock(tokens->mu);
+            const auto it = value.starts_with("Bearer ") ? tokens->by_token.find(value.substr(7)) : tokens->by_token.end();
+            if (it == tokens->by_token.end()) return std::nullopt;
+            return contracts::CallCtx{it->second};
+        }
+        return std::nullopt;
+    };
+    const auto server = mcp::ToolSetMcp(std::move(tools), SERVER_NAME)
+                            .with_instructions("Work on SSH hosts that do not run the app. Host names come from the user's Remote hosts list.");
+    auto http = server.serve_http(exec, "127.0.0.1", 0, std::move(auth));
+    if (!http) return fail(Errc::io, http.error().to_string());
+    auto url = http->url();
+    return RemoteHttp(std::make_unique<mcp::ToolSetMcpHttp>(std::move(*http)), std::move(tokens), std::move(url));
+}
+
+RemoteHttp::RemoteHttp(std::unique_ptr<mcp::ToolSetMcpHttp> server, std::shared_ptr<Tokens> tokens, std::string url)
+    : server_(std::move(server)), tokens_(std::move(tokens)), url_(std::move(url)) {}
+RemoteHttp::RemoteHttp(RemoteHttp&&) noexcept = default;
+RemoteHttp& RemoteHttp::operator=(RemoteHttp&&) noexcept = default;
+RemoteHttp::~RemoteHttp() { shutdown(); }
+
+contracts::McpServerSpec RemoteHttp::session_spec(std::string_view session_id) const {
+    auto token = runtime::text::random_hex(32);
+    {
+        std::lock_guard lock(tokens_->mu);
+        tokens_->by_token.insert_or_assign(token, std::string(session_id));
+    }
+    return contracts::McpServerSpec{std::string(SERVER_NAME), contracts::McpHttp{url_, {{"Authorization", "Bearer " + token}}}};
+}
+
+void RemoteHttp::forget(std::string_view session_id) const {
+    std::lock_guard lock(tokens_->mu);
+    std::erase_if(tokens_->by_token, [&](const auto& entry) { return entry.second == session_id; });
+}
+
+void RemoteHttp::shutdown() {
+    if (server_) server_->stop();
 }
 
 } // namespace loa::remote

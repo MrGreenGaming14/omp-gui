@@ -5,7 +5,7 @@
 #include <cstring>
 #include <thread>
 
-#include "loa/runtime/exec.hpp"
+#include "loa/runtime/fs.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,7 +16,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "sys_error.hpp"
 #endif
 
 namespace loa::runtime {
@@ -31,14 +30,14 @@ std::optional<std::string_view> getenv_view(const char* key) {
 // The PATH the child searches: its own override when `env` sets one, else ours.
 std::optional<std::string_view> child_path(const ProcSpec& spec) {
     for (const auto& [k, v] : spec.env)
-        if (exec::is_path_var(k)) return std::string_view(v);
+        if (fs::is_path_var(k)) return std::string_view(v);
     if (!spec.inherit_env) return std::nullopt;
     return getenv_view("PATH");
 }
 
 Result<std::filesystem::path> resolve_program(const ProcSpec& spec) {
     if (spec.program.empty()) return fail(Errc::invalid_argument, "empty program");
-    if (auto found = exec::which_in(spec.program, child_path(spec), getenv_view("PATHEXT"))) return *found;
+    if (auto found = fs::which_in(spec.program, child_path(spec), getenv_view("PATHEXT"))) return *found;
     return fail(Errc::not_found, spec.program.string() + ": program not found");
 }
 
@@ -51,7 +50,14 @@ std::chrono::milliseconds backoff(int round) { return std::chrono::milliseconds(
 
 namespace {
 
-using detail::os_error;
+extern "C" char** environ;
+
+std::vector<char*> c_strings(std::vector<std::string>& items) {
+    std::vector<char*> out;
+    for (auto& s : items) out.push_back(s.data());
+    out.push_back(nullptr);
+    return out;
+}
 
 Exit decode(int status) {
     if (WIFEXITED(status)) return Exit{WEXITSTATUS(status), 0};
@@ -123,21 +129,26 @@ Result<Process> Process::spawn(const ProcSpec& spec) {
     std::vector<std::string> args;
     args.push_back(program->string());
     args.insert(args.end(), spec.args.begin(), spec.args.end());
-    auto argv = exec::c_strings(args);
-    auto env = exec::child_env(
-        [&](std::string_view key) {
-            return std::ranges::any_of(spec.env, [&](const auto& kv) { return kv.first == key; }) ||
-                   std::ranges::find(spec.env_remove, key) != spec.env_remove.end();
-        },
-        spec.env, spec.inherit_env);
-    auto envp = exec::c_strings(env);
+    auto argv = c_strings(args);
+    std::vector<std::string> env;
+    for (auto e = spec.inherit_env ? environ : nullptr; e && *e; ++e) {
+        const std::string_view entry(*e), key = entry.substr(0, entry.find('='));
+        if (std::ranges::none_of(spec.env, [&](const auto& kv) { return kv.first == key; }) &&
+            std::ranges::find(spec.env_remove, key) == spec.env_remove.end())
+            env.emplace_back(entry);
+    }
+    for (const auto& [key, value] : spec.env) env.push_back(key + "=" + value);
+    auto envp = c_strings(env);
 
-    auto spawned = exec::retry_busy([&]() -> std::expected<pid_t, std::error_code> {
-        pid_t pid = -1;
-        const int rc = ::posix_spawn(&pid, program->c_str(), &actions, &attr, argv.data(), envp.data());
-        if (rc != 0) return std::unexpected(std::error_code(rc, std::generic_category()));
-        return pid;
-    });
+    // Children forked by other threads inherit writable fds, so a fresh binary can be ETXTBSY: retry.
+    pid_t pid = -1;
+    int rc = 0;
+    auto delay = std::chrono::milliseconds(2);
+    for (int attempt = 1;; ++attempt, delay = std::min(delay * 2, std::chrono::milliseconds(50))) {
+        rc = ::posix_spawn(&pid, program->c_str(), &actions, &attr, argv.data(), envp.data());
+        if (rc != ETXTBSY || attempt == 12) break;
+        std::this_thread::sleep_for(delay);
+    }
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
 
@@ -146,12 +157,12 @@ Result<Process> Process::spawn(const ProcSpec& spec) {
         int& child_end = i == 0 ? pipes[i][0] : pipes[i][1];
         if (child_end >= 0) ::close(std::exchange(child_end, -1));
     }
-    if (!spawned) {
+    if (rc != 0) {
         close_pipes();
-        return std::unexpected(os_error(spawned.error(), program->string()));
+        return std::unexpected(os_error(rc, program->string()));
     }
     Process p;
-    p.pid_ = *spawned;
+    p.pid_ = pid;
     p.in_ = std::exchange(pipes[0][1], -1);
     p.out_ = std::exchange(pipes[1][0], -1);
     p.err_ = std::exchange(pipes[2][0], -1);
