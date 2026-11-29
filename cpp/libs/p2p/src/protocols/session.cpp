@@ -33,24 +33,21 @@ constexpr std::array<std::string_view, 14> KIND_NAMES = {"Session", "Turn",   "M
 json::Value tagged(std::string_view tag, json::Value inner) { return json::Object{{std::string(tag), std::move(inner)}}; }
 
 json::Value value_to_json(const core::Value& value) {
-    return std::visit(
+    return tagged(core::debug_name(value.type()), std::visit(
         [](const auto& v) -> json::Value {
             using V = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<V, bool>) return tagged("Bool", v);
-            else if constexpr (std::is_same_v<V, std::int64_t>) return tagged("Int", v);
-            else if constexpr (std::is_same_v<V, double>) return tagged("Float", v);
-            else if constexpr (std::is_same_v<V, std::string>) return tagged("Str", v);
-            else if constexpr (std::is_same_v<V, core::Value::Bytes>) {
-                json::Array bytes;
-                for (auto b : v) bytes.emplace_back(std::int64_t{b});
-                return tagged("Bytes", std::move(bytes));
-            } else {
+            if constexpr (std::is_same_v<V, core::Value::Bytes> || std::is_same_v<V, core::Value::List>) {
                 json::Array items;
-                for (const auto& item : v) items.push_back(value_to_json(item));
-                return tagged("List", std::move(items));
+                for (const auto& item : v) {
+                    if constexpr (std::is_same_v<V, core::Value::Bytes>) items.emplace_back(std::int64_t{item});
+                    else items.push_back(value_to_json(item));
+                }
+                return items;
+            } else {
+                return v;
             }
         },
-        value.variant());
+        value.variant()));
 }
 
 [[noreturn]] void bad(std::string what) { raise(K::decode, std::move(what)); }
