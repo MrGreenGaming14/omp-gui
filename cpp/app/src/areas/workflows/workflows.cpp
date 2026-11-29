@@ -157,7 +157,7 @@ void State::pick(std::string_view role, Ctx& ctx) const {
 }
 
 Task State::intent(shown::Intent intent, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](shown::intent::Close&) {
                 ctx.close_screen();
@@ -171,7 +171,7 @@ Task State::intent(shown::Intent intent, Ctx& ctx) {
                 if (!snapshot_) return Task::none();
                 auto workflow = std::move(s.draft.workflow);
                 if (!s.previous_role && workflow.role.empty())
-                    if (const auto* managed = std::get_if<shown::rules::Managed>(&workflow.rules)) {
+                    if (const auto* managed = get_if<shown::rules::Managed>(&workflow.rules)) {
                         auto role = domain::role_for(managed->name);
                         if (!role) {
                             screen_.set_error(shown::error::Message{role.error().to_string()});
@@ -236,7 +236,7 @@ Task State::loaded(msg::Loaded loaded, Ctx& ctx) {
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Open&) { return open(Load{Load::Kind::Open, {}}, ctx); },
             [&](msg::New&) { return open(Load{Load::Kind::New, {}}, ctx); },
@@ -251,8 +251,8 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 return Task::none();
             },
             [&](msg::Screen& s) {
-                if (const auto* emitted = std::get_if<shown::Intent>(&s.message);
-                    emitted && std::holds_alternative<shown::intent::Close>(*emitted))
+                if (const auto* emitted = get_if<shown::Intent>(&s.message);
+                    emitted && holds_alternative<shown::intent::Close>(*emitted))
                     return intent(*emitted, ctx);
                 if (busy_) return Task::none();
                 auto emitted = screen_.update(std::move(s.message));

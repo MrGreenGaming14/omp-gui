@@ -58,7 +58,7 @@ TEST_CASE("streaming feeds each chunk to the parser once") {
     REQUIRE(streamed != nullptr);
     CHECK(streamed->fed() == std::string_view("# Final").size());
     REQUIRE(streamed->blocks().size() == 1);
-    CHECK(std::holds_alternative<md::Heading>(streamed->blocks()[0].v));
+    CHECK(holds_alternative<md::Heading>(streamed->blocks()[0].v));
 }
 
 TEST_CASE("rows group calls, hide the command list and report clicks") {

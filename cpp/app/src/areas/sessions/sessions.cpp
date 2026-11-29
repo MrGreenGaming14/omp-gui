@@ -465,7 +465,7 @@ Task State::interrupt_job(Ctx& ctx) const {
 Task State::agents_event(std::optional<agents::Event> event, bool jobs_pane, Ctx& ctx) {
     if (!event) return Task::none();
     namespace in = loa::view::panel::agents_intent;
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](in::OpenSubagent& open) {
                               return jobs_pane ? Task::none() : open_child_subtab(ctx, std::move(open.job));
                           },
@@ -479,7 +479,7 @@ Task State::agents_event(std::optional<agents::Event> event, bool jobs_pane, Ctx
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             // The panes' own tasks carry no widget operations.
             [&](msg::Agents& m) { return agents_event(agents.update(std::move(m.message)).second, false, ctx); },
@@ -502,7 +502,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 (void)task;
                 if (!event) return Task::none();
                 namespace in = loa::view::panel::session_tree_intent;
-                std::visit(overloaded{
+                visit(overloaded{
                                [&](in::Open& open) { ctx.request(request::OpenSession{std::move(open.session)}); },
                                [&](in::Fork& fork) { fork_at(ctx, fork.session, fork.turn); },
                                [&](in::Rewind& back) { rewind(ctx, back.session, back.turn); },
@@ -512,7 +512,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
             },
             [&](msg::Chat& m) {
                 namespace in = loa::view::session::transcript::intent;
-                std::visit(overloaded{
+                visit(overloaded{
                                [&](in::Rewind& back) {
                                    if (auto id = active_id(ctx)) rewind(ctx, *id, back.message);
                                },
@@ -625,7 +625,7 @@ void State::before_send(const SessionId& session, contracts::Prompt& prompt, Ctx
 }
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](const ev::Activated& e) {
                 if (e.id)
@@ -652,7 +652,7 @@ Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
                 const auto& sessions = ctx.runtime.sessions();
                 const auto& patch = *e.patch;
                 const auto* session = sessions.get(e.id.as_str());
-                if (const auto* insert = std::get_if<core::op::Insert>(&patch.op);
+                if (const auto* insert = get_if<core::op::Insert>(&patch.op);
                     insert && insert->kind == core::ElementKind::Turn && session && session->dom().root() &&
                     session->dom().root()->id == insert->parent)
                     tree.record_turn(e.id.as_str(), patch.node, patch.seq);
@@ -661,7 +661,7 @@ Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
                 const auto& dom = session->dom();
                 agents.apply(dom, patch);
                 jobs.apply(dom, patch);
-                if (const auto* insert = std::get_if<core::op::Insert>(&patch.op)) {
+                if (const auto* insert = get_if<core::op::Insert>(&patch.op)) {
                     const auto* node = dom.get(patch.node);
                     if (insert->kind == core::ElementKind::Job && node) {
                         auto kind = node->str_attr(attr::KIND);
@@ -672,7 +672,7 @@ Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
                                node->str_attr(attr::TYPE) == std::optional(chat::COMMANDS_EXT)) {
                         ctx.composer.set_commands(detail::composer_commands(ctx.slash, &dom));
                     }
-                } else if (const auto* set = std::get_if<core::op::Set>(&patch.op);
+                } else if (const auto* set = get_if<core::op::Set>(&patch.op);
                            set && set->name == attr::MODE && dom.root() && dom.root()->id == patch.node) {
                     ctx.composer.set_mode(detail::mode(dom));
                 }

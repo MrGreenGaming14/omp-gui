@@ -102,10 +102,10 @@ Message window(WindowMessage message) { return msg::Window{std::move(message)}; 
 // The route table from shell events to intents.
 std::optional<IntentV> route(loa::view::shell::Intent event) {
     auto forward = [](Message m) -> IntentV { return intent::Forward{std::move(m)}; };
-    return std::visit(
+    return visit(
         overloaded{
             [&](shell_intent::Sidebar& s) -> std::optional<IntentV> {
-                return std::visit(
+                return visit(
                     overloaded{
                         [&](nav::NewSession&) -> IntentV { return intent::Start{}; },
                         [&](nav::OpenUsage&) -> IntentV { return intent::Usage{}; },
@@ -171,7 +171,7 @@ std::optional<IntentV> compose(loa::view::session::composer::Intent event) {
     auto area = [](std::string_view id, auto m) -> std::optional<IntentV> {
         return intent::Forward{area_message(id, std::move(m))};
     };
-    return std::visit(
+    return visit(
         overloaded{
             [&](composer_intent::Submit& s) -> std::optional<IntentV> { return intent::Submit{std::move(s.prompt)}; },
             [&](composer_intent::Stop&) -> std::optional<IntentV> { return intent::Interrupt{}; },
@@ -412,7 +412,7 @@ Task App::after() {
     std::vector<Task> tasks;
     auto pending = std::exchange(sessions.after, {});
     for (auto& each : pending) {
-        tasks.push_back(std::visit(
+        tasks.push_back(visit(
             overloaded{
                 [&](lifecycle::after::Present& p) { return follow(std::move(p.cwd)); },
                 [&](lifecycle::after::Diff&) { return working_diff(); },
@@ -458,7 +458,7 @@ Task App::settle() {
         if (ctx.requests().empty()) break;
         auto requests = std::exchange(ctx.requests(), {});
         for (auto& request : requests) {
-            tasks.push_back(std::visit(
+            tasks.push_back(visit(
                 overloaded{
                     [&](request::NewSession&) {
                         return lifecycle([](SessionController& s, Ctx& x, Registry& a) {
@@ -540,7 +540,7 @@ Task App::composer_event(std::optional<loa::view::session::composer::Intent> eve
 }
 
 Task App::intent(Intent i) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](intent::Start&) {
                 return lifecycle([](SessionController& s, Ctx& x, Registry& a) {
@@ -649,15 +649,15 @@ Task App::sync_after_area(std::string_view id) {
 
 Task App::handle(Message message) {
     using Target = ui_op::Pane::Target;
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Shell& m) {
                 auto [task, event] = ctx.shell.update(std::move(m.message));
                 if (event)
-                    if (const auto* s = std::get_if<shell_intent::Sidebar>(&*event))
-                        if (std::holds_alternative<nav::NewSession>(s->intent) ||
-                            std::holds_alternative<nav::OpenSession>(s->intent) ||
-                            std::holds_alternative<nav::OpenProject>(s->intent))
+                    if (const auto* s = get_if<shell_intent::Sidebar>(&*event))
+                        if (holds_alternative<nav::NewSession>(s->intent) ||
+                            holds_alternative<nav::OpenSession>(s->intent) ||
+                            holds_alternative<nav::OpenProject>(s->intent))
                             windows.overlay.reset();
                 std::vector<Task> tasks;
                 tasks.push_back(Task::pane(Target::Shell, task));
@@ -666,7 +666,7 @@ Task App::handle(Message message) {
                 return Task::batch(std::move(tasks));
             },
             [&](msg::Chat& m) {
-                if (std::holds_alternative<ui::session::transcript::msg::Copy>(m.message) &&
+                if (holds_alternative<ui::session::transcript::msg::Copy>(m.message) &&
                     (palette.is_open() || windows.overlay))
                     return Task::none();
                 auto [task, event] = sessions.chat.update(std::move(m.message));
@@ -686,7 +686,7 @@ Task App::handle(Message message) {
             [&](msg::Files& m) {
                 auto [task, event] = files.update(std::move(m.message));
                 if (event)
-                    if (const auto* open = std::get_if<loa::view::panel::files_intent::Open>(&*event))
+                    if (const auto* open = get_if<loa::view::panel::files_intent::Open>(&*event))
                         ctx.notify(open->path.string());
                 return Task::pane(Target::Files, task);
             },
@@ -694,19 +694,19 @@ Task App::handle(Message message) {
             [&](msg::Terminal& m) { return Task::terminal(terminal.update(std::move(m.message))); },
             [&](msg::RunCommand& m) { return command(palette::CommandId(std::move(m.id))); },
             [&](msg::Palette& m) {
-                const bool opening = std::holds_alternative<palette::msg::Open>(m.message) ||
-                                     std::holds_alternative<palette::msg::OpenShortcuts>(m.message) ||
-                                     (std::holds_alternative<palette::msg::Toggle>(m.message) && !palette.is_open());
+                const bool opening = holds_alternative<palette::msg::Open>(m.message) ||
+                                     holds_alternative<palette::msg::OpenShortcuts>(m.message) ||
+                                     (holds_alternative<palette::msg::Toggle>(m.message) && !palette.is_open());
                 if (opening) refresh_commands();
                 auto [task, event] = palette.update(std::move(m.message));
                 std::vector<Task> tasks;
                 tasks.push_back(Task::pane(Target::Palette, task));
                 if (event)
-                    if (const auto* run = std::get_if<palette::event::Run>(&*event)) tasks.push_back(command(run->id));
+                    if (const auto* run = get_if<palette::event::Run>(&*event)) tasks.push_back(command(run->id));
                 return Task::batch(std::move(tasks));
             },
             [&](msg::Keyboard& m) {
-                const auto* named = std::get_if<palette::Named>(&m.key.key);
+                const auto* named = get_if<palette::Named>(&m.key.key);
                 const auto mods = m.key.modifiers;
                 if (named && *named == palette::Named::Escape && !mods.contains(palette::Modifiers::ctrl()) &&
                     !mods.contains(palette::Modifiers::alt()) && !mods.contains(palette::Modifiers::logo()))
@@ -724,7 +724,7 @@ Task App::handle(Message message) {
             [&](msg::Usage& m) {
                 auto [task, event] = usage.update(std::move(m.message));
                 if (event)
-                    std::visit(overloaded{
+                    visit(overloaded{
                                    [&](usage::event::Close&) { windows.overlay.reset(); },
                                    [&](usage::event::Meter& e) { ctx.shell.sidebar_mut().set_usage(std::move(e.meter)); },
                                },
@@ -747,7 +747,7 @@ Task App::handle(Message message) {
                 std::vector<Task> tasks;
                 tasks.push_back(Task::chat(std::move(task), m.session));
                 // Rewinds act on the active session, so only links pass on.
-                if (event && std::holds_alternative<loa::view::session::transcript::intent::OpenLink>(*event))
+                if (event && holds_alternative<loa::view::session::transcript::intent::OpenLink>(*event))
                     tasks.push_back(update(area_message(area_id::SESSIONS, to::sessions::Chat{std::move(*event)})));
                 return Task::batch(std::move(tasks));
             },
@@ -771,8 +771,8 @@ Task App::handle(Message message) {
             [&](msg::Area& m) {
                 // The models screen's own close button, drawn inside Configs or Settings.
                 if (m.message.is<to::models::Close>() && windows.overlay &&
-                    (std::holds_alternative<overlay::Settings>(*windows.overlay) ||
-                     std::holds_alternative<overlay::Configs>(*windows.overlay))) {
+                    (holds_alternative<overlay::Settings>(*windows.overlay) ||
+                     holds_alternative<overlay::Configs>(*windows.overlay))) {
                     windows.overlay.reset();
                     ctx.close_screen();
                     return Task::none();
@@ -789,7 +789,7 @@ Task App::handle(Message message) {
 Task App::escape() {
     if (palette.is_open()) return update(msg::Palette{palette::msg::Close{}});
     // A file's full screen leaves before the Configs window it is drawn in.
-    if (windows.docs.full && windows.overlay && std::holds_alternative<overlay::Configs>(*windows.overlay)) {
+    if (windows.docs.full && windows.overlay && holds_alternative<overlay::Configs>(*windows.overlay)) {
         windows.docs.full = false;
         return Task::none();
     }

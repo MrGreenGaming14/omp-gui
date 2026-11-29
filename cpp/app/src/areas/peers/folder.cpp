@@ -91,7 +91,7 @@ std::string size_text(std::uint64_t bytes) {
 Task State::folder_update(FolderMessage m, Ctx& ctx) {
     if (!folder_) return Task::none();
     auto& browser = *folder_;
-    return std::visit(
+    return visit(
         overloaded{
             [&](folder_msg::Enter& e) { return list(browser, join(browser.path, e.name)); },
             [&](folder_msg::Crumb& c) {
@@ -137,7 +137,7 @@ Task State::folder_update(FolderMessage m, Ctx& ctx) {
             [&](folder_msg::Edit& e) {
                 // Without a write grant the preview only scrolls and selects.
                 if (!browser.can_write || !browser.file) return Task::none();
-                auto* text = std::get_if<std::string>(&browser.file->preview);
+                auto* text = get_if<std::string>(&browser.file->preview);
                 if (!text || *text == e.text) return Task::none();
                 *text = std::move(e.text);
                 browser.file->dirty = true;
@@ -146,7 +146,7 @@ Task State::folder_update(FolderMessage m, Ctx& ctx) {
             [&](folder_msg::Save&) {
                 if (!browser.file) return Task::none();
                 auto& file = *browser.file;
-                const auto* text = std::get_if<std::string>(&file.preview);
+                const auto* text = get_if<std::string>(&file.preview);
                 if (!text || !browser.can_write || file.saving) return Task::none();
                 file.saving = true;
                 return blocking(

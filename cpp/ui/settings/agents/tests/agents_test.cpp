@@ -129,7 +129,7 @@ TEST_CASE("agents: save asks the app to check and edits follow its errors") {
     type_into(s, description_msg, "Does things");
     auto saved = local(s, local::Save{});
     REQUIRE(saved);
-    REQUIRE(std::holds_alternative<in::Save>(*saved));
+    REQUIRE(holds_alternative<in::Save>(*saved));
     CHECK(std::get<in::Save>(*saved).draft.fields.description == "Does things");
     const FieldError error{"name", "name is required"};
     s.set_errors({error});
@@ -137,7 +137,7 @@ TEST_CASE("agents: save asks the app to check and edits follow its errors") {
     // The errors follow the edits once shown.
     auto checked = local(s, local::Name{"does-things"});
     REQUIRE(checked);
-    REQUIRE(std::holds_alternative<in::Check>(*checked));
+    REQUIRE(holds_alternative<in::Check>(*checked));
     CHECK(std::get<in::Check>(*checked).draft.fields.name == "does-things");
     s.set_errors({});
     CHECK(s.errors().empty());
@@ -155,7 +155,7 @@ TEST_CASE("agents: save emits the draft") {
     local(s, local::Tool{"bash", true});
     auto saved = local(s, local::Save{});
     REQUIRE(saved);
-    REQUIRE(std::holds_alternative<in::Save>(*saved));
+    REQUIRE(holds_alternative<in::Save>(*saved));
     const auto& draft = std::get<in::Save>(*saved).draft;
     CHECK(draft.fields.name == "does-things");
     CHECK(draft.fields.tools == std::optional(Strings{"read", "bash"}));
@@ -211,11 +211,11 @@ TEST_CASE("agents: replace and delete ask before their event") {
     CHECK(s.pending_question() == std::optional<std::string>("Replace reviewer?"));
     auto replaced = local(s, local::Confirm{});
     REQUIRE(replaced);
-    REQUIRE(std::holds_alternative<in::Replace>(*replaced));
+    REQUIRE(holds_alternative<in::Replace>(*replaced));
     CHECK(std::get<in::Replace>(*replaced).draft.fields.name == "reviewer");
     auto toggled = local(s, local::Toggle{});
     REQUIRE(toggled);
-    CHECK(std::holds_alternative<in::Toggle>(*toggled));
+    CHECK(holds_alternative<in::Toggle>(*toggled));
 }
 
 } // namespace agents_tests

@@ -124,22 +124,22 @@ bool State::has_subtree(std::size_t index) const noexcept {
 std::pair<Task, std::optional<Event>> State::update(Message message) {
     namespace intent = loa::view::panel::session_tree_intent;
     std::optional<Event> event;
-    if (const auto* m = std::get_if<msg::Toggle>(&message)) {
+    if (const auto* m = get_if<msg::Toggle>(&message)) {
         if (m->index < layout_.size() && layout_[m->index].second.kind == Slot::Kind::Session) {
             const auto& id = sessions_[layout_[m->index].second.session].id;
             if (collapsed_.erase(id) == 0) collapsed_.insert(id);
         }
         refresh_visible();
-    } else if (const auto* m = std::get_if<msg::Rewind>(&message)) {
+    } else if (const auto* m = get_if<msg::Rewind>(&message)) {
         if (auto t = current_turn(m->index)) event = intent::Rewind{std::move(t->first), t->second};
-    } else if (const auto* m = std::get_if<msg::Fork>(&message)) {
+    } else if (const auto* m = get_if<msg::Fork>(&message)) {
         if (auto t = current_turn(m->index)) event = intent::Fork{std::move(t->first), t->second};
-    } else if (const auto* m = std::get_if<msg::Open>(&message)) {
+    } else if (const auto* m = get_if<msg::Open>(&message)) {
         if (m->index < layout_.size() && layout_[m->index].second.kind == Slot::Kind::Session) {
             const auto s = layout_[m->index].second.session;
             if (current_ != s) event = intent::Open{sessions_[s].id};
         }
-    } else if (const auto* m = std::get_if<msg::Select>(&message)) {
+    } else if (const auto* m = get_if<msg::Select>(&message)) {
         if (m->index < layout_.size()) selected_ = m->index;
     }
     return {Task::none(), std::move(event)};

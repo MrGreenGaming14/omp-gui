@@ -132,7 +132,7 @@ TEST_CASE("documents open as images or rendered pages") {
 
     auto opened = renderer.open(xlsx);
     REQUIRE(opened);
-    auto* paged = std::get_if<port::opened_document::Paged>(&*opened);
+    auto* paged = get_if<port::opened_document::Paged>(&*opened);
     REQUIRE(paged);
     const auto& sheet = *paged->document;
     auto direct = docs::open_pages(docs::Format::Xlsx, sheet_bytes);
@@ -148,7 +148,7 @@ TEST_CASE("documents open as images or rendered pages") {
 
     auto shown = renderer.open(image);
     REQUIRE(shown);
-    auto* picture = std::get_if<port::opened_document::Image>(&*shown);
+    auto* picture = get_if<port::opened_document::Image>(&*shown);
     REQUIRE(picture);
     CHECK(picture->width == 30);
     CHECK(picture->height == 20);

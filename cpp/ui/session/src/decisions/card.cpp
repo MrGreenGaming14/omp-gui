@@ -295,7 +295,7 @@ std::optional<Reply> Card::choose(std::size_t index) {
 void Card::set_field(std::size_t index, const FieldInput& input) {
     if (!form || !*form) return;
     auto& f = **form;
-    std::visit(
+    visit(
         [&](const auto& in) {
             using T = std::decay_t<decltype(in)>;
             if constexpr (std::is_same_v<T, field_input::Text>) f.set(index, form::value::Text{in.text});

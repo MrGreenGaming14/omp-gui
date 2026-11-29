@@ -17,14 +17,14 @@ struct overloaded : F... {
 };
 
 std::string_view verb(const Branch& branch) {
-    return std::visit(overloaded{[](const branch::Fork&) { return std::string_view("fork"); },
+    return visit(overloaded{[](const branch::Fork&) { return std::string_view("fork"); },
                                  [](const branch::Rewind&) { return std::string_view("rewind"); },
                                  [](const branch::Compact&) { return std::string_view("compact"); }},
                       branch);
 }
 
 std::string title(const Branch& branch) {
-    return std::visit(overloaded{[](const branch::Fork& b) { return "Fork of " + detail::title_of(b.target); },
+    return visit(overloaded{[](const branch::Fork& b) { return "Fork of " + detail::title_of(b.target); },
                                  [](const branch::Rewind& b) { return detail::title_of(b.current) + " (rewound)"; },
                                  [](const branch::Compact& b) { return detail::title_of(b.source) + " (compacted)"; }},
                       branch);
@@ -38,7 +38,7 @@ std::optional<std::string> harness_of(const Branch& branch) {
         auto harness = root->str_attr(core::attr::HARNESS);
         return harness ? std::optional<std::string>(*harness) : std::nullopt;
     };
-    return std::visit(overloaded{[&](const branch::Fork& b) { return recorded(b.target); },
+    return visit(overloaded{[&](const branch::Fork& b) { return recorded(b.target); },
                                  [&](const branch::Rewind& b) { return recorded(b.target); },
                                  [](const branch::Compact& b) { return std::optional<std::string>(b.running->harness()); }},
                       branch);
@@ -53,9 +53,9 @@ contracts::Awaitable<std::expected<contracts::SessionPtr, std::string>> run(cons
         if (!started) return std::unexpected(started.error().to_string());
         return std::move(*started);
     };
-    if (const auto* fork = std::get_if<branch::Fork>(&branch))
+    if (const auto* fork = get_if<branch::Fork>(&branch))
         co_return text(co_await session::fork(adapter, library, fork->target, std::move(config)));
-    if (const auto* back = std::get_if<branch::Rewind>(&branch))
+    if (const auto* back = get_if<branch::Rewind>(&branch))
         co_return text(co_await session::rewind(adapter, library, back->current, back->target, std::move(config)));
     const auto& compact = std::get<branch::Compact>(branch);
     session::Compaction request{*compact.running, compact.source,    *compact.writer, std::move(config),
@@ -107,7 +107,7 @@ void State::spawn_branch(Ctx& ctx, const std::string& source, Branch branch) {
         return;
     }
     auto id = app_runtime::new_session_id();
-    if (std::holds_alternative<branch::Compact>(branch)) {
+    if (holds_alternative<branch::Compact>(branch)) {
         compacted.insert_or_assign(id, source);
         ctx.notify("Summarizing the session with the small model…");
     } else {

@@ -65,7 +65,7 @@ void WorkflowsView::render(const State& state) {
     // The list.
     auto* list = vcol({action("New workflow", ButtonKind::secondary(), send(l::New{}))});
     for (const auto& entry : state.entries()) {
-        std::string preview = std::visit(
+        std::string preview = visit(
             [&](const auto& r) -> std::string {
                 using T = std::decay_t<decltype(r)>;
                 if constexpr (std::is_same_v<T, rules::None>) return "No rules in RULES.md for this role";
@@ -76,7 +76,7 @@ void WorkflowsView::render(const State& state) {
             entry.rules);
         const auto detail = std::format("{} \u00b7 {}", join(entry.models), preview);
         add(list, kw::two_line_row(entry.role, detail, state.selected() == entry.role, send(l::Open{entry.role})));
-        if (!std::holds_alternative<rules::None>(entry.rules))
+        if (!holds_alternative<rules::None>(entry.rules))
             add(list, action(std::format("Copy from {}\u2026", entry.role), ButtonKind::ghost(), send(l::CopyFrom{entry.role})));
     }
     stretch(list);
@@ -91,7 +91,7 @@ void WorkflowsView::render(const State& state) {
     auto* form = vcol({}, spi(SpaceRole::M));
     form->setMaximumWidth(px(theme::width(LayoutRole::ContentWidth)));
     if (const auto& error = state.error()) {
-        const bool changed = std::holds_alternative<vs::error::ChangedOnDisk>(*error);
+        const bool changed = holds_alternative<vs::error::ChangedOnDisk>(*error);
         add(form, errors({changed ? std::string("Changed outside Loa \u2014 reload before saving") : std::get<vs::error::Message>(*error).message}));
         if (changed)
             add(form, action("Reload", ButtonKind::secondary(), [this] { emit message(Message{Intent{vs::intent::Reload{}}}); }));
@@ -103,7 +103,7 @@ void WorkflowsView::render(const State& state) {
     }
     add(form, muted("Role"));
     const auto& r = state.rules();
-    if (std::holds_alternative<rules::External>(r)) {
+    if (holds_alternative<rules::External>(r)) {
         add(form, kw::label(state.role(), TextRole::Body, Tone::Normal));
         add(form, muted("Edited outside Loa \u2014 edit the raw Markdown below; this workflow cannot be renamed here."));
     } else {
@@ -112,7 +112,7 @@ void WorkflowsView::render(const State& state) {
     add(form, muted("Models (comma separated)"));
     add(form, field("provider/model", state.models(), [post](std::string v) { post(l::Models{std::move(v)}); }, "workflow-models"));
 
-    if (const auto* m = std::get_if<rules::Managed>(&r)) {
+    if (const auto* m = get_if<rules::Managed>(&r)) {
         const auto& fields = m->fields;
         add(form, muted("Name"));
         add(form, field("Research", m->name, [post](std::string v) { post(l::Name{std::move(v)}); }, "workflow-name"));
@@ -175,8 +175,8 @@ void WorkflowsView::render(const State& state) {
         }
         add(form, action("Add block", ButtonKind::secondary(), send(l::AddBlock{})));
     }
-    if (!std::holds_alternative<rules::None>(r)) {
-        const bool raw = std::holds_alternative<rules::HandWritten>(r) || std::holds_alternative<rules::External>(r);
+    if (!holds_alternative<rules::None>(r)) {
+        const bool raw = holds_alternative<rules::HandWritten>(r) || holds_alternative<rules::External>(r);
         add(form, muted(raw ? "Rules markdown" : "Notes"));
         add(form, editor(state.text(), "", [post](std::string t) { post(l::Text{std::move(t)}); }, "workflow-text", editor_height));
     } else {

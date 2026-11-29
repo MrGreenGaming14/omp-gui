@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include "unicode.hpp"
+#include "loa/runtime/thin_impl.hpp"
 
 namespace loa::ui::shell {
 
@@ -254,7 +255,7 @@ void State::refilter_projects() {
 }
 
 std::pair<Task, std::optional<Event>> State::update(Message message) {
-    auto event = std::visit(
+    auto event = visit(
         Overloaded{
             [&](msg::Emit& m) -> std::optional<Event> { return std::move(m.intent); },
             [&](msg::Search& m) -> std::optional<Event> {
@@ -319,3 +320,6 @@ std::pair<Task, std::optional<Event>> State::update(Message message) {
 }
 
 } // namespace loa::ui::shell::sidebar
+
+LOA_THIN_INSTANTIATE(loa::ui::shell::sidebar::Message);
+LOA_THIN_INSTANTIATE_EQ(loa::ui::shell::sidebar::Message);

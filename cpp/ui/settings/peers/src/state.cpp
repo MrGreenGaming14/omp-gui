@@ -122,9 +122,9 @@ std::expected<GrantInput, GrantFormError> GrantForm::build(std::string_view peer
 void State::set_data(Data next) {
     bool backed = true;
     if (confirm) {
-        if (const auto* c = std::get_if<confirm::RevokeGrant>(&*confirm))
+        if (const auto* c = get_if<confirm::RevokeGrant>(&*confirm))
             backed = std::ranges::any_of(next.grants, [&](const Grant& g) { return g.id == c->id && g.direction == GrantDirection::Given; });
-        else if (const auto* c = std::get_if<confirm::RemovePeer>(&*confirm))
+        else if (const auto* c = get_if<confirm::RemovePeer>(&*confirm))
             backed = std::ranges::any_of(next.peers, [&](const Peer& p) { return p.key == c->key; });
     }
     if (!backed) confirm.reset();
@@ -161,14 +161,14 @@ bool State::given(std::string_view id) const {
 }
 
 void State::select_resource(std::optional<ResourceChoice> resource) {
-    if (confirm && std::holds_alternative<confirm::Ssh>(*confirm)) confirm.reset();
+    if (confirm && holds_alternative<confirm::Ssh>(*confirm)) confirm.reset();
     grant_form.select_resource(std::move(resource));
 }
 
 std::optional<Intent> State::reduce(Local m) {
     namespace l = local;
     const bool ssh = grant_form.is_ssh();
-    return std::visit(
+    return visit(
         [&]<class T>(T& v) -> std::optional<Intent> {
             if constexpr (std::is_same_v<T, l::Filter>) filter = std::move(v.value);
             else if constexpr (std::is_same_v<T, l::Sort>) sort = v.sort;
@@ -186,7 +186,7 @@ std::optional<Intent> State::reduce(Local m) {
                 key_validation.reset();
                 return event;
             } else if constexpr (std::is_same_v<T, l::Ask>) {
-                const bool valid = std::visit(
+                const bool valid = visit(
                     [&]<class C>(const C& c) {
                         if constexpr (std::is_same_v<C, confirm::RemovePeer>) return is_peer(c.key);
                         else if constexpr (std::is_same_v<C, confirm::RevokeGrant>) return given(c.id);
@@ -199,8 +199,8 @@ std::optional<Intent> State::reduce(Local m) {
                 if (!confirm) return std::nullopt;
                 auto c = std::move(*confirm);
                 confirm.reset();
-                if (auto* r = std::get_if<confirm::RemovePeer>(&c)) return in::RemovePeer{std::move(r->key)};
-                if (auto* r = std::get_if<confirm::RevokeGrant>(&c)) return in::RevokeGrant{std::move(r->id)};
+                if (auto* r = get_if<confirm::RemovePeer>(&c)) return in::RemovePeer{std::move(r->key)};
+                if (auto* r = get_if<confirm::RevokeGrant>(&c)) return in::RevokeGrant{std::move(r->id)};
                 grant_form.ssh_confirmed = ssh;
             } else if constexpr (std::is_same_v<T, l::Cancel>) {
                 confirm.reset();
@@ -223,7 +223,7 @@ std::optional<Intent> State::reduce(Local m) {
                 else selected_peer.reset();
                 grant_form = GrantForm{};
                 resource_filter.clear();
-                if (confirm && std::holds_alternative<confirm::Ssh>(*confirm)) confirm.reset();
+                if (confirm && holds_alternative<confirm::Ssh>(*confirm)) confirm.reset();
             } else if constexpr (std::is_same_v<T, l::ResourceFilter>) resource_filter = std::move(v.value);
             else if constexpr (std::is_same_v<T, l::SelectResource>) {
                 const auto it = std::ranges::find(data.resources, v.id, &ResourceChoice::id);
@@ -248,7 +248,7 @@ std::optional<Intent> State::reduce(Local m) {
 
 bool State::guard(const Intent& e) const {
     const auto& d = data;
-    return std::visit(
+    return visit(
         [&]<class T>(const T& v) -> bool {
             if constexpr (std::is_same_v<T, in::AddDiscovered>)
                 return std::ranges::any_of(d.nearby, [&](const Peer& p) { return p.key == v.key; }) && !is_peer(v.key);

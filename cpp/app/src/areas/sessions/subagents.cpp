@@ -317,7 +317,7 @@ Task State::update_child_chat(Ctx& ctx, const std::string& parent, const std::st
     auto [task, event] = tab->transcript.update(std::move(message));
     (void)task;
     if (event)
-        if (const auto* link = std::get_if<loa::view::session::transcript::intent::OpenLink>(&*event)) open_link(ctx, link->url);
+        if (const auto* link = get_if<loa::view::session::transcript::intent::OpenLink>(&*event)) open_link(ctx, link->url);
     return Task::none();
 }
 
@@ -325,7 +325,7 @@ void State::detach_child_transcript(Ctx& ctx, const std::string& reference) {
     const auto& library = *ctx.runtime.library();
     auto listings = library.store().list();
     const bool stored = listings && std::ranges::any_of(*listings, [&](const auto& listing) {
-                            const auto* info = std::get_if<bus::SessionInfo>(&listing);
+                            const auto* info = get_if<bus::SessionInfo>(&listing);
                             return info && info->id == reference;
                         });
     core::Dom dom;

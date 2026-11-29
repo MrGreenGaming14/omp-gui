@@ -26,7 +26,7 @@ core::Dom mirror(const p2p::RemoteView& view) {
 Task clipboard_of(const chat::Task& task) {
     chat::Task out;
     for (const auto& op : task.ops)
-        if (std::holds_alternative<chat::op::WriteClipboard>(op)) out.ops.push_back(op);
+        if (holds_alternative<chat::op::WriteClipboard>(op)) out.ops.push_back(op);
     return Task::chat(std::move(out));
 }
 
@@ -59,7 +59,7 @@ void Remote::reload(core::Dom fresh) {
 }
 
 void Remote::feed(app_runtime::Feed item) {
-    std::visit(overloaded{
+    visit(overloaded{
                    [&](app_runtime::feed::Synced& s) {
                        if (s.dom && s.dom->seq() != dom.seq()) reload(*s.dom);
                    },
@@ -76,7 +76,7 @@ void Remote::feed(app_runtime::Feed item) {
 }
 
 void Remote::event(const bus::Event& item) {
-    const auto* patch = std::get_if<bus::event::Patch>(&item);
+    const auto* patch = get_if<bus::event::Patch>(&item);
     if (!patch || !patch->patch) {
         // Merged appends only reach coalescing feeds, and a lag carries nothing: take the DOM.
         reload(mirror(*view));
@@ -90,13 +90,13 @@ void Remote::event(const bus::Event& item) {
         return;
     }
     chat.apply(p, dom);
-    if (!std::holds_alternative<core::op::Append>(p.op)) cards.sync(dom);
+    if (!holds_alternative<core::op::Append>(p.op)) cards.sync(dom);
 }
 
 Task State::remote_update(RemoteMessage m, Ctx& ctx) {
     if (!remote_) return Task::none();
     auto& remote = *remote_;
-    return std::visit(
+    return visit(
         overloaded{
             [&](remote_msg::Feed& f) {
                 remote.feed(std::move(f.feed));
@@ -105,7 +105,7 @@ Task State::remote_update(RemoteMessage m, Ctx& ctx) {
             [&](remote_msg::Chat& c) {
                 auto [task, intent] = remote.chat.update(std::move(c.message));
                 if (intent)
-                    std::visit(overloaded{
+                    visit(overloaded{
                                    [&](const loa::view::session::transcript::intent::Rewind&) {
                                        ctx.notify("Only the owner rewinds this session; fork it to rewind a copy on this node");
                                    },
@@ -119,12 +119,12 @@ Task State::remote_update(RemoteMessage m, Ctx& ctx) {
             },
             [&](remote_msg::Card& c) {
                 // Card keys act only while this screen shows.
-                if (std::holds_alternative<cards::msg::Key>(c.message) && ctx.screen() != ID) return Task::none();
+                if (holds_alternative<cards::msg::Key>(c.message) && ctx.screen() != ID) return Task::none();
                 auto [task, intent] = remote.cards.update(std::move(c.message));
                 std::vector<Task> tasks;
                 tasks.push_back(Task::pane(ui_op::Pane::Target::Shell, task));
                 if (intent)
-                    std::visit(overloaded{
+                    visit(overloaded{
                                    [&](loa::view::session::decisions::intent::Answer& a) {
                                        auto view = remote.view;
                                        const auto decision = a.decision;

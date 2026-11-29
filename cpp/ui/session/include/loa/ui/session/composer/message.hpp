@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "loa/ui/session/composer/editor.hpp"
+#include "loa/runtime/thin.hpp"
 
 namespace loa::ui::session::composer {
 
@@ -116,7 +117,7 @@ struct OpenRules {
 };
 } // namespace msg
 
-using Message = std::variant<msg::Edit, msg::Submit, msg::Send, msg::Interrupt, msg::Undo, msg::Redo, msg::PopupStep,
+using Message = loa::runtime::Thin<msg::Edit, msg::Submit, msg::Send, msg::Interrupt, msg::Undo, msg::Redo, msg::PopupStep,
                              msg::PopupAccept, msg::PopupClose, msg::Queue, msg::Toggle, msg::Pick, msg::PickerClosed,
                              msg::Composing, msg::MentionPressed, msg::PasteImage, msg::RemoveImage, msg::Shimmer,
                              msg::WindowFocused, msg::EffortSlid, msg::EffortReleased, msg::OpenRules>;

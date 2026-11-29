@@ -68,7 +68,7 @@ std::vector<std::string> stored_session_ids(const TestApp& test) {
     auto listings = test.app->ctx.runtime.library()->store().list();
     REQUIRE(listings.has_value());
     for (const auto& listing : *listings)
-        if (const auto* info = std::get_if<loa::bus::SessionInfo>(&listing)) ids.push_back(info->id);
+        if (const auto* info = get_if<loa::bus::SessionInfo>(&listing)) ids.push_back(info->id);
     return ids;
 }
 
@@ -197,7 +197,7 @@ TEST_CASE("agents and jobs filter by kind and a transcript avoids recents and ru
 
     send_area(test, s::msg::Agents{agents::msg::Detach{alpha}});
     const bool detached = std::ranges::any_of(test.app->windows.detached, [&](const auto& entry) {
-        const auto* t = std::get_if<detached::Transcript>(&entry.second);
+        const auto* t = get_if<detached::Transcript>(&entry.second);
         return t && t->key == file.string();
     });
     CHECK_MESSAGE(detached, "Transcript opens a detached read-only window; notice: " << test.notice());

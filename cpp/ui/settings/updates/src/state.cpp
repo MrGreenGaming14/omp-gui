@@ -35,7 +35,7 @@ const std::array<Rule, 12> STATUS_RULES{{
      }},
     {Tone::Muted,
      [](const Product& p, bool) -> Opt {
-         if (p.current || !std::holds_alternative<vu::installed::Unknown>(p.installed)) return std::nullopt;
+         if (p.current || !holds_alternative<vu::installed::Unknown>(p.installed)) return std::nullopt;
          return "Looking for the installed version\u2026";
      }},
     {Tone::Muted,
@@ -79,7 +79,7 @@ std::pair<Tone, std::string> status(const Product& p, bool turn_running) {
 
 std::pair<Tone, std::string> standing(const PeerStanding& p) {
     if (!p.can_talk) return {Tone::Danger, "can't talk: no shared protocol"};
-    return std::visit(
+    return visit(
         []<class S>(const S& s) -> std::pair<Tone, std::string> {
             namespace st = vu::standing;
             if constexpr (std::is_same_v<S, st::Current>) return {Tone::Ok, "current"};
@@ -101,7 +101,7 @@ namespace {
 
 // The product and the step `intent` runs; choices, unpins and CheckAll are instant.
 std::optional<std::pair<std::string, Step>> step(const Intent& intent) {
-    return std::visit(
+    return visit(
         []<class T>(const T& v) -> std::optional<std::pair<std::string, Step>> {
             if constexpr (std::is_same_v<T, in::Check>) return std::pair{v.product, Step::Checking};
             else if constexpr (std::is_same_v<T, in::Stage>) return std::pair{v.product, Step::Downloading};
@@ -139,13 +139,13 @@ bool State::any_idle() const {
 }
 
 std::optional<Intent> State::reduce(Local m) {
-    if (auto* t = std::get_if<local::Toggle>(&m)) {
+    if (auto* t = get_if<local::Toggle>(&m)) {
         if (selected == t->id) selected.reset();
         else selected = std::move(t->id);
         return std::nullopt;
     }
     auto& e = std::get<local::Start>(m).intent;
-    if (std::holds_alternative<in::CheckAll>(e)) {
+    if (holds_alternative<in::CheckAll>(e)) {
         bool any = false;
         for (const auto& p : data.products)
             if (idle(p.id)) {
@@ -163,8 +163,8 @@ std::optional<Intent> State::reduce(Local m) {
 
 bool State::guard(const Intent& e) const {
     const std::string* id = nullptr;
-    if (const auto* c = std::get_if<in::Choose>(&e)) id = &c->product;
-    else if (const auto* u = std::get_if<in::Unpin>(&e)) id = &u->product;
+    if (const auto* c = get_if<in::Choose>(&e)) id = &c->product;
+    else if (const auto* u = get_if<in::Unpin>(&e)) id = &u->product;
     if (!id) return false;
     return std::ranges::any_of(data.products, [&](const Product& p) { return p.id == *id && idle(p.id); });
 }

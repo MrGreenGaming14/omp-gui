@@ -137,7 +137,7 @@ std::vector<DocFile> scan(ConfigsTab tab, const fs::path& project, const std::op
 std::pair<float, float> detached_size(const Detached& what) {
     using ui::kit::theme::LayoutRole;
     using ui::kit::theme::width;
-    if (const auto* tab = std::get_if<detached::Tab>(&what); tab && !tab->id.starts_with("surface"))
+    if (const auto* tab = get_if<detached::Tab>(&what); tab && !tab->id.starts_with("surface"))
         return {width(LayoutRole::DetachWidth), width(LayoutRole::DetachHeight)};
     return {width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)};
 }

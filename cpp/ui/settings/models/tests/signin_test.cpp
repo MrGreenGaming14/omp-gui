@@ -30,13 +30,13 @@ Message loc(Local m) { return Message::local(std::move(m)); }
 ProviderKey omp() { return key("omp"); }
 using Check = std::function<bool(const State&)>;
 
-template <typename T> bool is(const State& s) { return std::holds_alternative<T>(s.login_state(omp()).value); }
+template <typename T> bool is(const State& s) { return holds_alternative<T>(s.login_state(omp()).value); }
 
 Credential credential(std::int64_t id, bool active) { return {id, "account " + std::to_string(id), "OAuth", active}; }
 
 bool done(const State& s, std::string_view text, Tone want) {
     const auto* o = s.sign_out(omp());
-    const auto* d = o ? std::get_if<sign_out::Done>(o) : nullptr;
+    const auto* d = o ? get_if<sign_out::Done>(o) : nullptr;
     return d && d->message == text && d->tone == want;
 }
 
@@ -54,7 +54,7 @@ TEST_CASE("logins reduce messages and updates") {
     const std::vector<Case> cases{
         {{start(), start()}, {vi::SignIn{omp()}}, [](const State& s) { return s.login_state(omp()) == LoginState{ls::Starting{}}; }},
         {{start(), upd(lu::Progress{"local server"}), upd(url(std::nullopt))}, {vi::SignIn{omp()}}, [](const State& s) {
-             const auto* b = std::get_if<ls::Browser>(&s.login_state(omp()).value);
+             const auto* b = get_if<ls::Browser>(&s.login_state(omp()).value);
              return b && b->progress == "local server" && b->copy_url == "https://auth.example";
          }},
         {{start(), upd(url("http://localhost/go")), Step{Message::event(vi::CopyUrl{"http://localhost/go"})}, Step{Message::event(vi::OpenUrl{"https://evil.example"})}},
@@ -72,13 +72,13 @@ TEST_CASE("logins reduce messages and updates") {
           Step{loc(l::Submit{omp()})}, Step{loc(l::Submit{omp()})}},
          {vi::SignIn{omp()}, vi::SubmitInput{omp(), "abc"}},
          [](const State& s) {
-             const auto* b = std::get_if<ls::Browser>(&s.login_state(omp()).value);
+             const auto* b = get_if<ls::Browser>(&s.login_state(omp()).value);
              return b && !b->prompt;
          }},
         // A prompt before the URL is dropped: the user cannot have a code yet.
         {{start(), upd(lu::Prompt{"Paste the code", std::nullopt}), upd(url(std::nullopt))}, {vi::SignIn{omp()}},
          [](const State& s) {
-             const auto* b = std::get_if<ls::Browser>(&s.login_state(omp()).value);
+             const auto* b = get_if<ls::Browser>(&s.login_state(omp()).value);
              return b && !b->prompt;
          }},
         {{start(), upd(lu::Failed{"denied"})}, {vi::SignIn{omp()}}, [](const State& s) { return s.login_state(omp()) == LoginState{ls::Failed{"denied"}}; }},
@@ -87,7 +87,7 @@ TEST_CASE("logins reduce messages and updates") {
         State s({row("omp", signed_out()), row("claude-code", signed_out()), row("codex", vm::auth::ApiKey{std::nullopt, "Set OPENAI_API_KEY"})});
         std::vector<Intent> events;
         for (const auto& step : cases[i].steps) {
-            if (const auto* m = std::get_if<Message>(&step)) {
+            if (const auto* m = get_if<Message>(&step)) {
                 if (auto e = s.update(*m)) events.push_back(*e);
             } else {
                 s.login_update(omp(), std::get<LoginUpdate>(step));
@@ -154,7 +154,7 @@ TEST_CASE("sign outs reduce messages and results") {
          [](const State& s) { return done(s, "Can't read the stored sign ins: omp RPC connection failed", Tone::Danger); }},
         {{out(), listed(), remove(7), Step{Removed{err("Credential 7 is not stored for anthropic")}}, Step{M{l::Dismiss{omp()}}}, out()},
          {vi::SignOut{omp()}, removed(7), vi::SignOut{omp()}},
-         [](const State& s) { const auto* o = s.sign_out(omp()); return o && std::holds_alternative<sign_out::Reading>(*o); }},
+         [](const State& s) { const auto* o = s.sign_out(omp()); return o && holds_alternative<sign_out::Reading>(*o); }},
         {{out(), listed(), remove(7), Step{Removed{err("Credential 7 is not stored for anthropic")}}}, {vi::SignOut{omp()}, removed(7)},
          [](const State& s) { return done(s, "Sign out failed: Credential 7 is not stored for anthropic", Tone::Danger); }},
         // A running login and a sign out of one row exclude each other; a new one clears the other's outcome.
@@ -167,7 +167,7 @@ TEST_CASE("sign outs reduce messages and results") {
         {{out(), Step{Refresh{}}, listed()}, {vi::SignOut{omp()}},
          [](const State& s) {
              const auto* o = s.sign_out(omp());
-             const auto* c = o ? std::get_if<sign_out::Confirm>(o) : nullptr;
+             const auto* c = o ? get_if<sign_out::Confirm>(o) : nullptr;
              return c && c->credentials.size() == 2;
          }},
         {{out(), listed(), remove(7), Step{Refresh{}}, Step{Removed{std::optional<std::string>{}}}, Step{Refresh{}}}, {vi::SignOut{omp()}, removed(7)},
@@ -178,7 +178,7 @@ TEST_CASE("sign outs reduce messages and results") {
         State s(rows());
         std::vector<Intent> events;
         for (const auto& step : cases[i].steps) {
-            std::visit(
+            visit(
                 [&](const auto& st) {
                     using T = std::decay_t<decltype(st)>;
                     if constexpr (std::is_same_v<T, M>) {

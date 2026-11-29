@@ -186,19 +186,19 @@ void State::show_import(Ctx& ctx) {
 
 void State::transfer_update(Ctx& ctx, transfer::Message message) {
     namespace tm = transfer::msg;
-    if (auto* m = std::get_if<tm::Path>(&message)) {
+    if (auto* m = get_if<tm::Path>(&message)) {
         transfer.path = std::move(m->path);
-    } else if (auto* e = std::get_if<tm::ExportPath>(&message)) {
+    } else if (auto* e = get_if<tm::ExportPath>(&message)) {
         transfer.export_path = std::move(e->path);
-    } else if (std::holds_alternative<tm::Refresh>(message)) {
+    } else if (holds_alternative<tm::Refresh>(message)) {
         transfer.found = native::discover(home_);
-    } else if (std::holds_alternative<tm::Close>(message)) {
+    } else if (holds_alternative<tm::Close>(message)) {
         ctx.close_screen();
-    } else if (std::holds_alternative<tm::ImportPath>(message)) {
+    } else if (holds_alternative<tm::ImportPath>(message)) {
         import(ctx, std::filesystem::path(std::string(trim(transfer.path))));
-    } else if (auto* i = std::get_if<tm::Import>(&message)) {
+    } else if (auto* i = get_if<tm::Import>(&message)) {
         import(ctx, i->path);
-    } else if (auto* x = std::get_if<tm::Export>(&message)) {
+    } else if (auto* x = get_if<tm::Export>(&message)) {
         auto wanted = trim(transfer.export_path);
         std::optional<std::filesystem::path> path;
         if (!wanted.empty()) path = std::filesystem::path(std::string(wanted));

@@ -7,6 +7,7 @@
 #include "loa/runtime/text.hpp"
 #include "loa/ui/kit/text.hpp"
 #include "utf8.hpp"
+#include "loa/runtime/thin_impl.hpp"
 
 namespace loa::ui::session::composer {
 
@@ -442,10 +443,10 @@ std::optional<std::chrono::milliseconds> State::tick() const {
 }
 
 std::pair<Task, std::optional<Intent>> State::update(Message message) {
-    const bool focus = std::holds_alternative<msg::Send>(message) || std::holds_alternative<msg::MentionPressed>(message) ||
-                       (std::holds_alternative<msg::PopupAccept>(message) && std::get<msg::PopupAccept>(message).row.has_value());
-    if (std::holds_alternative<msg::Pick>(message) || std::holds_alternative<msg::PickerClosed>(message)) pickers_.open.reset();
-    auto event = std::visit(
+    const bool focus = holds_alternative<msg::Send>(message) || holds_alternative<msg::MentionPressed>(message) ||
+                       (holds_alternative<msg::PopupAccept>(message) && get<msg::PopupAccept>(message).row.has_value());
+    if (holds_alternative<msg::Pick>(message) || holds_alternative<msg::PickerClosed>(message)) pickers_.open.reset();
+    auto event = visit(
         [&]<class M>(M& m) -> std::optional<Intent> {
             if constexpr (std::is_same_v<M, msg::Edit>) return edit(m.action);
             else if constexpr (std::is_same_v<M, msg::Submit> || std::is_same_v<M, msg::Send>) return submit();
@@ -551,7 +552,7 @@ const std::string& State::candidate(PopupKind kind, std::size_t index) const {
 
 std::optional<Intent> State::edit(const Action& action) {
     pickers_.open.reset();
-    const auto* e = std::get_if<action::Edit>(&action);
+    const auto* e = get_if<action::Edit>(&action);
     if (!e) {
         history_.break_group();
         content_.perform(action);
@@ -781,3 +782,6 @@ std::string capitalized(std::string_view label) {
 }
 
 } // namespace loa::ui::session::composer
+
+LOA_THIN_INSTANTIATE(loa::ui::session::composer::Message);
+LOA_THIN_INSTANTIATE_EQ(loa::ui::session::composer::Message);

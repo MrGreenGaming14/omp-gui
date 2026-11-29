@@ -264,7 +264,7 @@ bool PickerView::eventFilter(QObject* watched, QEvent* event) {
 
 void PickerView::render(const picker::State& state) {
     namespace vt = vm::picker::target;
-    const auto heading = std::holds_alternative<vt::Session>(state.target())
+    const auto heading = holds_alternative<vt::Session>(state.target())
                              ? std::string("Model for this session")
                              : std::format("Model for role {}", std::get<vt::Role>(state.target()).role);
     auto* hl = static_cast<QBoxLayout*>(heading_->layout());
@@ -317,8 +317,8 @@ void PickerView::render(const picker::State& state) {
 
 void PickerView::apply(const shell::Task& task) {
     for (const auto& op : task.ops) {
-        if (const auto* f = std::get_if<shell::op::Focus>(&op); f && f->id == picker::SEARCH_ID) search_->setFocus();
-        if (const auto* s = std::get_if<shell::op::SnapTo>(&op); s && s->id == picker::LIST_ID && s->y) {
+        if (const auto* f = get_if<shell::op::Focus>(&op); f && f->id == picker::SEARCH_ID) search_->setFocus();
+        if (const auto* s = get_if<shell::op::SnapTo>(&op); s && s->id == picker::LIST_ID && s->y) {
             auto* bar = list_->verticalScrollBar();
             bar->setValue(bar->minimum() + static_cast<int>(std::lround(*s->y * static_cast<float>(bar->maximum() - bar->minimum()))));
         }
@@ -501,16 +501,16 @@ void SignInView::render(const signin::State& state) {
             const auto& key = entry.key;
             const auto& login = state.login_state(key);
             const auto* sign_out = state.sign_out(key);
-            const bool sign_out_open = sign_out && !std::holds_alternative<so::Done>(*sign_out);
+            const bool sign_out_open = sign_out && !holds_alternative<so::Done>(*sign_out);
 
             bool on = false;
             std::string status;
             std::optional<std::string> detail;
-            const auto* as_login = std::get_if<vm::auth::Login>(&entry.auth);
+            const auto* as_login = get_if<vm::auth::Login>(&entry.auth);
             if (as_login) {
                 on = as_login->signed_in;
                 status = as_login->account ? std::format("Signed in as {}", *as_login->account) : (on ? "Signed in" : "Not signed in");
-            } else if (const auto* k = std::get_if<vm::auth::ApiKey>(&entry.auth)) {
+            } else if (const auto* k = get_if<vm::auth::ApiKey>(&entry.auth)) {
                 on = k->configured_via.has_value();
                 status = k->configured_via ? std::format("Configured via {}", *k->configured_via) : "Not configured";
                 detail = k->instructions;
@@ -518,11 +518,11 @@ void SignInView::render(const signin::State& state) {
                 status = "Unavailable";
                 detail = std::get<vm::auth::Unavailable>(entry.auth).reason;
             }
-            const bool idle = std::holds_alternative<ls::Idle>(login.value) || std::holds_alternative<ls::Cancelled>(login.value);
+            const bool idle = holds_alternative<ls::Idle>(login.value) || holds_alternative<ls::Cancelled>(login.value);
             std::optional<std::string_view> sign_in;
             if (as_login) {
-                if (std::holds_alternative<ls::Failed>(login.value)) sign_in = "Retry";
-                else if (std::holds_alternative<ls::Succeeded>(login.value) || (as_login->signed_in && idle)) sign_in = "Sign in again";
+                if (holds_alternative<ls::Failed>(login.value)) sign_in = "Retry";
+                else if (holds_alternative<ls::Succeeded>(login.value) || (as_login->signed_in && idle)) sign_in = "Sign in again";
                 else if (idle) sign_in = "Sign in";
             }
             // Both wait while the row's sign out is open; only a signed in row signs out.
@@ -541,7 +541,7 @@ void SignInView::render(const signin::State& state) {
 
             // The login flow part of the row; nothing while idle.
             QWidget* flow = nullptr;
-            std::visit(
+            visit(
                 [&](const auto& st) {
                     using T = std::decay_t<decltype(st)>;
                     if constexpr (std::is_same_v<T, ls::Idle>) {
@@ -587,7 +587,7 @@ void SignInView::render(const signin::State& state) {
             if (sign_out) {
                 auto cancel = [&] { return action("Cancel", ButtonKind::ghost(), local(l::CancelSignOut{key})); };
                 QWidget* part = nullptr;
-                std::visit(
+                visit(
                     [&](const auto& st) {
                         using T = std::decay_t<decltype(st)>;
                         if constexpr (std::is_same_v<T, so::Reading>) {

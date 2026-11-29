@@ -87,7 +87,7 @@ TokenValue TokenValue::parse(std::string_view s) {
 }
 
 Color TokenSet::paint(const Paint& p) const {
-    return std::visit(
+    return visit(
         [this](const auto& x) -> Color {
             using T = std::decay_t<decltype(x)>;
             if constexpr (std::is_same_v<T, Paint::RoleRef>) return color(x.role);
@@ -125,13 +125,13 @@ Look TokenSet::look(StyleKey key, StyleState state) const {
 }
 
 std::optional<Paint> TokenSet::to_paint(const TokenValue& v) const {
-    if (const auto* c = std::get_if<Color>(&v.v)) return Paint{Paint::Literal{*c}};
-    if (const auto* r = std::get_if<TokenValue::Ref>(&v.v)) {
+    if (const auto* c = get_if<Color>(&v.v)) return Paint{Paint::Literal{*c}};
+    if (const auto* r = get_if<TokenValue::Ref>(&v.v)) {
         const auto role = parse<ColorRole>(r->name);
         if (!role) return std::nullopt;
         return Paint{Paint::RoleRef{*role}};
     }
-    if (const auto* a = std::get_if<TokenValue::Alpha>(&v.v)) {
+    if (const auto* a = get_if<TokenValue::Alpha>(&v.v)) {
         const auto role = parse<ColorRole>(a->base);
         if (!role) return std::nullopt;
         if (const auto n = parse_f32(a->alpha)) return Paint{Paint::Scaled{*role, *n}};
@@ -178,7 +178,7 @@ std::expected<void, ThemeError> TokenSet::apply(std::string_view key, const Toke
         return {};
     }
     if (target == nullptr) return unknown();
-    const auto* n = std::get_if<float>(&v.v);
+    const auto* n = get_if<float>(&v.v);
     if (n == nullptr) return bad("expected a number");
     *target = *n;
     return {};
@@ -202,7 +202,7 @@ bool TokenSet::apply_style(std::string_view path, const TokenValue& v) {
     if (it == styles.end()) return false;
     const auto p = to_paint(v);
     std::optional<RadiusRole> radius;
-    if (const auto* r = std::get_if<TokenValue::Ref>(&v.v)) radius = parse<RadiusRole>(r->name);
+    if (const auto* r = get_if<TokenValue::Ref>(&v.v)) radius = parse<RadiusRole>(r->name);
     auto& slot = it->second.states[index(*state)];
     if (!slot) slot = StyleSpec{};
     auto& spec = *slot;
@@ -240,7 +240,7 @@ std::vector<ThemeError> TokenSet::apply_table(const toml::table& t) {
             errors.push_back(ThemeError::bad_value(std::move(k), display(*node)));
     }
     auto is_ref = [](const auto& kv) {
-        return std::holds_alternative<TokenValue::Ref>(kv.second.v) || std::holds_alternative<TokenValue::Alpha>(kv.second.v);
+        return holds_alternative<TokenValue::Ref>(kv.second.v) || holds_alternative<TokenValue::Alpha>(kv.second.v);
     };
     std::ranges::stable_sort(values, {}, [&](const auto& kv) { return is_ref(kv); });
     for (const auto& [k, v] : values)

@@ -11,6 +11,7 @@
 
 #include "loa/contracts/session.hpp"
 #include "loa/view/theme.hpp"
+#include "loa/runtime/thin.hpp"
 
 namespace loa::view::shell {
 
@@ -121,7 +122,7 @@ struct MoveSession {
 };
 } // namespace sidebar_intent
 
-using SidebarIntent = std::variant<sidebar_intent::NewSession, sidebar_intent::OpenSession, sidebar_intent::OpenProject,
+using SidebarIntent = loa::runtime::Thin<sidebar_intent::NewSession, sidebar_intent::OpenSession, sidebar_intent::OpenProject,
                                    sidebar_intent::OpenPeers, sidebar_intent::OpenTools, sidebar_intent::OpenUpdates,
                                    sidebar_intent::OpenUsage, sidebar_intent::OpenConfigs, sidebar_intent::OpenSettings,
                                    sidebar_intent::SetPinned, sidebar_intent::SetProjectPinned,
@@ -165,7 +166,7 @@ struct ThemeChanged {
 };
 } // namespace intent
 
-using Intent = std::variant<intent::Sidebar, intent::CloseProjectTab, intent::DetachTab, intent::ShowDetached,
+using Intent = loa::runtime::Thin<intent::Sidebar, intent::CloseProjectTab, intent::DetachTab, intent::ShowDetached,
                             intent::ReattachTab, intent::SetTheme, intent::ThemeChanged>;
 
 } // namespace loa::view::shell

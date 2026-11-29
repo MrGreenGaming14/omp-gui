@@ -43,7 +43,7 @@ void Unattended::update(const unattended::Message& message) {
             break;
         }
     const auto fresh = [&](std::string_view answer) { return DecisionDefaultView{timeout, std::string(answer), std::nullopt}; };
-    if (const auto* e = std::get_if<unattended::Enabled>(&message)) {
+    if (const auto* e = get_if<unattended::Enabled>(&message)) {
         if (!e->on) {
             view = UnattendedView{};
             return;
@@ -53,7 +53,7 @@ void Unattended::update(const unattended::Message& message) {
             auto& slot = view.for_kind(kind);
             if (!slot) slot = fresh(answer);
         }
-    } else if (const auto* a = std::get_if<unattended::Answer>(&message)) {
+    } else if (const auto* a = get_if<unattended::Answer>(&message)) {
         auto& slot = view.for_kind(a->kind);
         if (!a->answer) {
             slot = std::nullopt;
@@ -63,7 +63,7 @@ void Unattended::update(const unattended::Message& message) {
             slot->answer = *a->answer;
             slot->reason = std::nullopt;
         }
-    } else if (const auto* t = std::get_if<unattended::Timeout>(&message)) {
+    } else if (const auto* t = get_if<unattended::Timeout>(&message)) {
         if (auto& slot = view.for_kind(t->kind)) slot->timeout_secs = std::max<std::uint64_t>(t->timeout.secs, 1);
     }
 }

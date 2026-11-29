@@ -150,14 +150,14 @@ void State::apply(const core::Dom& dom, const core::Patch& patch) {
     const core::Node* n = dom.get(node);
     const auto it = jobs_.find(node);
     Job* job = it == jobs_.end() ? nullptr : &it->second;
-    if (std::holds_alternative<core::op::Insert>(patch.op)) {
+    if (holds_alternative<core::op::Insert>(patch.op)) {
         if (!n) return;
         if (auto j = Job::from_node(*n)) {
             if (accepts(j->kind_)) jobs_.insert_or_assign(node, std::move(*j));
         } else {
             refresh_wait(*n);
         }
-    } else if (const auto* set = std::get_if<core::op::Set>(&patch.op)) {
+    } else if (const auto* set = get_if<core::op::Set>(&patch.op)) {
         if (!n) return;
         if (job && set->name == core::TEXT) {
             job->set_output(n->text);
@@ -170,7 +170,7 @@ void State::apply(const core::Dom& dom, const core::Patch& patch) {
         } else {
             refresh_wait(*n);
         }
-    } else if (const auto* app = std::get_if<core::op::Append>(&patch.op)) {
+    } else if (const auto* app = get_if<core::op::Append>(&patch.op)) {
         if (job) job->append_output(app->text);
     } else {
         std::erase_if(jobs_, [&](const auto& kv) { return !dom.contains(kv.first); });
@@ -181,19 +181,19 @@ void State::apply(const core::Dom& dom, const core::Patch& patch) {
 
 std::pair<Task, std::optional<Event>> State::update(Message message) {
     std::optional<Event> event;
-    if (const auto* m = std::get_if<msg::Open>(&message)) {
+    if (const auto* m = get_if<msg::Open>(&message)) {
         if (const auto* j = job(m->node); j && j->kind_ == JobKind::Subagent)
             if (auto id = j->id()) event = intent::OpenSubagent{std::string(*id)};
-    } else if (const auto* m = std::get_if<msg::Detach>(&message)) {
+    } else if (const auto* m = get_if<msg::Detach>(&message)) {
         if (const auto* j = job(m->node); j && j->kind_ == JobKind::Subagent)
             if (auto s = j->session()) event = intent::DetachTranscript{std::string(*s)};
-    } else if (const auto* m = std::get_if<msg::Cancel>(&message)) {
+    } else if (const auto* m = get_if<msg::Cancel>(&message)) {
         if (const auto* j = job(m->node); j && j->running()) event = intent::Cancel{m->node, j->attrs_[0]};
-    } else if (const auto* m = std::get_if<msg::Tick>(&message)) {
+    } else if (const auto* m = get_if<msg::Tick>(&message)) {
         now_ = m->now;
-    } else if (const auto* m = std::get_if<msg::Toggle>(&message)) {
+    } else if (const auto* m = get_if<msg::Toggle>(&message)) {
         if (auto it = jobs_.find(m->node); it != jobs_.end()) it->second.expanded_ = !it->second.expanded_;
-    } else if (const auto* m = std::get_if<msg::ToggleFull>(&message)) {
+    } else if (const auto* m = get_if<msg::ToggleFull>(&message)) {
         if (!full_.erase(m->node) && jobs_.contains(m->node)) full_.insert(m->node);
     }
     return {Task::none(), std::move(event)};

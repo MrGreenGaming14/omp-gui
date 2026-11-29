@@ -19,9 +19,9 @@ QWidget* server_view(const State& s, const ServerView& view, const Emit& send) {
     const bool open = s.block_open(key), filtering = !s.filter().empty();
     Tone tone = Tone::Muted;
     std::string status;
-    if (std::holds_alternative<server_status::Running>(srv.status)) tone = Tone::Ok, status = "running";
-    else if (std::holds_alternative<server_status::Starting>(srv.status)) status = "starting";
-    else if (std::holds_alternative<server_status::Stopped>(srv.status)) status = "stopped";
+    if (holds_alternative<server_status::Running>(srv.status)) tone = Tone::Ok, status = "running";
+    else if (holds_alternative<server_status::Starting>(srv.status)) status = "starting";
+    else if (holds_alternative<server_status::Stopped>(srv.status)) status = "stopped";
     else tone = Tone::Danger, status = "error: " + std::get<server_status::Error>(srv.status).message;
     static constexpr std::array<std::string_view, 3> KINDS{"", "surface", "app"};
     const auto kind = KINDS[static_cast<std::size_t>(srv.kind)];
@@ -38,7 +38,7 @@ QWidget* server_view(const State& s, const ServerView& view, const Emit& send) {
     }
     auto* title_button = row_button(title, name, filtering ? std::function<void()>{} : on(send, msg::BlockOpen{key, !open}));
 
-    const bool running = std::holds_alternative<server_status::Running>(srv.status) || std::holds_alternative<server_status::Starting>(srv.status);
+    const bool running = holds_alternative<server_status::Running>(srv.status) || holds_alternative<server_status::Starting>(srv.status);
     auto act = [&](std::string_view l, ServerAction a, bool enabled) {
         return ghost(l, std::nullopt, enabled ? on(send, msg::Server{name, a}) : std::function<void()>{});
     };
@@ -56,7 +56,7 @@ QWidget* server_view(const State& s, const ServerView& view, const Emit& send) {
     }
     stretch(controls);
     std::string transport;
-    if (const auto* st = std::get_if<loa::view::panel::McpStdio>(&srv.transport)) {
+    if (const auto* st = get_if<loa::view::panel::McpStdio>(&srv.transport)) {
         transport = st->command;
         for (const auto& a : st->args) transport += " " + a;
     } else {
@@ -96,9 +96,9 @@ QWidget* import_view(const State& s, const Emit& send) {
         QLabel* status = nullptr;
         if (!e.outcome) {
             if (e.exists) status = kw::label("already registered", TextRole::Caption, Tone::Warn);
-        } else if (std::holds_alternative<import_outcome::Imported>(*e.outcome)) {
+        } else if (holds_alternative<import_outcome::Imported>(*e.outcome)) {
             status = kw::label("imported", TextRole::Caption, Tone::Ok);
-        } else if (const auto* sk = std::get_if<import_outcome::Skipped>(&*e.outcome)) {
+        } else if (const auto* sk = get_if<import_outcome::Skipped>(&*e.outcome)) {
             status = kw::label("skipped: " + sk->reason, TextRole::Caption, Tone::Muted);
         } else {
             status = kw::label("failed: " + std::get<import_outcome::Failed>(*e.outcome).message, TextRole::Caption, Tone::Danger);

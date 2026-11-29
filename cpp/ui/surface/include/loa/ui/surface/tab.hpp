@@ -323,9 +323,9 @@ class DocumentMode {
     // be opened.
     [[nodiscard]] std::optional<std::size_t> page_count() const;
     // Paged documents' pages, null until loaded or for images.
-    [[nodiscard]] const Pages* pages() const { return std::get_if<Pages>(&view_); }
-    [[nodiscard]] const Image* image() const { return std::get_if<Image>(&view_); }
-    [[nodiscard]] bool loading() const { return std::holds_alternative<Loading>(view_); }
+    [[nodiscard]] const Pages* pages() const { return get_if<Pages>(&view_); }
+    [[nodiscard]] const Image* image() const { return get_if<Image>(&view_); }
+    [[nodiscard]] bool loading() const { return holds_alternative<Loading>(view_); }
     // Why the document can't be shown.
     [[nodiscard]] const std::string* failure() const;
     [[nodiscard]] float zoom() const { return zoom_; }
@@ -367,9 +367,9 @@ class State {
     // What the surface streams: what it says, or else the encoding of the last frame shown.
     [[nodiscard]] std::optional<StreamInfo> stream() const;
     // The pixel mode, null for documents.
-    [[nodiscard]] const PixelMode* pixel() const { return std::get_if<PixelMode>(&mode_); }
+    [[nodiscard]] const PixelMode* pixel() const { return get_if<PixelMode>(&mode_); }
     // The document mode, null for pixel surfaces.
-    [[nodiscard]] const DocumentMode* document() const { return std::get_if<DocumentMode>(&mode_); }
+    [[nodiscard]] const DocumentMode* document() const { return get_if<DocumentMode>(&mode_); }
 
   private:
     State(TabCtx tab, std::variant<PixelMode, DocumentMode> mode) : tab_(std::move(tab)), mode_(std::move(mode)) {}

@@ -170,13 +170,13 @@ Task State::show(Page page, Ctx& ctx) {
     ctx.show_screen(ID);
     switch (page) {
     case Page::SignIn:
-        if (!std::holds_alternative<screen::signin::State>(signin_)) signin_ = Loading{};
+        if (!holds_alternative<screen::signin::State>(signin_)) signin_ = Loading{};
         return read_providers();
     case Page::Model: return load_picker(ctx);
     case Page::Workflows: return Task::none();
     case Page::Settings:
         // Unsaved edits stay when the page is shown again.
-        if (const auto* state = std::get_if<screen::settings::State>(&settings_); state && state->is_dirty()) return Task::none();
+        if (const auto* state = get_if<screen::settings::State>(&settings_); state && state->is_dirty()) return Task::none();
         settings_ = Loading{};
         return perform([backend = backend] { return backend.load_settings(); },
                        [](std::expected<loa::models::SettingsLoad, std::string> result) -> loa::app::Message {
@@ -384,7 +384,7 @@ void State::sync(Ctx& ctx) const {
 
 Task State::signin_event(shown::signin::Intent intent, Ctx& ctx) {
     namespace in = shown::signin::intent;
-    return std::visit(
+    return visit(
         overloaded{
             [&](in::SignIn& e) {
                 auto provider = conv::provider_key_from_view(e.key);
@@ -446,13 +446,13 @@ Task State::pick_role(std::string role, Ctx& ctx) {
 
 Task State::picker_event(shown::picker::Intent intent, Ctx& ctx) {
     namespace in = shown::picker::intent;
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](in::SetSessionModel& e) {
                               if (e.change.role) {
                                   ctx.close_screen();
                                   return pick_role(*e.change.role, ctx);
                               }
-                              const auto* picker = std::get_if<OpenPicker>(&picker_.second);
+                              const auto* picker = get_if<OpenPicker>(&picker_.second);
                               if (!picker) return Task::none();
                               const auto found = picker->ids.find(conv::model_ref_from_view(e.change.model));
                               std::string model = found != picker->ids.end() ? found->second : e.change.model.selector();
@@ -488,7 +488,7 @@ Task State::refresh_models(Ctx& ctx) {
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Model& m) { return choose(std::move(m.model.id), std::move(m.model.role), ctx); },
             [&](msg::PickRole& m) { return pick_role(std::move(m.role), ctx); },
@@ -519,7 +519,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 const bool read_roles = has_roles(ctx, m.harness) && !models.empty() && !roles_;
                 // omp's own list (with efforts) replaces the catalog's.
                 if (!models.empty() || !listed_.contains(m.harness)) listed_.insert_or_assign(m.harness, std::move(models));
-                if (picker_.first == m.harness && std::holds_alternative<Loading>(picker_.second)) {
+                if (picker_.first == m.harness && holds_alternative<Loading>(picker_.second)) {
                     if (const auto it = listed_.find(m.harness); it != listed_.end() && !it->second.empty())
                         open_picker(ctx);
                     else
@@ -531,7 +531,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
             },
             [&](msg::CatalogRead& m) {
                 const std::string roles_id(ctx.runtime.harnesses().roles_id());
-                const bool waiting = picker_.first == roles_id && std::holds_alternative<Loading>(picker_.second);
+                const bool waiting = picker_.first == roles_id && holds_alternative<Loading>(picker_.second);
                 if (m.result) {
                     roles_ = std::move(m.result->roles);
                     auto& listed = listed_[roles_id];
@@ -577,19 +577,19 @@ Task State::update_typed(Message message, Ctx& ctx) {
             [&](msg::Providers& m) {
                 std::vector<shown::ProviderEntry> providers;
                 for (const auto& provider : m.providers) providers.push_back(conv::provider_to_view(provider));
-                if (auto* state = std::get_if<screen::signin::State>(&signin_)) state->set_providers(std::move(providers));
+                if (auto* state = get_if<screen::signin::State>(&signin_)) state->set_providers(std::move(providers));
                 else signin_ = screen::signin::State(std::move(providers));
                 return Task::none();
             },
             [&](msg::SignIn& m) {
-                auto* state = std::get_if<screen::signin::State>(&signin_);
+                auto* state = get_if<screen::signin::State>(&signin_);
                 if (!state) return Task::none();
                 auto intent = state->update(std::move(m.message));
                 return intent ? signin_event(std::move(*intent), ctx) : Task::none();
             },
             [&](msg::Login& m) {
-                const bool succeeded = std::holds_alternative<contracts::login::Succeeded>(m.update);
-                if (auto* state = std::get_if<screen::signin::State>(&signin_))
+                const bool succeeded = holds_alternative<contracts::login::Succeeded>(m.update);
+                if (auto* state = get_if<screen::signin::State>(&signin_))
                     state->login_update(m.key, conv::login_update_to_view(std::move(m.update)));
                 if (!succeeded) return Task::none();
                 // The new sign in may bring models and change the rows.
@@ -599,7 +599,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 return Task::batch(std::move(tasks));
             },
             [&](msg::Credentials& m) {
-                if (auto* state = std::get_if<screen::signin::State>(&signin_)) {
+                if (auto* state = get_if<screen::signin::State>(&signin_)) {
                     std::expected<std::vector<shown::Credential>, std::string> credentials;
                     if (m.result) {
                         credentials.emplace();
@@ -613,7 +613,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
             },
             [&](msg::SignedOut& m) {
                 const bool removed = m.result.has_value();
-                if (auto* state = std::get_if<screen::signin::State>(&signin_)) state->signed_out(m.key, std::move(m.result));
+                if (auto* state = get_if<screen::signin::State>(&signin_)) state->signed_out(m.key, std::move(m.result));
                 // The rows show what the harness still signs in with; a removed sign in may take
                 // models.
                 auto providers = read_providers();
@@ -624,7 +624,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 return Task::batch(std::move(tasks));
             },
             [&](msg::Picker& m) {
-                auto* picker = std::get_if<OpenPicker>(&picker_.second);
+                auto* picker = get_if<OpenPicker>(&picker_.second);
                 if (!picker) return Task::none();
                 auto intent = picker->state.update(std::move(m.message));
                 return intent ? picker_event(std::move(*intent), ctx) : Task::none();
@@ -640,11 +640,11 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 return Task::none();
             },
             [&](msg::Settings& m) {
-                auto* state = std::get_if<screen::settings::State>(&settings_);
+                auto* state = get_if<screen::settings::State>(&settings_);
                 if (!state) return Task::none();
                 auto intent = state->update(std::move(m.message));
                 if (!intent) return Task::none();
-                auto* save = std::get_if<shown::settings::intent::Save>(&*intent);
+                auto* save = get_if<shown::settings::intent::Save>(&*intent);
                 if (!save) return Task::none();
                 return perform([backend = backend, settings = conv::settings_from_view(std::move(save->settings))] {
                     return backend.save_settings(settings);
@@ -654,7 +654,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                                       result) -> loa::app::Message { return State::message(msg::Saved{std::move(result)}); });
             },
             [&](msg::Saved& m) {
-                auto* state = std::get_if<screen::settings::State>(&settings_);
+                auto* state = get_if<screen::settings::State>(&settings_);
                 if (!state) return Task::none();
                 if (m.result) {
                     state->saved(conv::settings_to_view(*m.result));
@@ -686,12 +686,12 @@ void State::contribute(contracts::SessionConfig& config, const Target& target, c
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
     namespace ev = app_runtime::session_event;
     const auto& sessions = ctx.runtime.sessions();
-    const bool due = std::visit(overloaded{
+    const bool due = visit(overloaded{
                                     [](const ev::Activated&) { return true; },
                                     [&](const ev::Loaded& e) { return sessions.is_active(e.id.as_str()); },
                                     // The model, role and effort are attributes of `<session>`.
                                     [&](const ev::Patch& e) {
-                                        if (!sessions.is_active(e.id.as_str()) || std::holds_alternative<core::op::Append>(e.patch->op))
+                                        if (!sessions.is_active(e.id.as_str()) || holds_alternative<core::op::Append>(e.patch->op))
                                             return false;
                                         const auto* session = sessions.get(e.id.as_str());
                                         const auto* root = session ? session->dom().root() : nullptr;
@@ -708,8 +708,8 @@ Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
 QWidget* State::page_body(Page page, const Emit& send) const {
     switch (page) {
     case Page::SignIn: {
-        if (const auto* failed = std::get_if<Failed>(&signin_)) return screen::status(failed->error);
-        const auto* state = std::get_if<screen::signin::State>(&signin_);
+        if (const auto* failed = get_if<Failed>(&signin_)) return screen::status(failed->error);
+        const auto* state = get_if<screen::signin::State>(&signin_);
         if (!state) return screen::status("Reading sign in status…");
         auto* view = new screen::SignInView;
         view->render(*state);
@@ -718,8 +718,8 @@ QWidget* State::page_body(Page page, const Emit& send) const {
         return view;
     }
     case Page::Model: {
-        if (const auto* failed = std::get_if<Failed>(&picker_.second)) return screen::status(failed->error);
-        const auto* picker = std::get_if<OpenPicker>(&picker_.second);
+        if (const auto* failed = get_if<Failed>(&picker_.second)) return screen::status(failed->error);
+        const auto* picker = get_if<OpenPicker>(&picker_.second);
         if (!picker) return screen::status("Reading models…");
         auto* view = new screen::PickerView;
         view->render(picker->state);
@@ -736,8 +736,8 @@ QWidget* State::page_body(Page page, const Emit& send) const {
         return center;
     }
     case Page::Settings: {
-        if (const auto* failed = std::get_if<Failed>(&settings_)) return screen::status(failed->error);
-        const auto* state = std::get_if<screen::settings::State>(&settings_);
+        if (const auto* failed = get_if<Failed>(&settings_)) return screen::status(failed->error);
+        const auto* state = get_if<screen::settings::State>(&settings_);
         if (!state) return screen::status("Reading omp's model settings…");
         auto* view = new screen::SettingsView;
         view->render(*state);

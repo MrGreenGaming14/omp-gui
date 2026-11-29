@@ -142,7 +142,7 @@ struct Forward {
 };
 } // namespace request
 
-using Request = std::variant<request::NewSession, request::OpenSession, request::DetachTranscript, request::Prompt,
+using Request = loa::runtime::Thin<request::NewSession, request::OpenSession, request::DetachTranscript, request::Prompt,
                              request::ReleaseRoleQueue, request::OpenTab, request::RevealTab, request::Spawn,
                              request::ActivateProject, request::ForgetProject, request::Forward>;
 

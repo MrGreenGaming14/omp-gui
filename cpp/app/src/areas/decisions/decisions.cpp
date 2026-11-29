@@ -54,10 +54,10 @@ bool in_background() {
 desk::KeyPress card_key(const ui::shell::palette::KeyPress& key) {
     namespace palette = ui::shell::palette;
     desk::KeyPress out;
-    if (const auto* named = std::get_if<palette::Named>(&key.key)) {
+    if (const auto* named = get_if<palette::Named>(&key.key)) {
         if (*named == palette::Named::Enter) out.named = desk::KeyPress::Named::Enter;
         else if (*named == palette::Named::Escape) out.named = desk::KeyPress::Named::Escape;
-    } else if (const auto* text = std::get_if<std::string>(&key.key)) {
+    } else if (const auto* text = get_if<std::string>(&key.key)) {
         out.text = *text;
     }
     out.ctrl = key.modifiers.contains(palette::Modifiers::ctrl());
@@ -170,19 +170,19 @@ Task State::answer(std::string session, core::NodeId decision, contracts::Answer
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Desk& m) {
                 // Keys answer the active session's card only while it shows; Esc closes a screen
                 // over it first.
-                if (const auto* key = std::get_if<desk::desk_msg::Key>(&m.message); key && ctx.screen()) {
+                if (const auto* key = get_if<desk::desk_msg::Key>(&m.message); key && ctx.screen()) {
                     if (key->shortcut.kind == desk::Shortcut::Kind::Dismiss) ctx.close_screen();
                     return Task::none();
                 }
                 std::vector<Task> tasks;
                 for (auto& intent : desk_.update(std::move(m.message))) {
                     namespace di = loa::view::session::decisions::desk_intent;
-                    std::visit(overloaded{
+                    visit(overloaded{
                                    [&](di::Answer& a) {
                                        tasks.push_back(answer(std::move(a.session), a.decision, std::move(a.answer), ctx));
                                    },
@@ -280,7 +280,7 @@ QWidget* State::card(std::string_view session, core::NodeId node, const Emit& se
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
     namespace ev = app_runtime::session_event;
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](const ev::Activated& e) {
                               desk_.set_active(e.id ? std::optional<std::string>(e.id->str()) : std::nullopt);
                               return e.id ? sync(*e.id, ctx) : Task::none();
@@ -288,7 +288,7 @@ Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
                           [&](const ev::Loaded& e) { return sync(e.id, ctx); },
                           [&](const ev::Patch& e) {
                               bool touches = false;
-                              std::visit(overloaded{
+                              visit(overloaded{
                                              [&](const core::op::Insert& op) { touches = op.kind == core::ElementKind::Decision; },
                                              [&](const core::op::Set&) {
                                                  const auto* open = ctx.runtime.sessions().get(e.id.as_str());

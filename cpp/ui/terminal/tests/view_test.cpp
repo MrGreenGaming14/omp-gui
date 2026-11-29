@@ -70,7 +70,7 @@ TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-tr
     got.clear();
     vim->click();
     REQUIRE(!got.empty());
-    const auto* select = std::get_if<msg::Select>(&got.back());
+    const auto* select = get_if<msg::Select>(&got.back());
     REQUIRE(select);
     CHECK(select->tab == bt);
 
@@ -78,9 +78,9 @@ TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-tr
     QKeyEvent press(QEvent::KeyPress, Qt::Key_L, Qt::NoModifier, QStringLiteral("l"));
     QApplication::sendEvent(canvas, &press);
     REQUIRE(got.size() == 1);
-    const auto* key = std::get_if<msg::Canvas>(&got[0]);
+    const auto* key = get_if<msg::Canvas>(&got[0]);
     REQUIRE(key);
-    const auto* k = std::get_if<canvas_event::KeyPress>(&key->event);
+    const auto* k = get_if<canvas_event::KeyPress>(&key->event);
     REQUIRE(k);
     CHECK(k->key == Key::character("l"));
     CHECK(k->text == std::optional<std::string>("l"));
@@ -88,7 +88,7 @@ TEST_CASE("tab titles select, the canvas reports keys and the clipboard round-tr
     got.clear();
     view.apply(Task{{op::WriteClipboard{"copied", false}, op::ReadClipboard{bt}}});
     REQUIRE(got.size() == 1);
-    const auto* paste = std::get_if<msg::Paste>(&got[0]);
+    const auto* paste = get_if<msg::Paste>(&got[0]);
     REQUIRE(paste);
     CHECK(paste->text == std::optional<std::string>("copied"));
 }
@@ -111,7 +111,7 @@ TEST_CASE("the first tab's canvas reports its grid for that tab") {
     // Showing the canvas resizes it; the grid it reports at the end of the turn names the tab.
     bool resized = false;
     for (const auto& m : got)
-        if (const auto* c = std::get_if<msg::Canvas>(&m); c && std::holds_alternative<canvas_event::Resized>(c->event))
+        if (const auto* c = get_if<msg::Canvas>(&m); c && holds_alternative<canvas_event::Resized>(c->event))
             resized = c->tab == id;
     CHECK(resized);
 }
@@ -133,8 +133,8 @@ TEST_CASE("the canvas reports its settled grid once per event-loop turn") {
     QApplication::processEvents();
     const auto resizes = [&] {
         return std::ranges::count_if(got, [](const Message& m) {
-            const auto* c = std::get_if<msg::Canvas>(&m);
-            return c && std::holds_alternative<canvas_event::Resized>(c->event);
+            const auto* c = get_if<msg::Canvas>(&m);
+            return c && holds_alternative<canvas_event::Resized>(c->event);
         });
     };
     // The window's own first layout passes settle over a few turns.

@@ -32,8 +32,8 @@ std::vector<std::string> outline(const State& s) {
     std::vector<std::string> out;
     for (const auto& r : s.rows()) {
         std::string body;
-        if (const auto* x = std::get_if<kind::Session>(&r.kind)) body = std::format("S {}{}", x->id, x->current ? "*" : x->on_path ? "+" : "");
-        else if (const auto* f = std::get_if<kind::ForkPoint>(&r.kind))
+        if (const auto* x = get_if<kind::Session>(&r.kind)) body = std::format("S {}{}", x->id, x->current ? "*" : x->on_path ? "+" : "");
+        else if (const auto* f = get_if<kind::ForkPoint>(&r.kind))
             body = "F " + (f->first_line ? std::string(*f->first_line) : std::format("at #{}", f->seq));
         else body = "T " + std::string(std::get<kind::Turn>(r.kind).first_line);
         out.push_back(std::string(2 * r.depth, ' ') + body);

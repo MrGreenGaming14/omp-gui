@@ -98,7 +98,7 @@ Task SessionController::send(Ctx& ctx, Registry& areas, contracts::Prompt prompt
 }
 
 Task SessionController::update(Ctx& ctx, Registry& areas, lifecycle::Message message) {
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](lifecycle::msg::Feed& feed) {
                               auto batch = ctx.runtime.begin_feed(std::move(feed.id), std::move(feed.feed));
                               std::vector<Task> tasks;
@@ -114,7 +114,7 @@ Task SessionController::update(Ctx& ctx, Registry& areas, lifecycle::Message mes
 }
 
 Task SessionController::react(Ctx& ctx, Registry& areas, rt::RuntimeEvent event) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](ev::PrepareSession& e) {
                 sync_running(ctx, SessionId(e.config.session_id));
@@ -123,7 +123,7 @@ Task SessionController::react(Ctx& ctx, Registry& areas, rt::RuntimeEvent event)
                 return run(ctx, areas, rt::command::Prepared{e.operation, std::move(e.config)});
             },
             [&](ev::Session& e) {
-                if (const auto* activated = std::get_if<se::Activated>(&e.event); activated && activated->id)
+                if (const auto* activated = get_if<se::Activated>(&e.event); activated && activated->id)
                     ctx.close_screen();
                 return dispatch(ctx, areas, e.event);
             },
@@ -255,9 +255,9 @@ void SessionController::hand_over(ui::session::composer::State& composer, std::o
 }
 
 Task SessionController::dispatch(Ctx& ctx, Registry& areas, const SessionEvent& event) {
-    if (std::holds_alternative<se::Activated>(event)) {
+    if (holds_alternative<se::Activated>(event)) {
         present(ctx);
-    } else if (const auto* loaded = std::get_if<se::Loaded>(&event)) {
+    } else if (const auto* loaded = get_if<se::Loaded>(&event)) {
         if (ctx.runtime.sessions().is_active(loaded->id.as_str())) {
             present(ctx);
         } else {
@@ -265,15 +265,15 @@ Task SessionController::dispatch(Ctx& ctx, Registry& areas, const SessionEvent& 
                 ctx.shell.sidebar_mut().upsert_session(*session->summary());
             sync_running(ctx, loaded->id);
         }
-    } else if (const auto* patch = std::get_if<se::Patch>(&event)) {
+    } else if (const auto* patch = get_if<se::Patch>(&event)) {
         apply_to_chats(ctx, patch->id, *patch->patch);
-        if (std::holds_alternative<core::op::Append>(patch->patch->op)) {
+        if (holds_alternative<core::op::Append>(patch->patch->op)) {
             if (auto* sessions = areas.port<SessionsPort>()) sessions->on_append(patch->id, *patch->patch, ctx);
             return Task::none();
         }
         if (const auto* active = ctx.runtime.sessions().active(); active && active->id() == patch->id)
             ctx.composer.set_activity(activity(*active));
-    } else if (const auto* closed = std::get_if<se::Closed>(&event)) {
+    } else if (const auto* closed = get_if<se::Closed>(&event)) {
         sync_running(ctx, closed->id);
         std::optional<ui::session::composer::Draft> draft;
         if (auto it = drafts.find(std::optional<SessionId>(closed->id)); it != drafts.end()) {

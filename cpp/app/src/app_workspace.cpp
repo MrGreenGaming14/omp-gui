@@ -59,7 +59,7 @@ Task App::follow(fs::path cwd) {
     std::optional<ui::terminal::TabId> here;
     for (auto id : terminal.tabs()) {
         const auto* target = terminal.target(id);
-        const auto* local = target ? std::get_if<ui::terminal::LocalShell>(target) : nullptr;
+        const auto* local = target ? get_if<ui::terminal::LocalShell>(target) : nullptr;
         if (local && local->cwd == cwd) {
             here = id;
             break;

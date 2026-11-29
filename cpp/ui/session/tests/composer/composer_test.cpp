@@ -286,7 +286,7 @@ TEST_CASE("leaving a running session brings its queue back and a failed send ret
     state.turn_started();
     type_text(state, "queued");
     const auto queued = act(state, msg::Submit{});
-    CHECK((queued && std::holds_alternative<intent::QueueChanged>(*queued)));
+    CHECK((queued && holds_alternative<intent::QueueChanged>(*queued)));
 
     // Another, idle session is shown: nothing stays queued for the old one.
     state.follow_session(false);
@@ -436,7 +436,7 @@ TEST_CASE("a draft taken while messages wait leaves them their images and mentio
     (void)state.mention_path("src/a.rs");
     (void)state.attach_image(pasted("one.png", std::nullopt));
     const auto queued_event = act(state, msg::Submit{});
-    CHECK_MESSAGE((queued_event && std::holds_alternative<intent::QueueChanged>(*queued_event)), "queued while the send starts");
+    CHECK_MESSAGE((queued_event && holds_alternative<intent::QueueChanged>(*queued_event)), "queued while the send starts");
     type_text(state, "draft");
 
     auto draft = state.take_draft();

@@ -106,7 +106,7 @@ Task PixelMode::on_panel(Size size) {
 
 Task PixelMode::on_pointer(PointerInput input) {
     const auto placement = this->placement();
-    return std::visit(
+    return visit(
         overloaded{
             [&](const pointer::Moved& m) {
                 const bool dragging = buttons_held_ > 0;
@@ -202,21 +202,21 @@ Task PixelMode::on_lag() {
 }
 
 std::pair<Task, std::optional<Intent>> PixelMode::update(Message message, TabCtx& tab) {
-    if (auto* f = std::get_if<msg::Frame>(&message)) return f->frame ? on_frame(*f->frame, tab) : std::pair<Task, std::optional<Intent>>{};
-    if (std::holds_alternative<msg::Lagged>(message)) return {on_lag(), std::nullopt};
+    if (auto* f = get_if<msg::Frame>(&message)) return f->frame ? on_frame(*f->frame, tab) : std::pair<Task, std::optional<Intent>>{};
+    if (holds_alternative<msg::Lagged>(message)) return {on_lag(), std::nullopt};
     Task task;
-    if (auto* p = std::get_if<msg::Panel>(&message)) {
+    if (auto* p = get_if<msg::Panel>(&message)) {
         task = on_panel(p->size);
-    } else if (auto* p = std::get_if<msg::Pointer>(&message)) {
+    } else if (auto* p = get_if<msg::Pointer>(&message)) {
         task = on_panel(p->panel);
         task.append(on_pointer(std::move(p->input)));
-    } else if (auto* m = std::get_if<msg::Modifiers>(&message)) {
+    } else if (auto* m = get_if<msg::Modifiers>(&message)) {
         modifiers_ = m->modifiers;
-    } else if (auto* k = std::get_if<msg::Key>(&message)) {
+    } else if (auto* k = get_if<msg::Key>(&message)) {
         if (focused_) {
             if (auto input = k->key.to_input(held_keys_)) task = send(std::move(*input), k->key.pressed);
         }
-    } else if (std::holds_alternative<msg::Blur>(message)) {
+    } else if (holds_alternative<msg::Blur>(message)) {
         focused_ = false;
     }
     return {std::move(task), std::nullopt};
@@ -301,13 +301,13 @@ std::pair<DocumentMode, Task> DocumentMode::open(const TabCtx& tab, const Option
 }
 
 std::optional<std::size_t> DocumentMode::page_count() const {
-    if (std::holds_alternative<Image>(view_)) return 1;
-    if (const auto* p = std::get_if<Pages>(&view_)) return p->sizes().size();
+    if (holds_alternative<Image>(view_)) return 1;
+    if (const auto* p = get_if<Pages>(&view_)) return p->sizes().size();
     return std::nullopt;
 }
 
 const std::string* DocumentMode::failure() const {
-    const auto* f = std::get_if<Failed>(&view_);
+    const auto* f = get_if<Failed>(&view_);
     return f ? &f->error : nullptr;
 }
 
@@ -315,7 +315,7 @@ std::expected<DocumentMode::View, std::string> DocumentMode::open_document(std::
     if (!documents_) return std::unexpected("no document renderer");
     auto opened = documents_->open(*document);
     if (!opened) return std::unexpected(opened.error());
-    if (auto* image = std::get_if<loa::view::surface::port::opened_document::Image>(&*opened)) {
+    if (auto* image = get_if<loa::view::surface::port::opened_document::Image>(&*opened)) {
         return View{Image{std::move(document), Size{static_cast<float>(image->width), static_cast<float>(image->height)}}};
     }
     auto& paged = std::get<loa::view::surface::port::opened_document::Paged>(*opened);
@@ -325,7 +325,7 @@ std::expected<DocumentMode::View, std::string> DocumentMode::open_document(std::
 }
 
 std::pair<Task, std::optional<Intent>> DocumentMode::update(Message message, TabCtx& tab) {
-    if (auto* d = std::get_if<msg::Document>(&message)) {
+    if (auto* d = get_if<msg::Document>(&message)) {
         auto view = d->document.and_then([this](std::shared_ptr<const Document> doc) { return open_document(std::move(doc)); });
         if (view) {
             view_ = std::move(*view);
@@ -333,19 +333,19 @@ std::pair<Task, std::optional<Intent>> DocumentMode::update(Message message, Tab
             tab.notice = error_notice(view.error());
             view_ = Failed{view.error()};
         }
-    } else if (auto* s = std::get_if<msg::DocumentScrolled>(&message)) {
+    } else if (auto* s = get_if<msg::DocumentScrolled>(&message)) {
         top_ = s->top;
         viewport_ = s->viewport;
-    } else if (std::holds_alternative<msg::ZoomIn>(message)) {
+    } else if (holds_alternative<msg::ZoomIn>(message)) {
         zoom_ = std::min(zoom_ * ZOOM_STEP, MAX_ZOOM);
-    } else if (std::holds_alternative<msg::ZoomOut>(message)) {
+    } else if (holds_alternative<msg::ZoomOut>(message)) {
         zoom_ = std::max(zoom_ / ZOOM_STEP, MIN_ZOOM);
-    } else if (std::holds_alternative<msg::ZoomReset>(message)) {
+    } else if (holds_alternative<msg::ZoomReset>(message)) {
         zoom_ = 1;
     } else {
         return {};
     }
-    if (auto* pages = std::get_if<Pages>(&view_)) {
+    if (auto* pages = get_if<Pages>(&view_)) {
         auto refreshed = pages->refresh(zoom_, top_, top_ + viewport_.height, page_gap(), document_palette());
         if (!refreshed) tab.notice = error_notice(refreshed.error());
     }
@@ -365,13 +365,13 @@ std::pair<State, Task> State::open(SurfacePtr surface, const Options& options) {
 }
 
 std::pair<Task, std::optional<Intent>> State::update(Message message) {
-    if (std::holds_alternative<msg::StreamEnded>(message)) {
+    if (holds_alternative<msg::StreamEnded>(message)) {
         tab_.notice = Notice{Notice::Kind::Closed, Encoding::Rgba, {}};
-    } else if (auto* f = std::get_if<msg::Failed>(&message)) {
+    } else if (auto* f = get_if<msg::Failed>(&message)) {
         tab_.notice = error_notice(std::move(f->message));
-    } else if (std::holds_alternative<msg::Done>(message)) {
+    } else if (holds_alternative<msg::Done>(message)) {
     } else {
-        return std::visit([&](auto& mode) { return mode.update(std::move(message), tab_); }, mode_);
+        return visit([&](auto& mode) { return mode.update(std::move(message), tab_); }, mode_);
     }
     return {};
 }

@@ -170,10 +170,10 @@ void Content::insert(std::string_view text) {
 }
 
 void Content::perform(const Action& action) {
-    std::visit(
+    visit(
         [&]<class A>(const A& a) {
             if constexpr (std::is_same_v<A, action::Edit>) {
-                std::visit(
+                visit(
                     [&]<class E>(const E& e) {
                         if constexpr (std::is_same_v<E, edit::Insert>) {
                             delete_selection();

@@ -57,17 +57,17 @@ std::optional<Footer> State::footer_of(const Card& c) const {
 }
 
 std::pair<Task, std::optional<Intent>> State::update(Message message) {
-    if (const auto* link = std::get_if<msg::Link>(&message))
+    if (const auto* link = get_if<msg::Link>(&message))
         return {Task::none(), loa::view::session::decisions::intent::OpenLink{link->url}};
-    if (const auto* toggle = std::get_if<msg::ToggleDiff>(&message)) {
+    if (const auto* toggle = get_if<msg::ToggleDiff>(&message)) {
         if (auto it = cards_.find(toggle->id); it != cards_.end()) it->second.show_full = !it->second.show_full;
         return {Task::none(), std::nullopt};
     }
     std::optional<NodeId> id;
-    if (std::holds_alternative<msg::Key>(message)) {
+    if (holds_alternative<msg::Key>(message)) {
         id = focused();
     } else if (!viewer_.view_only) {
-        id = std::visit(
+        id = visit(
             [](const auto& m) -> std::optional<NodeId> {
                 using T = std::decay_t<decltype(m)>;
                 if constexpr (requires { m.id; }) return m.id;
@@ -80,7 +80,7 @@ std::pair<Task, std::optional<Intent>> State::update(Message message) {
     if (it == cards_.end() || !it->second.open()) return {Task::none(), std::nullopt};
     Card& card = it->second;
     const CardKind& kind = card.kind();
-    std::optional<Reply> reply = std::visit(
+    std::optional<Reply> reply = visit(
         [&](auto& m) -> std::optional<Reply> {
             using T = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<T, msg::Key>) {

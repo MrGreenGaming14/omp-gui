@@ -34,11 +34,11 @@ std::uint64_t secs(std::int64_t ms) { return ms < 0 ? 0 : static_cast<std::uint6
 std::string resource_label(const trust::Resource& resource,
                            std::span<const std::pair<trust::Resource, std::string>> labels) {
     for (const auto& [r, label] : labels) {
-        const bool same = (std::holds_alternative<res::FutureSessions>(r) && std::holds_alternative<res::FutureSessions>(resource)) ||
+        const bool same = (holds_alternative<res::FutureSessions>(r) && holds_alternative<res::FutureSessions>(resource)) ||
                           r == resource;
         if (same) return label;
     }
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [](const res::Session& s) { return "Session " + s.id; },
                           [](const res::Prompt& p) {
                               return "Prompt " + std::to_string(p.turn.value) + " of session " + p.session;
@@ -72,7 +72,7 @@ bool online(const std::vector<p2p::PeerInfo>& peers, const p2p::NodeId& key) {
 
 p2p::Result<Outcome> run(p2p::Node& node, panel::Intent intent) {
     namespace i = panel::intent;
-    return std::visit(
+    return visit(
         overloaded{
             [&](i::ValidateKey& e) -> p2p::Result<Outcome> {
                 auto parsed = p2p::Node::parse_key(e.key);
@@ -155,7 +155,7 @@ p2p::Result<Outcome> run(p2p::Node& node, panel::Intent intent) {
 } // namespace
 
 std::string resource_id(const trust::Resource& resource) {
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [](const res::Session& s) { return "session:" + s.id; },
                           [](const res::Prompt& p) { return "prompt:" + std::to_string(p.turn.value) + ":" + p.session; },
                           [](const res::Project& p) { return "project:" + p.id; },
@@ -195,7 +195,7 @@ std::optional<trust::Resource> parse_resource(std::string_view id, std::int64_t 
 
 panel::GrantScope scope_kind(const trust::Resource& resource) {
     using S = panel::GrantScope;
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [](const res::Session&) { return S::Session; },
                           [](const res::Prompt&) { return S::Prompt; },
                           [](const res::Project&) { return S::Project; },
@@ -243,7 +243,7 @@ p2p::Result<std::pair<std::vector<trust::Scope>, std::optional<std::int64_t>>> g
     auto parsed = parse_resource(input.resource.id, now_ms);
     if (!parsed) return refused("unknown resource " + input.resource.id);
     trust::Resource resource = std::move(*parsed);
-    if (auto* folder = std::get_if<res::Folder>(&resource)) {
+    if (auto* folder = get_if<res::Folder>(&resource)) {
         auto real = local_folder(folder->path);
         if (!real) return std::unexpected(real.error());
         folder->path = std::move(*real);
@@ -254,7 +254,7 @@ p2p::Result<std::pair<std::vector<trust::Scope>, std::optional<std::int64_t>>> g
     auto scope = trust::Scope::make(resource, *granted);
     if (!scope) return grant_error(scope.error());
     scopes.push_back(std::move(*scope));
-    if (input.resource.future_sessions && std::holds_alternative<res::Prompt>(resource)) {
+    if (input.resource.future_sessions && holds_alternative<res::Prompt>(resource)) {
         auto future = trust::Scope::make(res::FutureSessions{now_ms}, *granted);
         if (!future) return grant_error(future.error());
         scopes.push_back(std::move(*future));
@@ -283,11 +283,11 @@ p2p::Result<std::string> local_folder(std::string_view typed) {
 
 std::optional<panel::Grant> grant(const p2p::GrantInfo& info, std::span<const std::pair<trust::Resource, std::string>> labels) {
     if (info.scopes.empty()) return std::nullopt;
-    auto primary_it = std::ranges::find_if(info.scopes, [](const trust::Scope& s) { return !std::holds_alternative<res::FutureSessions>(s.resource); });
+    auto primary_it = std::ranges::find_if(info.scopes, [](const trust::Scope& s) { return !holds_alternative<res::FutureSessions>(s.resource); });
     const trust::Scope& primary = primary_it != info.scopes.end() ? *primary_it : info.scopes.front();
     const bool future_sessions =
-        std::holds_alternative<res::Prompt>(primary.resource) &&
-        std::ranges::any_of(info.scopes, [](const trust::Scope& s) { return std::holds_alternative<res::FutureSessions>(s.resource); });
+        holds_alternative<res::Prompt>(primary.resource) &&
+        std::ranges::any_of(info.scopes, [](const trust::Scope& s) { return holds_alternative<res::FutureSessions>(s.resource); });
     panel::Grant out;
     out.id = info.id.as_str();
     out.peer_key = info.peer.to_string();
@@ -306,7 +306,7 @@ panel::Data data(const p2p::Node& node, std::int64_t now_ms) {
     const auto status = node.status();
     std::string endpoint;
     bool endpoint_ok = false;
-    std::visit(overloaded{
+    visit(overloaded{
                    [&](const p2p::endpoint::Stopped&) {},
                    [&](const p2p::endpoint::Starting&) { endpoint = "starting"; },
                    [&](const p2p::endpoint::Listening& l) {
@@ -324,7 +324,7 @@ panel::Data data(const p2p::Node& node, std::int64_t now_ms) {
     out.node = panel::NodeCard{
         .key = status.key.to_string(),
         .name = status.name,
-        .key_source = std::visit(overloaded{
+        .key_source = visit(overloaded{
                                      [](const trust::key_source::Keychain&) { return std::string("OS keychain"); },
                                      [](const trust::key_source::File& f) {
                                          return f.path.string() + " (keychain unavailable: " + f.keychain_error + ")";

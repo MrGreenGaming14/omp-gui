@@ -287,7 +287,7 @@ void State::publish(Ctx& ctx) const {
 }
 
 Task State::event(sb::SandboxEvent event, Ctx& ctx) {
-    const auto ended = std::visit(overloaded{
+    const auto ended = visit(overloaded{
                                       [](const sb::event::Started&) -> std::optional<std::uint64_t> { return std::nullopt; },
                                       [](const sb::event::Finished& e) -> std::optional<std::uint64_t> { return e.run; },
                                       [](const sb::event::Failed& e) -> std::optional<std::uint64_t> { return e.run; },
@@ -312,7 +312,7 @@ Task State::select(std::uint64_t run, Ctx& ctx) {
     selected_ = run;
     std::string_view patch;
     if (const auto* entry = runs_.get(run))
-        if (const auto* finished = std::get_if<run_state::Finished>(&entry->state); finished && finished->patch) patch = *finished->patch;
+        if (const auto* finished = get_if<run_state::Finished>(&entry->state); finished && finished->patch) patch = *finished->patch;
     auto files = diff::parse_unified(patch);
     if (!files) {
         ctx.notify("Can't read the sandbox patch: " + files.error().message());
@@ -364,7 +364,7 @@ std::string State::empty_text() const {
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Event& m) { return event(std::move(m.event), ctx); },
             [&](msg::Probed& m) {
@@ -435,7 +435,7 @@ std::optional<HostToolSet> State::host_tools(const contracts::SessionConfig& con
 
 Task State::on_session_event(const SessionEvent& event, Ctx&) {
     // The patch shown belongs to the session the user just left.
-    const auto* activated = std::get_if<app_runtime::session_event::Activated>(&event);
+    const auto* activated = get_if<app_runtime::session_event::Activated>(&event);
     if (!activated || !activated->id) return Task::none();
     const auto* entry = selected_ ? runs_.get(*selected_) : nullptr;
     if (!entry || entry->run.parent != activated->id->as_str()) {
@@ -522,7 +522,7 @@ QWidget* State::run_row(const sb::RunEntry& entry, const Ctx& ctx, const Emit& s
     Icon which = Icon::Check;
     kit::Tone tone = kit::Tone::Ok;
     std::string summary;
-    std::visit(overloaded{
+    visit(overloaded{
                    [&](const run_state::Running&) {
                        which = Icon::CircleDot;
                        tone = kit::Tone::Accent;
@@ -576,9 +576,9 @@ QWidget* State::detail(const sb::RunEntry& entry, const Emit& send) const {
     const std::string isolation = run.isolated ? "isolated " + std::string(sb::backend_name()) + " checkout of" : "directly in";
     layout->addWidget(widgets::label(std::string(kind_label(run.kind)) + " sandbox, " + isolation + " " + run.workspace.string(),
                                      theme::TextRole::Mono, kit::Tone::Muted));
-    if (const auto* failed = std::get_if<run_state::Failed>(&entry.state)) {
+    if (const auto* failed = get_if<run_state::Failed>(&entry.state)) {
         layout->addWidget(widgets::label(failed->error, theme::TextRole::Label, kit::Tone::Danger));
-    } else if (const auto* finished = std::get_if<run_state::Finished>(&entry.state);
+    } else if (const auto* finished = get_if<run_state::Finished>(&entry.state);
                finished && finished->final_message && finished->final_message->find_first_not_of(" \t\r\n") != std::string::npos) {
         auto* message = widgets::label(*finished->final_message, theme::TextRole::Label, kit::Tone::Muted);
         message->setWordWrap(true);
@@ -587,7 +587,7 @@ QWidget* State::detail(const sb::RunEntry& entry, const Emit& send) const {
     auto* actions = new QWidget;
     auto* bar = row(actions, theme::SpaceRole::Xs);
     const bool applying = applying_ == run.run;
-    const auto* finished = std::get_if<run_state::Finished>(&entry.state);
+    const auto* finished = get_if<run_state::Finished>(&entry.state);
     if (finished && finished->applied) {
         bar->addWidget(widgets::label("Patch applied", theme::TextRole::Label, kit::Tone::Ok));
     } else if (entry.pending_patch()) {

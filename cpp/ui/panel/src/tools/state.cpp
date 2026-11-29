@@ -71,7 +71,7 @@ void State::set_import_outcome(ImportSource source, std::string_view name, Impor
     if (!imports_) return;
     for (auto& e : *imports_)
         if (e.candidate.source == source && e.candidate.server.name == name) {
-            e.selected = e.selected && !std::holds_alternative<import_outcome::Imported>(outcome);
+            e.selected = e.selected && !holds_alternative<import_outcome::Imported>(outcome);
             e.outcome = std::move(outcome);
             return;
         }
@@ -131,7 +131,7 @@ std::optional<Event> State::set_enabled(std::vector<ToolId> tools, bool enabled)
 }
 
 std::optional<Event> State::handle(Message message) {
-    return std::visit(
+    return visit(
         [&](auto& m) -> std::optional<Event> {
             using M = std::decay_t<decltype(m)>;
             if constexpr (std::is_same_v<M, msg::SectionSelected>) {

@@ -53,13 +53,13 @@ void toggle(std::vector<std::string>& list, std::string item, bool on) {
 State::State() = default;
 
 std::optional<Intent> State::update(Message m) {
-    if (auto* l = std::get_if<Local>(&m)) return reduce(std::move(*l));
+    if (auto* l = get_if<Local>(&m)) return reduce(std::move(*l));
     auto e = std::get<Intent>(std::move(m));
     if (guard(e)) return e;
     return std::nullopt;
 }
 
-bool State::guard(const Intent& e) const { return std::holds_alternative<vs::intent::Close>(e); }
+bool State::guard(const Intent& e) const { return holds_alternative<vs::intent::Close>(e); }
 
 void State::set_agents(std::vector<AgentEntry> entries) {
     entries_ = std::move(entries);
@@ -73,14 +73,14 @@ void State::set_choices(Choices choices) { choices_ = std::move(choices); }
 
 std::optional<std::string> State::pending_question() const {
     if (!pending_) return std::nullopt;
-    return std::visit(overloaded{[](const Replace& r) { return std::format("Replace {}?", r.draft.fields.name); },
+    return visit(overloaded{[](const Replace& r) { return std::format("Replace {}?", r.draft.fields.name); },
                                  [](const Delete& d) { return std::format("Delete {}?", d.name); }},
                       *pending_);
 }
 
 std::optional<std::string_view> State::pending_yes() const {
     if (!pending_) return std::nullopt;
-    return std::holds_alternative<Replace>(*pending_) ? std::string_view("Replace") : std::string_view("Delete");
+    return holds_alternative<Replace>(*pending_) ? std::string_view("Replace") : std::string_view("Delete");
 }
 
 std::optional<bool> State::is_enabled(const std::filesystem::path& path) const {
@@ -195,7 +195,7 @@ std::optional<Intent> State::reduce(Local m) {
     namespace l = local;
     using R = std::optional<Intent>;
     // Messages that answer for themselves; the rest are edits that fall through to the check below.
-    std::optional<R> answered = std::visit(
+    std::optional<R> answered = visit(
         overloaded{
             [&](l::Save&) -> std::optional<R> {
                 pending_.reset();
@@ -218,7 +218,7 @@ std::optional<Intent> State::reduce(Local m) {
                 if (!pending_) return R{};
                 auto p = std::move(*pending_);
                 pending_.reset();
-                if (auto* r = std::get_if<Replace>(&p)) return R{vs::intent::Replace{std::move(r->draft), std::move(r->path)}};
+                if (auto* r = get_if<Replace>(&p)) return R{vs::intent::Replace{std::move(r->draft), std::move(r->path)}};
                 return R{vs::intent::Delete{std::move(std::get<Delete>(p).path)}};
             },
             [&](l::UseTemplate& a) -> std::optional<R> {

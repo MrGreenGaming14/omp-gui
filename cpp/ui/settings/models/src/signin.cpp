@@ -60,19 +60,19 @@ void State::put_sign_out(const ProviderKey& key, SignOut s) {
 
 bool State::sign_out_open(const ProviderKey& key) const {
     const auto* s = sign_out(key);
-    return s && !std::holds_alternative<sign_out::Done>(*s);
+    return s && !holds_alternative<sign_out::Done>(*s);
 }
 
 void State::set_providers(std::vector<ProviderEntry> providers) {
     const auto present = [&](const ProviderKey& key) { return std::ranges::any_of(providers, [&](const ProviderEntry& e) { return e.key == key; }); };
     std::erase_if(logins_, [&](const auto& p) { return !present(p.first); });
-    std::erase_if(sign_outs_, [&](const auto& p) { return !present(p.first) || std::holds_alternative<sign_out::Confirm>(p.second); });
+    std::erase_if(sign_outs_, [&](const auto& p) { return !present(p.first) || holds_alternative<sign_out::Confirm>(p.second); });
     providers_ = std::move(providers);
 }
 
 void State::credentials(const ProviderKey& key, std::expected<std::vector<Credential>, std::string> result) {
     auto* s = sign_out_mut(key);
-    if (!s || !std::holds_alternative<sign_out::Reading>(*s)) return;
+    if (!s || !holds_alternative<sign_out::Reading>(*s)) return;
     if (!result) *s = sign_out::Done{std::format("Can't read the stored sign ins: {}", result.error()), Tone::Danger};
     else if (result->empty()) *s = sign_out::Done{"No stored sign in to remove", Tone::Muted};
     else *s = sign_out::Confirm{std::move(*result)};
@@ -80,7 +80,7 @@ void State::credentials(const ProviderKey& key, std::expected<std::vector<Creden
 
 void State::signed_out(const ProviderKey& key, std::expected<std::optional<std::string>, std::string> result) {
     auto* s = sign_out_mut(key);
-    if (!s || !std::holds_alternative<sign_out::Removing>(*s)) return;
+    if (!s || !holds_alternative<sign_out::Removing>(*s)) return;
     if (!result) *s = sign_out::Done{std::format("Sign out failed: {}", result.error()), Tone::Danger};
     else if (!*result) *s = sign_out::Done{"Sign in removed", Tone::Ok};
     else *s = sign_out::Done{std::format("Sign in removed; still signed in through {}", **result), Tone::Warn};
@@ -90,10 +90,10 @@ void State::login_update(const ProviderKey& key, LoginUpdate update) {
     auto* state = login_mut(key);
     if (!state || !state->is_running()) return;
     // A running login starts or waits in the browser.
-    auto* starting = std::get_if<ls::Starting>(&state->value);
-    auto* browser = std::get_if<ls::Browser>(&state->value);
+    auto* starting = get_if<ls::Starting>(&state->value);
+    auto* browser = get_if<ls::Browser>(&state->value);
     auto& progress = starting ? starting->progress : browser->progress;
-    std::visit(
+    visit(
         [&](auto&& u) {
             using T = std::decay_t<decltype(u)>;
             if constexpr (std::is_same_v<T, lu::Url>) {
@@ -110,7 +110,7 @@ void State::login_update(const ProviderKey& key, LoginUpdate update) {
             } else if constexpr (std::is_same_v<T, lu::Succeeded>) {
                 state->value = ls::Succeeded{u.account};
                 for (auto& e : providers_) {
-                    if (e.key == key && std::holds_alternative<vm::auth::Login>(e.auth)) {
+                    if (e.key == key && holds_alternative<vm::auth::Login>(e.auth)) {
                         e.auth = vm::auth::Login{true, std::move(u.account)};
                         break;
                     }
@@ -125,12 +125,12 @@ void State::login_update(const ProviderKey& key, LoginUpdate update) {
 }
 
 std::optional<Intent> State::reduce(Local m) {
-    return std::visit(
+    return visit(
         [&](auto&& l) -> std::optional<Intent> {
             using T = std::decay_t<decltype(l)>;
             const auto& key = l.key;
             if constexpr (std::is_same_v<T, local::SignIn>) {
-                const bool login = std::ranges::any_of(providers_, [&](const ProviderEntry& e) { return e.key == key && std::holds_alternative<vm::auth::Login>(e.auth); });
+                const bool login = std::ranges::any_of(providers_, [&](const ProviderEntry& e) { return e.key == key && holds_alternative<vm::auth::Login>(e.auth); });
                 if (!login || login_state(key).is_running() || sign_out_open(key)) return std::nullopt;
                 erase_sign_out(key);
                 put_login(key, LoginState{ls::Starting{}});
@@ -141,11 +141,11 @@ std::optional<Intent> State::reduce(Local m) {
                 return vi::Cancel{key};
             } else if constexpr (std::is_same_v<T, local::Input>) {
                 if (auto* s = login_mut(key))
-                    if (auto* b = std::get_if<ls::Browser>(&s->value); b && b->prompt) b->prompt->input = std::move(l.value);
+                    if (auto* b = get_if<ls::Browser>(&s->value); b && b->prompt) b->prompt->input = std::move(l.value);
                 return std::nullopt;
             } else if constexpr (std::is_same_v<T, local::Submit>) {
                 auto* s = login_mut(key);
-                auto* b = s ? std::get_if<ls::Browser>(&s->value) : nullptr;
+                auto* b = s ? get_if<ls::Browser>(&s->value) : nullptr;
                 if (!b || !b->prompt || blank(b->prompt->input)) return std::nullopt;
                 auto text = std::move(b->prompt->input);
                 b->prompt.reset();
@@ -156,7 +156,7 @@ std::optional<Intent> State::reduce(Local m) {
                 return std::nullopt;
             } else if constexpr (std::is_same_v<T, local::SignOut>) {
                 const bool signed_in = std::ranges::any_of(providers_, [&](const ProviderEntry& e) {
-                    const auto* a = std::get_if<vm::auth::Login>(&e.auth);
+                    const auto* a = get_if<vm::auth::Login>(&e.auth);
                     return e.key == key && a && a->signed_in;
                 });
                 if (!signed_in || login_state(key).is_running() || sign_out_open(key)) return std::nullopt;
@@ -165,13 +165,13 @@ std::optional<Intent> State::reduce(Local m) {
                 return vi::SignOut{key};
             } else if constexpr (std::is_same_v<T, local::Remove>) {
                 const auto* s = sign_out(key);
-                const auto* c = s ? std::get_if<sign_out::Confirm>(s) : nullptr;
+                const auto* c = s ? get_if<sign_out::Confirm>(s) : nullptr;
                 if (!c || std::ranges::none_of(c->credentials, [&](const Credential& x) { return x.id == l.credential; })) return std::nullopt;
                 put_sign_out(key, sign_out::Removing{});
                 return vi::RemoveCredential{key, l.credential};
             } else {
                 const auto* s = sign_out(key);
-                if (s && (std::holds_alternative<sign_out::Reading>(*s) || std::holds_alternative<sign_out::Confirm>(*s))) erase_sign_out(key);
+                if (s && (holds_alternative<sign_out::Reading>(*s) || holds_alternative<sign_out::Confirm>(*s))) erase_sign_out(key);
                 return std::nullopt;
             }
         },
@@ -179,14 +179,14 @@ std::optional<Intent> State::reduce(Local m) {
 }
 
 bool State::guard(const Intent& e) const {
-    if (const auto* open = std::get_if<vi::OpenUrl>(&e))
+    if (const auto* open = get_if<vi::OpenUrl>(&e))
         return std::ranges::any_of(logins_, [&](const auto& p) {
-            const auto* b = std::get_if<ls::Browser>(&p.second.value);
+            const auto* b = get_if<ls::Browser>(&p.second.value);
             return b && b->url == open->url;
         });
-    if (const auto* copy = std::get_if<vi::CopyUrl>(&e))
+    if (const auto* copy = get_if<vi::CopyUrl>(&e))
         return std::ranges::any_of(logins_, [&](const auto& p) {
-            const auto* b = std::get_if<ls::Browser>(&p.second.value);
+            const auto* b = get_if<ls::Browser>(&p.second.value);
             return b && b->copy_url == copy->url;
         });
     return false;

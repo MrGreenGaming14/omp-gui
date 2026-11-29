@@ -81,7 +81,7 @@ std::optional<std::pair<std::string_view, std::string_view>> parse_recent(std::s
 
 p2p::RelayConfig relay_config(const settings::app::Relay& relay) {
     // loa-p2p reaches peers through relays the user runs; it has no public ones.
-    if (const auto* url = std::get_if<settings::app::Relay::Url>(&relay.value)) return p2p::RelayConfig::self_hosted_at(url->url);
+    if (const auto* url = get_if<settings::app::Relay::Url>(&relay.value)) return p2p::RelayConfig::self_hosted_at(url->url);
     // `Default` maps to off (no public relays), as in the Rust app (#292).
     return p2p::RelayConfig::off();
 }
@@ -166,7 +166,7 @@ void State::refresh(Ctx& ctx) {
         return;
     }
     panel_.set_data(data(*node_, runtime::time::now_ms()));
-    const bool online = std::holds_alternative<p2p::endpoint::Listening>(node_->status().endpoint);
+    const bool online = holds_alternative<p2p::endpoint::Listening>(node_->status().endpoint);
     std::vector<loa::view::shell::NodeStatus> nodes{{local.key, local.label, online, true}};
     for (const auto& peer : node_->peers())
         nodes.push_back({peer.key.to_string(), node_->peer_name(peer.key), peer.online, false});
@@ -222,7 +222,7 @@ Task State::apply(panel::Intent intent, Ctx& ctx) {
 }
 
 Task State::applied(Outcome result, Ctx& ctx) {
-    Task task = std::visit(
+    Task task = visit(
         overloaded{
             [](outcome::Done&) { return Task::none(); },
             [&](outcome::Notice& n) {
@@ -267,7 +267,7 @@ Task State::applied(Outcome result, Ctx& ctx) {
 }
 
 void State::node_event(p2p::NodeEvent event, Ctx& ctx) {
-    std::visit(overloaded{
+    visit(overloaded{
                    [&](p2p::node_event::Changed&) { refresh(ctx); },
                    [&](p2p::PromptRequested& e) {
                        const auto name = node_ ? node_->peer_name(e.peer) : p2p::short_key(e.peer);
@@ -300,7 +300,7 @@ Task State::restart(Ctx& ctx) {
 }
 
 Task State::update_typed(Message m, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](msg::Panel& p) {
                 auto intent = panel_.update(std::move(p.message));
@@ -360,9 +360,9 @@ std::vector<PanelTab> State::panel_tabs() const { return {PanelTab{std::string(T
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
     // New sessions and prompts become resources grants can name.
-    if (std::holds_alternative<app_runtime::session_event::Loaded>(event) ||
-        std::holds_alternative<app_runtime::session_event::TurnStarted>(event) ||
-        std::holds_alternative<app_runtime::session_event::Closed>(event))
+    if (holds_alternative<app_runtime::session_event::Loaded>(event) ||
+        holds_alternative<app_runtime::session_event::TurnStarted>(event) ||
+        holds_alternative<app_runtime::session_event::Closed>(event))
         refresh(ctx);
     return Task::none();
 }

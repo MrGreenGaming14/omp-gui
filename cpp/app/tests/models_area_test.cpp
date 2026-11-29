@@ -158,7 +158,7 @@ TEST_CASE("models: signing out removes the picked sign in and reads the rows aga
     test.area<m::State>().backend = loa::models::Backend(TestApp::offline_models(omp, test.dir.path()));
     test.command("models.sign-in");
     auto rows = [&]() -> const signin::State& {
-        const auto* state = std::get_if<signin::State>(&test.area<m::State>().signin());
+        const auto* state = get_if<signin::State>(&test.area<m::State>().signin());
         REQUIRE_MESSAGE(state, "the sign in rows were read");
         return *state;
     };

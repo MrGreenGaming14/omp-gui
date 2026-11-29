@@ -56,8 +56,8 @@ struct Harness {
     std::optional<Intent> update(Message message) {
         auto [task, event] = state->update(std::move(message));
         for (auto& w : task.work) {
-            if (auto* s = std::get_if<work::Send>(&w)) sent.push_back(s->event);
-            if (std::holds_alternative<work::RequestKeyframe>(w)) ++keyframes;
+            if (auto* s = get_if<work::Send>(&w)) sent.push_back(s->event);
+            if (holds_alternative<work::RequestKeyframe>(w)) ++keyframes;
         }
         return event;
     }
@@ -87,7 +87,7 @@ TEST_CASE("streamed frames are drawn and input reaches the surface in order") {
     auto h = Harness::pixel(4, 2);
     // Opening subscribes to frames, asks for a keyframe and negotiates what the chain decodes.
     REQUIRE(h.opened.work.size() == 3);
-    CHECK(std::holds_alternative<work::StreamFrames>(h.opened.work[0]));
+    CHECK(holds_alternative<work::StreamFrames>(h.opened.work[0]));
     CHECK(h.opened.work[1] == Work{work::RequestKeyframe{}});
     CHECK(h.opened.work[2] == Work{work::Negotiate{{vs::Encoding::Rgba, vs::Encoding::Png, vs::Encoding::Jpeg}}});
 
@@ -252,7 +252,7 @@ TEST_CASE("the cursor follows the pointer and keys go out only with focus") {
     CHECK_FALSE(h.state->pixel()->shown_seq().has_value()); // no frame was needed
     std::vector<vs::Input> typed;
     for (const auto& i : h.inputs())
-        if (std::holds_alternative<in::Text>(i) || std::holds_alternative<in::Key>(i)) typed.push_back(i);
+        if (holds_alternative<in::Text>(i) || holds_alternative<in::Key>(i)) typed.push_back(i);
     CHECK(typed == std::vector<vs::Input>{in::Text{"b"}});
 }
 

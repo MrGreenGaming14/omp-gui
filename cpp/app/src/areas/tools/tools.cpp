@@ -361,7 +361,7 @@ void State::set_tools(const std::string& project, const std::vector<vp::ToolId>&
     ctx.edit_config("tool toggles", [&](settings::app::Config& config) {
         auto& settings = config.projects[project];
         for (const auto& id : ids) {
-            std::visit(overloaded{
+            visit(overloaded{
                            [&](const vp::tool_id::Builtin& b) {
                                if (enabled) settings.disabled_tools.erase(b.name);
                                else settings.disabled_tools.insert(b.name);
@@ -408,11 +408,11 @@ Task State::terminal_task(terminal::Task task) {
     terminal::Task pty;
     std::vector<Task> out;
     for (auto& op : task.ops) {
-        if (const auto* write = std::get_if<terminal::op::WriteClipboard>(&op)) {
+        if (const auto* write = get_if<terminal::op::WriteClipboard>(&op)) {
             if (auto* clipboard = qApp ? QGuiApplication::clipboard() : nullptr;
                 clipboard && (!write->primary || clipboard->supportsSelection()))
                 clipboard->setText(QString::fromStdString(write->text), write->primary ? QClipboard::Selection : QClipboard::Clipboard);
-        } else if (const auto* read = std::get_if<terminal::op::ReadClipboard>(&op)) {
+        } else if (const auto* read = get_if<terminal::op::ReadClipboard>(&op)) {
             std::optional<std::string> text;
             if (auto* clipboard = qApp ? QGuiApplication::clipboard() : nullptr) {
                 const QString value = clipboard->text(QClipboard::Clipboard);
@@ -436,7 +436,7 @@ Task State::terminal_task(terminal::Task task) {
 }
 
 Task State::panel_event(vp::ToolsIntent event, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](ti::ProjectSelected& e) {
                 project_ = std::move(e.project);
@@ -571,7 +571,7 @@ std::optional<contracts::McpServerSpec> State::bridge_spec(const contracts::Sess
 
 Task State::update_typed(Message message, Ctx& ctx) {
     auto follow = follow_builtin(ctx);
-    auto task = std::visit(
+    auto task = visit(
         overloaded{
             [&](msg::Panel& m) {
                 // The tools page's updates ask for no widget operations.
@@ -743,10 +743,10 @@ std::optional<HostToolSet> State::host_tools(const contracts::SessionConfig& con
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
     namespace se = app_runtime::session_event;
-    if (const auto* loaded = std::get_if<se::Loaded>(&event)) remote_.cancel_stale(loaded->id, ctx);
-    if (const auto* closed = std::get_if<se::Closed>(&event)) remote_.forget(closed->id.as_str());
-    if (std::holds_alternative<se::Activated>(event) || std::holds_alternative<se::Loaded>(event) ||
-        std::holds_alternative<se::Closed>(event))
+    if (const auto* loaded = get_if<se::Loaded>(&event)) remote_.cancel_stale(loaded->id, ctx);
+    if (const auto* closed = get_if<se::Closed>(&event)) remote_.forget(closed->id.as_str());
+    if (holds_alternative<se::Activated>(event) || holds_alternative<se::Loaded>(event) ||
+        holds_alternative<se::Closed>(event))
         return follow_builtin(ctx);
     return Task::none();
 }

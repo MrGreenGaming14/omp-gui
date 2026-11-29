@@ -64,7 +64,7 @@ std::expected<void, std::string> set(std::span<const Field> fields, std::span<st
 }
 
 std::string to_text(const FieldValue& v) {
-    return std::visit(
+    return visit(
         [](const auto& x) -> std::string {
             using T = std::decay_t<decltype(x)>;
             if constexpr (std::is_same_v<T, std::string>) return x;
@@ -250,7 +250,7 @@ void State::reset() { *this = State(Draft(baseline_), std::move(known_)); }
 
 std::optional<Intent> State::reduce(Local m) {
     auto& d = draft_;
-    return std::visit(
+    return visit(
         [&](auto&& l) -> std::optional<Intent> {
             using T = std::decay_t<decltype(l)>;
             if constexpr (std::is_same_v<T, local::NewRole>) {

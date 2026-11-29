@@ -53,7 +53,7 @@ std::string label(const Updater& updater, std::string_view id) {
 // The step's product, for the `Done` that ends it.
 const std::string& product_of(const screen::Intent& intent) {
     static const std::string none;
-    return std::visit(overloaded{[](const vu::intent::CheckAll&) -> const std::string& { return none; },
+    return visit(overloaded{[](const vu::intent::CheckAll&) -> const std::string& { return none; },
                                  [](const auto& i) -> const std::string& { return i.product; }},
                       intent);
 }
@@ -157,7 +157,7 @@ Task State::run(screen::Intent intent, Ctx& ctx) {
     const Updater updater = *updater_;
     auto turns = turns_;
     std::string id = product_of(intent);
-    return std::visit(
+    return visit(
         overloaded{
             [&](vu::intent::CheckAll&) {
                 return blocking(
@@ -238,7 +238,7 @@ void State::set_running(std::size_t running, Ctx& ctx) {
 }
 
 Task State::update_typed(Message m, Ctx& ctx) {
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](msg::Open&) {
                               ctx.show_screen(ID);
                               refresh(ctx);
@@ -301,8 +301,8 @@ void State::before_send(const SessionId& session, contracts::Prompt&, Ctx& ctx) 
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
     namespace se = app_runtime::session_event;
-    if (std::holds_alternative<se::TurnStarted>(event) || std::holds_alternative<se::TurnEnded>(event) ||
-        std::holds_alternative<se::Closed>(event) || std::holds_alternative<se::Loaded>(event)) {
+    if (holds_alternative<se::TurnStarted>(event) || holds_alternative<se::TurnEnded>(event) ||
+        holds_alternative<se::Closed>(event) || holds_alternative<se::Loaded>(event)) {
         std::size_t running = 0;
         for (const auto& [_, open] : ctx.runtime.sessions().iter())
             if (open.is_busy()) ++running;

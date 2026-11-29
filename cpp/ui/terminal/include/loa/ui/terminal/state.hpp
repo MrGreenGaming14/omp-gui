@@ -22,6 +22,7 @@
 #include "loa/ui/terminal/emulator.hpp"
 #include "loa/ui/terminal/local.hpp"
 #include "loa/view/terminal.hpp"
+#include "loa/runtime/thin.hpp"
 
 namespace loa::ui::terminal {
 
@@ -140,7 +141,7 @@ struct Output {
     std::expected<ChannelRead, std::string> read;
 };
 } // namespace msg
-using Message = std::variant<msg::NewTab, msg::Select, msg::Close, msg::Canvas, msg::Paste, msg::Opened, msg::Output>;
+using Message = loa::runtime::Thin<msg::NewTab, msg::Select, msg::Close, msg::Canvas, msg::Paste, msg::Opened, msg::Output>;
 
 // Work an update asks for (iced `Task`).
 namespace op {

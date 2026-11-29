@@ -16,7 +16,7 @@ template <class... F> overloaded(F...) -> overloaded<F...>;
 State::State(std::string project) : project_(std::move(project)) {}
 
 std::optional<Intent> State::update(Message m) {
-    if (auto* l = std::get_if<Local>(&m)) return reduce(std::move(*l));
+    if (auto* l = get_if<Local>(&m)) return reduce(std::move(*l));
     auto e = std::get<Intent>(std::move(m));
     if (guard(e)) return e;
     return std::nullopt;
@@ -24,13 +24,13 @@ std::optional<Intent> State::update(Message m) {
 
 void State::set_omp_history(std::optional<OmpHistory> history) {
     omp_history_ = std::move(history);
-    const bool loading = omp_history_ && std::holds_alternative<vs::omp_history::Loading>(*omp_history_);
+    const bool loading = omp_history_ && holds_alternative<vs::omp_history::Loading>(*omp_history_);
     if (!loading && confirm_delete_history_ && !lists_omp_history(*confirm_delete_history_)) confirm_delete_history_.reset();
 }
 
 bool State::lists_omp_history(std::string_view id) const {
     if (!omp_history_) return false;
-    const auto* ready = std::get_if<vs::omp_history::Ready>(&*omp_history_);
+    const auto* ready = get_if<vs::omp_history::Ready>(&*omp_history_);
     return ready && std::ranges::any_of(ready->rows, [&](const auto& r) { return r.id == id; });
 }
 
@@ -113,7 +113,7 @@ void State::reset() {
 
 std::optional<Intent> State::reduce(Local m) {
     namespace l = local;
-    return std::visit(
+    return visit(
         overloaded{
             [&](l::Instructions& a) -> std::optional<Intent> {
                 instructions_ = std::move(a.text);
@@ -214,7 +214,7 @@ std::optional<Intent> State::reduce(Local m) {
 // Sessions open while listed; a new chat starts in this project and its folder; the folder dialog starts at it.
 bool State::guard(const Intent& e) const {
     const std::optional<std::string> cwd = overview_ ? overview_->cwd : std::nullopt;
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](const vs::intent::OpenOmpHistory& i) { return !omp_history_busy_ && lists_omp_history(i.id); },
                           [&](const vs::intent::OpenSession& i) {
                               return overview_ && std::ranges::any_of(overview_->sessions, [&](const auto& s) { return s.id == i.session; });

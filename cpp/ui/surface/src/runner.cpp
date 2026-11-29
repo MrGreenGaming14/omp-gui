@@ -108,10 +108,10 @@ Runner::~Runner() {
 void Runner::run(Task task) {
     const auto& s = shared_;
     for (auto& w : task.work) {
-        if (auto* f = std::get_if<work::StreamFrames>(&w)) {
+        if (auto* f = get_if<work::StreamFrames>(&w)) {
             if (!f->receiver) continue;
             asio::co_spawn(s->strand, stream_frames(s, std::move(f->receiver)), asio::bind_cancellation_slot(s->cancel.slot(), asio::detached));
-        } else if (auto* send = std::get_if<work::Send>(&w)) {
+        } else if (auto* send = get_if<work::Send>(&w)) {
             bool start = false;
             {
                 std::scoped_lock g(s->lock);
@@ -119,12 +119,12 @@ void Runner::run(Task task) {
                 start = !std::exchange(s->sending, true);
             }
             if (start) asio::co_spawn(s->strand, deliver_inputs(s), asio::detached);
-        } else if (std::holds_alternative<work::RequestKeyframe>(w)) {
+        } else if (holds_alternative<work::RequestKeyframe>(w)) {
             asio::co_spawn(s->strand, call(s, [s] { return s->surface->request_keyframe(); }), asio::detached);
-        } else if (auto* n = std::get_if<work::Negotiate>(&w)) {
+        } else if (auto* n = get_if<work::Negotiate>(&w)) {
             asio::co_spawn(s->strand, call(s, [s, accepted = std::move(n->accepted)] { return s->surface->negotiate(accepted); }),
                            asio::detached);
-        } else if (std::holds_alternative<work::FetchDocument>(w)) {
+        } else if (holds_alternative<work::FetchDocument>(w)) {
             asio::co_spawn(s->strand, fetch_document(s), asio::detached);
         }
     }

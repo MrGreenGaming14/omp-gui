@@ -27,7 +27,7 @@ contracts::Awaitable<std::expected<PlanNext, std::string>> answer(app_runtime::H
     auto outcome = co_await plan_mode::answer_plan(*harness, dom, *writer, decision, std::move(by), std::move(verdict),
                                                    permit.take());
     if (!outcome) co_return std::unexpected(outcome.error().to_string());
-    if (auto* execute = std::get_if<plan_mode::outcome::Execute>(&*outcome))
+    if (auto* execute = get_if<plan_mode::outcome::Execute>(&*outcome))
         co_return PlanNext{plan_next::Execute{std::move(execute->prompt)}};
     auto& revise = std::get<plan_mode::outcome::Revise>(*outcome);
     co_return PlanNext{plan_next::Revise{std::move(revise.prompt), Held(std::move(revise.permit)), revise.step}};
@@ -183,7 +183,7 @@ void State::plan_answered(Ctx& ctx, const SessionId& session, NodeId decision,
         return;
     }
     std::string prompt;
-    if (auto* execute = std::get_if<plan_next::Execute>(&*result)) {
+    if (auto* execute = get_if<plan_next::Execute>(&*result)) {
         prompt = std::move(execute->prompt);
     } else {
         auto& revise = std::get<plan_next::Revise>(*result);

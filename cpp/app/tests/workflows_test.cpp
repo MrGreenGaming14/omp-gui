@@ -167,7 +167,7 @@ TEST_CASE("workflows: creates a structured workflow and reopens the same fields"
     CHECK(saved.starts_with(written));
     CHECK(saved.find("<!-- omp-gui:workflow SECOND_REVIEW -->") != std::string::npos);
     const auto copy = test.draft();
-    const auto* copied = std::get_if<shown::rules::Managed>(&copy.rules);
+    const auto* copied = get_if<shown::rules::Managed>(&copy.rules);
     REQUIRE(copied != nullptr);
     CHECK(copied->fields == fields);
 }
@@ -186,7 +186,7 @@ TEST_CASE("workflows: copies hand-written rules without changing the source") {
     CHECK(written.substr(at + marker.size()).find(original) != std::string::npos);
     test.local(local::Open{"STUDY"});
     const auto study = test.draft();
-    const auto* managed = std::get_if<shown::rules::Managed>(&study.rules);
+    const auto* managed = get_if<shown::rules::Managed>(&study.rules);
     REQUIRE(managed != nullptr);
     auto trimmed = original;
     while (trimmed.ends_with('\n')) trimmed.pop_back();
@@ -202,7 +202,7 @@ TEST_CASE("workflows: outside edits open as raw Markdown and save in place") {
     auto marked = [&](const std::string& b) { return "<!-- omp-gui:workflow DEEP -->\n" + b + "<!-- /omp-gui:workflow -->\n" + suffix; };
     write_file(test.rules(), marked(body));
     test.send(wf::State::message(wf::msg::Edit{"DEEP"}));
-    CHECK(std::holds_alternative<shown::rules::External>(test.draft().rules));
+    CHECK(holds_alternative<shown::rules::External>(test.draft().rules));
     test.local(local::Save{});
     auto external_edit = body;
     external_edit.replace(external_edit.find("read the examples"), std::string_view("read the examples").size(), "review the examples");
@@ -223,7 +223,7 @@ TEST_CASE("workflows: outside edits open as raw Markdown and save in place") {
     CHECK(copied.starts_with(saved));
     CHECK(copied.find("<!-- omp-gui:workflow DEEP_COPY -->") != std::string::npos);
     const auto copy = test.draft();
-    const auto* managed = std::get_if<shown::rules::Managed>(&copy.rules);
+    const auto* managed = get_if<shown::rules::Managed>(&copy.rules);
     REQUIRE(managed != nullptr);
     auto trimmed = edited;
     while (trimmed.ends_with('\n')) trimmed.pop_back();
@@ -239,7 +239,7 @@ TEST_CASE("workflows: saving disables editor actions until the file is reloaded"
     CHECK(test.area().busy() == std::optional<std::string_view>("Saving workflow…"));
     test.local(local::Description{"Late edit."});
     const auto draft = test.draft();
-    const auto* managed = std::get_if<shown::rules::Managed>(&draft.rules);
+    const auto* managed = get_if<shown::rules::Managed>(&draft.rules);
     REQUIRE(managed != nullptr);
     CHECK(managed->fields.description == "Original draft.");
     test.run(std::move(save));

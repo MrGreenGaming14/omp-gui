@@ -294,7 +294,7 @@ class Builder {
         // Rust draws the plan with the markdown view the transcript uses for replies.
         namespace tr = loa::ui::session::transcript;
         auto* md = tr::prose_widget(tr::md::parse(c_.decision.body), c_.decision.body, [v = view_](tr::Message m) {
-            if (auto* link = std::get_if<tr::msg::Link>(&m)) emit v->message(msg::Link{std::move(link->url)});
+            if (auto* link = get_if<tr::msg::Link>(&m)) emit v->message(msg::Link{std::move(link->url)});
         });
         md->setAccessibleName(QStringLiteral("plan"));
         for (auto* part : md->findChildren<QWidget*>())
@@ -343,7 +343,7 @@ class Builder {
             cl->addWidget(w::label(field.required ? field.label + " *" : field.label, TextRole::Label, Tone::Normal));
             if (field.description) cl->addWidget(w::label(*field.description, TextRole::Caption, Tone::Muted));
             const auto set = [v = view_, id = id_, i](FieldInput in) { emit v->message(msg::Field{id, i, std::move(in)}); };
-            std::visit(
+            visit(
                 [&](const auto& v) {
                     using T = std::decay_t<decltype(v)>;
                     if constexpr (std::is_same_v<T, form::value::Bool>) {

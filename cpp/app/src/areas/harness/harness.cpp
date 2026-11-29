@@ -204,7 +204,7 @@ Task State::save_executable(std::string id, Ctx& ctx) {
 }
 
 Task State::update_typed(Message message, Ctx& ctx) {
-    return std::visit(overloaded{
+    return visit(overloaded{
                           [&](msg::Pick& m) { return switch_to(std::move(m.id), ctx); },
                           [&](msg::Recheck&) { return probe_all(ctx); },
                           [&](msg::Probed& m) {
@@ -223,7 +223,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
 std::vector<PanelTab> State::panel_tabs() const { return {PanelTab{std::string(TAB), "Harnesses", std::nullopt, false}}; }
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
-    if (const auto* activated = std::get_if<app_runtime::session_event::Activated>(&event); activated && activated->id)
+    if (const auto* activated = get_if<app_runtime::session_event::Activated>(&event); activated && activated->id)
         ctx.show_harness();
     return Task::none();
 }

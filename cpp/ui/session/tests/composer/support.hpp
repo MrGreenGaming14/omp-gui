@@ -33,7 +33,7 @@ inline std::vector<Intent> type_text(State& state, std::string_view text) {
 
 inline loa::view::session::Prompt submitted(std::optional<Intent> event) {
     REQUIRE(event.has_value());
-    const auto* s = std::get_if<intent::Submit>(&*event);
+    const auto* s = get_if<intent::Submit>(&*event);
     REQUIRE(s != nullptr);
     return s->prompt;
 }

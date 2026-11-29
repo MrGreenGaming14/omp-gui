@@ -52,7 +52,7 @@ struct Gui {
         return done();
     }
     template <typename T> std::size_t count() const {
-        return static_cast<std::size_t>(std::ranges::count_if(received, [](const Message& m) { return std::holds_alternative<T>(m); }));
+        return static_cast<std::size_t>(std::ranges::count_if(received, [](const Message& m) { return holds_alternative<T>(m); }));
     }
 };
 
@@ -76,7 +76,7 @@ TEST_CASE("the runner streams frames, reports calls and sends inputs in order") 
         CHECK(surface->sender->send(f) == 1);
         REQUIRE(gui.pump([&] { return gui.count<msg::Frame>() == 1; }));
         for (auto& m : gui.received)
-            if (std::holds_alternative<msg::Frame>(m)) (void)state.update(std::move(m));
+            if (holds_alternative<msg::Frame>(m)) (void)state.update(std::move(m));
         CHECK(state.pixel()->shown_seq() == 1U);
 
         Task inputs;

@@ -78,7 +78,7 @@ TEST_CASE("sh runs in its cwd, resizes and reports its exit status") {
     while (!exit && std::chrono::steady_clock::now() < deadline) {
         auto read = block_on(io, ch->reader->read());
         REQUIRE_MESSAGE(read, "read");
-        if (const auto* data = std::get_if<port::channel_read::Data>(&*read)) {
+        if (const auto* data = get_if<port::channel_read::Data>(&*read)) {
             const std::string chunk(data->bytes.begin(), data->bytes.end());
             // ConPTY asks for the cursor position at startup and waits for the terminal to answer.
             if (chunk.find("\x1b[6n") != std::string::npos) REQUIRE(block_on(io, ch->writer->write(Bytes{'\x1b', '[', '1', ';', '1', 'R'})));

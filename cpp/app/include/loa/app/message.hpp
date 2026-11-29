@@ -25,6 +25,7 @@
 #include "loa/ui/shell/palette.hpp"
 #include "loa/ui/terminal/state.hpp"
 #include "loa/view/shell.hpp"
+#include "loa/runtime/thin.hpp"
 
 namespace loa::app {
 
@@ -152,9 +153,11 @@ struct FileDropped {
 };
 } // namespace msg
 
-using Message = std::variant<msg::Shell, msg::Chat, msg::Composer, msg::Files, msg::Diff, msg::Terminal, msg::Palette,
-                             msg::RunCommand, msg::Keyboard, msg::Tick, msg::Session, msg::WorkingDiff, msg::Area,
-                             msg::Usage, msg::Window, msg::DetachedChat, msg::FolderChosen, msg::OpenRecent,
-                             msg::Recents, msg::ImagePasted, msg::FileDropped>;
+// Thin: copy, move and destroy are compiled once, in `message.cpp` (`loa/runtime/thin.hpp`).
+using Message = loa::runtime::Thin<msg::Shell, msg::Chat, msg::Composer, msg::Files, msg::Diff, msg::Terminal,
+                                   msg::Palette, msg::RunCommand, msg::Keyboard, msg::Tick, msg::Session,
+                                   msg::WorkingDiff, msg::Area, msg::Usage, msg::Window, msg::DetachedChat,
+                                   msg::FolderChosen, msg::OpenRecent, msg::Recents, msg::ImagePasted,
+                                   msg::FileDropped>;
 
 } // namespace loa::app

@@ -13,6 +13,7 @@
 #include "loa/view/shell.hpp"
 #include "loa/view/terminal.hpp"
 #include "loa/view/theme.hpp"
+#include "loa/runtime/thin_impl.hpp"
 
 namespace loa::view {
 
@@ -83,7 +84,7 @@ ToolId ToolId::builtin(std::string name) { return {tool_id::Builtin{std::move(na
 ToolId ToolId::mcp(std::string server, std::string tool) { return {tool_id::Mcp{std::move(server), std::move(tool)}}; }
 
 const std::string& ToolId::name() const noexcept {
-    if (const auto* b = std::get_if<tool_id::Builtin>(&value)) return b->name;
+    if (const auto* b = get_if<tool_id::Builtin>(&value)) return b->name;
     return std::get<tool_id::Mcp>(value).tool;
 }
 
@@ -98,10 +99,10 @@ std::string_view label(AuditAction action) noexcept {
 }
 
 bool ToolRule::allows(const ToolId& tool) const noexcept {
-    if (std::holds_alternative<tool_rule::All>(value)) return true;
-    if (std::holds_alternative<tool_rule::AllBuiltin>(value)) return std::holds_alternative<tool_id::Builtin>(tool.value);
-    if (const auto* s = std::get_if<tool_rule::Server>(&value)) {
-        const auto* mcp = std::get_if<tool_id::Mcp>(&tool.value);
+    if (holds_alternative<tool_rule::All>(value)) return true;
+    if (holds_alternative<tool_rule::AllBuiltin>(value)) return holds_alternative<tool_id::Builtin>(tool.value);
+    if (const auto* s = get_if<tool_rule::Server>(&value)) {
+        const auto* mcp = get_if<tool_id::Mcp>(&tool.value);
         return mcp && mcp->server == s->name;
     }
     return std::get<tool_rule::Tool>(value).id == tool;
@@ -139,7 +140,7 @@ std::string Error::message() const {
 namespace settings::agents {
 
 std::span<const std::string> ModelSpec::entries() const noexcept {
-    if (const auto* one = std::get_if<std::string>(&value)) return {one, 1};
+    if (const auto* one = get_if<std::string>(&value)) return {one, 1};
     return std::get<std::vector<std::string>>(value);
 }
 
@@ -155,7 +156,7 @@ const std::string& ModelInfo::provider_display_name() const noexcept {
 }
 
 bool LoginState::is_running() const noexcept {
-    return std::holds_alternative<login_state::Starting>(value) || std::holds_alternative<login_state::Browser>(value);
+    return holds_alternative<login_state::Starting>(value) || holds_alternative<login_state::Browser>(value);
 }
 
 namespace {
@@ -282,3 +283,11 @@ std::vector<const CheckResult*> GateReport::harmful() const {
 } // namespace settings::updates
 
 } // namespace loa::view
+
+// The view's intent families (`loa/runtime/thin.hpp`).
+LOA_THIN_INSTANTIATE(loa::view::shell::SidebarIntent);
+LOA_THIN_INSTANTIATE_EQ(loa::view::shell::SidebarIntent);
+LOA_THIN_INSTANTIATE(loa::view::shell::Intent);
+LOA_THIN_INSTANTIATE_EQ(loa::view::shell::Intent);
+LOA_THIN_INSTANTIATE(loa::view::session::composer::Intent);
+LOA_THIN_INSTANTIATE_EQ(loa::view::session::composer::Intent);

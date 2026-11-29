@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <limits>
 
+#include "loa/runtime/thin_impl.hpp"
+
 namespace loa::ui::kit::widgets {
 // From `widgets.hpp`, declared here so state code stays free of Qt headers.
 float splitter_width();
@@ -83,7 +85,7 @@ float State::shown_panel_width() const { return std::min(panel_width_, max_panel
 
 std::pair<Task, std::optional<Event>> State::update(Message message) {
     using R = std::pair<Task, std::optional<Event>>;
-    return std::visit(
+    return visit(
         Overloaded{
             [&](msg::Sidebar& m) -> R {
                 auto [task, event] = sidebar_.update(std::move(m.message));
@@ -147,3 +149,6 @@ Task wheel_tabs(std::string_view id, ScrollDelta delta) {
 }
 
 } // namespace loa::ui::shell::layout
+
+LOA_THIN_INSTANTIATE(loa::ui::shell::layout::Message);
+LOA_THIN_INSTANTIATE_EQ(loa::ui::shell::layout::Message);

@@ -71,7 +71,7 @@ struct V {
         if (!loa::ui::kit::testkit::click_label(view, label)) return {};
         std::vector<Message> out;
         for (auto& m : seen)
-            if (!std::holds_alternative<msg::Measured>(m) && !std::holds_alternative<msg::Scrolled>(m)) out.push_back(m);
+            if (!holds_alternative<msg::Measured>(m) && !holds_alternative<msg::Scrolled>(m)) out.push_back(m);
         return out;
     }
 };
@@ -359,6 +359,6 @@ TEST_CASE("transcript view: a dragged selection copies with Ctrl+C") {
     settle();
     std::vector<Message> copies;
     for (auto& m : v.seen)
-        if (std::holds_alternative<msg::Copy>(m)) copies.push_back(m);
+        if (holds_alternative<msg::Copy>(m)) copies.push_back(m);
     CHECK(copies == std::vector<Message>{msg::Copy{"select these words"}});
 }

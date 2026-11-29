@@ -447,7 +447,7 @@ TEST_CASE("usage reads its source and spends a saved reset") {
     TestApp test;
     test.send(sidebar(nav::OpenUsage{}));
     REQUIRE(test.app->windows.overlay.has_value());
-    CHECK(std::holds_alternative<overlay::Usage>(*test.app->windows.overlay));
+    CHECK(holds_alternative<overlay::Usage>(*test.app->windows.overlay));
     test.send(msg::Usage{usage::msg::Toggle{"anthropic"}});
     // What the "Use a reset" button sends.
     test.send(msg::Usage{usage::msg::Spend{"anthropic/c1"}});

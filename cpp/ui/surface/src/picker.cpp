@@ -73,13 +73,13 @@ void FilePicker::enter(Path dir) {
 }
 
 std::optional<Path> FilePicker::update(Message message) {
-    if (std::holds_alternative<msg::Up>(message)) {
+    if (holds_alternative<msg::Up>(message)) {
         if (has_parent()) enter(dir_.parent_path());
-    } else if (auto* e = std::get_if<msg::Enter>(&message)) {
+    } else if (auto* e = get_if<msg::Enter>(&message)) {
         enter(std::move(e->dir));
-    } else if (auto* c = std::get_if<msg::Choose>(&message)) {
+    } else if (auto* c = get_if<msg::Choose>(&message)) {
         return std::move(c->file);
-    } else if (auto* p = std::get_if<msg::PathChanged>(&message)) {
+    } else if (auto* p = get_if<msg::PathChanged>(&message)) {
         path_ = std::move(p->path);
     } else {
         Path path = expand_with(trim(path_), loa::runtime::fs::home());

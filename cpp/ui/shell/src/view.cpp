@@ -450,13 +450,13 @@ void ShellView::render(const layout::State& state) {
 
 void ShellView::apply(const Task& task) {
     for (const auto& o : task.ops) {
-        if (const auto* s = std::get_if<op::SnapTo>(&o); s && s->id == layout::PANEL_TABS_ID && s->x) {
+        if (const auto* s = get_if<op::SnapTo>(&o); s && s->id == layout::PANEL_TABS_ID && s->x) {
             // Applied now if the bar has a range, else once the next build lays the tabs out.
             panel_tabs_snap_ = s->x;
             if (panel_tabs_bar_ && panel_tabs_bar_->maximum() > 0) emit panel_tabs_bar_->rangeChanged(0, panel_tabs_bar_->maximum());
             continue;
         }
-        const auto* f = std::get_if<op::Focus>(&o);
+        const auto* f = get_if<op::Focus>(&o);
         if (!f || f->id != sidebar::SEARCH_ID) continue;
         // Not placed yet (the frame is hidden): the next render focuses it.
         if (search_->isVisible()) search_->setFocus();
@@ -925,8 +925,8 @@ void PaletteView::render(const palette::State& state) {
 
 void PaletteView::apply(const Task& task) {
     for (const auto& o : task.ops) {
-        if (const auto* f = std::get_if<op::Focus>(&o); f && f->id == palette::INPUT_ID) input_->setFocus();
-        if (const auto* s = std::get_if<op::ScrollTo>(&o); s && s->id == palette::LIST_ID && s->y) {
+        if (const auto* f = get_if<op::Focus>(&o); f && f->id == palette::INPUT_ID) input_->setFocus();
+        if (const auto* s = get_if<op::ScrollTo>(&o); s && s->id == palette::LIST_ID && s->y) {
             const QSignalBlocker block(scroll_->verticalScrollBar());
             scroll_->verticalScrollBar()->setValue(px(*s->y));
         }

@@ -29,7 +29,7 @@ Loaded read(const session::Library& library, bool scan, const std::vector<std::s
         auto listings = library.store().list();
         if (listings)
             for (const auto& listing : *listings) {
-                const auto* info = std::get_if<bus::SessionInfo>(&listing);
+                const auto* info = get_if<bus::SessionInfo>(&listing);
                 if (!info || open.contains(info->id)) continue;
                 if (auto dom = library.load(info->id)) loaded.links.insert_or_assign(info->id, Link::of(*dom));
             }

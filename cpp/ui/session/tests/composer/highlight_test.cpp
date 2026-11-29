@@ -11,7 +11,7 @@ namespace {
 std::vector<std::pair<std::string, std::string>> kinds(std::string_view line, bool first) {
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& s : spans(line, first, 0)) {
-        std::string kind = std::visit(
+        std::string kind = visit(
             []<class H>(const H&) -> std::string {
                 if constexpr (std::is_same_v<H, highlight::Command>) return "command";
                 else if constexpr (std::is_same_v<H, highlight::Mention>) return "mention";

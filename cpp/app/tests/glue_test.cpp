@@ -91,7 +91,7 @@ TEST_CASE("usage: the window's state") {
     auto [task, event] = state.update(usage::msg::Loaded{read_file(fs::path(LOA_GOLDEN_DIR) / "app/usage.json")});
     CHECK(task.empty());
     REQUIRE(event.has_value());
-    const auto* meter = std::get_if<usage::event::Meter>(&*event);
+    const auto* meter = get_if<usage::event::Meter>(&*event);
     REQUIRE(meter != nullptr);
     CHECK(meter->meter == std::optional<loa::view::shell::UsageMeter>(loa::view::shell::UsageMeter{0.51F, "7d"}));
     REQUIRE(state.usage().has_value());
@@ -120,7 +120,7 @@ TEST_CASE("usage: the window's state") {
 
     auto close = state.update(usage::msg::Close{});
     REQUIRE(close.second.has_value());
-    CHECK(std::holds_alternative<usage::event::Close>(*close.second));
+    CHECK(holds_alternative<usage::event::Close>(*close.second));
 }
 
 TEST_CASE("usage: a read sets the sidebar meter and Close leaves the window") {
@@ -207,7 +207,7 @@ TEST_CASE("keys: panel and view commands") {
     CHECK(app.ctx.shell.project_tabs());
     auto focus = app.command(palette::CommandId("focus.previous"));
     REQUIRE(focus.ops.size() == 1);
-    CHECK(std::get<ui_op::FocusNext>(focus.ops[0]).forward == false);
+    CHECK(get<ui_op::FocusNext>(focus.ops[0]).forward == false);
     test.command("palette.toggle");
     CHECK(app.palette.is_open());
 }

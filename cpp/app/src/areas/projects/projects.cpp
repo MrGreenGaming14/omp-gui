@@ -240,7 +240,7 @@ Task State::choose_folder(const Ctx& ctx, std::filesystem::path start, Pick pick
 }
 
 Task State::screen_event(screen::Intent event, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](vs::intent::SaveSettings& s) -> Task {
                 auto settings = settings_from_view(std::move(s.settings));
@@ -314,7 +314,7 @@ Task State::screen_event(screen::Intent event, Ctx& ctx) {
 }
 
 Task State::form_event(screen::CreateIntent event, Ctx& ctx) {
-    return std::visit(
+    return visit(
         overloaded{
             [&](vs::create_intent::ChooseFolder& c) {
                 return choose_folder(ctx, std::filesystem::path(c.folder), pick::Form{});
@@ -378,11 +378,11 @@ Task State::command(std::string_view arg, Ctx& ctx) {
 
 Task State::update_typed(Message message, Ctx& ctx) {
     // A "New chat" that didn't start a session (no harness) is dropped.
-    if (!std::holds_alternative<msg::Screen>(message)) {
+    if (!holds_alternative<msg::Screen>(message)) {
         std::scoped_lock lock(new_chat_mutex_);
         new_chat_.reset();
     }
-    return std::visit(
+    return visit(
         overloaded{
             [&](to::projects::Open& o) { return open(std::move(o.project), ctx); },
             [&](msg::Listed& l) -> Task {
@@ -428,7 +428,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
             [&](msg::Saved& s) -> Task {
                 if (screen_ && screen_->project() == s.project) {
                     auto settings = settings_to_view(s.settings);
-                    std::visit(overloaded{
+                    visit(overloaded{
                                    [&](saving::Stored& stored) {
                                        std::optional<std::string> text;
                                        if (stored.ideas) text = stored.ideas->text;
@@ -456,7 +456,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 return Task::none();
             },
             [&](msg::Rebuild& r) -> Task {
-                return std::visit(overloaded{
+                return visit(overloaded{
                                       [&](lp::rebuild_outcome::Rebuilt&) {
                                           std::vector<Task> tasks;
                                           tasks.push_back(refresh_contexts());
@@ -533,7 +533,7 @@ Task State::update_typed(Message message, Ctx& ctx) {
                 }
                 if (!*f.result) return Task::none();
                 auto chosen = std::move(**f.result);
-                if (std::holds_alternative<pick::Form>(f.pick)) {
+                if (holds_alternative<pick::Form>(f.pick)) {
                     if (creating_) creating_->set_folder(chosen.string());
                     return Task::none();
                 }
@@ -624,7 +624,7 @@ std::optional<HostToolSet> State::host_tools(const contracts::SessionConfig&, co
 
 Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
     namespace se = app_runtime::session_event;
-    return std::visit(
+    return visit(
         overloaded{
             [&](const se::TurnEnded& e) -> Task {
                 (void)service_.notify(e.session.as_str());
@@ -647,7 +647,7 @@ Task State::on_session_event(const SessionEvent& event, Ctx& ctx) {
             },
             // A session moved between projects.
             [&](const se::Patch& p) -> Task {
-                const auto* set = p.patch ? std::get_if<core::op::Set>(&p.patch->op) : nullptr;
+                const auto* set = p.patch ? get_if<core::op::Set>(&p.patch->op) : nullptr;
                 if (!set || set->name != core::attr::PROJECT) return Task::none();
                 sync_chip(ctx);
                 return list();

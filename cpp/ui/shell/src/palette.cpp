@@ -5,6 +5,8 @@
 #include <numeric>
 #include <tuple>
 
+#include "loa/runtime/thin_impl.hpp"
+
 namespace loa::ui::kit::widgets {
 // From `virtual_list.hpp`, declared here so state code stays free of Qt headers.
 std::optional<float> scroll_target(float offset, float height, float top, float bottom);
@@ -51,7 +53,7 @@ std::pair<Task, std::optional<Event>> State::update(Message message) {
         open_ = false;
         return {Task::none(), was_open ? std::optional<Event>(event::Closed{}) : std::nullopt};
     };
-    return std::visit(
+    return visit(
         Overloaded{
             [&](msg::Open) -> R { return {open(false), std::nullopt}; },
             [&](msg::OpenShortcuts) -> R { return {open(true), std::nullopt}; },
@@ -180,3 +182,6 @@ void State::refilter() {
 }
 
 } // namespace loa::ui::shell::palette
+
+LOA_THIN_INSTANTIATE(loa::ui::shell::palette::Message);
+LOA_THIN_INSTANTIATE_EQ(loa::ui::shell::palette::Message);

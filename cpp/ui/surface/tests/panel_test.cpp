@@ -94,7 +94,7 @@ TEST_CASE("tab messages route to their surface and capture choices ask the app o
     auto [task, event] = panel.update(pm::Surface{tab->info_.uri, msg::Panel{{16, 8}}});
     REQUIRE(task.work.size() == 1);
     CHECK(task.work[0].uri == tab->info_.uri);
-    CHECK(std::holds_alternative<work::Send>(task.work[0].work));
+    CHECK(holds_alternative<work::Send>(task.work[0].work));
     // Re-attaching an open surface only activates it.
     (void)panel.update(pm::Launcher{});
     CHECK(panel.attach(tab, "browser").empty());

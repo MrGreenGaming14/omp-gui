@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 
+#include "loa/runtime/thin_impl.hpp"
+
 namespace loa::ui::terminal {
 
 // ---- Canvas geometry --------------------------------------------------------------------------
@@ -27,7 +29,7 @@ std::pair<ViewportCell, Side> Metrics::cell_at(float px, float py, GridSize grid
 // ---- Targets and input --------------------------------------------------------------------------
 
 std::string target_title(const Target& target) {
-    if (const auto* remote = std::get_if<Remote>(&target)) return remote->host;
+    if (const auto* remote = get_if<Remote>(&target)) return remote->host;
     const auto& cwd = std::get<LocalShell>(target).cwd;
     auto name = cwd.filename();
     if (name.empty()) name = cwd.parent_path().filename();
@@ -96,24 +98,24 @@ struct State::Tab {
 
     // Messages for this tab; a channel that arrives for a closed tab hangs up as it drops.
     Task update(Message message) {
-        if (auto* m = std::get_if<msg::Opened>(&message)) {
+        if (auto* m = get_if<msg::Opened>(&message)) {
             if (opened || !m->channel || !m->channel->reader || !m->channel->writer) return {};
             opened = true;
             status = Status::running();
             auto channel = std::make_shared<PtyChannel>(std::move(*m->channel));
             return {{op::Drive{id, std::move(channel), input}}};
         }
-        if (auto* m = std::get_if<msg::Output>(&message)) {
+        if (auto* m = get_if<msg::Output>(&message)) {
             if (m->read) {
-                if (const auto* data = std::get_if<port::channel_read::Data>(&*m->read)) return output(data->bytes);
+                if (const auto* data = get_if<port::channel_read::Data>(&*m->read)) return output(data->bytes);
             } else if (status.kind != Status::Kind::Failed) {
                 // The first failure is the one worth reading.
                 status = Status::failed(std::move(m->read.error()));
             }
             return {};
         }
-        if (auto* m = std::get_if<msg::Canvas>(&message)) return canvas(std::move(m->event));
-        if (auto* m = std::get_if<msg::Paste>(&message); m && m->text) {
+        if (auto* m = get_if<msg::Canvas>(&message)) return canvas(std::move(m->event));
+        if (auto* m = get_if<msg::Paste>(&message); m && m->text) {
             send(inputs::Bytes{encode_paste(*m->text, emulator.mode())});
             emulator.scroll_display(Scroll::bottom());
         }
@@ -125,10 +127,10 @@ struct State::Tab {
         emulator.advance(bytes);
         Task task;
         for (auto& e : emulator.take_events()) {
-            if (auto* w = std::get_if<event::PtyWrite>(&e)) send(inputs::Bytes{std::move(w->bytes)});
-            else if (auto* t = std::get_if<event::Title>(&e)) title = std::move(t->title);
-            else if (std::holds_alternative<event::ResetTitle>(e)) title = target_title(target);
-            else if (auto* c = std::get_if<event::ClipboardStore>(&e))
+            if (auto* w = get_if<event::PtyWrite>(&e)) send(inputs::Bytes{std::move(w->bytes)});
+            else if (auto* t = get_if<event::Title>(&e)) title = std::move(t->title);
+            else if (holds_alternative<event::ResetTitle>(e)) title = target_title(target);
+            else if (auto* c = get_if<event::ClipboardStore>(&e))
                 task.ops.emplace_back(op::WriteClipboard{std::move(c->text), c->type == ClipboardType::Selection});
         }
         return task;
@@ -136,7 +138,7 @@ struct State::Tab {
 
     Task canvas(CanvasEvent event) {
         const TermMode mode = emulator.mode();
-        if (auto* k = std::get_if<canvas_event::KeyPress>(&event)) {
+        if (auto* k = get_if<canvas_event::KeyPress>(&event)) {
             const auto typed = k->text ? std::optional<std::string_view>(*k->text) : std::nullopt;
             const auto action = key_action(k->key, k->modifiers, typed, mode);
             if (!action) return {};
@@ -151,7 +153,7 @@ struct State::Tab {
             case KeyAction::Kind::Paste: return {{op::ReadClipboard{id}}};
             case KeyAction::Kind::Scroll: emulator.scroll_display(action->scroll); break;
             }
-        } else if (auto* s = std::get_if<canvas_event::Scroll>(&event)) {
+        } else if (auto* s = get_if<canvas_event::Scroll>(&event)) {
             // Full screen programs (less, vim) get arrow keys for the wheel.
             if (mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !mode.intersects(TermMode::MOUSE_MODE)) {
                 const Bytes key{0x1b, static_cast<std::uint8_t>(mode.contains(TermMode::APP_CURSOR) ? 'O' : '['),
@@ -162,11 +164,11 @@ struct State::Tab {
             } else {
                 emulator.scroll_display(Scroll::lines(s->lines));
             }
-        } else if (auto* st = std::get_if<canvas_event::SelectStart>(&event)) {
+        } else if (auto* st = get_if<canvas_event::SelectStart>(&event)) {
             emulator.select_start(st->kind, st->cell, st->side);
-        } else if (auto* up = std::get_if<canvas_event::SelectUpdate>(&event)) {
+        } else if (auto* up = get_if<canvas_event::SelectUpdate>(&event)) {
             emulator.select_update(up->cell, up->side);
-        } else if (std::holds_alternative<canvas_event::SelectEnd>(event)) {
+        } else if (holds_alternative<canvas_event::SelectEnd>(event)) {
             if (auto text = emulator.selection_text()) return {{op::WriteClipboard{std::move(*text), true}}};
         }
         return {};
@@ -232,21 +234,21 @@ void State::show(TabId id) {
 }
 
 Task State::update(Message message) {
-    if (std::holds_alternative<msg::NewTab>(message)) return open(Target{new_tab_}).second;
-    if (const auto* m = std::get_if<msg::Select>(&message)) {
+    if (holds_alternative<msg::NewTab>(message)) return open(Target{new_tab_}).second;
+    if (const auto* m = get_if<msg::Select>(&message)) {
         show(m->tab);
         return {};
     }
-    if (const auto* m = std::get_if<msg::Canvas>(&message)) {
-        if (const auto* r = std::get_if<canvas_event::Resized>(&m->event)) {
+    if (const auto* m = get_if<msg::Canvas>(&message)) {
+        if (const auto* r = get_if<canvas_event::Resized>(&m->event)) {
             grid_ = r->grid;
             show(m->tab);
             return {};
         }
     }
     std::optional<TabId> closing;
-    if (const auto* m = std::get_if<msg::Close>(&message)) closing = m->tab;
-    if (const auto* m = std::get_if<msg::Output>(&message); m && m->read && std::holds_alternative<port::channel_read::Closed>(*m->read))
+    if (const auto* m = get_if<msg::Close>(&message)) closing = m->tab;
+    if (const auto* m = get_if<msg::Output>(&message); m && m->read && holds_alternative<port::channel_read::Closed>(*m->read))
         closing = m->tab;
     if (closing) {
         // Dropping the tab hangs up its program; its neighbour becomes active.
@@ -262,7 +264,7 @@ Task State::update(Message message) {
         }
         return {};
     }
-    const TabId id = std::visit(
+    const TabId id = visit(
         [](const auto& m) -> TabId {
             if constexpr (requires { m.tab; }) return m.tab;
             else return {};
@@ -273,3 +275,5 @@ Task State::update(Message message) {
 }
 
 } // namespace loa::ui::terminal
+
+LOA_THIN_INSTANTIATE(loa::ui::terminal::Message);
