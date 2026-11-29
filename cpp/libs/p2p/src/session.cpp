@@ -398,11 +398,6 @@ pb::Frame once(Parts& parts, const NodeId& peer, const pb::Frame& frame) {
     return must(wire::expect<pb::Frame>(*wire::open_gated(parts, peer, wire::SESSION, frame).stream.recv));
 }
 
-// Mirrors take no requests: the owner orders the session.
-Result<> refuse(const bus::SessionId&, const bus::NodeKey&, const core::Draft&, const core::Dom&) {
-    return fail(Errc::permission_denied, "this node does not own the session");
-}
-
 
 } // namespace
 
@@ -603,7 +598,8 @@ Result<std::unique_ptr<RemoteView>> Node::open_remote(std::string_view peer_text
         if (!first.has_seed()) raise(Errc::protocol, "expected the session seed");
         auto shared = std::make_shared<RemoteView::Shared>();
         auto writer = std::make_shared<bus::SessionWriter>(
-            bus::WriterConfig{bus::SessionId(session), trust::to_bus(peer), trust::to_bus(parts.key()), core::Dom(), nullptr, refuse});
+            bus::WriterConfig{bus::SessionId(session), trust::to_bus(peer), trust::to_bus(parts.key()), core::Dom(), nullptr,
+                              [](auto&&...) -> Result<> { return fail(Errc::permission_denied, "this node does not own the session"); }});
         for (const auto& wire_patch : first.seed().patches())
             if (auto r = mirrored(*shared, *writer, must(wire::patch(wire_patch))); !r) raise(Errc::protocol, r.error().msg);
         shared->source_seq.store(first.seed().source_seq());

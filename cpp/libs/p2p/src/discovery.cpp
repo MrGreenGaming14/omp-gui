@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <ranges>
 #include <stop_token>
 
 #include "loa/runtime/json.hpp"
@@ -41,13 +42,8 @@ std::optional<std::string> dns_name(std::string_view raw) {
                std::ranges::all_of(l, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-'; });
     };
     if (name.size() > 253 || name.find('.') == std::string_view::npos) return std::nullopt;
-    for (std::size_t start = 0;;) {
-        const auto dot = name.find('.', start);
-        if (!label_ok(name.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start)))
-            return std::nullopt;
-        if (dot == std::string_view::npos) break;
-        start = dot + 1;
-    }
+    for (const auto label : std::views::split(name, '.'))
+        if (!label_ok(std::string_view(label.begin(), label.end()))) return std::nullopt;
     return lowered(std::string(name));
 }
 

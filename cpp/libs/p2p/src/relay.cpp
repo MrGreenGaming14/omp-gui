@@ -181,11 +181,11 @@ class RelayClient final : public Relay {
             return false;
         }
         const auto host = url_.host.find(':') == std::string::npos ? url_.host : "[" + url_.host + "]";
-        const auto authority = host + ":" + url_.port;
+        const auto authority = std::format("{}:{}", host, url_.port);
         lws_client_connect_info ci{};
         ci.context = context;
         ci.address = url_.host.c_str();
-        ci.port = std::stoi(url_.port);
+        ci.port = url_.port;
         ci.path = url_.path.c_str();
         ci.host = authority.c_str();
         ci.origin = authority.c_str();
@@ -247,34 +247,17 @@ int on_event(lws* wsi, lws_callback_reasons reason, void*, void* in, std::size_t
 } // namespace
 
 Result<RelayUrl> RelayUrl::parse(std::string_view url) {
-    const auto invalid = [&] { return fail(Errc::invalid_argument, std::format("invalid address \"{}\": not a relay URL", url)); };
+    std::string text(url);
+    const char *scheme = nullptr, *host = nullptr, *path = nullptr;
     RelayUrl out;
-    out.tls = url.starts_with("https://");
-    if (!out.tls && !url.starts_with("http://")) return invalid();
-    const auto rest = url.substr(out.tls ? 8 : 7);
-    const auto slash = rest.find('/');
-    const auto authority = rest.substr(0, slash);
-    std::string path(slash == std::string_view::npos ? "/" : rest.substr(slash));
-    path = path.substr(0, path.find_first_of("?#"));
-    if (authority.empty()) return invalid();
-    std::string_view port;
-    if (authority.front() == '[') {
-        const auto close = authority.find(']');
-        if (close == std::string_view::npos) return invalid();
-        out.host = authority.substr(1, close - 1);
-        if (authority.size() > close + 1) {
-            if (authority[close + 1] != ':') return invalid();
-            port = authority.substr(close + 2);
-        }
-    } else {
-        const auto colon = authority.rfind(':');
-        out.host = authority.substr(0, colon);
-        if (colon != std::string_view::npos) port = authority.substr(colon + 1);
-    }
-    if (out.host.empty() || port.size() > 5 || !std::ranges::all_of(port, [](char c) { return c >= '0' && c <= '9'; }))
-        return invalid();
-    out.port = port.empty() ? (out.tls ? "443" : "80") : std::string(port);
-    out.path = path.substr(0, path.rfind('/') + 1) + "relay";
+    const bool parsed = !lws_parse_uri(text.data(), &scheme, &host, &out.port, &path);
+    out.tls = parsed && std::string_view(scheme) == "https";
+    if (!parsed || (!out.tls && std::string_view(scheme) != "http") || !*host || out.port <= 0 || out.port > 65535)
+        return fail(Errc::invalid_argument, std::format("invalid address \"{}\": not a relay URL", url));
+    out.host = host;
+    std::string_view rest(path); // after the first `/`, or `/` alone
+    rest = rest.substr(0, rest.find_first_of("?#")).substr(rest.starts_with('/') ? 1 : 0);
+    out.path = "/" + std::string(rest.substr(0, rest.rfind('/') + 1)) + "relay";
     return out;
 }
 

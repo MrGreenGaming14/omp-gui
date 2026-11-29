@@ -1,7 +1,7 @@
 // The node itself: keys, pairing over each transport, peers persisted, mDNS records.
 
 #include "fixture.hpp"
-#include "p2p.hpp" // the mDNS record parser is internal; its table is the discovery boundary
+#include "quic.hpp" // the mDNS record and relay URL parsers are internal; their tables are the boundaries
 
 using namespace fixture;
 
@@ -110,4 +110,30 @@ TEST_CASE("mDNS records") {
         R"({"Peer": {"a": {"DNSName": "Box.tail.ts.net.", "Online": true}, "b": {"DNSName": "off.ts.net.", "Online": false},
                      "c": {"DNSName": "bad_name.ts.net."}}})");
     CHECK(names == std::vector<std::string>{"box.tail.ts.net"});
+}
+
+TEST_CASE("relay URLs") {
+    struct Case {
+        std::string_view text;
+        std::optional<quic::RelayUrl> url;
+    };
+    const Case cases[] = {
+        {"http://127.0.0.1:3340", quic::RelayUrl{false, "127.0.0.1", 3340, "/relay"}},
+        {"https://relay.example", quic::RelayUrl{true, "relay.example", 443, "/relay"}},
+        {"https://relay.example/base/x?y#z", quic::RelayUrl{true, "relay.example", 443, "/base/relay"}},
+        {"http://[::1]:5/", quic::RelayUrl{false, "::1", 5, "/relay"}},
+        {"ftp://relay.example", std::nullopt},
+        {"http://", std::nullopt},
+        {"relay.example", std::nullopt},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.text);
+        const auto url = quic::RelayUrl::parse(c.text);
+        REQUIRE(url.has_value() == c.url.has_value());
+        if (!url) continue;
+        CHECK(url->tls == c.url->tls);
+        CHECK(url->host == c.url->host);
+        CHECK(url->port == c.url->port);
+        CHECK(url->path == c.url->path);
+    }
 }

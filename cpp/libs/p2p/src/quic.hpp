@@ -38,7 +38,7 @@ using Credentials = std::unique_ptr<std::remove_pointer_t<gnutls_certificate_cre
 struct RelayUrl {
     bool tls = false;
     std::string host;
-    std::string port;
+    int port = 0;
     std::string path; // the URL's path joined with `relay` (iroh `RELAY_RELATIVE_PATH`)
 
     // `http://` or `https://` URLs only, like iroh `RelayUrl`.

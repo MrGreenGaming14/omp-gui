@@ -33,3 +33,4 @@ target_link_libraries(loa_p2p PUBLIC loa::runtime loa::trust loa::core loa::bus
 
 loa_add_test(p2p SOURCES tests/p2p_test.cpp tests/protocols_test.cpp LINK loa::p2p loa::bus loa::core)
 target_include_directories(loa_p2p_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(loa_p2p_tests PRIVATE loa::ngtcp2)
