@@ -1,4 +1,4 @@
-#include "loa/harness/omp2/mapper.hpp"
+#include "mapper.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -7,8 +7,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "loa/harness/kit/rpc.hpp"
-#include "../kit/try.hpp"
 
 namespace loa::harness::omp2 {
 namespace {
@@ -22,9 +20,9 @@ enum class Rule { Root, Flatten, Assistant, Element, Ext };
 enum class TargetKind { Unset, Root, Flat, Assistant, Node };
 struct ResolvedRule { Rule rule; std::optional<Element> element; };
 
-AdapterError bad(std::string_view what) { return AdapterError::Protocol{"malformed omp2 event: " + std::string(what)}; }
-AdapterError unknown(Handle h) {
-    return AdapterError::Protocol{"omp2 named node " + std::to_string(h.value) + ", which it never inserted"};
+loa::Error bad(std::string_view what) { return ::loa::Error(::loa::Errc::protocol, "malformed omp2 event: " + std::string(what)); }
+loa::Error unknown(Handle h) {
+    return ::loa::Error(::loa::Errc::protocol, "omp2 named node " + std::to_string(h.value) + ", which it never inserted");
 }
 std::string x(std::string_view prop) { return "x-" + std::string(prop); }
 Value handle_value(Handle h) {
@@ -159,7 +157,7 @@ template <typename Map, typename Pred> void erase_where(Map& map, Pred pred) {
 } // namespace
 
 struct Omp2Mapper::Impl {
-    using Result = contracts::Result<>;
+    using Result = loa::Result<>;
     struct Target {
         TargetKind kind = TargetKind::Unset;
         Id id{};
@@ -204,9 +202,9 @@ struct Omp2Mapper::Impl {
 
     explicit Impl(kit::TurnLedger<std::string> ledger) : ledger_(std::move(ledger)) {}
 
-    contracts::Result<Id> begin(const DomWriter& w, const contracts::Prompt& prompt) {
+    loa::Result<Id> begin(const DomWriter& w, const contracts::Prompt& prompt) {
         Attrs attrs{{std::string(attr::STATUS), "running"}, {std::string(attr::STARTED), w.now()}};
-        LOA_COMMIT(turn, w.commit(Draft{Draft::Insert{ledger_.session, turn_index(), ElementKind::Turn, std::move(attrs), {}}}));
+        LOA_COMMIT(turn, w.commit(Draft{ledger_.session, core::op::Insert{ledger_.session, turn_index(), ElementKind::Turn, std::move(attrs), {}}}));
         Attrs user{{std::string(attr::ROLE), "user"}, {std::string(attr::STATUS), "done"}, {std::string(attr::BY), prompt.by}};
         LOA_COMMIT(message, w.insert(*turn, ElementKind::Message, std::move(user), prompt.text));
         pending_ = std::pair{*turn, std::optional<Id>{*message}};
@@ -310,7 +308,7 @@ struct Omp2Mapper::Impl {
         return {};
     }
 
-    contracts::Result<const Node*> node(Handle h) const {
+    loa::Result<const Node*> node(Handle h) const {
         if (auto it = tree_.find(h); it != tree_.end()) return &it->second;
         return std::unexpected(unknown(h));
     }
@@ -340,7 +338,7 @@ struct Omp2Mapper::Impl {
         ids_.insert_or_assign(h, id);
         back_.insert_or_assign(id, std::pair{h, parent});
     }
-    contracts::Result<std::pair<Id, std::optional<ElementKind>>> app_parent_of(Handle at) const {
+    loa::Result<std::pair<Id, std::optional<ElementKind>>> app_parent_of(Handle at) const {
         while (true) {
             LOA_BIND(n, node(at));
             switch ((*n)->target.kind) {
@@ -356,7 +354,7 @@ struct Omp2Mapper::Impl {
         }
     }
     // The app parent of `h`, which must have an omp2 parent.
-    contracts::Result<std::pair<Id, std::optional<ElementKind>>> app_parent(Handle h, std::string_view what) const {
+    loa::Result<std::pair<Id, std::optional<ElementKind>>> app_parent(Handle h, std::string_view what) const {
         const auto& n = tree_.at(h);
         if (!n.parent) return std::unexpected(bad(what));
         return app_parent_of(*n.parent);
@@ -493,7 +491,7 @@ struct Omp2Mapper::Impl {
         else props.emplace_back(prop, value);
         return on_set(w, h, prop, value);
     }
-    contracts::Result<ResolvedRule> rule_of(Handle h) const {
+    loa::Result<ResolvedRule> rule_of(Handle h) const {
         LOA_BIND(n, node(h));
         if (!(*n)->parent) {
             if (h == wire::ROOT) return ResolvedRule{Rule::Root, {}};
@@ -564,7 +562,7 @@ struct Omp2Mapper::Impl {
         };
         auto status = str_attr(attr::STATUS);
         auto call_id = str_attr(attr::CALL_ID);
-        LOA_COMMIT(id, w.commit(Draft{Draft::Insert{app->first, app_index(h), kind(e), std::move(attrs), std::move(text)}}));
+        LOA_COMMIT(id, w.commit(Draft{app->first, core::op::Insert{app->first, app_index(h), kind(e), std::move(attrs), std::move(text)}}));
         bind(h, *id, app->first);
         set_target(h, {TargetKind::Node, *id, e});
         if (e == Element::Turn) turn_seen(*id);
@@ -573,7 +571,7 @@ struct Omp2Mapper::Impl {
         if (e == Element::Call && call_id) calls_.insert_or_assign(std::move(*call_id), *id);
         return {};
     }
-    contracts::Result<std::optional<Id>> bind_pending(const DomWriter& w, Handle h, Element e, Id parent) {
+    loa::Result<std::optional<Id>> bind_pending(const DomWriter& w, Handle h, Element e, Id parent) {
         if (!pending_) return std::optional<Id>{};
         Id id;
         if (e == Element::Turn && parent == ledger_.session) id = pending_->first;
@@ -596,7 +594,7 @@ struct Omp2Mapper::Impl {
         LOA_BIND(app, app_parent(h, "an element without a parent"));
         Attrs attrs{{std::string(attr::HARNESS), "omp2"}, {std::string(attr::TYPE), n.tag.name}, {std::string(HANDLE_ATTR), handle_value(h)}};
         for (const auto& [prop, value] : n.props) if (auto converted = to_value(value)) attrs.insert_or_assign(x(prop), *converted);
-        LOA_COMMIT(id, w.commit(Draft{Draft::Insert{app->first, app_index(h), ElementKind::Ext, std::move(attrs), n.content.value_or("")}}));
+        LOA_COMMIT(id, w.commit(Draft{app->first, core::op::Insert{app->first, app_index(h), ElementKind::Ext, std::move(attrs), n.content.value_or("")}}));
         bind(h, *id, app->first);
         set_target(h, {TargetKind::Node, *id, {}});
         return {};
@@ -607,7 +605,7 @@ struct Omp2Mapper::Impl {
             name = x(prop);
             value = to_value(v);
         }
-        LOA_CHECK_COMMIT(w.commit(Draft{Draft::Set{id, name, value}}));
+        LOA_CHECK_COMMIT(w.commit(Draft{id, core::op::Set{name, value}}));
         if (name != attr::STATUS || !value || !value->as_str()) return {};
         const auto status = *value->as_str();
         const bool terminal = status == "done" || status == "error" || status == "cancelled";
@@ -648,7 +646,7 @@ struct Omp2Mapper::Impl {
             name = x(prop);
             break;
         }
-        LOA_CHECK_COMMIT(w.commit(Draft{Draft::Set{id, std::move(name), to_value(value)}}));
+        LOA_CHECK_COMMIT(w.commit(Draft{id, core::op::Set{std::move(name), to_value(value)}}));
         return {};
     }
     Result assistant_set(const DomWriter& w, Handle h, std::string_view prop, const Json& value) {
@@ -659,7 +657,7 @@ struct Omp2Mapper::Impl {
         auto status = value.as_string() ? stop_status(*value.as_string()) : "done";
         for (auto id : blocks) {
             if (prop == "stop-reason" && (open_.erase(id) != 0 || status != "done")) LOA_CHECK_COMMIT(w.set(id, attr::STATUS, status));
-            LOA_CHECK_COMMIT(w.commit(Draft{Draft::Set{id, name, to_value(value)}}));
+            LOA_CHECK_COMMIT(w.commit(Draft{id, core::op::Set{name, to_value(value)}}));
         }
         return {};
     }
@@ -673,7 +671,7 @@ struct Omp2Mapper::Impl {
             return {};
         }
         auto it = streams_.find(sid);
-        if (it == streams_.end()) return std::unexpected(AdapterError::Protocol{"omp2 used stream " + std::to_string(sid) + ", which isn't open"});
+        if (it == streams_.end()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "omp2 used stream " + std::to_string(sid) + ", which isn't open"));
         if (operation == wire::StreamOp::Append) {
             if (!text) return std::unexpected(bad("stream append without text"));
             if (auto* s = std::get_if<TextStream>(&it->second)) LOA_CHECK_COMMIT(w.append(s->id, std::move(*text)));
@@ -689,7 +687,7 @@ struct Omp2Mapper::Impl {
         }
         return {};
     }
-    contracts::Result<Stream> stream_target(Handle h, std::string_view prop, std::optional<std::string_view> text) const {
+    loa::Result<Stream> stream_target(Handle h, std::string_view prop, std::optional<std::string_view> text) const {
         LOA_BIND(n, node(h));
         const auto& target = (*n)->target;
         if (target.kind == TargetKind::Unset) return std::unexpected(unknown(h));
@@ -760,9 +758,9 @@ struct Omp2Mapper::Impl {
         return {};
     }
 
-    contracts::Result<std::optional<Reply>> answer(Id decision, const contracts::Answer& answer, const DomWriter& w) {
+    loa::Result<std::optional<Reply>> answer(Id decision, const contracts::Answer& answer, const DomWriter& w) {
         auto it = decisions_.find(decision);
-        if (it == decisions_.end()) return std::unexpected(AdapterError::UnknownDecision{decision});
+        if (it == decisions_.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
         Pending pending = std::move(it->second);
         decisions_.erase(it);
         Reply reply;
@@ -812,14 +810,14 @@ Omp2Mapper Omp2Mapper::from_dom(const Dom& dom) {
     return Omp2Mapper(std::move(impl));
 }
 
-contracts::Result<NodeId> Omp2Mapper::begin(const DomWriter& w, const contracts::Prompt& prompt) { return impl_->begin(w, prompt); }
-contracts::Result<> Omp2Mapper::finish(const DomWriter& w, TurnStatus status) { return impl_->finish(w, status); }
-contracts::Result<std::vector<Reply>> Omp2Mapper::apply(Input input, const DomWriter& w) {
+loa::Result<NodeId> Omp2Mapper::begin(const DomWriter& w, const contracts::Prompt& prompt) { return impl_->begin(w, prompt); }
+loa::Result<> Omp2Mapper::finish(const DomWriter& w, TurnStatus status) { return impl_->finish(w, status); }
+loa::Result<std::vector<Reply>> Omp2Mapper::apply(Input input, const DomWriter& w) {
     if (auto* event = std::get_if<wire::DomEvent>(&input)) LOA_CHECK_COMMIT(impl_->dom(w, std::move(*event)));
     else LOA_CHECK_COMMIT(impl_->frame(w, std::move(std::get<wire::Frame>(input))));
     return std::vector<Reply>{};
 }
-contracts::Result<std::optional<Reply>> Omp2Mapper::answer(NodeId decision, const contracts::Answer& answer, const DomWriter& w) {
+loa::Result<std::optional<Reply>> Omp2Mapper::answer(NodeId decision, const contracts::Answer& answer, const DomWriter& w) {
     return impl_->answer(decision, answer, w);
 }
 const kit::TurnLedger<std::string>& Omp2Mapper::ledger() const { return impl_->ledger_; }

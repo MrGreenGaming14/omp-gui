@@ -9,13 +9,10 @@
 
 #include <array>
 #include <cstdint>
-#include <expected>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <variant>
 
 #include "loa/core/value.hpp"
 #include "loa/runtime/error.hpp"
@@ -127,52 +124,11 @@ struct ElementSpec {
 
 [[nodiscard]] const ElementSpec& spec(ElementKind kind) noexcept;
 
-namespace schema_error {
-struct Parent {
-    ElementKind child;
-    // `nullopt` is the document.
-    std::optional<ElementKind> parent;
-    friend bool operator==(const Parent&, const Parent&) = default;
-};
-struct UnknownAttr {
-    ElementKind kind;
-    std::string name;
-    friend bool operator==(const UnknownAttr&, const UnknownAttr&) = default;
-};
-struct Type {
-    ElementKind kind;
-    std::string name;
-    ValueType expected;
-    ValueType got;
-    friend bool operator==(const Type&, const Type&) = default;
-};
-struct EnumValue {
-    ElementKind kind;
-    std::string name;
-    std::string value;
-    friend bool operator==(const EnumValue&, const EnumValue&) = default;
-};
-struct Required {
-    ElementKind kind;
-    std::string_view name;
-    friend bool operator==(const Required&, const Required&) = default;
-};
-struct TextType {
-    friend bool operator==(const TextType&, const TextType&) = default;
-};
-} // namespace schema_error
-
-using SchemaError = std::variant<schema_error::Parent, schema_error::UnknownAttr, schema_error::Type,
-                                 schema_error::EnumValue, schema_error::Required, schema_error::TextType>;
-
-[[nodiscard]] std::string to_string(const SchemaError& e);
-[[nodiscard]] loa::Error to_error(const SchemaError& e);
-
 // Checks that `kind` may be inserted under `parent` (`nullopt` is the document)
 // with `attrs`.
-[[nodiscard]] std::expected<void, SchemaError> validate_insert(std::optional<ElementKind> parent, ElementKind kind,
+[[nodiscard]] Result<> validate_insert(std::optional<ElementKind> parent, ElementKind kind,
                                                               const Attrs& attrs);
 // Checks a `set` of `name` on an element of `kind`. `nullptr` clears.
-[[nodiscard]] std::expected<void, SchemaError> validate_set(ElementKind kind, std::string_view name, const Value* value);
+[[nodiscard]] Result<> validate_set(ElementKind kind, std::string_view name, const Value* value);
 
 } // namespace loa::core

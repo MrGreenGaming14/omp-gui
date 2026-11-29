@@ -7,9 +7,7 @@
 
 #include "loa/core/rewind.hpp"
 #include "loa/core/testkit.hpp"
-#include "loa/core/writer.hpp"
 #include "loa/core/xml.hpp"
-#include "loa/runtime/proto.hpp"
 
 using namespace loa::core;
 using testkit::DomFixture;
@@ -30,62 +28,55 @@ std::string a(std::string_view s) { return std::string(s); }
 
 } // namespace
 
-TEST_CASE("apply cases (tests.rs apply_cases)") {
+TEST_CASE("patch sequences -> DOM") {
     struct Case {
         const char* name;
         std::function<Patch(const Dom&)> patch;
-        int expected; // ApplyError index, or -1 for success
-        int schema = -1; // SchemaError index for apply_error::Schema
+        const char* error; // expected message fragment, nullptr for success
     };
-    using E = ApplyError;
-    auto idx = [](auto t) { return static_cast<int>(E(t).index()); };
-    const int sequence = idx(apply_error::Sequence{}), missing = idx(apply_error::MissingNode{}),
-              reused = idx(apply_error::IdReused{}), root = idx(apply_error::RootExists{}),
-              index = idx(apply_error::Index{}), schema = idx(apply_error::Schema{});
     const std::vector<Case> cases = {
-        {"append", [](const Dom& d) { return d.prepare(Draft::append(MSG, " there"), 0); }, -1},
-        {"set text", [](const Dom& d) { return d.prepare(Draft::set_text(MSG, "new"), 0); }, -1},
-        {"clear text", [](const Dom& d) { return d.prepare(Draft::clear(MSG, a(TEXT)), 0); }, -1},
+        {"append", [](const Dom& d) { return d.prepare(Draft::append(MSG, " there"), 0); }, nullptr},
+        {"set text", [](const Dom& d) { return d.prepare(Draft::set_text(MSG, "new"), 0); }, nullptr},
+        {"clear text", [](const Dom& d) { return d.prepare(Draft::clear(MSG, a(TEXT)), 0); }, nullptr},
         {"insert at 0",
          [](const Dom& d) {
              return d.prepare(Draft::insert_at(TURN, 0, ElementKind::Message, {{a(attr::ROLE), Role::System}}), 0);
          },
-         -1},
+         nullptr},
         {"index past end",
          [](const Dom& d) {
              return d.prepare(Draft::insert_at(TURN, 9, ElementKind::Message, {{a(attr::ROLE), Role::User}}), 0);
          },
-         index},
-        {"x- attribute", [](const Dom& d) { return d.prepare(Draft::set(MSG, "x-uuid", "abc"), 0); }, -1},
+         "is past the children"},
+        {"x- attribute", [](const Dom& d) { return d.prepare(Draft::set(MSG, "x-uuid", "abc"), 0); }, nullptr},
         {"ext keeps any attr",
          [](const Dom& d) {
              return d.prepare(Draft::insert(MSG, ElementKind::Ext,
                                             {{a(attr::HARNESS), "c"}, {"any", Value::Bytes{1}}}, "{}"),
                               0);
          },
-         -1},
-        {"remove subtree", [](const Dom& d) { return d.prepare(Draft::remove(TURN), 0); }, -1},
-        {"seq gap", [](const Dom& d) { return Patch{d.seq() + 2, TURN, 0, op::Remove{}}; }, sequence},
-        {"missing node", [](const Dom& d) { return d.prepare(Draft::append(NodeId{99}, "x"), 0); }, missing},
+         nullptr},
+        {"remove subtree", [](const Dom& d) { return d.prepare(Draft::remove(TURN), 0); }, nullptr},
+        {"seq gap", [](const Dom& d) { return Patch{d.seq() + 2, TURN, 0, op::Remove{}}; }, "expects"},
+        {"missing node", [](const Dom& d) { return d.prepare(Draft::append(NodeId{99}, "x"), 0); }, "doesn't exist"},
         {"second root",
-         [](const Dom& d) { return d.prepare(Draft::insert(NodeId::DOCUMENT, ElementKind::Session), 0); }, root},
+         [](const Dom& d) { return d.prepare(Draft::insert(NodeId::DOCUMENT, ElementKind::Session), 0); }, "already has a root"},
         {"id reused",
          [](const Dom& d) {
              auto p = d.prepare(Draft::insert(TURN, ElementKind::Todo), 0);
              p.node = MSG;
              return p;
          },
-         reused},
-        {"bad parent", [](const Dom& d) { return d.prepare(Draft::insert(NodeId{1}, ElementKind::Input), 0); }, schema,
-         0},
+         "was used before"},
+        {"bad parent", [](const Dom& d) { return d.prepare(Draft::insert(NodeId{1}, ElementKind::Input), 0); }, "<input> can't sit under <session>"},
         {"missing required", [](const Dom& d) { return d.prepare(Draft::insert(TURN, ElementKind::Message), 0); },
-         schema, 4},
-        {"bad enum", [](const Dom& d) { return d.prepare(Draft::set(MSG, a(attr::ROLE), "robot"), 0); }, schema, 3},
+         "requires attribute `role`"},
+        {"bad enum", [](const Dom& d) { return d.prepare(Draft::set(MSG, a(attr::ROLE), "robot"), 0); }, "doesn't allow `robot`"},
         {"bad type", [](const Dom& d) { return d.prepare(Draft::set(TURN, a(attr::STARTED), "yesterday"), 0); },
-         schema, 2},
-        {"unknown attr", [](const Dom& d) { return d.prepare(Draft::set(TURN, "colour", "red"), 0); }, schema, 1},
-        {"clear required", [](const Dom& d) { return d.prepare(Draft::clear(MSG, a(attr::ROLE)), 0); }, schema, 4},
-        {"text takes a string", [](const Dom& d) { return d.prepare(Draft::set(MSG, a(TEXT), 1), 0); }, schema, 5},
+         "expects Int, got Str"},
+        {"unknown attr", [](const Dom& d) { return d.prepare(Draft::set(TURN, "colour", "red"), 0); }, "has no attribute `colour`"},
+        {"clear required", [](const Dom& d) { return d.prepare(Draft::clear(MSG, a(attr::ROLE)), 0); }, "requires attribute"},
+        {"text takes a string", [](const Dom& d) { return d.prepare(Draft::set(MSG, a(TEXT), 1), 0); }, "takes a string"},
     };
     for (const auto& c : cases) {
         CAPTURE(c.name);
@@ -95,14 +86,12 @@ TEST_CASE("apply cases (tests.rs apply_cases)") {
         const auto checked = dom.check(patch);
         const auto applied = dom.apply(patch);
         CHECK(checked == applied);
-        if (c.expected < 0) {
+        if (!c.error) {
             REQUIRE(applied.has_value());
             CHECK(dom.seq() == before.seq() + 1);
         } else {
             REQUIRE_FALSE(applied.has_value());
-            CHECK(static_cast<int>(applied.error().index()) == c.expected);
-            if (c.schema >= 0)
-                CHECK(static_cast<int>(std::get<apply_error::Schema>(applied.error()).error.index()) == c.schema);
+            CHECK(applied.error().msg.find(c.error) != std::string::npos);
             CHECK(dom == before);
         }
     }
@@ -112,8 +101,6 @@ TEST_CASE("apply cases (tests.rs apply_cases)") {
     CHECK(dom.size() == 1);
     CHECK_FALSE(dom.contains(MSG));
     CHECK(dom.prepare(Draft::insert(NodeId{1}, ElementKind::Turn), 0).node > MSG);
-    CHECK(to_string(ApplyError(apply_error::Schema{schema_error::Parent{ElementKind::Input, ElementKind::Session}})) ==
-          "<input> can't sit under <session>");
 }
 
 TEST_CASE("from_parts and MemorySink round trip") {
@@ -121,10 +108,10 @@ TEST_CASE("from_parts and MemorySink round trip") {
     std::vector<Node> nodes;
     for (const Node& n : dom.iter()) nodes.push_back(n);
     CHECK(Dom::from_parts(nodes, dom.next_id(), dom.seq()).value() == dom);
-    CHECK(std::holds_alternative<parts_error::NextId>(Dom::from_parts(nodes, MSG, 0).error()));
+    CHECK(Dom::from_parts(nodes, MSG, 0).error().code == loa::Errc::corrupt);
     auto detached = nodes;
     detached[1].children.clear();
-    CHECK(Dom::from_parts(detached, dom.next_id(), 0).error() == PartsError(parts_error::Unreachable{MSG}));
+    CHECK(Dom::from_parts(detached, dom.next_id(), 0).error().msg.find("unreachable") != std::string::npos);
 
     MemorySink sink;
     const DomWriter w = DomWriter(sink).at(7);
@@ -139,7 +126,7 @@ TEST_CASE("from_parts and MemorySink round trip") {
     CHECK(sink.dom().get(turn)->int_attr(attr::ENDED) == 7);
 }
 
-TEST_CASE("xml golden (tests.rs xml_golden)") {
+TEST_CASE("xml render") {
     auto f = DomFixture::new_session();
     f.message(Role::User, "hi").call("bash", {{"x-n", 1.0}}).decision(DecisionKind::Question);
     const NodeId d = f.last;
@@ -170,7 +157,7 @@ TEST_CASE("xml golden (tests.rs xml_golden)") {
     CHECK(xml::to_string(g.dom).find(R"(x-f.list="[1e16, 1.5e-5, 0.25, -0.0]")") != std::string::npos);
 }
 
-TEST_CASE("rewind cases (tests.rs rewind_cases)") {
+TEST_CASE("rewind") {
     auto running = [](DomFixture& f) {
         f.turn();
         const NodeId turn = f.last;
@@ -211,8 +198,9 @@ TEST_CASE("rewind cases (tests.rs rewind_cases)") {
         auto [turn, call] = running(f);
         const Dom target = f.build();
         f.commit(Draft::remove(turn));
-        CHECK(rewind::plan(f.dom, target).apply ==
-              rewind::Apply(rewind::Fork{target.seq(), rewind::inexpressible::Added{turn}}));
+        const auto fork = std::get<rewind::Fork>(rewind::plan(f.dom, target).apply);
+        CHECK(fork.seq == target.seq());
+        CHECK(fork.why.find(std::to_string(turn.value)) != std::string::npos);
     }
     {
         // An <ext> attribute named `#text` that changed can't be set back.
@@ -223,7 +211,7 @@ TEST_CASE("rewind cases (tests.rs rewind_cases)") {
         for (const Node& n : with.iter()) nodes.push_back(n);
         nodes[1].attrs.insert_or_assign(a(TEXT), Value("y"));
         const Dom other = Dom::from_parts(nodes, with.next_id(), with.seq()).value();
-        CHECK(rewind::drafts(with, other).error() == rewind::Inexpressible(rewind::inexpressible::TextAttr{ext}));
+        CHECK(rewind::drafts(with, other).error().msg.find(std::to_string(ext.value)) != std::string::npos);
     }
 }
 

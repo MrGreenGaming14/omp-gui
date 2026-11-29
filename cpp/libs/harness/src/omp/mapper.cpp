@@ -1,4 +1,4 @@
-#include "loa/harness/omp/mapper.hpp"
+#include "mapper.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -7,11 +7,10 @@
 #include <utility>
 
 #include "loa/core/schema.hpp"
-#include "loa/harness/omp/native.hpp"
-#include "../kit/try.hpp"
+#include "native.hpp"
 
 namespace loa::harness::omp {
-using loa::contracts::Result;
+using loa::Result;
 namespace {
 using namespace loa::core;
 using namespace loa::contracts;
@@ -136,13 +135,13 @@ Result<NodeId> Mapper::open_turn(const Writer& w) {
     std::optional<std::pair<std::string, Prompt>> p;
     if (!queued_.empty()) { p = std::move(queued_.front()); queued_.pop_front(); }
     auto t = ledger_.begin_with(w, p ? &p->second : nullptr);
-    if (!t) return std::unexpected(AdapterError::Commit{t.error()});
+    if (!t) return std::unexpected(::loa::Error(t.error()));
     LOA_CHECK_COMMIT(w.set(*t, attr::STARTED, w.now()));
     turns_.push_back(*t); open_.echo = p.has_value();
     open_.prompt = p ? std::optional<std::string>(std::move(p->first)) : std::nullopt;
     return *t;
 }
-Result<NodeId> Mapper::ensure_turn(const Writer& w) { return turn() ? loa::contracts::Result<NodeId>(*turn()) : open_turn(w); }
+Result<NodeId> Mapper::ensure_turn(const Writer& w) { return turn() ? loa::Result<NodeId>(*turn()) : open_turn(w); }
 Mapper::Result Mapper::close(const Writer& w, NodeId node, Value status) { open_.closed.insert(node); LOA_CHECK_COMMIT(w.set(node, attr::STATUS, std::move(status))); return {}; }
 Mapper::Result Mapper::finish(const Writer& w, TurnStatus status) {
     if (!turn()) return {};
@@ -447,7 +446,7 @@ Mapper::Result Mapper::ui(const Writer& w, const rpc::UiRequest& request) {
 
 Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
     auto it = open_.requests.find(decision);
-    if (it == open_.requests.end()) return std::unexpected(AdapterError::UnknownDecision{decision});
+    if (it == open_.requests.end()) return std::unexpected(::loa::Error(::loa::Errc::not_found, "unknown decision " + ::loa::core::to_string(decision)));
     const auto& req = it->second;
     auto id = rpc::ui_id(req);
     const std::string* first = answer.values.empty() ? nullptr : &answer.values.front();
@@ -474,7 +473,7 @@ Result<Reply> Mapper::reply(NodeId decision, const Answer& answer) const {
     }, req);
     if (auto* s = std::get_if<rpc::ui::Select>(&req); s && Approval::of(s->options) && first &&
         std::holds_alternative<rpc::ui_response::Cancelled>(response))
-        return std::unexpected(AdapterError::Protocol{"`" + *first + "` isn't an answer to this decision"});
+        return std::unexpected(::loa::Error(::loa::Errc::protocol, "`" + *first + "` isn't an answer to this decision"));
     std::optional<std::string> steer;
     if (approval && first && *first == answer::DENY && answer.reason && !blank(*answer.reason)) {
         auto reason = *answer.reason;
@@ -517,7 +516,7 @@ Mapper::Result Mapper::prompt_result(const Writer& w, const rpc::event::PromptRe
     if (queued != queued_.end()) {
         Prompt prompt = std::move(queued->second); queued_.erase(queued);
         auto t = w.insert(session(), ElementKind::Turn, Attrs{{std::string(attr::STATUS), status}});
-        if (!t) return std::unexpected(AdapterError::Commit{t.error()});
+        if (!t) return std::unexpected(::loa::Error(t.error()));
         LOA_CHECK_COMMIT(w.set(*t, attr::ENDED, w.now())); turns_.push_back(*t);
         LOA_CHECK_COMMIT(w.insert(*t, ElementKind::Message, Attrs{{std::string(attr::ROLE), Role::User},
             {std::string(attr::STATUS), MessageStatus::Done}, {std::string(attr::BY), prompt.by}}, prompt.text));
@@ -538,7 +537,7 @@ Result<std::vector<Reply>> Mapper::apply(Input input, const Writer& w) {
     if (auto* sent = std::get_if<Sent>(&input)) queued_.emplace_back(std::move(sent->id), std::move(sent->prompt));
     else if (auto* answered_input = std::get_if<Answered>(&input)) {
         auto it = open_.decisions.find(answered_input->request);
-        if (it == open_.decisions.end()) return std::unexpected(AdapterError::Protocol{"no dialog `" + answered_input->request + "`"});
+        if (it == open_.decisions.end()) return std::unexpected(::loa::Error(::loa::Errc::protocol, "no dialog `" + answered_input->request + "`"));
         auto r = answer(it->second, answered_input->answer, w); if (!r) return std::unexpected(r.error());
         if (*r) replies.push_back(std::move(**r));
     } else if (auto* frame = std::get_if<InputFrame>(&input)) {
@@ -565,7 +564,7 @@ Input input_from_json(rpc::Json raw) {
             for (const auto& value : *list->as_array())
                 if (const auto* str = value.as_string()) values.push_back(*str);
         return Answered{text("request").value_or(""),
-                        loa::contracts::Answer{std::move(values), text("reason"), text("by").value_or("owner")}};
+                        loa::contracts::Answer{{}, std::move(values), text("reason"), text("by").value_or("owner")}};
     }
     return InputFrame{rpc::frame_from_json(std::move(raw))};
 }

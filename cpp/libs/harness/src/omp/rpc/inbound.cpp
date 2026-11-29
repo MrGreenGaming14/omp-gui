@@ -1,4 +1,4 @@
-#include "loa/harness/omp/rpc/inbound.hpp"
+#include "inbound.hpp"
 
 #include <type_traits>
 

@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-#include "loa/harness/omp/rpc/command.hpp"
+#include "command.hpp"
 
 namespace loa::harness::omp::rpc::detail {
 
@@ -74,7 +74,7 @@ template <typename T> bool def(const Json& obj, std::string_view key, T& out) {
     return !v || get(*v, out);
 }
 
-inline RpcError json_error(std::string_view what) { return RpcError::Json{"invalid " + std::string(what)}; }
+inline loa::Error json_error(std::string_view what) { return loa::Error(loa::Errc::parse, "invalid " + std::string(what)); }
 
 // The index of `value` in `names`, as a serde unit-variant enum decodes.
 template <typename E> bool name_of(const Json& obj, std::string_view key, std::initializer_list<std::string_view> names, E& out) {

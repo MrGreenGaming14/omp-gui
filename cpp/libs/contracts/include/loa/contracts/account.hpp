@@ -1,35 +1,31 @@
 #pragma once
 
-// Sign-in, model config and construction of one harness (ports only; `loa::harness` implements them).
+// Sign-in and model config of one harness, plus native session conversion, as function rows.
 
-#include <expected>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
-#include <memory>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <variant>
 #include <vector>
 
-#include "loa/contracts/async.hpp"
 #include "loa/contracts/harness.hpp"
 
 namespace loa::contracts {
 
-// The kind of credentials a harness is signed in with.
 struct SignInMethod {
     enum class Kind { Subscription, ApiKey, ApiKeyHelper, OAuthToken, ThirdParty, Other };
     Kind kind = Kind::Other;
-    // `Other`: a safe harness-supplied method identifier, or `unknown`.
-    std::string other;
+    std::string other; // `Other`: a safe harness-supplied identifier
     friend bool operator==(const SignInMethod&, const SignInMethod&) = default;
 };
-
-// Whether a harness has usable credentials.
 struct SignedIn {
-    // The kind of credentials in use.
     SignInMethod method;
     friend bool operator==(const SignedIn&, const SignedIn&) = default;
 };
@@ -43,44 +39,16 @@ struct SignInUnknown {
 };
 using SignInState = std::variant<SignedIn, SignedOut, SignInUnknown>;
 
-// A way to sign in.
 enum class LoginKind { Browser, DeviceCode, Console, Sso };
 
-// A program invocation; the child inherits the app's environment plus `env`.
-struct CommandSpec {
-    std::filesystem::path program;
-    std::vector<std::string> args;
-    std::vector<std::pair<std::string, std::string>> env;
-    std::optional<std::filesystem::path> current_dir;
-
-    // A command with no extra environment or working directory.
-    [[nodiscard]] static CommandSpec make(std::filesystem::path program, std::vector<std::string> args) {
-        return {std::move(program), std::move(args), {}, std::nullopt};
-    }
-    // The program as text, for error messages.
-    [[nodiscard]] std::string program_name() const { return program.string(); }
-
-    friend bool operator==(const CommandSpec&, const CommandSpec&) = default;
-};
-
-// The model and effort a harness is configured with outside any session.
+// Model and effort a harness is configured with outside any session.
 struct ModelSettings {
     std::optional<std::string> model;
     std::optional<std::string> effort;
     friend bool operator==(const ModelSettings&, const ModelSettings&) = default;
 };
 
-// What the sign-in screen sends to a running login.
-struct SubmitInput {
-    std::string text;
-    friend bool operator==(const SubmitInput&, const SubmitInput&) = default;
-};
-struct CancelLogin {
-    friend bool operator==(const CancelLogin&, const CancelLogin&) = default;
-};
-using LoginControl = std::variant<SubmitInput, CancelLogin>;
-
-// Progress a running login reports.
+// What a running login reports.
 namespace login {
 struct Url {
     std::string url;
@@ -109,62 +77,88 @@ struct Cancelled {
     friend bool operator==(const Cancelled&, const Cancelled&) = default;
 };
 } // namespace login
-using LoginUpdate = std::variant<login::Url, login::Progress, login::Prompt, login::Succeeded, login::Failed, login::Cancelled>;
+using LoginUpdate =
+    std::variant<login::Url, login::Progress, login::Prompt, login::Succeeded, login::Failed, login::Cancelled>;
 
-// The two ends a login runs between; defined in `loa/contracts/login_channels.hpp`
-// (Asio channels: control in, updates out).
-struct LoginChannels;
+struct SubmitInput {
+    std::string text;
+    friend bool operator==(const SubmitInput&, const SubmitInput&) = default;
+};
+struct CancelLogin {
+    friend bool operator==(const CancelLogin&, const CancelLogin&) = default;
+};
+using LoginControl = std::variant<SubmitInput, CancelLogin>;
 
-// One login flow, run to its end. The strategy must outlive the coroutine.
-class LoginStrategy {
+// Between a running login (on its own thread) and the sign-in screen: updates go to `on_update`
+// on the login's thread; the screen pushes controls the login takes with `next`.
+class LoginChannel {
   public:
-    virtual ~LoginStrategy() = default;
-    [[nodiscard]] virtual Awaitable<void> run(std::shared_ptr<LoginChannels> channels) = 0;
+    explicit LoginChannel(std::function<void(LoginUpdate)> on_update) : on_update_(std::move(on_update)) {}
+    void update(LoginUpdate u) const {
+        if (on_update_) on_update_(std::move(u));
+    }
+    void push(LoginControl c);
+    // The next control, waiting up to `timeout`; `nullopt` on timeout.
+    [[nodiscard]] std::optional<LoginControl> next(std::chrono::milliseconds timeout);
+    [[nodiscard]] bool cancelled();
+
+  private:
+    std::function<void(LoginUpdate)> on_update_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<LoginControl> controls_;
+    bool cancelled_ = false;
 };
 
-// Opens a web URL without waiting for the browser.
-class UrlOpener {
-  public:
-    virtual ~UrlOpener() = default;
-    [[nodiscard]] virtual std::expected<void, std::string> open_url(std::string_view url) const = 0;
+// A model provider a harness signs in to itself (omp's OAuth providers).
+struct Provider {
+    std::string id, name;
+    bool available = true, authenticated = false;
+    friend bool operator==(const Provider&, const Provider&) = default;
 };
 
-// Sign-in state and model config of one harness.
-class HarnessAccount {
-  public:
-    virtual ~HarnessAccount() = default;
-    // Stable sign-in and settings row identifier.
-    [[nodiscard]] virtual std::string_view id() const = 0;
-    [[nodiscard]] virtual std::string_view name() const = 0;
-    [[nodiscard]] virtual Awaitable<SignInState> sign_in_state() const = 0;
-    [[nodiscard]] virtual Result<std::unique_ptr<LoginStrategy>> login(LoginKind kind) const = 0;
-    [[nodiscard]] virtual std::optional<CommandSpec> logout_command() const = 0;
-    [[nodiscard]] virtual std::span<const std::string_view> efforts() const = 0;
-    // Config file displayed by the settings screen, if this account has one.
-    [[nodiscard]] virtual std::optional<std::filesystem::path> config_path() const = 0;
-    [[nodiscard]] virtual Result<ModelSettings> read_model() const = 0;
-    [[nodiscard]] virtual Result<> write_model(const ModelSettings& m) const = 0;
+// Sign-in state and model config of one harness. Every call blocks; unset rows are unsupported.
+struct AccountOps {
+    std::function<SignInState()> status;
+    // Runs a login to its end; the result is also reported as `Succeeded`/`Failed`/`Cancelled`.
+    std::function<Result<>(LoginKind, LoginChannel&)> login;
+    std::function<Result<>()> logout;
+    std::span<const std::string_view> efforts;
+    std::function<std::optional<std::filesystem::path>()> config_path;
+    std::function<Result<ModelSettings>()> read_model;
+    std::function<Result<>(const ModelSettings&)> write_model;
+    std::function<Availability()> availability;
+    // Models the harness offers outside a session.
+    std::function<Result<std::vector<HarnessModel>>()> models;
+    // Per-provider sign-in (omp).
+    std::function<Result<std::vector<Provider>>()> providers;
+    std::function<Result<>(const std::string& provider, LoginChannel&)> login_provider;
+    std::function<Result<>(const std::string& provider)> logout_provider;
 };
 
-// Per-harness behavior the app queries instead of comparing harness ids.
-struct HarnessTraits {
-    std::span<const std::string_view> approval_modes;
-    bool has_roles = false;
-    bool server_url = false;
+// A native session file of a harness.
+struct NativeSession {
+    std::string harness;
+    std::filesystem::path path;
+    std::optional<std::string> project, title; // project: the harness's folder grouping
+    std::int64_t modified = 0;                 // unix ms
+    std::uint64_t size = 0;
+    friend bool operator==(const NativeSession&, const NativeSession&) = default;
 };
 
-// Builds the adapter and account of one harness; the registry entry for it.
-class HarnessFactory {
-  public:
-    virtual ~HarnessFactory() = default;
-    [[nodiscard]] virtual std::string_view id() const = 0;
-    [[nodiscard]] virtual std::string_view label() const = 0;
-    // Icon token, e.g. `harness.claude`.
-    [[nodiscard]] virtual std::string_view icon_token() const = 0;
-    [[nodiscard]] virtual std::string_view default_program() const = 0;
-    [[nodiscard]] virtual std::shared_ptr<Adapter> build(std::optional<std::filesystem::path> exe) const = 0;
-    [[nodiscard]] virtual std::shared_ptr<HarnessAccount> account(std::optional<std::filesystem::path> exe) const = 0;
-    [[nodiscard]] virtual HarnessTraits traits() const = 0;
+struct NativeOps {
+    // Native sessions under the user's `home`.
+    std::function<std::vector<NativeSession>(const std::filesystem::path& home)> list;
+    // Reads a native session into the empty `sink`, keeping original timestamps.
+    std::function<Result<>(const std::filesystem::path&, core::PatchSink&)> import;
+    // Writes `dom` as a native session that imports back to an equal DOM.
+    std::function<Result<>(const core::Dom&, const std::filesystem::path&)> export_;
+};
+
+// The account side of a harness row, for libs that sign in without running sessions (models).
+struct HarnessAccount {
+    HarnessMeta meta;
+    AccountOps ops;
 };
 
 } // namespace loa::contracts

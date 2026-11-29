@@ -1,4 +1,4 @@
-#include "loa/harness/opencode/native.hpp"
+#include "native.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -10,32 +10,29 @@
 #include <string_view>
 #include <utility>
 
-#include "../kit/os_error.hpp"
 #include "loa/core/schema.hpp"
-#include "loa/core/writer.hpp"
-#include "loa/harness/opencode/ids.hpp"
-#include "loa/harness/opencode/json.hpp"
-#include "loa/harness/opencode/mapper.hpp"
-#include "../kit/try.hpp"
+#include "ids.hpp"
+#include "json.hpp"
+#include "mapper.hpp"
 
 namespace loa::harness::opencode {
 namespace {
 namespace json = loa::runtime::json;
 using namespace std::string_view_literals;
 namespace attr = loa::core::attr;
-using loa::contracts::AdapterError;
-using loa::contracts::Result;
+using loa::Error;
+using loa::Result;
 using loa::core::Dom;
 using loa::core::ElementKind;
 using loa::core::Node;
 using loa::core::NodeId;
 using json::Value;
 
-using kit::detail::io_error;
+inline loa::Error io_error(int err) { return loa::Error(loa::Errc::io, std::strerror(err)); }
 
 Result<Value> object(std::string_view text, const Node& node, std::string_view name) {
     auto value = json_util::parse_object(text);
-    if (!value) return std::unexpected(AdapterError::Format{std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message()});
+    if (!value) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::string(name) + " " + std::to_string(node.id.value) + ": " + value.error().message())));
     return std::move(*value);
 }
 
@@ -82,7 +79,7 @@ class Context {
         for (const Node* node : dom.children(turn.id)) {
             const auto owner_id = node->str_attr("x-message");
             if (node->kind == ElementKind::Ext && node->str_attr(attr::TYPE) == "message") {
-                if (!owner_id) return std::unexpected(AdapterError::Format{"message ext " + std::to_string(node->id.value) + " has no x-message"});
+                if (!owner_id) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message ext " + std::to_string(node->id.value) + " has no x-message")));
                 LOA_BIND(info, object(node->text, *node, "ext"));
                 put(*info, "/id", *owner_id);
                 put(*info, "/sessionID", session_id);
@@ -198,7 +195,7 @@ class Context {
 
 Result<Value> export_value(const Dom& dom) {
     const Node* root = dom.root();
-    if (!root) return std::unexpected(AdapterError::Format{"the session DOM is empty"});
+    if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
     const auto created = root->int_attr(attr::CREATED).value_or(0);
     const std::string session_id = root->str_attr(attr::NATIVE_ID).transform([](std::string_view s) { return std::string(s); })
                                        .value_or(ids::ascending("ses", created));
@@ -223,22 +220,22 @@ Result<Value> export_value(const Dom& dom) {
     return Value(json::Object{{"info", std::move(*info)}, {"messages", std::move(messages)}});
 }
 
-Result<> OpenCodeNative::import(const std::filesystem::path& path, loa::core::PatchSink& sink) const {
+Result<> import(const std::filesystem::path& path, loa::core::PatchSink& sink) {
     errno = 0;
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::unexpected(io_error(errno ? errno : EIO));
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (in.bad()) return std::unexpected(io_error(errno ? errno : EIO));
     auto file = json::parse(text);
-    if (!file) return std::unexpected(AdapterError::Format{file.error().message()});
+    if (!file) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + file.error().message()));
     const auto* info = file->find("info");
     const auto* messages = file->find("messages");
     if (!info || !messages || !messages->is_array())
-        return std::unexpected(AdapterError::Format{"invalid OpenCode export"});
+        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("invalid OpenCode export")));
     const auto* id = json_util::str_at(*info, "/id");
-    if (!id) return std::unexpected(AdapterError::Format{"session has no id"});
+    if (!id) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("session has no id")));
     const auto created = json_util::int_at(*info, "/time/created");
-    if (!created) return std::unexpected(AdapterError::Format{"session has no time.created"});
+    if (!created) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("session has no time.created")));
     loa::core::DomWriter writer(sink);
     RootInfo root;
     root.session_id = *id;
@@ -247,9 +244,9 @@ Result<> OpenCodeNative::import(const std::filesystem::path& path, loa::core::Pa
     auto last = *created;
     for (const auto& message : *messages->as_array()) {
         const auto* message_info = message.find("info");
-        if (!message_info) return std::unexpected(AdapterError::Format{"message has no info"});
+        if (!message_info) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message has no info")));
         const auto* parts = message.find("parts");
-        if (parts && !parts->is_array()) return std::unexpected(AdapterError::Format{"message parts is not an array"});
+        if (parts && !parts->is_array()) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("message parts is not an array")));
         const auto at = json_util::int_at(*message_info, "/time/created").value_or(last);
         if (auto result = mapper->message_updated(writer.at(at), *message_info); !result)
             return std::unexpected(std::move(result.error()));
@@ -264,7 +261,7 @@ Result<> OpenCodeNative::import(const std::filesystem::path& path, loa::core::Pa
     return mapper->finish(writer.at(last));
 }
 
-Result<> OpenCodeNative::export_(const Dom& dom, const std::filesystem::path& out) const {
+Result<> export_(const Dom& dom, const std::filesystem::path& out) {
     LOA_BIND(doc, export_value(dom));
     auto text = json::dump_pretty(*doc);
     errno = 0;
@@ -276,6 +273,5 @@ Result<> OpenCodeNative::export_(const Dom& dom, const std::filesystem::path& ou
     return {};
 }
 
-std::vector<kit::NativeSession> OpenCodeNative::discover(const std::filesystem::path&) const { return {}; }
 
 } // namespace loa::harness::opencode

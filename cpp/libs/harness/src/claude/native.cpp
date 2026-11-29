@@ -1,4 +1,5 @@
-#include "loa/harness/claude/native.hpp"
+#include "claude.hpp"
+#include "mapper.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,13 +11,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "loa/core/writer.hpp"
-#include "loa/harness/kit/residual.hpp"
-#include "loa/harness/native.hpp"
 #include "loa/runtime/json.hpp"
 #include "loa/runtime/text.hpp"
 #include "loa/runtime/text_utf8.hpp"
-#include "../kit/json_util.hpp"
 #include "loa/runtime/time.hpp"
 
 namespace loa::harness::claude::native {
@@ -26,8 +23,8 @@ using J = j::Value;
 using O = j::Object;
 using A = j::Array;
 using namespace loa::core;
-using loa::contracts::AdapterError;
-using loa::contracts::Result;
+using loa::Error;
+using loa::Result;
 
 namespace {
 constexpr std::string_view HARNESS = "claude-code";
@@ -55,30 +52,30 @@ std::string leftover(const J& block, std::initializer_list<std::string_view> fie
 J parse_or_string(std::string_view text) { auto value = j::parse(text); return value ? std::move(*value) : J(text); }
 std::string read_file(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) throw AdapterError::io("cannot read " + path.string());
+    if (!in) throw ::loa::Error(::loa::Errc::io, "cannot read " + path.string());
     std::string text(std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{});
-    if (in.bad()) throw AdapterError::io("cannot read " + path.string());
+    if (in.bad()) throw ::loa::Error(::loa::Errc::io, "cannot read " + path.string());
     return text;
 }
 void write_file(const fs::path& path, std::string_view bytes) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    if (ec) throw AdapterError::io(ec.message());
+    if (ec) throw ::loa::Error(::loa::Errc::io, ec.message());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!out) throw AdapterError::io("cannot write " + path.string());
+    if (!out) throw ::loa::Error(::loa::Errc::io, "cannot write " + path.string());
 }
 std::optional<fs::path> side_dir(const fs::path& file) {
     if (!file.has_extension()) return std::nullopt;
     fs::path side = file; side.replace_extension(); return side;
 }
 using loa::runtime::text::uuid_v4;
-template <typename T> T checked(std::expected<T, CommitError> result) {
-    if (!result) throw AdapterError(AdapterError::Commit{result.error()});
+template <typename T> T checked(loa::Result<T> result) {
+    if (!result) throw ::loa::Error(result.error());
     return std::move(*result);
 }
-void checked(std::expected<void, CommitError> result) {
-    if (!result) throw AdapterError(AdapterError::Commit{result.error()});
+void checked(loa::Result<void> result) {
+    if (!result) throw ::loa::Error(result.error());
 }
 struct Encoding { std::string text; Attrs attrs; std::optional<A> items; };
 Encoding encode(const J* content, bool format) {
@@ -543,7 +540,7 @@ class Writer {
         }
         auto parsed = j::parse(*(*head)->str_attr(X_ENVELOPE));
         if (!parsed || !parsed->is_object())
-            throw AdapterError(AdapterError::Format{std::string(X_ENVELOPE) + " isn't a JSON object"});
+            throw ::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (std::string(X_ENVELOPE) + " isn't a JSON object"));
         auto line = *parsed->as_object();
         std::optional<J> body;
         if (nodes.size() == 1 && !nodes.front()->attr(X_PART)) body = whole(*nodes.front());
@@ -607,13 +604,13 @@ Result<> import(const fs::path& path, PatchSink& sink) {
         for (std::size_t i = 0; i < lines.size(); ++i) importer.line(static_cast<std::int64_t>(i), lines[i]);
         importer.finish(files);
         return {};
-    } catch (const AdapterError& e) { return std::unexpected(e); }
-      catch (const fs::filesystem_error& e) { return std::unexpected(AdapterError::io(e.what())); }
+    } catch (const loa::Error& e) { return std::unexpected(e); }
+      catch (const fs::filesystem_error& e) { return std::unexpected(::loa::Error(::loa::Errc::io, e.what())); }
 }
 Result<> export_(const Dom& dom, const fs::path& out) {
     try {
         const Node* root = dom.root();
-        if (!root) return std::unexpected(AdapterError(AdapterError::Format{"the session DOM is empty"}));
+        if (!root) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("the session DOM is empty")));
         std::map<std::int64_t, std::vector<std::pair<std::int64_t, const Node*>>> lines;
         std::vector<const Node*> fresh;
         std::vector<std::pair<std::string, std::string>> files;
@@ -635,27 +632,24 @@ Result<> export_(const Dom& dom, const fs::path& out) {
         write_file(out, Writer(dom, *root).run(lines, fresh));
         if (!files.empty()) {
             auto side = side_dir(out);
-            if (!side) return std::unexpected(AdapterError(AdapterError::Format{out.string() + " has no extension to strip for side files"}));
+            if (!side) return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + (out.string() + " has no extension to strip for side files")));
             for (const auto& [path, bytes] : files) {
                 fs::path relative(path);
                 if (path.empty() || relative.is_absolute())
-                    return std::unexpected(AdapterError(AdapterError::Format{"side file path `" + path + "` leaves the side directory"}));
+                    return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("side file path `" + path + "` leaves the side directory")));
                 for (const auto& part : relative)
                     if (part == "." || part == ".." || part.empty())
-                        return std::unexpected(AdapterError(AdapterError::Format{"side file path `" + path + "` leaves the side directory"}));
+                        return std::unexpected(::loa::Error(::loa::Errc::parse, std::string("malformed native session: ") + ("side file path `" + path + "` leaves the side directory")));
                 write_file(*side / relative, bytes);
             }
         }
         return {};
-    } catch (const AdapterError& error) { return std::unexpected(error); }
+    } catch (const loa::Error& error) { return std::unexpected(error); }
       catch (const fs::filesystem_error& error) {
-        return std::unexpected(AdapterError::io(error.what()));
+        return std::unexpected(::loa::Error(::loa::Errc::io, error.what()));
     }
 }
 
 
-Result<> ClaudeNative::import(const fs::path& path, PatchSink& sink) const { return native::import(path, sink); }
-Result<> ClaudeNative::export_(const Dom& dom, const fs::path& out) const { return native::export_(dom, out); }
-std::vector<kit::NativeSession> ClaudeNative::discover(const fs::path& home) const { return loa::harness::native::discover_claude(home); }
 
 } // namespace loa::harness::claude::native

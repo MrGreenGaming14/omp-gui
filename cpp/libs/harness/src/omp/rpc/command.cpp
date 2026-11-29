@@ -1,9 +1,8 @@
-#include "loa/harness/omp/rpc/command.hpp"
+#include "command.hpp"
 
 #include <type_traits>
 
 #include "de.hpp"
-#include "../../kit/try.hpp"
 
 namespace loa::harness::omp::rpc {
 

@@ -1,4 +1,4 @@
-#include "loa/harness/omp2/wire.hpp"
+#include "wire.hpp"
 
 #include <algorithm>
 #include <array>

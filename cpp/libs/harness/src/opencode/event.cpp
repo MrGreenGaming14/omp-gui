@@ -1,4 +1,4 @@
-#include "loa/harness/opencode/event.hpp"
+#include "event.hpp"
 
 #include <array>
 #include <utility>

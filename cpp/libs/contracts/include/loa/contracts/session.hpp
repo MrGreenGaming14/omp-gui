@@ -7,7 +7,6 @@
 #include <string>
 
 #include "loa/core/dom.hpp"
-#include "loa/core/patch.hpp"
 
 namespace loa::contracts {
 
