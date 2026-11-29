@@ -366,7 +366,13 @@ void ShellView::resizeEvent(QResizeEvent* event) {
     send(layout::msg::FrameSized{{static_cast<float>(width()), static_cast<float>(height())}});
 }
 
-QWidget* ShellView::edge(layout::Pane pane) { return new Edge(this, pane, [this](layout::Message m) { send(std::move(m)); }); }
+// The two edges live as long as the view: a drag's press sends `DragStart`, which re-renders the
+// frame, and a rebuilt edge would lose the mouse grab after the first event.
+QWidget* ShellView::edge(layout::Pane pane) {
+    auto& e = pane == layout::Pane::Sidebar ? sidebar_edge_ : panel_edge_;
+    if (!e) e = new Edge(this, pane, [this](layout::Message m) { send(std::move(m)); });
+    return e;
+}
 
 void ShellView::render(const layout::State& state) {
     // The persistent pieces survive the rebuild; unparenting drops focus, so the focused one gets it back.
@@ -376,6 +382,9 @@ void ShellView::render(const layout::State& state) {
     search_->setParent(nullptr);
     if (center_) center_->setParent(nullptr);
     if (panel_body_) panel_body_->setParent(nullptr);
+    // Taken out without hiding: hiding would end a drag in progress.
+    for (QWidget* e : {sidebar_edge_, panel_edge_})
+        if (e) frame_->removeWidget(e);
     clear(frame_);
 
     const auto full = state.full();
@@ -411,6 +420,9 @@ void ShellView::render(const layout::State& state) {
             frame_->addWidget(panel);
         }
     }
+    // An edge the frame no longer shows (a pane in full view, the panel closed) is hidden.
+    for (QWidget* e : {sidebar_edge_, panel_edge_})
+        if (e && frame_->indexOf(e) < 0) e->hide();
     // Show the new frame now rather than on the next event-loop turn, so focus goes straight back
     // and no keystroke lands on the bare window in between.
     if (isVisible())

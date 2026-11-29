@@ -9,6 +9,7 @@
 
 #include <set>
 
+#include "loa/ui/kit/qt.hpp"
 #include "loa/ui/kit/testkit.hpp"
 #include "loa/ui/session/transcript/view.hpp"
 #include "loa/ui/session/transcript/rows.hpp"
@@ -227,4 +228,55 @@ TEST_CASE("transcript view: a new session's first reply renders frame after fram
     for (const auto& i : s.chat.items()) users += i.kind == ItemKind::User ? 1 : 0;
     CHECK(users == 2);
     CHECK(v.shows("ping"));
+}
+
+// A narrow layout pass (the window starting small, a resume) must not leave the user's bubble
+// wrapped once there is room: its hint is the unwrapped width.
+TEST_CASE("transcript view: a user bubble unwraps after a narrow pass") {
+    S s;
+    const auto t = s.turn();
+    s.msg(t, "user", "run the shell command: echo hi");
+    V v(s);
+    v.view.resize(200, 700);
+    settle();
+    v.view.resize(800, 700);
+    v.render();
+    settle();
+    QWidget* bubble = nullptr;
+    for (auto* w : v.view.findChildren<QWidget*>(QStringLiteral("transcript-user")))
+        if (w->isVisibleTo(&v.view)) bubble = w;
+    REQUIRE(bubble);
+    const int line = QFontMetrics(loa::ui::kit::qt::font(loa::ui::kit::theme::TextRole::Body)).height();
+    CHECK(bubble->height() < 3 * line);
+}
+
+// Rust draws a tool row's label and duration muted and a failure count in danger: the header
+// button's stylesheet must not turn its labels to the plain text colour.
+TEST_CASE("transcript view: tool row headers keep their tones") {
+    app();
+    loa::ui::kit::qt::apply_active_theme();
+    S s;
+    const auto t = s.turn();
+    const auto bash = s.add(t, K::Call, {{"tool", "bash"}, {"title", "cargo test"}, {"status", "error"}});
+    s.add(bash, K::Result, {{"is_error", true}}, "exit 101");
+    V v(s);
+    settle();
+    const QImage shot = v.view.grab().toImage();
+    auto colour = [&](const QString& text) {
+        QLabel* label = nullptr;
+        for (auto* l : v.view.findChildren<QLabel*>())
+            if (l->text() == text && l->isVisibleTo(&v.view)) label = l;
+        REQUIRE(label);
+        const QRect at(label->mapTo(&v.view, QPoint()), label->size());
+        QColor best(Qt::black);
+        for (int y = at.top(); y <= at.bottom(); ++y)
+            for (int x = at.left(); x <= at.right(); ++x)
+                if (const QColor c = shot.pixelColor(x, y); c.lightness() > best.lightness()) best = c;
+        return best;
+    };
+    const auto muted = loa::ui::kit::qt::qcolor(loa::ui::kit::color(loa::ui::kit::Tone::Muted));
+    const auto danger = loa::ui::kit::qt::qcolor(loa::ui::kit::color(loa::ui::kit::Tone::Danger));
+    CHECK(std::abs(colour("Ran cargo test").lightness() - muted.lightness()) < 24);
+    const auto failed = colour("1 failed");
+    CHECK(std::abs(failed.red() - danger.red()) + std::abs(failed.green() - danger.green()) + std::abs(failed.blue() - danger.blue()) < 60);
 }

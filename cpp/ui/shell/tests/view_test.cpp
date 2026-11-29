@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QPointer>
 #include <QLineEdit>
 #include <QPushButton>
 
@@ -118,4 +120,42 @@ TEST_CASE("Qt key events become chords the keymap resolves") {
     CHECK(id->as_str() == palette::ids::PALETTE_TOGGLE);
     QKeyEvent ctrl(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
     CHECK(map.resolve(*to_key_press(ctrl), palette::Scope::Global) == nullptr);
+}
+
+// The host re-renders after every message, so the press that starts a drag rebuilds the frame. The
+// edge must survive that, or the drag ends after one event (found driving the app over X).
+TEST_CASE("dragging the sidebar edge keeps working across the renders it causes") {
+    app();
+    auto state = layout::State::make({}).first;
+    ShellView view;
+    QObject::connect(&view, &ShellView::message, [&](const layout::Message& m) {
+        (void)state.update(m);
+        view.render(state);
+    });
+    view.resize(1200, 600);
+    view.render(state);
+    view.show();
+    QApplication::processEvents();
+
+    const auto find_edge = [&]() -> QWidget* {
+        for (auto* w : view.findChildren<QWidget*>())
+            if (w->accessibleName() == QStringLiteral("sidebar edge") && w->isVisibleTo(&view)) return w;
+        return nullptr;
+    };
+    QPointer<QWidget> edge = find_edge();
+    REQUIRE(edge != nullptr);
+    const float before = state.sidebar_width();
+    const QPoint at(edge->width() / 2, edge->height() / 2);
+    const auto send = [&](QEvent::Type type, QPoint local, Qt::MouseButtons buttons) {
+        QMouseEvent e(type, local, edge->mapToGlobal(local), Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(edge, &e);
+    };
+    send(QEvent::MouseButtonPress, at, Qt::LeftButton);
+    QApplication::processEvents();
+    REQUIRE(edge != nullptr);
+    CHECK(edge->isVisible());
+    CHECK(find_edge() == edge.data());
+    send(QEvent::MouseMove, at + QPoint(60, 0), Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, at + QPoint(60, 0), Qt::NoButton);
+    CHECK(state.sidebar_width() > before + 30.0F);
 }

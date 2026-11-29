@@ -4,8 +4,10 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 
+#include "loa/ui/kit/qt.hpp"
 #include "loa/ui/session/composer/view.hpp"
 #include "support.hpp"
 
@@ -94,7 +96,12 @@ TEST_CASE("the slash popup opens, filters and dismisses") {
     h.state.set_commands({Command{"review", "review it"}, Command{"rewind", "go back"}, Command{"compact", "squash"}});
     h.render();
     h.view.show();
+    QApplication::processEvents();
+    const auto bar_at = find<QWidget>(h.view, "composer bar")->mapTo(&h.view, QPoint());
     h.type("/re");
+    QApplication::processEvents();
+    CHECK_MESSAGE(find<QWidget>(h.view, "composer bar")->mapTo(&h.view, QPoint()) == bar_at,
+                  "the popup floats over the page instead of pushing the bar down");
     auto* popup = find<QWidget>(h.view, "composer popup");
     REQUIRE(popup);
     CHECK(shows_text(*popup, "/review"));
@@ -195,4 +202,54 @@ TEST_CASE("an unsupported harness still shows Rules and the workflow, disabled")
     QApplication::processEvents();
     CHECK(h.intents.empty());
     CHECK(h.state.open_picker() == std::nullopt);
+}
+
+// The effort card's slider survives re-renders mid-drag: it previews locally and reports the
+// level on release, which picks it.
+TEST_CASE("the effort slider picks the level released on") {
+    app();
+    Harness h;
+    h.state.set_efforts({"low", "medium", "high"}, "low");
+    h.view.resize(800, 400);
+    h.render();
+    h.view.show();
+    h.state.update(msg::Toggle{PickerId::Effort});
+    h.render();
+    QApplication::processEvents();
+    auto* slider = find<QWidget>(*h.view.window(), "Effort level");
+    REQUIRE(slider);
+    const QPointF end(slider->width() - 1, slider->height() / 2.0);
+    QMouseEvent press(QEvent::MouseButtonPress, end, slider->mapToGlobal(end), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(slider, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, slider->mapToGlobal(end), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(slider, &release);
+    CHECK(h.state.efforts().second == std::optional<std::string>("high"));
+}
+
+// Rust keeps an unavailable option's label at full colour; only its detail is muted.
+TEST_CASE("an unavailable harness row keeps its label at full colour") {
+    app();
+    loa::ui::kit::qt::apply_active_theme();
+    Harness h;
+    h.state.set_harnesses({{"omp", "omp", true, "19.2.1"}, {"claude-code", "Claude Code", false, "`claude` not found"}}, "omp");
+    h.view.resize(800, 500);
+    h.render();
+    h.view.show();
+    h.state.update(msg::Toggle{PickerId::Harness});
+    h.render();
+    QApplication::processEvents();
+    const QImage shot = h.view.grab().toImage();
+    auto brightest = [&](const QString& text) {
+        QLabel* label = nullptr;
+        for (auto* l : h.view.findChildren<QLabel*>())
+            if (l->text() == text && l->isVisibleTo(&h.view)) label = l;
+        REQUIRE(label);
+        const QRect at(label->mapTo(&h.view, QPoint()), label->size());
+        int best = 0;
+        for (int y = at.top(); y <= at.bottom(); ++y)
+            for (int x = at.left(); x <= at.right(); ++x) best = std::max(best, qGray(shot.pixel(x, y)));
+        return best;
+    };
+    CHECK(std::abs(brightest("Claude Code") - brightest("omp")) < 16);
+    CHECK(std::abs(brightest("`claude` not found") - brightest("19.2.1")) < 16);
 }

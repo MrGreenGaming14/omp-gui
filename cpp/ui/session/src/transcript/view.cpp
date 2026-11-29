@@ -137,8 +137,17 @@ class SelectableText final : public QWidget {
         return static_cast<int>(std::ceil(height_));
     }
     QSize sizeHint() const override {
-        const_cast<SelectableText*>(this)->relayout(width_ > 0 ? width_ : 400);
-        return {static_cast<int>(std::ceil(natural_)), static_cast<int>(std::ceil(height_))};
+        // The natural width is the unwrapped one: a narrow width probed by a layout pass
+        // (heightForWidth) must not shrink the hint, or a right-aligned bubble keeps wrapping.
+        auto* self = const_cast<SelectableText*>(this);
+        if (unwrapped_ < 0) {
+            const int keep = width_;
+            self->relayout(UNWRAPPED);
+            self->unwrapped_ = natural_;
+            if (keep > 0) self->relayout(keep);
+        }
+        if (width_ <= 0) self->relayout(400);
+        return {static_cast<int>(std::ceil(unwrapped_)), static_cast<int>(std::ceil(height_))};
     }
     QSize minimumSizeHint() const override { return {10, static_cast<int>(std::ceil(line_px()))}; }
 
@@ -194,8 +203,9 @@ class SelectableText final : public QWidget {
     QTextLayout layout_;
     std::string utf8_;
     std::vector<std::size_t> bytes_;
+    static constexpr int UNWRAPPED = 1 << 20;
     int width_ = -1;
-    float height_ = 0, natural_ = 0;
+    float height_ = 0, natural_ = 0, unwrapped_ = -1;
 };
 
 // ---- SelectionArea -------------------------------------------------------------------------
