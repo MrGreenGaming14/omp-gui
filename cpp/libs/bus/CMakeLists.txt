@@ -7,7 +7,6 @@ add_library(loa_bus STATIC
   src/journal.cpp
   src/journal_io.cpp
   src/proto.cpp
-  src/snapshot.cpp
   src/store.cpp
   src/writer.cpp)
 add_library(loa::bus ALIAS loa_bus)

@@ -13,6 +13,9 @@
 namespace loa::bus::proto {
 
 namespace wire = loa::runtime::proto;
+using wire::put_msg;
+using wire::put_str;
+using wire::put_u64;
 using wire::WireType;
 
 std::string to_string(const ProtoError& e) {
@@ -33,13 +36,7 @@ std::string to_string(const ProtoError& e) {
 
 loa::Error to_error(const ProtoError& e) { return loa::Error(ErrorCode::parse, to_string(e)); }
 
-// ---- encoding ----
-
 namespace {
-
-using wire::put_msg;
-using wire::put_str;
-using wire::put_u64;
 
 void encode_attrs(const core::Attrs& attrs, std::uint32_t field, Bytes& out) {
     for (const auto& [name, value] : attrs) {
@@ -146,157 +143,112 @@ Bytes encode_dom(const core::Dom& dom) {
     return out;
 }
 
-// ---- decoding ----
-//
 // Decoding follows prost: unknown fields are skipped, a repeated sub-message
-// field merges, the last scalar wins, and conversion checks (missing op or
-// value, unknown kind, duplicate attribute) run on the decoded message.
-
+// field merges, the last scalar wins, and conversion checks run afterwards.
+// Failures unwind as `Fail` to the public entry points.
 namespace {
 
+using Span = std::span<const std::uint8_t>;
+using wire::Reader;
+using wire::Tag;
+
+struct Fail {
+    ProtoError error;
+};
+
+[[noreturn]] void fail(ProtoError e) { throw Fail{std::move(e)}; }
+[[noreturn]] void bad(std::string description) { fail(proto_error::Decode{std::move(description)}); }
+
 template <class T>
-using Result = std::expected<T, ProtoError>;
-
-std::unexpected<ProtoError> decode_error(std::string description) {
-    return std::unexpected(ProtoError(proto_error::Decode{std::move(description)}));
+T ok(std::expected<T, loa::Error> v) {
+    if (!v) bad(v.error().message());
+    if constexpr (!std::is_void_v<T>) return std::move(*v);
 }
 
-std::unexpected<ProtoError> decode_error(const loa::Error& e) { return decode_error(e.message()); }
-
-Result<void> expect(wire::Tag tag, WireType type) {
-    if (tag.type != type)
-        return decode_error(std::format("invalid wire type: {} (expected {})", static_cast<int>(tag.type),
-                                        static_cast<int>(type)));
-    return {};
+void want(Tag t, WireType type) {
+    if (t.type != type)
+        bad(std::format("invalid wire type: {} (expected {})", static_cast<int>(t.type), static_cast<int>(type)));
 }
 
-Result<std::uint64_t> read_varint(wire::Reader& r, wire::Tag tag) {
-    if (auto e = expect(tag, WireType::varint); !e) return std::unexpected(e.error());
-    auto v = r.varint();
-    if (!v) return decode_error(v.error());
-    return *v;
+std::uint64_t u64(Reader& r, Tag t) {
+    want(t, WireType::varint);
+    return ok(r.varint());
 }
 
-Result<std::span<const std::uint8_t>> read_len(wire::Reader& r, wire::Tag tag) {
-    if (auto e = expect(tag, WireType::len); !e) return std::unexpected(e.error());
-    auto v = r.len();
-    if (!v) return decode_error(v.error());
-    return *v;
+Span bytes(Reader& r, Tag t) {
+    want(t, WireType::len);
+    return ok(r.len());
 }
 
-Result<std::string> read_string(wire::Reader& r, wire::Tag tag) {
-    auto b = read_len(r, tag);
-    if (!b) return std::unexpected(b.error());
-    if (!loa::runtime::text::valid_utf8(*b)) return decode_error("invalid string value: data is not UTF-8 encoded");
-    return std::string(b->begin(), b->end());
+std::string str(Reader& r, Tag t) {
+    const auto b = bytes(r, t);
+    if (!loa::runtime::text::valid_utf8(b)) bad("invalid string value: data is not UTF-8 encoded");
+    return {b.begin(), b.end()};
 }
 
-Result<void> skip(wire::Reader& r, wire::Tag tag) {
-    if (auto s = r.skip(tag); !s) return decode_error(s.error());
-    return {};
-}
-
-// Runs `field(tag)` for every field of the message in `bytes`; `field`
-// returns false for fields it doesn't know, which are skipped.
+// Runs `field(reader, tag)` for every field; unknown ones (false) are skipped.
 template <class F>
-Result<void> fields(std::span<const std::uint8_t> bytes, F&& field) {
-    wire::Reader r(bytes);
+void fields(Span data, F&& field) {
+    Reader r(data);
     while (!r.done()) {
-        auto tag = r.tag();
-        if (!tag) return decode_error(tag.error());
-        auto known = field(r, *tag);
-        if (!known) return std::unexpected(known.error());
-        if (!*known)
-            if (auto s = skip(r, *tag); !s) return s;
+        const auto tag = ok(r.tag());
+        if (!field(r, tag)) ok(r.skip(tag));
     }
-    return {};
 }
 
-// A `Value` message as decoded: `kind` empty when no variant was set.
-// `missing_inner` marks a list holding an item without a variant, which
-// conversion reports as `MissingValue`.
+// A decoded `Value`: `kind` empty without a variant; `missing_inner` marks a
+// list holding a variant-less item.
 struct PValue {
     std::optional<core::Value> kind;
     bool missing_inner = false;
 };
 
-Result<void> merge_value(std::span<const std::uint8_t> bytes, PValue& into);
-
-// Merges `ValueList` bytes into `items`.
-Result<void> merge_list(std::span<const std::uint8_t> bytes, core::Value::List& items, bool& missing) {
-    return fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        if (tag.field != 1) return false;
-        auto b = read_len(r, tag);
-        if (!b) return std::unexpected(b.error());
-        PValue item;
-        if (auto m = merge_value(*b, item); !m) return std::unexpected(m.error());
-        if (!item.kind || item.missing_inner) {
-            missing = true;
-            items.emplace_back(false);
-        } else {
-            items.push_back(std::move(*item.kind));
-        }
-        return true;
-    });
-}
-
-Result<void> merge_value(std::span<const std::uint8_t> bytes, PValue& into) {
-    return fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        switch (tag.field) {
-        case 1: {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            into.kind = core::Value(*v != 0);
-            into.missing_inner = false;
-            return true;
-        }
-        case 2: {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            into.kind = core::Value(wire::zigzag_decode(*v));
-            into.missing_inner = false;
-            return true;
-        }
-        case 3: {
-            if (auto e = expect(tag, WireType::fixed64); !e) return std::unexpected(e.error());
-            auto v = r.fixed64();
-            if (!v) return decode_error(v.error());
-            into.kind = core::Value(std::bit_cast<double>(*v));
-            into.missing_inner = false;
-            return true;
-        }
-        case 4: {
-            auto s = read_string(r, tag);
-            if (!s) return std::unexpected(s.error());
-            into.kind = core::Value(std::move(*s));
-            into.missing_inner = false;
-            return true;
-        }
+void merge_value(Span data, PValue& into) {
+    fields(data, [&](Reader& r, Tag t) {
+        std::optional<core::Value> v;
+        bool missing = false;
+        switch (t.field) {
+        case 1: v = core::Value(u64(r, t) != 0); break;
+        case 2: v = core::Value(wire::zigzag_decode(u64(r, t))); break;
+        case 3:
+            want(t, WireType::fixed64);
+            v = core::Value(std::bit_cast<double>(ok(r.fixed64())));
+            break;
+        case 4: v = core::Value(str(r, t)); break;
         case 5: {
-            auto b = read_len(r, tag);
-            if (!b) return std::unexpected(b.error());
-            into.kind = core::Value(core::Value::Bytes(b->begin(), b->end()));
-            into.missing_inner = false;
-            return true;
+            const auto b = bytes(r, t);
+            v = core::Value(core::Value::Bytes(b.begin(), b.end()));
+            break;
         }
         case 6: {
-            auto b = read_len(r, tag);
-            if (!b) return std::unexpected(b.error());
+            const auto b = bytes(r, t);
             core::Value::List items;
-            bool missing = false;
             // A repeated List field merges into the list already set.
             if (into.kind && into.kind->type() == core::ValueType::List) {
                 auto existing = into.kind->as_list();
                 items.assign(existing->begin(), existing->end());
                 missing = into.missing_inner;
             }
-            if (auto m = merge_list(*b, items, missing); !m) return std::unexpected(m.error());
-            into.kind = core::Value(std::move(items));
-            into.missing_inner = missing;
-            return true;
+            fields(b, [&](Reader& r2, Tag t2) {
+                if (t2.field != 1) return false;
+                PValue item;
+                merge_value(bytes(r2, t2), item);
+                if (!item.kind || item.missing_inner) {
+                    missing = true;
+                    items.emplace_back(false);
+                } else {
+                    items.push_back(std::move(*item.kind));
+                }
+                return true;
+            });
+            v = core::Value(std::move(items));
+            break;
         }
         default: return false;
         }
+        into.kind = std::move(v);
+        into.missing_inner = missing;
+        return true;
     });
 }
 
@@ -306,9 +258,15 @@ struct OptValue {
     PValue value;
 };
 
-Result<std::optional<core::Value>> convert(OptValue v) {
+void merge_opt(Reader& r, Tag t, OptValue& into) {
+    const auto b = bytes(r, t);
+    into.present = true;
+    merge_value(b, into.value);
+}
+
+std::optional<core::Value> convert(OptValue v) {
     if (!v.present) return std::nullopt;
-    if (!v.value.kind || v.value.missing_inner) return std::unexpected(ProtoError(proto_error::MissingValue{}));
+    if (!v.value.kind || v.value.missing_inner) fail(proto_error::MissingValue{});
     return std::move(v.value.kind);
 }
 
@@ -317,302 +275,171 @@ struct PAttr {
     OptValue value;
 };
 
-Result<void> merge_opt_value(wire::Reader& r, wire::Tag tag, OptValue& into) {
-    auto b = read_len(r, tag);
-    if (!b) return std::unexpected(b.error());
-    into.present = true;
-    return merge_value(*b, into.value);
-}
-
-Result<PAttr> decode_attr(std::span<const std::uint8_t> bytes) {
-    PAttr out;
-    auto ok = fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        if (tag.field == 1) {
-            auto s = read_string(r, tag);
-            if (!s) return std::unexpected(s.error());
-            out.name = std::move(*s);
-            return true;
-        }
-        if (tag.field == 2) {
-            if (auto m = merge_opt_value(r, tag, out.value); !m) return std::unexpected(m.error());
-            return true;
-        }
-        return false;
+bool push_attr(Reader& r, Tag t, std::vector<PAttr>& attrs) {
+    PAttr a;
+    fields(bytes(r, t), [&](Reader& r2, Tag t2) {
+        if (t2.field == 1) a.name = str(r2, t2);
+        else if (t2.field == 2) merge_opt(r2, t2, a.value);
+        else return false;
+        return true;
     });
-    if (!ok) return std::unexpected(ok.error());
-    return out;
-}
-
-Result<bool> push_attr(wire::Reader& r, wire::Tag tag, std::vector<PAttr>& attrs) {
-    auto b = read_len(r, tag);
-    if (!b) return std::unexpected(b.error());
-    auto a = decode_attr(*b);
-    if (!a) return std::unexpected(a.error());
-    attrs.push_back(std::move(*a));
+    attrs.push_back(std::move(a));
     return true;
 }
 
-Result<core::Attrs> attrs_from_proto(std::vector<PAttr> attrs) {
+core::Attrs attrs_from(std::vector<PAttr> attrs) {
     core::Attrs out;
     for (auto& a : attrs) {
-        if (!a.value.present) return std::unexpected(ProtoError(proto_error::MissingValue{}));
+        if (!a.value.present) fail(proto_error::MissingValue{});
         auto v = convert(std::move(a.value));
-        if (!v) return std::unexpected(v.error());
-        if (out.contains(a.name)) return std::unexpected(ProtoError(proto_error::DuplicateAttr{a.name}));
-        out.emplace(std::move(a.name), std::move(**v));
+        if (out.contains(a.name)) fail(proto_error::DuplicateAttr{a.name});
+        out.emplace(std::move(a.name), std::move(*v));
     }
     return out;
 }
 
-Result<core::ElementKind> kind_from_proto(std::string kind) {
+core::ElementKind kind_from(std::string kind) {
     if (auto k = core::parse<core::ElementKind>(kind)) return *k;
-    return std::unexpected(ProtoError(proto_error::UnknownKind{std::move(kind)}));
+    fail(proto_error::UnknownKind{std::move(kind)});
 }
-
-struct PInsert {
-    std::uint64_t parent = 0;
-    std::optional<std::uint32_t> index;
-    std::string kind;
-    std::vector<PAttr> attrs;
-    std::string text;
-};
-struct PSet {
-    std::string name;
-    OptValue value;
-};
 
 // `Op`: which oneof variant is set (0 none, else its tag) and its fields.
 struct POp {
     std::uint32_t which = 0;
-    PInsert insert;
-    PSet set;
-    std::string append;
+    std::uint64_t parent = 0;
+    std::optional<std::uint32_t> index;
+    std::string kind, name, text;
+    std::vector<PAttr> attrs;
+    OptValue value;
 };
 
-Result<void> merge_insert(std::span<const std::uint8_t> bytes, PInsert& in) {
-    return fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        switch (tag.field) {
-        case 1: {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            in.parent = *v;
+void merge_op(Span data, POp& op) {
+    fields(data, [&](Reader& r, Tag t) {
+        if (t.field < 1 || t.field > 4) return false;
+        const auto b = bytes(r, t);
+        if (op.which != t.field) op = POp{t.field};
+        fields(b, [&](Reader& r2, Tag t2) {
+            const auto is = [&](std::uint32_t which, std::uint32_t field) { return op.which == which && t2.field == field; };
+            if (is(1, 1)) op.parent = u64(r2, t2);
+            else if (is(1, 2)) op.index = static_cast<std::uint32_t>(u64(r2, t2));
+            else if (is(1, 3)) op.kind = str(r2, t2);
+            else if (is(1, 4)) push_attr(r2, t2, op.attrs);
+            else if (is(1, 5) || is(3, 1)) op.text = str(r2, t2);
+            else if (is(2, 1)) op.name = str(r2, t2);
+            else if (is(2, 2)) merge_opt(r2, t2, op.value);
+            else return false;
             return true;
-        }
-        case 2: {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            in.index = static_cast<std::uint32_t>(*v);
-            return true;
-        }
-        case 3: {
-            auto s = read_string(r, tag);
-            if (!s) return std::unexpected(s.error());
-            in.kind = std::move(*s);
-            return true;
-        }
-        case 4: return push_attr(r, tag, in.attrs);
-        case 5: {
-            auto s = read_string(r, tag);
-            if (!s) return std::unexpected(s.error());
-            in.text = std::move(*s);
-            return true;
-        }
-        default: return false;
-        }
-    });
-}
-
-Result<void> merge_op(std::span<const std::uint8_t> bytes, POp& op) {
-    return fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        if (tag.field < 1 || tag.field > 4) return false;
-        auto b = read_len(r, tag);
-        if (!b) return std::unexpected(b.error());
-        if (op.which != tag.field) op = POp{tag.field, {}, {}, {}};
-        switch (tag.field) {
-        case 1:
-            if (auto m = merge_insert(*b, op.insert); !m) return std::unexpected(m.error());
-            break;
-        case 2: {
-            auto m = fields(*b, [&](wire::Reader& r2, wire::Tag t2) -> Result<bool> {
-                if (t2.field == 1) {
-                    auto s = read_string(r2, t2);
-                    if (!s) return std::unexpected(s.error());
-                    op.set.name = std::move(*s);
-                    return true;
-                }
-                if (t2.field == 2) {
-                    if (auto mv = merge_opt_value(r2, t2, op.set.value); !mv) return std::unexpected(mv.error());
-                    return true;
-                }
-                return false;
-            });
-            if (!m) return std::unexpected(m.error());
-            break;
-        }
-        case 3: {
-            auto m = fields(*b, [&](wire::Reader& r2, wire::Tag t2) -> Result<bool> {
-                if (t2.field != 1) return false;
-                auto s = read_string(r2, t2);
-                if (!s) return std::unexpected(s.error());
-                op.append = std::move(*s);
-                return true;
-            });
-            if (!m) return std::unexpected(m.error());
-            break;
-        }
-        default: {
-            auto m = fields(*b, [](wire::Reader&, wire::Tag) -> Result<bool> { return false; });
-            if (!m) return std::unexpected(m.error());
-        }
-        }
+        });
         return true;
     });
 }
 
-Result<core::Op> op_from_proto(POp op, std::uint64_t seq) {
+core::Op op_from(POp op, std::uint64_t seq) {
     switch (op.which) {
     case 1: {
-        auto kind = kind_from_proto(std::move(op.insert.kind));
-        if (!kind) return std::unexpected(kind.error());
-        auto attrs = attrs_from_proto(std::move(op.insert.attrs));
-        if (!attrs) return std::unexpected(attrs.error());
-        return core::op::Insert{core::NodeId{op.insert.parent}, op.insert.index, *kind, std::move(*attrs),
-                                std::move(op.insert.text)};
+        auto kind = kind_from(std::move(op.kind));
+        return core::op::Insert{core::NodeId{op.parent}, op.index, kind, attrs_from(std::move(op.attrs)), std::move(op.text)};
     }
-    case 2: {
-        auto v = convert(std::move(op.set.value));
-        if (!v) return std::unexpected(v.error());
-        return core::op::Set{std::move(op.set.name), std::move(*v)};
-    }
-    case 3: return core::op::Append{std::move(op.append)};
+    case 2: return core::op::Set{std::move(op.name), convert(std::move(op.value))};
+    case 3: return core::op::Append{std::move(op.text)};
     case 4: return core::op::Remove{};
-    default: return std::unexpected(ProtoError(proto_error::MissingOp{seq}));
+    default: fail(proto_error::MissingOp{seq});
     }
 }
 
 struct PNode {
-    std::uint64_t id = 0;
-    std::string kind;
-    std::uint64_t parent = 0;
+    std::uint64_t id = 0, parent = 0;
+    std::string kind, text;
     std::vector<core::NodeId> children;
     std::vector<PAttr> attrs;
-    std::string text;
 };
 
-Result<PNode> decode_node(std::span<const std::uint8_t> bytes) {
+PNode decode_node(Span data) {
     PNode n;
-    auto ok = fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        switch (tag.field) {
-        case 1:
-        case 3: {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            (tag.field == 1 ? n.id : n.parent) = *v;
-            return true;
-        }
-        case 2:
-        case 6: {
-            auto s = read_string(r, tag);
-            if (!s) return std::unexpected(s.error());
-            (tag.field == 2 ? n.kind : n.text) = std::move(*s);
-            return true;
-        }
+    fields(data, [&](Reader& r, Tag t) {
+        switch (t.field) {
+        case 1: n.id = u64(r, t); return true;
+        case 3: n.parent = u64(r, t); return true;
+        case 2: n.kind = str(r, t); return true;
+        case 6: n.text = str(r, t); return true;
         case 4: {
             // Packed or one by one, as prost accepts both.
-            if (tag.type == WireType::varint) {
-                auto v = r.varint();
-                if (!v) return decode_error(v.error());
-                n.children.push_back(core::NodeId{*v});
+            if (t.type == WireType::varint) {
+                n.children.push_back(core::NodeId{ok(r.varint())});
                 return true;
             }
-            auto b = read_len(r, tag);
-            if (!b) return std::unexpected(b.error());
-            wire::Reader packed(*b);
-            while (!packed.done()) {
-                auto v = packed.varint();
-                if (!v) return decode_error(v.error());
-                n.children.push_back(core::NodeId{*v});
-            }
+            Reader packed(bytes(r, t));
+            while (!packed.done()) n.children.push_back(core::NodeId{ok(packed.varint())});
             return true;
         }
-        case 5: return push_attr(r, tag, n.attrs);
+        case 5: return push_attr(r, t, n.attrs);
         default: return false;
         }
     });
-    if (!ok) return std::unexpected(ok.error());
     return n;
+}
+
+template <class F>
+auto guarded(F&& f) -> std::expected<decltype(f()), ProtoError> {
+    try {
+        return f();
+    } catch (Fail& e) {
+        return std::unexpected(std::move(e.error));
+    }
 }
 
 } // namespace
 
-std::expected<core::Value, ProtoError> decode_value(std::span<const std::uint8_t> bytes) {
-    OptValue v{true, {}};
-    if (auto m = merge_value(bytes, v.value); !m) return std::unexpected(m.error());
-    auto out = convert(std::move(v));
-    if (!out) return std::unexpected(out.error());
-    return std::move(**out);
+std::expected<core::Value, ProtoError> decode_value(std::span<const std::uint8_t> data) {
+    return guarded([&] {
+        OptValue v{true, {}};
+        merge_value(data, v.value);
+        return std::move(*convert(std::move(v)));
+    });
 }
 
-std::expected<core::Patch, ProtoError> decode_patch(std::span<const std::uint8_t> bytes) {
-    std::uint64_t seq = 0, node = 0, ts = 0;
-    std::optional<POp> op;
-    auto ok = fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        if (tag.field >= 1 && tag.field <= 3) {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            (tag.field == 1 ? seq : tag.field == 2 ? node : ts) = *v;
-            return true;
-        }
-        if (tag.field == 4) {
-            auto b = read_len(r, tag);
-            if (!b) return std::unexpected(b.error());
+std::expected<core::Patch, ProtoError> decode_patch(std::span<const std::uint8_t> data) {
+    return guarded([&] {
+        std::uint64_t seq = 0, node = 0, ts = 0;
+        std::optional<POp> op;
+        fields(data, [&](Reader& r, Tag t) {
+            if (t.field >= 1 && t.field <= 3) {
+                (t.field == 1 ? seq : t.field == 2 ? node : ts) = u64(r, t);
+                return true;
+            }
+            if (t.field != 4) return false;
+            const auto b = bytes(r, t);
             if (!op) op.emplace();
-            if (auto m = merge_op(*b, *op); !m) return std::unexpected(m.error());
+            merge_op(b, *op);
             return true;
-        }
-        return false;
+        });
+        if (!op) fail(proto_error::MissingOp{seq});
+        auto converted = op_from(std::move(*op), seq);
+        return core::Patch{seq, core::NodeId{node}, static_cast<std::int64_t>(ts), std::move(converted)};
     });
-    if (!ok) return std::unexpected(ok.error());
-    if (!op) return std::unexpected(ProtoError(proto_error::MissingOp{seq}));
-    auto converted = op_from_proto(std::move(*op), seq);
-    if (!converted) return std::unexpected(converted.error());
-    return core::Patch{seq, core::NodeId{node}, static_cast<std::int64_t>(ts), std::move(*converted)};
 }
 
-std::expected<core::Dom, ProtoError> decode_dom(std::span<const std::uint8_t> bytes) {
-    std::uint64_t seq = 0, next_id = 0;
-    std::vector<PNode> raw;
-    auto ok = fields(bytes, [&](wire::Reader& r, wire::Tag tag) -> Result<bool> {
-        if (tag.field == 1 || tag.field == 2) {
-            auto v = read_varint(r, tag);
-            if (!v) return std::unexpected(v.error());
-            (tag.field == 1 ? seq : next_id) = *v;
+std::expected<core::Dom, ProtoError> decode_dom(std::span<const std::uint8_t> data) {
+    return guarded([&] {
+        std::uint64_t seq = 0, next_id = 0;
+        std::vector<PNode> raw;
+        fields(data, [&](Reader& r, Tag t) {
+            if (t.field == 1 || t.field == 2) (t.field == 1 ? seq : next_id) = u64(r, t);
+            else if (t.field == 3) raw.push_back(decode_node(bytes(r, t)));
+            else return false;
             return true;
+        });
+        std::vector<core::Node> nodes;
+        nodes.reserve(raw.size());
+        for (auto& n : raw) {
+            auto kind = kind_from(std::move(n.kind));
+            nodes.push_back(core::Node{core::NodeId{n.id}, kind, core::NodeId{n.parent}, std::move(n.children),
+                                       attrs_from(std::move(n.attrs)), std::move(n.text)});
         }
-        if (tag.field == 3) {
-            auto b = read_len(r, tag);
-            if (!b) return std::unexpected(b.error());
-            auto n = decode_node(*b);
-            if (!n) return std::unexpected(n.error());
-            raw.push_back(std::move(*n));
-            return true;
-        }
-        return false;
+        auto dom = core::Dom::from_parts(std::move(nodes), core::NodeId{next_id}, seq);
+        if (!dom) fail(proto_error::Parts{dom.error()});
+        return std::move(*dom);
     });
-    if (!ok) return std::unexpected(ok.error());
-    std::vector<core::Node> nodes;
-    nodes.reserve(raw.size());
-    for (auto& n : raw) {
-        auto kind = kind_from_proto(std::move(n.kind));
-        if (!kind) return std::unexpected(kind.error());
-        auto attrs = attrs_from_proto(std::move(n.attrs));
-        if (!attrs) return std::unexpected(attrs.error());
-        nodes.push_back(core::Node{core::NodeId{n.id}, *kind, core::NodeId{n.parent}, std::move(n.children),
-                                   std::move(*attrs), std::move(n.text)});
-    }
-    auto dom = core::Dom::from_parts(std::move(nodes), core::NodeId{next_id}, seq);
-    if (!dom) return std::unexpected(ProtoError(proto_error::Parts{dom.error()}));
-    return std::move(*dom);
 }
 
 } // namespace loa::bus::proto

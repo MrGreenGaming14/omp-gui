@@ -43,9 +43,8 @@ auto retry_busy(F&& spawn) -> decltype(spawn()) {
 // Whether `file` names an executable file: a regular file with any execute bit set.
 [[nodiscard]] bool is_executable(const Path& file);
 
-// Testable core of `which` with the `PATH` and `PATHEXT` values passed in. A bare name is
-// searched in every non-empty `path_var` entry; a path with separators is checked as given.
-// `pathext` only matters on Windows.
+// `which` with the `PATH` value passed in: a bare name is searched in every non-empty entry,
+// a path with separators is checked as given. `pathext` only matters on Windows.
 [[nodiscard]] std::optional<Path> which_in(const Path& program, std::optional<std::string_view> path_var,
                                            std::optional<std::string_view> pathext = std::nullopt);
 // `which_in` with the process `PATH` and `PATHEXT`.
@@ -55,8 +54,8 @@ auto retry_busy(F&& spawn) -> decltype(spawn()) {
 // `resolve` searching `path_var` (a child's own `PATH`) instead of the process `PATH` when given.
 [[nodiscard]] Path resolve_in(const Path& program, std::optional<std::string_view> path_var);
 
-// Whether the environment variable `name` is `PATH`: case-insensitive on Windows, exact elsewhere.
-[[nodiscard]] bool is_path_var(std::string_view name) noexcept;
+// Whether the environment variable `name` is `PATH`.
+[[nodiscard]] inline bool is_path_var(std::string_view name) noexcept { return name == "PATH"; }
 
 // The process environment (`environ`).
 [[nodiscard]] char* const* process_env() noexcept;

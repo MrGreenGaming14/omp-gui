@@ -22,7 +22,6 @@ void put_varint(Bytes& out, std::uint64_t v) {
 void put_fixed32(Bytes& out, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
 }
-
 void put_fixed64(Bytes& out, std::uint64_t v) {
     for (int i = 0; i < 8; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
 }
@@ -32,11 +31,6 @@ void put_tag(Bytes& out, std::uint32_t field, WireType type) {
 }
 
 void put_len(Bytes& out, std::span<const std::uint8_t> bytes) {
-    put_varint(out, bytes.size());
-    out.insert(out.end(), bytes.begin(), bytes.end());
-}
-
-void put_len(Bytes& out, std::string_view bytes) {
     put_varint(out, bytes.size());
     out.insert(out.end(), bytes.begin(), bytes.end());
 }
@@ -98,17 +92,10 @@ std::expected<std::uint64_t, loa::Error> Reader::varint() {
     return std::unexpected(loa::Error(ErrorCode::parse, "proto: varint too long"));
 }
 
-std::expected<std::uint32_t, loa::Error> Reader::fixed32() {
-    if (data_.size() - pos_ < 4) return truncated("fixed32");
-    std::uint32_t v = 0;
-    for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(data_[pos_++]) << (8 * i);
-    return v;
-}
-
-std::expected<std::uint64_t, loa::Error> Reader::fixed64() {
-    if (data_.size() - pos_ < 8) return truncated("fixed64");
+std::expected<std::uint64_t, loa::Error> Reader::fixed(int bytes, std::string_view what) {
+    if (data_.size() - pos_ < static_cast<std::size_t>(bytes)) return truncated(what);
     std::uint64_t v = 0;
-    for (int i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(data_[pos_++]) << (8 * i);
+    for (int i = 0; i < bytes; ++i) v |= static_cast<std::uint64_t>(data_[pos_++]) << (8 * i);
     return v;
 }
 
@@ -132,19 +119,12 @@ std::expected<std::span<const std::uint8_t>, loa::Error> Reader::len() {
 }
 
 std::expected<void, loa::Error> Reader::skip(Tag tag) {
+    const auto drop = [](const auto&) {};
     switch (tag.type) {
-    case WireType::varint:
-        if (auto r = varint(); !r) return std::unexpected(r.error());
-        return {};
-    case WireType::fixed64:
-        if (auto r = fixed64(); !r) return std::unexpected(r.error());
-        return {};
-    case WireType::fixed32:
-        if (auto r = fixed32(); !r) return std::unexpected(r.error());
-        return {};
-    case WireType::len:
-        if (auto r = len(); !r) return std::unexpected(r.error());
-        return {};
+    case WireType::varint: return varint().transform(drop);
+    case WireType::fixed64: return fixed64().transform(drop);
+    case WireType::fixed32: return fixed32().transform(drop);
+    case WireType::len: return len().transform(drop);
     case WireType::start_group:
         for (;;) {
             auto inner = this->tag();
@@ -155,8 +135,7 @@ std::expected<void, loa::Error> Reader::skip(Tag tag) {
             }
             if (auto r = skip(*inner); !r) return r;
         }
-    case WireType::end_group:
-        return std::unexpected(loa::Error(ErrorCode::parse, "proto: unexpected end group"));
+    case WireType::end_group: return std::unexpected(loa::Error(ErrorCode::parse, "proto: unexpected end group"));
     }
     return std::unexpected(loa::Error(ErrorCode::parse, "proto: invalid wire type"));
 }

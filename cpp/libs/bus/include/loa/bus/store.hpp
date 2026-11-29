@@ -62,32 +62,18 @@ class Store {
 
   private:
     Store(std::filesystem::path root, JournalOptions options) : root_(std::move(root)), options_(options) {}
-    [[nodiscard]] JournalResult<std::filesystem::path> dir(std::string_view id) const;
+    [[nodiscard]] JournalResult<std::filesystem::path> dir(std::string_view id, bool existing) const;
 
     std::filesystem::path root_;
     JournalOptions options_;
 };
 
-// Decides after each append whether the pending patches are fsynced now.
-class SyncStrategy {
+// When appended patches are fsynced: after every patch; once `max_patches`
+// are pending or an append finds the oldest older than `max_delay`; or only
+// on `JournalWriter::sync`, a snapshot, or close.
+class SyncPolicy {
   public:
-    virtual ~SyncStrategy() = default;
-    // `pending` patches are unsynced, the oldest appended at `oldest`.
-    [[nodiscard]] virtual bool after_append(std::size_t pending, std::chrono::steady_clock::time_point oldest) = 0;
-};
-
-// When appended patches are fsynced.
-class SyncPolicy final : public SyncStrategy {
-  public:
-    enum class Kind : std::uint8_t {
-        // After every patch. Slowest, nothing is ever lost.
-        every_patch,
-        // Once `max_patches` patches are pending, or when an append finds the
-        // oldest pending patch older than `max_delay`.
-        batch,
-        // Only on `JournalWriter::sync`, a snapshot, or close.
-        manual,
-    };
+    enum class Kind : std::uint8_t { every_patch, batch, manual };
 
     // The default: batches of 64 patches or 200 ms.
     SyncPolicy() : SyncPolicy(batch(64, std::chrono::milliseconds(200))) {}
@@ -100,8 +86,8 @@ class SyncPolicy final : public SyncStrategy {
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
     [[nodiscard]] std::uint32_t max_patches() const noexcept { return max_patches_; }
     [[nodiscard]] std::chrono::nanoseconds max_delay() const noexcept { return max_delay_; }
-
-    bool after_append(std::size_t pending, std::chrono::steady_clock::time_point oldest) override;
+    // Whether `pending` patches, the oldest appended at `oldest`, sync now.
+    [[nodiscard]] bool after_append(std::size_t pending, std::chrono::steady_clock::time_point oldest) const;
 
     friend bool operator==(const SyncPolicy&, const SyncPolicy&) = default;
 
@@ -120,7 +106,6 @@ class SyncPolicy final : public SyncStrategy {
 // nothing; the strategy only bounds what a power loss can take.
 class JournalWriter {
   public:
-    JournalWriter(Journal journal, std::unique_ptr<SyncStrategy> strategy);
     JournalWriter(Journal journal, SyncPolicy policy);
 
     // Journals `patch`, which the writer has already applied to `dom`, writes
@@ -151,6 +136,9 @@ class JournalWriter {
     [[nodiscard]] JournalResult<Journal> into_journal() &&;
 
   private:
+    // Runs `f(journal)` under the lock; `Closed` once released.
+    template <class Self, class F>
+    static auto with_journal(Self& self, F&& f) -> decltype(f(*self.journal_));
     [[nodiscard]] JournalResult<void> sync_locked();
     [[nodiscard]] JournalResult<void> appended_locked();
 
@@ -160,7 +148,7 @@ class JournalWriter {
     std::optional<Journal> journal_;
     // Last sequence, kept for after the close.
     std::uint64_t last_seq_ = 0;
-    std::unique_ptr<SyncStrategy> strategy_;
+    SyncPolicy policy_;
     std::size_t pending_ = 0;
     std::optional<std::chrono::steady_clock::time_point> oldest_pending_;
 };

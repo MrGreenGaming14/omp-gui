@@ -13,39 +13,6 @@ std::chrono::nanoseconds since_epoch() noexcept {
     return std::max(std::chrono::duration_cast<std::chrono::nanoseconds>(d), std::chrono::nanoseconds::zero());
 }
 
-// Howard Hinnant's days_from_civil / civil_from_days.
-constexpr std::int64_t days_from_civil(std::int64_t y, unsigned m, unsigned d) noexcept {
-    y -= m <= 2;
-    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
-    const auto yoe = static_cast<unsigned>(y - era * 400);
-    const unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
-    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
-}
-
-struct Civil {
-    std::int64_t y;
-    unsigned m, d;
-};
-
-constexpr Civil civil_from_days(std::int64_t z) noexcept {
-    z += 719468;
-    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-    const auto doe = static_cast<unsigned>(z - era * 146097);
-    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    const unsigned mp = (5 * doy + 2) / 153;
-    const unsigned d = doy - (153 * mp + 2) / 5 + 1;
-    const unsigned m = mp < 10 ? mp + 3 : mp - 9;
-    return {static_cast<std::int64_t>(yoe) + era * 400 + (m <= 2), m, d};
-}
-
-constexpr unsigned days_in_month(std::int64_t y, unsigned m) noexcept {
-    constexpr unsigned table[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    return m == 2 && leap ? 29 : table[m - 1];
-}
-
 constexpr std::int64_t floor_div(std::int64_t a, std::int64_t b) noexcept { return a / b - ((a % b != 0) && ((a < 0) != (b < 0))); }
 
 struct Cursor {
@@ -127,8 +94,8 @@ std::optional<std::int64_t> parse_iso_ms(std::string_view s) noexcept {
         offset_minutes = sign * (oh * 60 + om);
     }
     if (c.i != s.size()) return std::nullopt;
-    if (month < 1 || month > 12 || day < 1 || static_cast<unsigned>(day) > days_in_month(year, static_cast<unsigned>(month)) ||
-        hour > 23 || minute > 59 || second > 60)
+    const auto date = std::chrono::year{year} / month / day;
+    if (!date.ok() || hour > 23 || minute > 59 || second > 60)
         return std::nullopt;
     if (second == 60) {
         // A leap second reads as the last nanosecond of the minute before it, and only at 23:59 UTC.
@@ -137,7 +104,7 @@ std::optional<std::int64_t> parse_iso_ms(std::string_view s) noexcept {
         second = 59;
         nanos = 999'999'999;
     }
-    const auto days = days_from_civil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
+    const std::int64_t days = std::chrono::sys_days(date).time_since_epoch().count();
     const auto secs = days * 86'400 + hour * 3600 + minute * 60 + second - offset_minutes * 60;
     const auto total_ns = static_cast<__int128>(secs) * 1'000'000'000 + nanos;
     return static_cast<std::int64_t>(total_ns / 1'000'000);
@@ -146,12 +113,16 @@ std::optional<std::int64_t> parse_iso_ms(std::string_view s) noexcept {
 std::string format_iso_ms(std::int64_t ms) {
     const auto days = floor_div(ms, 86'400'000);
     const auto rem = ms - days * 86'400'000;
-    const auto civil = civil_from_days(days);
-    if (civil.y < -9999 || civil.y > 9999) return {};
+    using namespace std::chrono;
+    if (days < sys_days(year{-9999} / 1 / 1).time_since_epoch().count() ||
+        days > sys_days(year{9999} / 12 / 31).time_since_epoch().count())
+        return {};
+    const year_month_day civil{sys_days(std::chrono::days(days))};
+    const int y = static_cast<int>(civil.year());
     const auto h = rem / 3'600'000, m = rem / 60'000 % 60, sec = rem / 1000 % 60, milli = rem % 1000;
     char buf[40];
-    std::snprintf(buf, sizeof buf, "%s%04lld-%02u-%02uT%02lld:%02lld:%02lld.%03lldZ", civil.y < 0 ? "-" : "",
-                  static_cast<long long>(civil.y < 0 ? -civil.y : civil.y), civil.m, civil.d, static_cast<long long>(h),
+    std::snprintf(buf, sizeof buf, "%s%04d-%02u-%02uT%02lld:%02lld:%02lld.%03lldZ", y < 0 ? "-" : "", y < 0 ? -y : y,
+                  static_cast<unsigned>(civil.month()), static_cast<unsigned>(civil.day()), static_cast<long long>(h),
                   static_cast<long long>(m), static_cast<long long>(sec), static_cast<long long>(milli));
     return buf;
 }

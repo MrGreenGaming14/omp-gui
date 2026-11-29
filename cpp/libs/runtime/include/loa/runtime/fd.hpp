@@ -22,6 +22,15 @@ struct Fd {
     explicit Fd(int f) noexcept : fd(f) {}
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
+    Fd(Fd&& o) noexcept : fd(o.release()) {}
+    Fd& operator=(Fd&& o) noexcept {
+        if (this != &o) {
+            close_fd(fd);
+            fd = o.release();
+        }
+        return *this;
+    }
+    explicit operator bool() const noexcept { return fd >= 0; }
     ~Fd() { close_fd(fd); }
     int release() noexcept { return std::exchange(fd, -1); }
 };
