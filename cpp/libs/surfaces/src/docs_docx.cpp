@@ -47,10 +47,8 @@ constexpr PageSize LETTER{612.0F, 792.0F};
 constexpr float DEFAULT_MARGIN = 72.0F, TWIPS_PER_POINT = 20.0F, LIST_INDENT = 18.0F, CELL_PADDING = 4.0F, TAB_EM = 0.6F;
 constexpr std::size_t LIST_LEVELS = 9, MAX_STYLE_DEPTH = 16;
 
-struct Fatal {
-    std::string message;
-};
-[[noreturn]] void fail(std::string message) { throw Fatal{std::move(message)}; }
+using ooxml::invalid;
+using ooxml::take;
 
 std::string_view lname(const pugi::xml_node& n) { return ooxml::local_name(n); }
 std::string_view trim_ws(std::string_view s) {
@@ -506,16 +504,12 @@ class DocxDoc final : public Paged {
 
 Result<std::unique_ptr<Paged>> open_docx(std::span<const std::uint8_t> bytes) {
     try {
-        const auto take = [](auto r) {
-            if (!r) fail(r.error().msg);
-            return std::move(*r);
-        };
         auto pkg = take(ooxml::Package::open(bytes));
         std::string document_path = "word/document.xml";
         for (const auto& rel : take(pkg.rels("")))
             if (rel.kind.ends_with("/officeDocument")) document_path = rel.target;
         auto document = take(pkg.xml(document_path));
-        if (!document) fail(document_path + " is missing");
+        if (!document) invalid(document_path + " is missing");
         Reader reader;
         for (const auto& rel : take(pkg.rels(document_path))) {
             const bool styles = rel.kind.ends_with("/styles"), numbering = rel.kind.ends_with("/numbering");
@@ -525,8 +519,8 @@ Result<std::unique_ptr<Paged>> open_docx(std::span<const std::uint8_t> bytes) {
         Blocks blocks;
         reader.body(document->document_element(), blocks);
         return std::unique_ptr<Paged>(std::make_unique<DocxDoc>(std::move(blocks), reader.page, reader.margins));
-    } catch (const Fatal& e) {
-        return loa::fail(Errc::parse, e.message);
+    } catch (ooxml::Failure& f) {
+        return std::unexpected(std::move(f.error));
     } catch (...) {
         return loa::fail(Errc::parse, "malformed document part");
     }

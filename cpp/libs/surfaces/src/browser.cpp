@@ -1097,8 +1097,8 @@ Result<std::shared_ptr<Tab>> BrowserServer::open_tab(std::string url) {
 }
 
 Awaitable<Result<std::shared_ptr<Tab>>> BrowserServer::Async::open_page(BrowserServer& self, cs::SurfaceUri uri) {
-    auto& config_ = self.config_;
-    auto& shared_ = self.shared_;
+    const auto& config_ = self.config_;
+    const auto& shared_ = self.shared_;
     const Size size{config_.width, config_.height};
     auto ex = co_await asio::this_coro::executor;
     auto state = std::make_shared<TabState>(size);

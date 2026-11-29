@@ -212,20 +212,16 @@ class Reader {
             done += n;
         }
     }
-    asio::awaitable<std::uint8_t> u8() {
-        if (pos_ == end_) co_await refill();
-        co_return buf_[pos_++];
-    }
-    asio::awaitable<std::uint16_t> u16() {
-        std::array<std::uint8_t, 2> b{};
+    template <typename T> asio::awaitable<T> be() { // big endian
+        std::array<std::uint8_t, sizeof(T)> b{};
         co_await read_exact(b);
-        co_return std::uint16_t(b[0] << 8U | b[1]);
+        T v = 0;
+        for (auto byte : b) v = T(v << 8U | byte);
+        co_return v;
     }
-    asio::awaitable<std::uint32_t> u32() {
-        std::array<std::uint8_t, 4> b{};
-        co_await read_exact(b);
-        co_return std::uint32_t(b[0]) << 24U | std::uint32_t(b[1]) << 16U | std::uint32_t(b[2]) << 8U | b[3];
-    }
+    asio::awaitable<std::uint8_t> u8() { return be<std::uint8_t>(); }
+    asio::awaitable<std::uint16_t> u16() { return be<std::uint16_t>(); }
+    asio::awaitable<std::uint32_t> u32() { return be<std::uint32_t>(); }
     asio::awaitable<void> skip(std::uint64_t len) {
         while (len > 0) {
             if (pos_ == end_) co_await refill();
@@ -236,10 +232,7 @@ class Reader {
     }
     asio::awaitable<Rect> rect() {
         Rect r;
-        r.x = co_await u16();
-        r.y = co_await u16();
-        r.width = co_await u16();
-        r.height = co_await u16();
+        for (auto* v : {&r.x, &r.y, &r.width, &r.height}) *v = co_await u16();
         co_return r;
     }
     asio::awaitable<std::string> string() {
