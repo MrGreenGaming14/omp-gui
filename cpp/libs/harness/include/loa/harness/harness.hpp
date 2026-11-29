@@ -84,6 +84,9 @@ struct Harness {
 // The account rows of every harness that has one (for `models::Service`).
 [[nodiscard]] std::vector<contracts::HarnessAccount> accounts();
 
+// Opens a web URL with the platform opener; refuses anything but http(s).
+[[nodiscard]] Result<> open_url(std::string_view url);
+
 // Native sessions of every harness under `home`, newest first.
 [[nodiscard]] std::vector<contracts::NativeSession> discover_native(const std::filesystem::path& home);
 // The harness a session file belongs to, from where it is and how it starts.

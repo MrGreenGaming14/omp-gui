@@ -117,6 +117,14 @@ struct Provider {
     friend bool operator==(const Provider&, const Provider&) = default;
 };
 
+// A credential a harness stores for a provider (omp keeps several per provider).
+struct StoredCredential {
+    std::int64_t id = 0;
+    std::string label, detail;
+    bool active = false;
+    friend bool operator==(const StoredCredential&, const StoredCredential&) = default;
+};
+
 // Sign-in state and model config of one harness. Every call blocks; unset rows are unsupported.
 struct AccountOps {
     std::function<SignInState()> status;
@@ -133,7 +141,9 @@ struct AccountOps {
     // Per-provider sign-in (omp).
     std::function<Result<std::vector<Provider>>()> providers;
     std::function<Result<>(const std::string& provider, LoginChannel&)> login_provider;
-    std::function<Result<>(const std::string& provider)> logout_provider;
+    std::function<Result<std::vector<StoredCredential>>(const std::string& provider)> credentials;
+    // Removes one stored credential; returns what still signs the provider in, if anything.
+    std::function<Result<std::optional<std::string>>(const std::string& provider, std::int64_t id)> logout_credential;
 };
 
 // A native session file of a harness.

@@ -2,6 +2,7 @@
 #include <fstream>
 
 #include "../kit.hpp"
+#include "account.hpp"
 
 namespace loa::harness {
 
@@ -31,6 +32,8 @@ std::vector<contracts::HarnessAccount> accounts() {
         if (h.account) out.push_back({h.meta, h.account(std::nullopt)});
     return out;
 }
+
+Result<> open_url(std::string_view url) { return account::open_url(url); }
 
 std::vector<contracts::NativeSession> discover_native(const std::filesystem::path& home) {
     std::vector<contracts::NativeSession> out;

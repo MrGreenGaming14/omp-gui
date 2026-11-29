@@ -554,15 +554,26 @@ contracts::AccountOps account_ops(std::optional<fs::path> exe) {
     };
     ops.login = [](contracts::LoginKind, contracts::LoginChannel&) -> Result<> { return kit::unsupported(HARNESS, "login without a provider"); };
     ops.login_provider = [program](const std::string& provider, contracts::LoginChannel& c) { return provider_login(program, provider, c); };
-    ops.logout_provider = [program](const std::string& provider) -> Result<> {
+    ops.credentials = [program](const std::string& provider) -> Result<std::vector<contracts::StoredCredential>> {
         auto a = std::make_shared<AccountRpc>();
         LOA_BIND(e, account_rpc(program, a));
         LOA_BIND(raw, command(**e, rpc::command::GetLogoutAccounts{provider}));
+        std::vector<contracts::StoredCredential> out;
         if (const Json* list = raw->find("accounts"); list && list->as_array())
-            for (const auto& account : *list->as_array())
-                if (const Json* id = account.find("credentialId"); id && id->as_i64())
-                    LOA_CHECK(command(**e, rpc::command::Logout{provider, *id->as_i64()}));
-        return {};
+            for (const auto& c : *list->as_array())
+                if (const Json* id = c.find("credentialId"); id && id->as_i64()) {
+                    const Json* active = c.find("active");
+                    out.push_back({*id->as_i64(), std::string(str_at(&c, "label").value_or("")),
+                                   std::string(str_at(&c, "detail").value_or("")), active && active->as_bool() && *active->as_bool()});
+                }
+        return out;
+    };
+    ops.logout_credential = [program](const std::string& provider, std::int64_t id) -> Result<std::optional<std::string>> {
+        auto a = std::make_shared<AccountRpc>();
+        LOA_BIND(e, account_rpc(program, a));
+        LOA_BIND(raw, command(**e, rpc::command::Logout{provider, id}));
+        if (auto source = str_at(&*raw, "remainingSource")) return std::string(*source);
+        return std::nullopt;
     };
     ops.models = [program]() -> Result<std::vector<contracts::HarnessModel>> {
         auto a = std::make_shared<AccountRpc>();
