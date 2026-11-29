@@ -105,3 +105,10 @@ TEST_CASE("harness: status words") {
     CHECK(h::status_word(S::Failed) == "Failed");
     CHECK(h::status_word(S::Unknown) == "Unknown");
 }
+
+TEST_CASE("harness: detect lists every harness Rust lists, in order") {
+    auto harnesses = harness::detect("node", std::filesystem::temp_directory_path());
+    std::vector<std::string> ids;
+    for (const auto& each : harnesses.list) ids.push_back(each.id);
+    CHECK(ids == std::vector<std::string>{"omp", "claude-code", "codex", "opencode", "acp", "omp2"});
+}

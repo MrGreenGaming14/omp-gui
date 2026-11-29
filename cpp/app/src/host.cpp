@@ -317,21 +317,38 @@ void AppView::render_center(const App& app) {
 // active project (of every project without one).
 void AppView::render_start(const App& app) {
     const auto& ctx = app.ctx;
+    // Unparenting the composer drops its focus; the rebuilt page gives it back.
+    QPointer<QWidget> focused = QApplication::focusWidget();
+    if (focused && !composer_->isAncestorOf(focused)) focused = nullptr;
     if (composer_->parent()) composer_->setParent(nullptr);
     clear(start_layout_);
     const bool starting = ctx.runtime.sessions().starting().has_value();
     const auto& project = ctx.runtime.project();
     // Where new sessions go: the active project, else the folder.
     const auto place = project ? *project : chip(*ctx.services.host.git, ctx.runtime.cwd()).path;
-    start_layout_->addStretch(1);
+    // Heading, composer and recents share one column, at most the composer width, centered with
+    // the page's side padding.
+    auto* lane = new QWidget;
+    auto* lane_row = new QHBoxLayout(lane);
+    const auto xl = px(theme::sp(theme::SpaceRole::Xl));
+    lane_row->setContentsMargins(xl, 0, xl, 0);
+    auto* body_widget = new QWidget;
+    body_widget->setMaximumWidth(px(theme::width(theme::LayoutRole::ComposerWidth)));
+    auto* body = column(body_widget, theme::SpaceRole::L);
+    lane_row->addStretch(1);
+    lane_row->addWidget(body_widget, std::numeric_limits<int>::max() / 4);
+    lane_row->addStretch(1);
+    auto* head = new QWidget;
+    auto* head_layout = column(head, theme::SpaceRole::Xs);
     auto* heading = widgets::label("What should we work on?", theme::TextRole::Title, kit::Tone::Normal);
     heading->setAlignment(Qt::AlignHCenter);
-    start_layout_->addWidget(heading);
+    head_layout->addWidget(heading);
     auto* status = widgets::label(starting ? "Starting a session in " + place + "…" : "in " + place,
                                   theme::TextRole::Body, kit::Tone::Muted);
     status->setAlignment(Qt::AlignHCenter);
-    start_layout_->addWidget(status);
-    start_layout_->addWidget(composer_);
+    head_layout->addWidget(status);
+    body->addWidget(head);
+    body->addWidget(composer_);
     composer_->render(ctx.composer);
     const auto now = loa::runtime::time::now_ms();
     auto* recents = new QWidget;
@@ -347,13 +364,22 @@ void AppView::render_start(const App& app) {
         ++shown;
     }
     if (shown > 0) {
-        start_layout_->addWidget(widgets::label(project ? "Recent in " + place : std::string("Recent"),
+        auto* recent = new QWidget;
+        auto* recent_layout = column(recent, theme::SpaceRole::S);
+        recent_layout->addWidget(widgets::label(project ? "Recent in " + place : std::string("Recent"),
                                                 theme::TextRole::Caption, kit::Tone::Muted));
-        start_layout_->addWidget(recents);
+        recent_layout->addWidget(recents);
+        body->addWidget(recent);
     } else {
         delete recents;
     }
     start_layout_->addStretch(1);
+    start_layout_->addWidget(lane);
+    start_layout_->addStretch(1);
+    if (focused && start_page_->isVisible()) {
+        lane->show();
+        focused->setFocus();
+    }
 }
 
 void AppView::render_panel(const App& app) {

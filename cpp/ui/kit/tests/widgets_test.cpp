@@ -175,6 +175,25 @@ TEST_CASE("widget factories: callbacks fire, missing callbacks disable") {
     CHECK(got == std::vector<PickerMsg>{PickerMsg::pick(1), PickerMsg::toggle()});
 }
 
+// A fixed-width popup keeps its width once placed, and follows an ancestor that moves.
+TEST_CASE("popover: own width keeps a fixed-width popup, follows ancestor moves") {
+    qt_app();
+    QWidget window;
+    window.resize(800, 600);
+    auto* column = new QWidget(&window);
+    column->setGeometry(10, 300, 300, 100);
+    auto* menu = new QLabel(QStringLiteral("a long label that would make the popup much wider than its fixed width"));
+    menu->setFixedWidth(120);
+    auto* pop = new Popover(new QPushButton(QStringLiteral("anchor")), menu, column);
+    pop->own_width();
+    pop->setGeometry(20, 50, 80, 30);
+    window.show();
+    CHECK(menu->width() == 120);
+    CHECK(menu->x() == 30);
+    column->move(110, 300);
+    CHECK(menu->x() == 130);
+}
+
 // A container whose object name is not a CSS identifier ("picker menu") must still get its
 // surface: `#picker menu` is an invalid selector, and Qt drops an unparsable stylesheet whole.
 TEST_CASE("style_container paints the surface whatever the object name") {

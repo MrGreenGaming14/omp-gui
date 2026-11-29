@@ -30,6 +30,8 @@ void apply_label_style(QLabel& l, TextRole r, Tone tone) {
     QPalette p = l.palette();
     p.setColor(QPalette::WindowText, qt::qcolor(kit::color(tone)));
     l.setPalette(p);
+    // A label inside a button would otherwise inherit its ButtonText role and lose its tone.
+    l.setForegroundRole(QPalette::WindowText);
 }
 
 QLabel* icon_label(Icon i, TextRole size, Tone tone, QWidget* parent = nullptr) {
