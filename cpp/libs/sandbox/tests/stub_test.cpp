@@ -1,5 +1,7 @@
 // The stub protocol against the real stub, and every provider row running `echo`.
 
+#include <cstdlib>
+
 #include "fixture.hpp"
 
 TEST_CASE("stub exec table") {
@@ -65,7 +67,8 @@ TEST_CASE("provider table") {
             const auto status = p.check(machine(), {}, true);
             CHECK(status.kind == p.kind);
             CHECK_FALSE(status.detail.empty());
-            if (status.availability != sb::Availability::ready || p.kind == sb::Kind::ssh || p.kind == sb::Kind::peer) {
+            if (status.availability != sb::Availability::ready || p.kind == sb::Kind::ssh || p.kind == sb::Kind::peer ||
+                (p.kind == sb::Kind::docker && !std::getenv("LOA_TEST_DOCKER"))) {
                 MESSAGE("skipped: " << status.detail);
                 continue;
             }

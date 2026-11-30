@@ -480,7 +480,7 @@ QWidget* Tools::hosts_page() {
         cb->addWidget(row(std::move(buttons)));
         box->addWidget(card(c, "warning"));
     }
-    auto* fields = std::array{new QLineEdit, new QLineEdit, new QLineEdit, new QLineEdit}.data();
+    const std::array fields{new QLineEdit, new QLineEdit, new QLineEdit, new QLineEdit};
     const std::array<const char*, 4> holders{"alias", "hostname", "user (optional)", "port (optional)"};
     auto edits = std::make_shared<std::array<QLineEdit*, 4>>();
     for (std::size_t i = 0; i < 4; ++i) {

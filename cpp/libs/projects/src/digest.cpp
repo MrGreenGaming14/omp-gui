@@ -48,9 +48,10 @@ std::optional<Digest> digest_of(const core::Dom& dom) {
         auto at = f.find(": ");
         c.files.push_back(at == std::string::npos ? FileNote{f, {}} : FileNote{f.substr(0, at), f.substr(at + 2)});
     }
-    if (const auto* p = n->attr(attr::POINTERS); p && p->as_list())
-        for (const auto& item : *p->as_list())
-            if (auto id = item.as_int()) c.pointers.push_back(core::NodeId{static_cast<std::uint64_t>(std::max<std::int64_t>(*id, 0))});
+    if (const auto* p = n->attr(attr::POINTERS))
+        if (const auto items = p->as_list())
+            for (const auto& item : *items)
+                if (auto id = item.as_int()) c.pointers.push_back(core::NodeId{static_cast<std::uint64_t>(std::max<std::int64_t>(*id, 0))});
     auto model = n->str_attr(attr::MODEL);
     return Digest{n->id, std::move(c), uint(*n, attr::SOURCE_SEQ), stale(dom, *n), model ? std::optional<std::string>(*model) : std::nullopt};
 }
