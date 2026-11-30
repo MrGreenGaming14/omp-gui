@@ -394,9 +394,9 @@ Result<> Store::save(const Config& config) const {
 
 void Store::watch(std::function<void(const Config&)> on_change, std::chrono::milliseconds every) {
     std::weak_ptr<State> weak = state_;
-    state_->watcher = std::jthread([weak, on_change = std::move(on_change), every](std::stop_token stop) {
-        std::optional<Stamp> seen;
-        if (auto s = weak.lock()) seen = stamp(s->path);
+    // The baseline is taken here, not on the thread: a write right after `watch` returns must count
+    // as a change even if the thread has not started yet.
+    state_->watcher = std::jthread([weak, on_change = std::move(on_change), every, seen = stamp(state_->path)](std::stop_token stop) mutable {
         std::mutex m;
         std::condition_variable_any cv;
         while (!stop.stop_requested()) {
