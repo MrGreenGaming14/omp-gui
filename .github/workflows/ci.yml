@@ -2,43 +2,90 @@ name: ci
 on:
   push:
     branches: [main, cpp-refactor]
+    paths-ignore: ['**/*.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**/*.md', 'docs/**']
+permissions:
+  contents: read
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 env:
   # The vendored biscuit FFI fork (cpp/libs/biscuit_ffi) is prebuilt with cargo into this
-  # directory; it is cached between runs. QUIC is ngtcp2 (CMake FetchContent) + GnuTLS.
+  # directory; it is cached with ccache. QUIC is ngtcp2 (CMake FetchContent) + GnuTLS.
   LOA_RUST_FFI_TARGET: ${{ github.workspace }}/.ffi-target
   CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_MAXSIZE: 1G
+  CCACHE_COMPILERCHECK: content
 jobs:
   linux:
+    name: linux (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - flavor: release
+            cmake: >-
+              -DCMAKE_BUILD_TYPE=Release
+              "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG"
+              -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold
+            test_timeout: 60
+          - flavor: asan
+            cmake: >-
+              -DCMAKE_BUILD_TYPE=None
+              "-DCMAKE_C_FLAGS=-O1 -g1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+              "-DCMAKE_CXX_FLAGS=-O1 -g1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+              "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined -fuse-ld=mold"
+            test_timeout: 180
     steps:
       - uses: actions/checkout@v4
-      - name: Install the F1 packages
+      # Fails in seconds, before any package or compiler work.
+      - name: Theme lint
+        working-directory: cpp
+        run: LINT_ENFORCE=1 scripts/lint-ui-literals.sh
+      - name: Install packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libgnutls28-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev libprotobuf-dev protobuf-compiler libwebsockets-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -o Acquire::Languages=none
+          sudo apt-get install -y --no-install-recommends -o Dpkg::Use-Pty=0 mold build-essential cmake ninja-build ccache qt6-base-dev qt6-pdf-dev qt6-svg-dev qt6-tools-dev qt6-image-formats-plugins libsqlite3-dev libssl-dev libgnutls28-dev libcurl4-openssl-dev libssh-dev libvterm-dev libarchive-dev libsecret-1-dev libjpeg-turbo8-dev libpng-dev libwebp-dev libgif-dev zlib1g-dev libopenh264-dev libtomlplusplus-dev doctest-dev libasio-dev libpugixml-dev libxlsxwriter-dev libcpp-httplib-dev libstb-dev libnotify-dev libxcb1-dev libxcb-shm0-dev libxcb-xtest0-dev libmd4c-dev libyaml-cpp-dev libminizip-dev libprotobuf-dev protobuf-compiler libwebsockets-dev
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             .ccache
             .ffi-target
-          key: linux-${{ hashFiles('cpp/libs/*_ffi/fork/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: linux-${{ hashFiles('cpp/libs/*_ffi/fork/Cargo.lock') }}-
-      - run: cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build
-      # ctest runs every loa_*_tests target (loa_ui_tests opens every screen offscreen) and the theme lint.
-      - run: ctest --test-dir build --output-on-failure -j4
+          key: ccache-${{ matrix.flavor }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.flavor }}-
+      - run: ccache --zero-stats
+      - name: Configure
+        run: cmake -S cpp -B build -G Ninja ${{ matrix.cmake }}
+      - name: Build
+        run: cmake --build build
+      - if: always()
+        run: ccache --show-stats
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j4 --timeout ${{ matrix.test_timeout }} --no-tests=error
         env:
           QT_QPA_PLATFORM: offscreen
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      # Saved even when tests fail or the run is cancelled, so the next run starts warm.
+      - if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            .ffi-target
+          key: ccache-${{ matrix.flavor }}-${{ github.sha }}
 
   # macOS and Windows build from cpp/vcpkg.json with Qt from aqtinstall. Only Linux is verified
-  # (docs/ARCHITECTURE.md, "Platforms"), so these jobs report without gating merges.
+  # (docs/cpp-port/ARCHITECTURE-SLIM.md), so these jobs report without gating merges.
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
+    timeout-minutes: 20
     continue-on-error: true
     env:
       VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
@@ -56,12 +103,13 @@ jobs:
           cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+      - run: ctest --test-dir build --output-on-failure --timeout 120
         env:
           QT_QPA_PLATFORM: offscreen
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 20
     continue-on-error: true
     env:
       # Not VCPKG_ROOT: msvc-dev-cmd exports the Visual Studio copy's path under that name.
@@ -86,6 +134,6 @@ jobs:
           cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCMAKE_TOOLCHAIN_FILE="$env:LOA_VCPKG\scripts\buildsystems\vcpkg.cmake"
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+      - run: ctest --test-dir build --output-on-failure --timeout 120
         env:
           QT_QPA_PLATFORM: offscreen
