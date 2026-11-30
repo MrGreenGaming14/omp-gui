@@ -30,11 +30,10 @@ jobs:
           restore-keys: linux-${{ hashFiles('cpp/libs/*_ffi/fork/Cargo.lock') }}-
       - run: cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - run: cmake --build build
-      # ctest runs every loa_*_tests target, the API and theme lints and the loa-qt smoke screens.
-      - run: ctest --test-dir build --output-on-failure
+      # ctest runs every loa_*_tests target (loa_ui_tests opens every screen offscreen) and the theme lint.
+      - run: ctest --test-dir build --output-on-failure -j4
         env:
           QT_QPA_PLATFORM: offscreen
-      - run: QT_QPA_PLATFORM=offscreen timeout 5 ./build/app/loa-qt --smoke shell
 
   # macOS and Windows build from cpp/vcpkg.json with Qt from aqtinstall. Only Linux is verified
   # (docs/ARCHITECTURE.md, "Platforms"), so these jobs report without gating merges.

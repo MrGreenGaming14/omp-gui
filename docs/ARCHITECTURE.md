@@ -1,5 +1,9 @@
 # Architecture
 
+> **Superseded:** the code was restructured; the current layout, layering and rules are in
+> [`cpp-port/ARCHITECTURE-SLIM.md`](cpp-port/ARCHITECTURE-SLIM.md). This file describes the earlier port
+> (golden fixtures, `cpp/app` areas, per-module UI targets) and no longer matches the tree.
+
 How the design in [`docs/design`](design/README.md) maps onto this repository. The design docs say what the app does. This file says where the code lives and which rules every library follows.
 
 ## Layout

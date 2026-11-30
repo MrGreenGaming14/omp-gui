@@ -108,7 +108,7 @@ These are stable and heavy, so they are the candidates for `target_precompile_he
 - **Standard acceptance for UI issues:**
   - [ ] `cmake --build build --target loa_ui_<name>_tests loa-qt` succeeds.
   - [ ] The state tests pass.
-  - [ ] `QT_QPA_PLATFORM=offscreen timeout 5 ./build/app/loa-qt --smoke <screen>` exits 0.
+  - [ ] `QT_QPA_PLATFORM=offscreen ./build/app/loa_ui_tests` passes (`screens_test` opens every screen).
 - **P3 additionally:**
   - [ ] Two C++ nodes connect over QUIC on loopback and exchange one `omp/control/1` message.
   - [ ] The same works over the TCP fallback.

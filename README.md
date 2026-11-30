@@ -53,10 +53,9 @@ Open a project, start an OMP chat, run `pwd` in the Terminal tab, and use the Fi
 
 ```bash
 ctest --test-dir build --output-on-failure
-QT_QPA_PLATFORM=offscreen timeout 5 ./build/app/loa-qt --smoke shell
 ```
 
-`ctest` runs every `loa_*_tests` executable, the presentation API check (`loa_view_api`), the theme lint (`loa_ui_lint_literals`) and one offscreen smoke run per screen (`loa_qt_smoke_<screen>`). While working on one library, build and run only its tests, for example `cmake --build build --target loa_bus_tests && ./build/libs/bus/loa_bus_tests`.
+`ctest` runs every `loa_*_tests` executable and the theme lint (`loa_ui_lint_literals`); `loa_ui_tests` opens every screen and command offscreen. While working on one library, build and run only its tests, for example `cmake --build build --target loa_bus_tests && ./build/libs/bus/loa_bus_tests`.
 
 ### Troubleshooting
 
