@@ -117,7 +117,7 @@ class Composer : public QWidget {
 
     Workbench& wb_;
     QPlainTextEdit* editor_;
-    QListWidget* popup_;
+    QListWidget* popup_ = nullptr;
     QHBoxLayout* bar_;
     QHBoxLayout* controls_;
     QHBoxLayout* cards_;

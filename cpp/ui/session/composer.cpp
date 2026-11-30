@@ -574,7 +574,8 @@ void Composer::accept_popup() {
 }
 
 bool Composer::eventFilter(QObject* watched, QEvent* event) {
-    if (watched != editor_) return QWidget::eventFilter(watched, event);
+    // The editor is filtered from construction on, before the popup exists.
+    if (watched != editor_ || !popup_) return QWidget::eventFilter(watched, event);
     // The popup is its own window: it goes when the editor loses focus or leaves the screen.
     if (event->type() == QEvent::FocusOut || event->type() == QEvent::Hide) popup_->hide();
     const bool popup = popup_->isVisible();
