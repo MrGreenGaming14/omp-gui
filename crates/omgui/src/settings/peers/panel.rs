@@ -94,12 +94,13 @@ impl Snapshot {
     fn online(&self, key: NodeId) -> bool { self.peers.iter().any(|p| p.key == key && p.online) }
     fn given(&self, id: &GrantId) -> bool { self.grants.iter().any(|g| &g.id == id && g.direction == GrantDirection::Given) }
 
+    fn agent_scopes(&self, key: NodeId) -> impl Iterator<Item = &Scope> {
+        self.grants.iter().filter(move |g| g.peer == key && g.direction == GrantDirection::Received && !g.ended && g.expires_ms.is_none_or(|end| end > self.now))
+            .flat_map(|g| &g.scopes).filter(|s| s.resource == Resource::PersonalAgent)
+    }
+
     fn agent_available(&self, peer: &PeerInfo) -> bool {
-        peer.protocols.iter().any(|p| p == "omp/agent/1") && self.grants.iter().any(|g| {
-            g.peer == peer.key && g.direction == GrantDirection::Received && !g.ended
-                && g.expires_ms.is_none_or(|at| at > self.now)
-                && g.scopes.iter().any(|s| s.resource == Resource::PersonalAgent)
-        })
+        peer.protocols.iter().any(|p| p == "omp/agent/1") && self.agent_scopes(peer.key).next().is_some()
     }
 
     fn resource_label(&self, resource: &Resource) -> String {
@@ -139,6 +140,7 @@ impl Snapshot {
 #[derive(Default)]
 pub struct Panel {
     pub(crate) data: Snapshot,
+    pub(super) verified_agent: Option<(NodeId, Vec<Action>)>,
     filter: String,
     sort: PeerSort,
     pub(crate) add_key: String,
@@ -205,6 +207,10 @@ impl Panel {
         let status = node.status();
         let tailnet = node.config().tailscale.is_some() && matches!(status.endpoint, Endpoint::Listening { .. });
         self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), tailnet, now, node: Some(node.clone()) };
+        if self.verified_agent.as_ref().is_some_and(|(key, rights)| {
+            !self.data.peers.iter().any(|p| p.key == *key && p.online && self.data.agent_available(p))
+                || !rights.iter().all(|right| self.data.agent_scopes(*key).any(|s| s.actions.contains(right)))
+        }) { self.verified_agent = None; }
         if self.confirm.as_ref().is_some_and(|c| !self.can_confirm(c)) { self.confirm = None; }
         if self.selected.is_some_and(|k| !self.is_peer(k)) { self.selected = None; self.form = GrantForm::default(); }
         if self.form.resource.as_ref().is_some_and(|r| !matches!(r, Resource::Folder { .. }) && !self.data.resources.iter().any(|(k, _)| k == r)) { self.form = GrantForm::default(); }
@@ -361,6 +367,9 @@ impl Panel {
         };
         let connect = matches!(peer, Contact::Saved(p) if self.data.agent_available(p))
             .then(|| action("Connect to personal agent", B::Ghost, Some(M::ConnectAgent(key))));
+        let verified = self.verified_agent.as_ref().filter(|(id, _)| *id == key).map(|(_, rights)| {
+            caption(format!("Verified personal agent ({key}): {}", agent_rights(|a| rights.contains(a))))
+        });
         let local = self.data.status.as_ref().and_then(|s| parse_version(&s.app_version).ok());
         let (online, seen, v) = peer.status();
         let relation = match local.map(|l| standing(&l, parse_version(v).ok().as_ref())) {
@@ -378,7 +387,7 @@ impl Panel {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
         });
-        item(online, title, column![caption(details), caption(protocol), actions, connect, removing, rename])
+        item(online, title, column![caption(details), caption(protocol), actions, connect, verified, removing, rename])
     }
 
     fn sessions(&self) -> Element<'_, M> {

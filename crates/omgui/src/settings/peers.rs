@@ -68,6 +68,7 @@ pub enum Msg {
 pub enum Outcome {
     Done,
     Notice(String),
+    AgentVerified(NodeId, Vec<omgui_trust::Action>),
     Opened(Arc<RemoteView>),
     Forked(String),
     Folder { peer: String, folder: String, entries: Vec<FolderEntry>, can_write: bool },
@@ -237,6 +238,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
     match outcome {
         Outcome::Done => {}
         Outcome::Notice(notice) => app.notify(notice),
+        Outcome::AgentVerified(peer, rights) => app.peers.panel.verified_agent = Some((peer, rights)),
         Outcome::Opened(view) => {
             let name = app.peers.panel.data.peer_name(view.peer());
             app.peers.folder = None;
@@ -277,6 +279,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
 
 fn restart(app: &mut App) -> Task<Message> {
     app.peers.folder = None;
+    app.peers.panel.verified_agent = None;
     let closed = sessions::remote::close(app);
     let stopped = match app.services.peer.get() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
@@ -366,13 +369,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let found = node.scan_tailscale().await?;
             Ok(Outcome::Notice(format!("Tailnet scan found {found} node{}", if found == 1 { "" } else { "s" })))
         }),
-        M::ConnectAgent(peer) => return call(app, |node| async move {
-            let AgentReply::Connected(actions) = node.agent_call(peer, AgentRequest::Connect).await? else {
-                return Err(Error::new(Errc::Protocol, "expected a personal agent connection reply"));
-            };
-            let rights = panel::agent_rights(|action| actions.contains(action));
-            Ok(Outcome::Notice(format!("Connected to personal agent {} ({peer}): {rights}", node.peer_name(&peer))))
-        }),
+        M::ConnectAgent(peer) => {
+            app.peers.panel.verified_agent = None;
+            return call(app, |node| async move {
+                match node.agent_call(peer, AgentRequest::Connect).await? {
+                    AgentReply::Connected(rights) => Ok(Outcome::AgentVerified(peer, rights)),
+                    _ => Err(Error::new(Errc::Protocol, "expected a personal agent connection reply")),
+                }
+            });
+        }
         M::OpenRemote { peer, session } => return open_remote(app, peer, session),
         M::ForkRemote { peer, session } => return call(app, |node| async move { node.fork_remote(&peer, &session).await.map(Outcome::Forked) }),
         M::Browse { peer, folder } => return call(app, |node| async move {
@@ -655,18 +660,13 @@ mod tests {
         show_peer_panel(&mut test, &client);
         let connect = click(&test.app, CONNECT);
         test.send(connect.clone());
-        let connected = format!("Connected to personal agent Maestro ({}): Read updates", authority.key());
-        assert_eq!(test.app.shell.notice.as_deref(), Some(connected.as_str()));
-
-        show_peer_panel(&mut test, &authority);
-        tap(&mut test, "Grants");
-        tap(&mut test, "Revoke");
-        tap(&mut test, "Confirm revoke");
-        assert_eq!(test.app.shell.notice.as_deref(), Some("Grant revoked"));
-
-        show_peer_panel(&mut test, &client);
-        assert!(render(&test.app).find(CONNECT).is_err(), "a revoked grant no longer offers Connect");
-        test.app.shell.notice = None;
+        let verified = format!("Verified personal agent ({}): Read updates", authority.key());
+        render(&test.app).find(verified.as_str()).unwrap();
+        let issuer = authority.clone();
+        test.run(Task::perform(async move { issuer.revoke_grant(&received.id).await.unwrap() }, |()| own(Msg::Node(NodeEvent::Changed))));
+        let mut ui = render(&test.app);
+        assert!(ui.find(CONNECT).is_err() && ui.find(verified.as_str()).is_err(), "revocation removes both Connect and the verified rights");
+        drop(ui);
         test.send(connect); // An action from before the revocation must still check live rights.
         let notice = test.app.shell.notice.as_deref().expect("connection failure notice");
         assert!(notice.contains("denied"), "{notice}");

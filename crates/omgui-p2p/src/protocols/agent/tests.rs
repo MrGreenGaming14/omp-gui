@@ -41,6 +41,45 @@ async fn raw(client: &Node, agent: NodeId, packet: Packet) -> Result<AgentReply>
     }).await
 }
 
+// Run the unmodified server and forward its grant challenge. Cut only the committed reply.
+async fn lost_receipt(host: &Node, client: &Node, submission: AgentSubmission) -> AgentReceipt {
+    use crate::protocols::handler;
+    use crate::transport::{Net, RecvHalf, Router};
+    use crate::{DiscoverySource, RelayConfig};
+    use futures::FutureExt;
+    let agent = host.key();
+    host.stop().await;
+    let (tap, mut captured) = tokio::sync::mpsc::channel(1);
+    let mut router = Router::default();
+    router.0.insert(wire::AGENT.to_vec(), handler(Arc::downgrade(&host.0), move |node, conn, stream| {
+        let tap = tap.clone();
+        async move {
+            let (tx, rx) = tokio::io::duplex(4096);
+            let mut rx: RecvHalf = Box::new(rx);
+            let mut send = stream.send;
+            let server = serve(node, conn.clone(), Stream { send: Box::new(tx), recv: stream.recv });
+            let cut = async {
+                let challenge = wire::expect::<Frame>(&mut rx).await?;
+                wire::send(&mut send, &challenge).await?;
+                let reply = wire::recv::<Packet>(&mut rx).await?.ok_or_else(|| protocol("server sent no reply"))?;
+                conn.close(0, b"test: reply lost");
+                tap.send(reply).await.unwrap();
+                Ok(())
+            };
+            tokio::try_join!(server, cut)?;
+            Ok(())
+        }.boxed()
+    }));
+    let net = Net::bind(*host.0.grants.identity.secret_bytes(), host.config().bind, RelayConfig::Off, router).await.unwrap();
+    let (udp, tcp) = net.local_addrs();
+    client.0.peers.save(&agent, None, &[udp[0], tcp], DiscoverySource::Manual).unwrap();
+    client.agent_call(agent, submission.into()).await.expect_err("a missing receipt is uncertain delivery");
+    let packet = tokio::time::timeout(CALL_TIMEOUT, captured.recv()).await.unwrap().expect("server reply");
+    net.close().await;
+    let AgentReply::Receipt(receipt) = packet.into_reply(client.key()).unwrap() else { panic!("expected receipt") };
+    receipt
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn maestro_receipt_survives_a_lost_reply_and_concurrent_retries() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -49,15 +88,8 @@ async fn maestro_receipt_survives_a_lost_reply_and_concurrent_retries() {
     meet(&host, &client).await;
     grant(&host, &client, &[Action::Submit]).await;
     let submission = AgentSubmission::new("summarize");
-    let request = prepare(&client, agent, submission.clone().into()).unwrap();
-    let original = {
-        let (_conn, mut stream) = open(&client, agent).await.unwrap();
-        wire::send(&mut stream.send, &request).await.unwrap();
-        // Intercept the committed receipt at the stream boundary; the native caller never consumes it.
-        let intercepted = receive(&mut stream).await.unwrap();
-        let AgentReply::Receipt(receipt) = intercepted.into_reply(client.key()).unwrap() else { panic!("expected receipt") };
-        receipt
-    };
+    let original = lost_receipt(&host, &client, submission.clone()).await;
+    let request = Packet::request(agent, submission.clone().into());
     assert_eq!(original.submission_id, submission.submission_id);
     let wrong_id = AgentReceipt { submission_id: "other".into(), run_id: original.run_id.clone() };
     for unexpected in [
