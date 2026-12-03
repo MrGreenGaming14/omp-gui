@@ -83,7 +83,7 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
     }
     assert!(fails(Scope::new(Resource::PersonalAgent, [Exec]), Errc::InvalidArgument, "`exec`"));
     assert!(fails(Scope::new(Resource::Sandbox, [Run]), Errc::InvalidArgument, "`run`"));
-    assert_personal_agent_grants_cannot_be_reshared(&root, &store, &alice);
+    assert_grant_cannot_be_reshared(&root, &store, &alice, scope(Resource::PersonalAgent, Read));
 
     assert!(fails(Scope::new(Resource::Ssh { host: "b".into() }, [View]), Errc::InvalidArgument, "`view`"));
     assert!(fails(Scope::new(Resource::Project { id: "p".into() }, []), Errc::InvalidArgument, "at least one action"));
@@ -93,8 +93,8 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
     }
 }
 
-fn assert_personal_agent_grants_cannot_be_reshared(root: &NodeIdentity, issuer: &GrantStore, alice: &NodeIdentity) {
-    let scopes = vec![scope(Resource::Sandbox, Exec), scope(Resource::PersonalAgent, Read)];
+fn assert_grant_cannot_be_reshared(root: &NodeIdentity, issuer: &GrantStore, alice: &NodeIdentity, restricted: Scope) {
+    let scopes = vec![scope(Resource::Sandbox, Exec), restricted];
     let spec = GrantSpec { scopes: scopes.clone(), ttl_ms: TTL, reshare: true, until_ms: None };
     assert!(fails(issuer.issue(root, alice.public_key(), spec, NOW), Errc::InvalidArgument, "may not be re-shared"));
 
@@ -104,10 +104,61 @@ fn assert_personal_agent_grants_cannot_be_reshared(root: &NodeIdentity, issuer: 
     let narrowing = Narrowing { scopes: None, ttl_ms: TTL, reshare: false };
     assert!(fails(holder.reshare(alice, &enrollment.id, bob.public_key(), narrowing, NOW), Errc::PermissionDenied, "may not be re-shared"));
 
-    // Even a holder that bypasses GrantStore::reshare cannot present a delegated enrollment.
+    // A holder that bypasses GrantStore::reshare still cannot present a delegated token.
     let chain = Chain::parse(&enrollment.token, &root.public_key()).unwrap();
     let token = attenuate(&chain, alice, &GrantId::random(), &bob.public_key(), None, enrollment.expires_ms, false).unwrap();
     assert!(fails(verify(root, issuer, &bob, &token, NOW), Errc::PermissionDenied, "may not be re-shared"));
+}
+
+#[test]
+fn maestro_history_scope_is_exact_read_only_and_expires() {
+    let (root, alice, store) = (key(1), key(2), store());
+    let (agent, other_agent) = (key(3).public_key().to_string(), key(4).public_key().to_string());
+    let run_id = "run";
+    let resource = Resource::RunHistory { agent: agent.clone(), run_id: run_id.into() };
+    let scopes = vec![scope(resource.clone(), Read)];
+    let issued = issue(&root, &store, &alice, scopes.clone(), false);
+    assert_eq!(token_scopes(&issued.token, &root.public_key()).unwrap(), scopes);
+    let history = verify(&root, &store, &alice, &issued.token, NOW).unwrap();
+    let request = Request::run_history(Read, &agent, run_id);
+    history.authorize(&request, issued.expires_ms - 1).unwrap();
+    assert!(fails(history.authorize(&request, issued.expires_ms), Errc::PermissionDenied, "expired"));
+    for denied in [
+        Request::run_history(Read, &agent, "run-more"),
+        Request::run_history(Read, &other_agent, run_id),
+        Request::personal_agent(Read),
+    ] {
+        assert!(fails(history.authorize(&denied, NOW), Errc::PermissionDenied, "right on this"), "{denied:?}");
+    }
+    for &action in Action::ALL.iter().filter(|&&a| a != Read) {
+        assert!(fails(Scope::new(resource.clone(), [action]), Errc::InvalidArgument, "don't support"), "{action}");
+        assert!(fails(history.authorize(&Request::run_history(action, &agent, run_id), NOW), Errc::PermissionDenied, "right on this"));
+    }
+
+    let issued = issue(&root, &store, &alice, vec![scope(Resource::PersonalAgent, Read), scope(Resource::Ssh { host: agent.clone() }, Read)], false);
+    let unrelated = verify(&root, &store, &alice, &issued.token, NOW).unwrap();
+    assert!(fails(unrelated.authorize(&request, NOW), Errc::PermissionDenied, "right on this run history"));
+}
+
+#[test]
+fn maestro_history_scope_requires_a_canonical_agent_and_nonempty_run() {
+    let agent = key(1).public_key().to_string();
+    for (agent, run_id) in [
+        (agent.to_uppercase(), "run"),
+        (agent[..63].to_owned(), "run"),
+        ("x".repeat(64), "run"),
+        (agent, ""),
+    ] {
+        let resource = Resource::RunHistory { agent, run_id: run_id.into() };
+        assert!(fails(Scope::new(resource, [Read]), Errc::InvalidArgument, "canonical agent public key"));
+    }
+}
+
+#[test]
+fn maestro_history_grants_cannot_be_reshared() {
+    let (root, alice, store) = (key(1), key(2), store());
+    let resource = Resource::RunHistory { agent: root.public_key().to_string(), run_id: "run".into() };
+    assert_grant_cannot_be_reshared(&root, &store, &alice, scope(resource, Read));
 }
 
 #[test]
@@ -246,4 +297,7 @@ fn tokens_minted_before_the_kind_table_still_verify() {
         let denied = grant.authorize(&Request::personal_agent(action), NOW).unwrap_err();
         assert_eq!(denied.code, Errc::PermissionDenied);
     }
+    let agent = root.public_key().to_string();
+    assert!(!scopes.iter().any(|scope| matches!(scope.resource, Resource::RunHistory { .. })));
+    assert_eq!(grant.authorize(&Request::run_history(Read, &agent, "one"), NOW).unwrap_err().code, Errc::PermissionDenied);
 }

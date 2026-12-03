@@ -1,6 +1,7 @@
 use crate::agent_store::AgentStore;
 use crate::auth::{GrantInfo, GrantService};
 use crate::discovery::{Availability, Mdns, NearbyPeer, scan_tailnet};
+use crate::history::HistoryStore;
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
 use crate::protocols::agent::{self, AgentReply, AgentRequest, AgentSubmission};
 use crate::protocols::extra::AddedProtocol;
@@ -38,6 +39,7 @@ pub fn resource_label(resource: &Resource) -> String {
         Resource::Session { id } => format!("Session {id}"),
         Resource::Prompt { session, turn } => format!("Prompt {} of session {session}", turn.0),
         Resource::PersonalAgent => "Personal agent".into(),
+        Resource::RunHistory { agent, run_id } => format!("Run history {run_id} on agent {agent}"),
     }
 }
 
@@ -111,6 +113,7 @@ pub(crate) struct Inner {
     pub(crate) peers: PeerDirectory,
     pub(crate) grants: GrantService,
     pub(crate) agent: AgentStore,
+    pub(crate) history: HistoryStore,
     pub(crate) sessions: Sessions,
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
@@ -142,6 +145,7 @@ impl Node {
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
             agent: AgentStore::open(&config.data_dir.join("agent.sqlite"), key)?,
+            history: HistoryStore::open(&config.data_dir.join("history.sqlite"), identity)?,
             grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
@@ -431,6 +435,7 @@ impl Node {
         projects.dedup();
         let labelled = |resource: Resource| { let label = resource_label(&resource); (resource, label) };
         let mut out = vec![labelled(Resource::FutureSessions { after_ms: 0 }), labelled(Resource::PersonalAgent)];
+        out.extend(self.0.history.runs().unwrap_or_else(|e| { tracing::warn!(%e, "could not list local run histories"); Vec::new() }).into_iter().map(|r| labelled(r.resource())));
         out.extend(projects.into_iter().map(|id| labelled(Resource::Project { id: id.to_owned() })));
         for session in &sessions {
             let label = session.label();

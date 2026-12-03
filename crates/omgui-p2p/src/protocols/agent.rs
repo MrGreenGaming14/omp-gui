@@ -2,7 +2,7 @@ mod messages;
 #[cfg(test)]
 mod tests;
 
-pub use messages::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, DeliveryBody, ReportBody};
+pub use messages::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, CheckpointRef, DeliveryBody, ReportBody};
 use messages::{Command, Direction, Op, Packet, RIGHTS};
 
 use crate::node::{CALL_TIMEOUT, Node};
@@ -47,6 +47,7 @@ impl AgentRequest {
             }
             Self::Read { run_id, .. } => !run_id.is_empty(),
             Self::Report { run_id, attempt_id, event_id, body } => !run_id.is_empty() && !attempt_id.is_empty() && !event_id.is_empty() && body.valid(),
+            Self::Checkpoint { run_id, attempt_id, .. } => !run_id.is_empty() && !attempt_id.is_empty(),
             Self::Decide { run_id, decision_id, .. } => !run_id.is_empty() && !decision_id.is_empty(),
         };
         if valid { Ok(()) } else { Err(protocol("incomplete personal-agent operation")) }
@@ -56,14 +57,14 @@ impl AgentRequest {
 impl Op {
     fn accepts(&self, reply: &AgentReply) -> bool {
         match (self, reply) {
-            (Self::Connect(()), AgentReply::Connected(_)) | (Self::Report(_), AgentReply::Recorded) => true,
+            (Self::Connect(()), AgentReply::Connected(_)) | (Self::Report(_) | Self::Checkpoint(_), AgentReply::Recorded) => true,
             (Self::Submit(s), AgentReply::Receipt(r)) => s.submission_id == r.submission_id && !r.run_id.is_empty(),
             (Self::Decide(d), AgentReply::Decided(saved)) => d.decision_id == saved.decision_id,
             (Self::Poll(_) | Self::Read(_), AgentReply::Empty) => true,
             (_, AgentReply::Delivery(d)) if !d.run_id.is_empty() && !d.attempt_id.is_empty() => match (self, &d.body) {
                 (Self::Poll(after), Some(DeliveryBody::Assignment(text))) => d.cursor > *after && !text.is_empty(),
                 (Self::Poll(after), Some(DeliveryBody::Decision(saved))) => d.cursor > *after && !saved.decision_id.is_empty(),
-                (Self::Read(r), Some(DeliveryBody::Report(event))) => d.run_id == r.run_id && d.cursor > r.after && !event.event_id.is_empty() && event.body.as_ref().is_some_and(ReportBody::valid),
+                (Self::Read(r), Some(DeliveryBody::Report(event))) => d.run_id == r.run_id && d.cursor > r.after && !event.event_id.is_empty() && event.body.as_ref().is_some_and(ReportBody::valid) && event.checkpoint.as_ref().is_none_or(|c| c.location().is_ok()),
                 _ => false,
             },
             _ => false,
@@ -109,6 +110,9 @@ fn finish(node: &Node, agent: NodeId, packet: &Packet, incoming: Packet) -> Resu
         return Err(protocol("personal-agent reply does not match the request"));
     }
     if let AgentReply::Receipt(r) = &reply { node.0.agent.accepted(agent, &r.submission_id, &r.run_id)?; }
+    if let AgentReply::Delivery(d) = &reply && matches!(d.body, Some(DeliveryBody::Assignment(_))) {
+        node.0.agent.remember_assignment(agent, &d.run_id, &d.attempt_id)?;
+    }
     Ok(reply)
 }
 
@@ -123,7 +127,7 @@ fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], packet: Packet)
         }
         AgentRequest::Submit { .. } => Action::Submit,
         AgentRequest::Read { .. } => Action::Read,
-        AgentRequest::Poll { .. } | AgentRequest::Report { .. } => Action::Run,
+        AgentRequest::Poll { .. } | AgentRequest::Report { .. } | AgentRequest::Checkpoint { .. } => Action::Run,
         AgentRequest::Decide { .. } => Action::Approve,
     };
     if !allows(required) { return fail(Errc::PermissionDenied, "missing personal-agent right"); }

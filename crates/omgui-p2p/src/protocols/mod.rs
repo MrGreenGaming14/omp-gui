@@ -2,6 +2,7 @@ pub mod agent;
 pub mod control;
 pub mod extra;
 pub mod folder;
+pub(crate) mod history;
 pub mod session;
 
 use crate::NodeId;

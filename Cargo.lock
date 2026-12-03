@@ -6272,6 +6272,7 @@ dependencies = [
  "omgui-util",
  "prost 0.14.6",
  "rcgen",
+ "ring",
  "rusqlite",
  "rustls",
  "serde_json",

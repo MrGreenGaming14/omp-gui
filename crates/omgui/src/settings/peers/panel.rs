@@ -29,6 +29,7 @@ omgui_util::str_enum! {
         SubmitRequests => "Submit requests",
         ApproveActions => "Approve actions",
         ActAsRunner => "Act as runner",
+        ReadHistory => "Read history",
     }
 }
 
@@ -41,6 +42,8 @@ impl Permission {
             (Resource::PersonalAgent, Self::ApproveActions) => &[A::Approve],
             (Resource::PersonalAgent, Self::ActAsRunner) => &[A::Run],
             (Resource::PersonalAgent, _) | (_, Self::ReadUpdates | Self::SubmitRequests | Self::ApproveActions | Self::ActAsRunner) => return None,
+            (Resource::RunHistory { .. }, Self::ReadHistory) => &[A::Read],
+            (Resource::RunHistory { .. }, _) | (_, Self::ReadHistory) => return None,
             (Resource::Sandbox, Self::Drive) => &[A::Exec],
             (Resource::Sandbox, _) => return None,
             (Resource::Folder { .. } | Resource::Ssh { .. }, Self::View) => &[A::Read],
@@ -116,6 +119,7 @@ impl Snapshot {
         if matches!(scope.resource, Resource::Prompt { .. }) && g.scopes.iter().any(future) { name.push_str(" and every session from now on"); }
         let a = &scope.actions;
         let permission = if scope.resource == Resource::PersonalAgent { Cow::Owned(agent_rights(|action| a.contains(action))) }
+            else if matches!(scope.resource, Resource::RunHistory { .. }) { Cow::Borrowed(Permission::ReadHistory.as_str()) }
             else if [Action::Drive, Action::Exec, Action::Write].iter().any(|p| a.contains(p)) { Cow::Borrowed("drive") }
             else if a.contains(&Action::Suggest) { Cow::Borrowed("suggest") } else if a.contains(&Action::Fork) { Cow::Borrowed("fork") } else { Cow::Borrowed("view") };
         let end = if g.ended {
@@ -171,7 +175,7 @@ impl Default for GrantForm {
 
 impl GrantForm {
     fn ssh(&self) -> bool { matches!(self.resource, Some(Resource::Ssh { .. })) }
-    fn can_reshare(&self) -> bool { !matches!(self.resource, Some(Resource::PersonalAgent)) }
+    fn can_reshare(&self) -> bool { !matches!(self.resource, Some(Resource::PersonalAgent | Resource::RunHistory { .. })) }
 
     fn ttl(&self) -> Option<i64> {
         let hours: u64 = self.ttl_hours.trim().parse().ok()?;
@@ -258,6 +262,7 @@ impl Panel {
                 Resource::Folder { .. } | Resource::Ssh { .. } | Resource::Surface { .. } => Permission::View,
                 Resource::Sandbox => Permission::Drive,
                 Resource::PersonalAgent => Permission::ReadUpdates,
+                Resource::RunHistory { .. } => Permission::ReadHistory,
                 _ => Permission::Fork,
             };
         }
@@ -508,4 +513,35 @@ fn grant_scopes_use_issue_time_and_resolve_folders() {
     let s = scopes(folder, Permission::Drive, false, now).unwrap();
     assert_eq!(s[0].resource, Resource::Folder { path: omgui_util::fs::canonicalize(path).unwrap().to_str().unwrap().into() });
     assert_eq!(s[0].actions, [Action::Read, Action::Write].into());
+}
+
+#[cfg(test)]
+#[test]
+fn maestro_history_grant_form_exposes_only_read() {
+    fn render(panel: &Panel) -> iced_test::Simulator<'_, M> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0), panel.form())
+    }
+    let resource = Resource::RunHistory { agent: omgui_trust::NodeIdentity::from_secret_bytes(&[42; 32]).public_key().to_string(), run_id: "run-1".into() };
+    let mut panel = Panel::default();
+    panel.data.resources = vec![(Resource::PersonalAgent, "Personal agent".into()), (resource.clone(), "History for run-1".into())];
+    panel.edit(Edit::Resource(Resource::PersonalAgent));
+    panel.edit(Edit::Permission(Permission::ApproveActions));
+    let selection = {
+        let mut ui = render(&panel);
+        assert!(ui.find("Read history").is_err());
+        ui.click("History for run-1").unwrap();
+        ui.into_messages().next().unwrap()
+    };
+    let M::Edit(edit) = selection else { panic!("expected the history resource to be selectable") };
+    panel.edit(edit);
+    let mut ui = render(&panel);
+    ui.find("Read history").unwrap();
+    for &permission in Permission::ALL.iter().filter(|&&p| p != Permission::ReadHistory) {
+        assert!(ui.find(permission.as_str()).is_err(), "{permission} must not apply to history");
+    }
+    assert!(ui.find("Allow re-share").is_err());
+    ui.click("Create grant").unwrap();
+    assert!(matches!(ui.into_messages().next(), Some(M::SubmitGrant)), "history read must be selected by default");
+    let form = &panel.form;
+    assert_eq!(scopes(form.resource.clone().unwrap(), form.permission, form.future, 0).unwrap(), [Scope::new(resource, [Action::Read]).unwrap()]);
 }

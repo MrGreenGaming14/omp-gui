@@ -166,13 +166,26 @@ static RULES: LazyLock<String> = LazyLock::new(|| {
 
 impl GrantStore {
     pub fn verify(&self, root: &PublicKey, token: &[u8], proof: &Proof, requester: &PublicKey, challenge: &Challenge, now_ms: i64) -> Result<VerifiedGrant> {
+        let grant = self.grant_for(root, token, requester, now_ms)?;
+        if !proof_valid(requester, challenge, token, proof) {
+            return fail(Errc::Auth, "the holder's proof doesn't match the challenge");
+        }
+        Ok(grant)
+    }
+
+    /// Check this identity's own persisted grants while offline. Not proof for an incoming connection.
+    pub fn permits_local(&self, identity: &NodeIdentity, root: &PublicKey, request: &Request<'_>, now_ms: i64) -> Result<bool> {
+        let holder = identity.public_key();
+        Ok(self.received_all()?.into_iter().filter(|g| g.root == *root && g.live(now_ms)).any(|g| {
+            self.grant_for(root, &g.token, &holder, now_ms).and_then(|grant| grant.authorize(request, now_ms)).is_ok()
+        }))
+    }
+
+    fn grant_for(&self, root: &PublicKey, token: &[u8], requester: &PublicKey, now_ms: i64) -> Result<VerifiedGrant> {
         let chain = Chain::parse(token, root)?;
         let holder = chain.last().holder;
         if holder != *requester {
             return crate::denied(format!("the token was issued to {holder}, not to {requester}"));
-        }
-        if !proof_valid(requester, challenge, token, proof) {
-            return fail(Errc::Auth, "the holder's proof doesn't match the challenge");
         }
         if let Some(link) = chain.links.iter().find(|l| self.is_revoked(&l.grant)) {
             return crate::denied(format!("grant {} is revoked", link.grant));
@@ -205,6 +218,7 @@ impl VerifiedGrant {
             Target::Sandbox => "sandbox",
             Target::Folder { .. } => "folder",
             Target::PersonalAgent => "personal agent",
+            Target::RunHistory { .. } => "run history",
         };
         let not_granted = || Error::new(Errc::PermissionDenied, format!("the grant has no `{action}` right on this {resource}"));
         let mut facts = vec![fact("action", &[string(action.as_str())]), fact("time_ms", &[int(now_ms)])];
@@ -221,6 +235,7 @@ impl VerifiedGrant {
             Target::Sandbox => facts.push(fact("sandbox", &[string(SANDBOX)])),
             Target::Folder { path } => facts.extend(folder_ancestors(path).ok_or_else(not_granted)?.iter().map(|folder| fact("folder", &[string(folder)]))),
             Target::PersonalAgent => facts.push(fact("personal_agent", &[string(PERSONAL_AGENT)])),
+            Target::RunHistory { agent, run_id } => facts.push(fact("run_history", &[string(agent), string(run_id)])),
         }
         let mut builder = AuthorizerBuilder::new().code(RULES.as_str()).map_err(engine)?.set_limits(GRANT_LIMITS);
         for f in facts {

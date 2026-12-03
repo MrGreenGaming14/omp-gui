@@ -42,6 +42,7 @@ pub enum Resource {
     Sandbox,
     Folder { path: String },
     PersonalAgent,
+    RunHistory { agent: String, run_id: String },
 }
 
 pub(crate) struct ResourceKind {
@@ -58,7 +59,7 @@ pub(crate) const SANDBOX: &str = "node";
 pub(crate) const PERSONAL_AGENT: &str = "node";
 
 #[rustfmt::skip]
-pub(crate) static KINDS: [ResourceKind; 9] = [
+pub(crate) static KINDS: [ResourceKind; 10] = [
     ResourceKind { name: "session", actions: SESSION, right: "session_right", covers: "session(#0)",
         build: |v| Some(Resource::Session { id: text(v, 0)? }) },
     ResourceKind { name: "prompt", actions: SESSION, right: "prompt_right", covers: "session(#0), turn(#1)",
@@ -77,6 +78,8 @@ pub(crate) static KINDS: [ResourceKind; 9] = [
         build: |v| Some(Resource::Folder { path: text(v, 0)? }) },
     ResourceKind { name: "personal agent", actions: &[Action::Read, Action::Submit, Action::Approve, Action::Run], right: "agent_right", covers: "personal_agent(#0)",
         build: |_| Some(Resource::PersonalAgent) },
+    ResourceKind { name: "run history", actions: &[Action::Read], right: "history_right", covers: "run_history(#0, #1)",
+        build: |v| Some(Resource::RunHistory { agent: text(v, 0)?, run_id: text(v, 1)? }) },
 ];
 
 fn text(values: &[Term], i: usize) -> Option<String> { if let Some(Term::Str(s)) = values.get(i) { Some(s.clone()) } else { None } }
@@ -103,6 +106,7 @@ impl Resource {
             Resource::Sandbox => (&KINDS[6], vec![string(SANDBOX)]),
             Resource::Folder { path } => (&KINDS[7], vec![string(path)]),
             Resource::PersonalAgent => (&KINDS[8], vec![string(PERSONAL_AGENT)]),
+            Resource::RunHistory { agent, run_id } => (&KINDS[9], vec![string(agent), string(run_id)]),
         }
     }
 
@@ -140,6 +144,11 @@ impl Scope {
             Resource::Prompt { turn, .. } if i64::try_from(turn.0).is_err() => fail(Errc::InvalidArgument, format!("node id {turn} doesn't fit a grant")),
             Resource::Folder { path } if !folder_ancestors(path).is_some_and(|a| a.last() == Some(path)) => {
                 fail(Errc::InvalidArgument, format!("a folder grant needs a normalized absolute path, got {path:?}"))
+            }
+            Resource::RunHistory { agent, run_id }
+                if agent.len() != 64 || !agent.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')) || run_id.is_empty() =>
+            {
+                fail(Errc::InvalidArgument, "a run history grant needs a canonical agent public key and a nonempty run ID")
             }
             _ => Ok(()),
         }
@@ -194,6 +203,7 @@ pub enum Target<'a> {
     Sandbox,
     Folder { path: &'a str },
     PersonalAgent,
+    RunHistory { agent: &'a str, run_id: &'a str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,4 +222,5 @@ impl<'a> Request<'a> {
     pub fn sandbox(action: Action) -> Self { Self { action, target: Target::Sandbox } }
     pub fn folder(action: Action, path: &'a str) -> Self { Self { action, target: Target::Folder { path } } }
     pub fn personal_agent(action: Action) -> Self { Self { action, target: Target::PersonalAgent } }
+    pub fn run_history(action: Action, agent: &'a str, run_id: &'a str) -> Self { Self { action, target: Target::RunHistory { agent, run_id } } }
 }

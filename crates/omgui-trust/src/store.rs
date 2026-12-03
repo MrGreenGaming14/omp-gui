@@ -143,6 +143,9 @@ impl GrantStore {
         if spec.reshare && spec.scopes.iter().any(|scope| matches!(scope.resource, Resource::PersonalAgent)) {
             return fail(Errc::InvalidArgument, "personal agent grants may not be re-shared");
         }
+        if spec.reshare && spec.scopes.iter().any(|scope| matches!(scope.resource, Resource::RunHistory { .. })) {
+            return fail(Errc::InvalidArgument, "run history grants may not be re-shared");
+        }
         let expires_ms = spec.token_expiry(id, now_ms)?;
         let token = mint(issuer, id, &holder, &spec.scopes, expires_ms, spec.reshare)?;
         Ok(IssuedGrant { id: id.clone(), holder, token, expires_ms })

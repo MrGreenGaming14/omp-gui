@@ -10,6 +10,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[path = "two_nodes/history.rs"]
+mod history;
+
 #[derive(Default)]
 struct Late(OnceLock<Arc<dyn omgui_bus::Authorize>>);
 
@@ -23,6 +26,7 @@ struct Peer {
     node: Node,
     library: Arc<Library>,
     grants: Arc<GrantStore>,
+    identity: NodeIdentity,
     _dir: tempfile::TempDir,
 }
 
@@ -36,14 +40,17 @@ async fn peer_with(name: &str, configure: impl FnOnce(&mut NodeConfig)) -> Peer 
     config.tailscale = None;
     config.presence_interval = Duration::from_secs(3600);
     configure(&mut config);
-    let identity = NodeIdentity::generate().unwrap();
+    open_peer(dir, config, NodeIdentity::generate().unwrap()).await
+}
+
+async fn open_peer(dir: tempfile::TempDir, config: NodeConfig, identity: NodeIdentity) -> Peer {
     let (store, late) = (Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap(), Arc::new(Late::default()));
     let library = Arc::new(Library::new(store, omgui_bus::NodeKey(identity.public_key().0), Arc::clone(&late) as _));
     let grants = Arc::new(GrantStore::open(&dir.path().join("grants.db")).unwrap());
     let node = Node::open(config, &identity, KeySource::Keychain, Arc::clone(&library), Arc::clone(&grants)).unwrap();
     assert!(late.0.set(node.authorizer()).is_ok());
     node.start().await.unwrap();
-    Peer { node, library, grants, _dir: dir }
+    Peer { node, library, grants, identity, _dir: dir }
 }
 
 async fn pair(owner: &str, guest: &str) -> (Peer, Peer) {
@@ -397,7 +404,7 @@ async fn maestro_routes_reports_and_first_decisions_only_to_their_audience() {
     assert_eq!(b.agent_call(agent, update).await.unwrap_err().code, Errc::PermissionDenied, "replays also require the exact runner");
     assert_eq!(a.agent_call(agent, report("p", E::Result("different".into()))).await.unwrap_err().code, Errc::Conflict);
     let event = |d: AgentDelivery, id: &str, body| {
-        assert_eq!(d.body, Some(D::Report(AgentReport { event_id: id.into(), body: Some(body) })));
+        assert_eq!(d.body, Some(D::Report(AgentReport { event_id: id.into(), body: Some(body), checkpoint: None })));
         d.cursor
     };
     let first = delivery(viewer.agent_call(agent, read(0)).await.unwrap());

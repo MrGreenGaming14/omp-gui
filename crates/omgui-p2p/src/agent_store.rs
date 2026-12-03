@@ -27,6 +27,10 @@ impl AgentStore {
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS agent_outbox_pending
                  ON agent_outbox (owner, agent, submission_id) WHERE run_id IS NULL;
+             CREATE TABLE IF NOT EXISTS runner_assignments (
+                 owner BLOB NOT NULL, agent BLOB NOT NULL, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+                 PRIMARY KEY (owner, agent, run_id, attempt_id)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS agent_runs (
                  owner BLOB NOT NULL, run_id TEXT NOT NULL, client BLOB NOT NULL,
                  submission_id TEXT NOT NULL, text TEXT NOT NULL, runner BLOB, attempt_id TEXT,
@@ -96,6 +100,19 @@ impl AgentStore {
         rows.collect::<rusqlite::Result<_>>().map_err(db_error)
     }
 
+    pub(crate) fn remember_assignment(&self, agent: NodeId, run_id: &str, attempt: &str) -> Result<()> {
+        self.db.locked().execute("INSERT INTO runner_assignments VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+            params![self.owner(), agent.as_bytes().as_slice(), run_id, attempt]).map_err(db_error)?;
+        Ok(())
+    }
+
+    pub(crate) fn require_assignment(&self, run: &crate::HistoryRun, attempt: &str) -> Result<()> {
+        let held: bool = self.db.locked().query_row("SELECT EXISTS (SELECT 1 FROM runner_assignments WHERE owner=?1 AND agent=?2 AND run_id=?3 AND attempt_id=?4)",
+            params![self.owner(), run.agent.as_bytes().as_slice(), run.run_id, attempt], |r| r.get(0)).map_err(db_error)?;
+        if !held { return fail(Errc::PermissionDenied, "this node did not receive this run and attempt assignment"); }
+        Ok(())
+    }
+
     pub(crate) fn assign(&self, run_id: &str, runner: NodeId) -> Result<String> {
         let owner = self.owner();
         let runner: &[u8] = runner.as_bytes();
@@ -135,7 +152,16 @@ impl AgentStore {
                  WHERE owner = ?1 AND runner = ?2 AND cursor > ?3 ORDER BY cursor LIMIT 1",
                 peer.as_bytes().as_slice(), after,
             ),
-            AgentRequest::Report { run_id, attempt_id, event_id, body } => self.report(peer, run_id, attempt_id, event_id, body),
+            AgentRequest::Report { run_id, attempt_id, event_id, body } => self.report(peer, run_id, attempt_id, AgentReport { event_id, body: Some(body), checkpoint: None }),
+            AgentRequest::Checkpoint { run_id, attempt_id, commit } => {
+                use std::fmt::Write;
+                let mut event_id = String::with_capacity(11 + 64);
+                event_id.push_str("checkpoint:");
+                for b in commit { write!(event_id, "{b:02x}").unwrap(); }
+                // Older readers still receive a normal progress event and advance their cursor.
+                let event = AgentReport { event_id, body: Some(ReportBody::Progress("Checkpoint saved".into())), checkpoint: Some(crate::CheckpointRef { producer: peer.as_bytes().to_vec(), commit: commit.to_vec() }) };
+                self.report(peer, run_id, attempt_id, event)
+            }
             AgentRequest::Decide { run_id, decision_id, allow } => self.decide(run_id, decision_id, allow),
         }
     }
@@ -172,7 +198,7 @@ impl AgentStore {
         Ok(delivery.map_or(AgentReply::Empty, AgentReply::Delivery))
     }
 
-    fn report(&self, runner: NodeId, run_id: String, attempt_id: String, event_id: String, body: ReportBody) -> Result<AgentReply> {
+    fn report(&self, runner: NodeId, run_id: String, attempt_id: String, event: AgentReport) -> Result<AgentReply> {
         let owner = self.owner();
         let runner: &[u8] = runner.as_bytes();
         let mut db = self.db.locked();
@@ -185,16 +211,16 @@ impl AgentStore {
 
         let saved = tx.query_row(
             "SELECT delivery, cursor FROM agent_deliveries WHERE owner = ?1 AND run_id = ?2 AND report_id = ?3",
-            params![owner, run_id, event_id], read_delivery,
+            params![owner, run_id, event.event_id], read_delivery,
         ).optional().map_err(db_error)?;
         if let Some(saved) = saved {
-            if matches!(saved.body, Some(DeliveryBody::Report(report)) if report.body.as_ref() == Some(&body)) {
+            if matches!(saved.body, Some(DeliveryBody::Report(report)) if report == event) {
                 return Ok(AgentReply::Recorded);
             }
             return fail(Errc::Conflict, "report ID already has different content");
         }
         let delivery = AgentDelivery {
-            cursor: 0, run_id, attempt_id, body: Some(DeliveryBody::Report(AgentReport { event_id, body: Some(body) })),
+            cursor: 0, run_id, attempt_id, body: Some(DeliveryBody::Report(event)),
         };
         append_delivery(&tx, owner, None, &delivery)?;
         tx.commit().map_err(db_error)?;

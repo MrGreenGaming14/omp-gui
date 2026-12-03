@@ -100,6 +100,7 @@ For a desktop smoke check, open a project, start an OMP chat, run `cd` in the Te
 - **Multiple harnesses.** Use OMP, omp², Claude Code, Codex, OpenCode, or another ACP-compatible harness through adapters. The app can preserve a common session history across harnesses and let chats search relevant context from other sessions in the same project.
 - **Live tools and viewers.** Watch an agent use a browser and interact with the same view. Use the same interface for other viewers, such as PDFs and Office files. A Tools panel manages built-in tools and MCP servers; proposed remote tools cover SSH hosts and isolated workers.
 - **Cross-device work.** Connect app instances directly to access or share projects, sessions, files, or live views. Permissions are scoped to the peer and resource rather than granting access to the whole workspace.
+- **Run history.** In **Peers & sharing**, a **Read history** grant shares one saved run: its messages, memory, portable files, checkpoints and results. A peer can restore the pinned version when the original runner is offline. A copy does not assign the task or authorize it to continue.
 - **Custom agents and workflows.** Build an agent from template fields and permission checkboxes, then save it as a Markdown definition. Define named workflows that allow or disallow specific agents and switch workflows next to the prompt. The proposal stores workflow names in `config.yml` and routing rules in `RULES.md`.
 
 ## Proposed architecture

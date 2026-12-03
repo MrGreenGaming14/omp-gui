@@ -12,6 +12,7 @@ pub enum AgentRequest {
     Read { run_id: String, after: u64 },
     Poll { after: u64 },
     Report { run_id: String, attempt_id: String, event_id: String, body: ReportBody },
+    Checkpoint { run_id: String, attempt_id: String, commit: crate::HistoryHash },
     Decide { run_id: String, decision_id: String, allow: bool },
 }
 
@@ -34,7 +35,11 @@ wire::messages! {
         #[prost(int64, tag="5")] expires_ms: i64,
     }
     AgentDisposition { #[prost(string, tag="1")] decision_id: String, #[prost(bool, tag="2")] allow: bool }
-    AgentReport { #[prost(string, tag="1")] event_id: String, #[prost(oneof="ReportBody", tags="2,3,4")] body: Option<ReportBody> }
+    CheckpointRef { #[prost(bytes="vec", tag="1")] producer: Vec<u8>, #[prost(bytes="vec", tag="2")] commit: Vec<u8> }
+    AgentReport {
+        #[prost(string, tag="1")] event_id: String, #[prost(oneof="ReportBody", tags="2,3,4")] body: Option<ReportBody>,
+        #[prost(message, optional, tag="5")] checkpoint: Option<CheckpointRef>,
+    }
     AgentDelivery {
         #[prost(uint64, tag="1")] cursor: u64, #[prost(string, tag="2")] run_id: String, #[prost(string, tag="3")] attempt_id: String,
         #[prost(oneof="DeliveryBody", tags="4,5,6")] body: Option<DeliveryBody>,
@@ -55,6 +60,14 @@ pub enum DeliveryBody {
     #[prost(message, tag="6")] Decision(AgentDisposition),
 }
 
+impl CheckpointRef {
+    pub fn location(&self) -> Result<(NodeId, crate::HistoryHash)> {
+        let producer = self.producer.as_slice().try_into().ok().and_then(|k| NodeId::from_bytes(k).ok()).ok_or_else(|| protocol("invalid checkpoint producer"))?;
+        let hash = self.commit.as_slice().try_into().map_err(|_| protocol("invalid checkpoint digest"))?;
+        Ok((producer, hash))
+    }
+}
+
 impl AgentSubmission {
     /// Choose an ID once. After uncertain delivery, reuse the submission from the outbox.
     pub fn new(text: impl Into<String>) -> Self { Self { submission_id: omgui_util::text::random_hex(16), text: text.into() } }
@@ -67,13 +80,14 @@ impl From<AgentSubmission> for AgentRequest {
 // Request and reply have disjoint envelope tags. The sender is never a wire field.
 wire::messages! {
     Packet { #[prost(bytes="vec", tag="1")] destination: Vec<u8>, #[prost(oneof="Direction", tags="2,3")] body: Option<Direction> }
-    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6")] op: Option<Op> }
+    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7")] op: Option<Op> }
     Answer { #[prost(oneof="Outcome", tags="1,2,3,4,5,6,7,8,9,10,11")] outcome: Option<Outcome> }
     Read { #[prost(string, tag="1")] run_id: String, #[prost(uint64, tag="2")] after: u64 }
     Report {
         #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] attempt_id: String,
         #[prost(message, optional, tag="3")] event: Option<AgentReport>,
     }
+    SaveCheckpoint { #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] attempt_id: String, #[prost(bytes="vec", tag="3")] commit: Vec<u8> }
     Decide { #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] decision_id: String, #[prost(bool, optional, tag="3")] allow: Option<bool> }
     Rights { #[prost(string, repeated, tag="1")] actions: Vec<String> }
 }
@@ -92,6 +106,7 @@ pub enum Op {
     #[prost(uint64, tag="4")] Poll(u64),
     #[prost(message, tag="5")] Report(Report),
     #[prost(message, tag="6")] Decide(Decide),
+    #[prost(message, tag="7")] Checkpoint(SaveCheckpoint),
 }
 
 #[derive(Clone, PartialEq, Oneof)]
@@ -116,7 +131,8 @@ impl Packet {
             AgentRequest::Submit { submission_id, text } => Op::Submit(AgentSubmission { submission_id, text }),
             AgentRequest::Read { run_id, after } => Op::Read(Read { run_id, after }),
             AgentRequest::Poll { after } => Op::Poll(after),
-            AgentRequest::Report { run_id, attempt_id, event_id, body } => Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body) }) }),
+            AgentRequest::Report { run_id, attempt_id, event_id, body } => Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }),
+            AgentRequest::Checkpoint { run_id, attempt_id, commit } => Op::Checkpoint(SaveCheckpoint { run_id, attempt_id, commit: commit.to_vec() }),
             AgentRequest::Decide { run_id, decision_id, allow } => Op::Decide(Decide { run_id, decision_id, allow: Some(allow) }),
         };
         Self { destination: to.as_bytes().to_vec(), body: Some(Direction::Request(Command { op: Some(op) })) }
@@ -153,7 +169,10 @@ impl Packet {
             Op::Submit(s) => s.into(),
             Op::Read(Read { run_id, after }) => AgentRequest::Read { run_id, after },
             Op::Poll(after) => AgentRequest::Poll { after },
-            Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body) }) }) => AgentRequest::Report { run_id, attempt_id, event_id, body },
+            Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }) => AgentRequest::Report { run_id, attempt_id, event_id, body },
+            Op::Checkpoint(SaveCheckpoint { run_id, attempt_id, commit }) => AgentRequest::Checkpoint {
+                run_id, attempt_id, commit: commit.try_into().map_err(|_| protocol("invalid checkpoint digest"))?,
+            },
             Op::Decide(Decide { run_id, decision_id, allow: Some(allow) }) => AgentRequest::Decide { run_id, decision_id, allow },
             _ => return Err(protocol("incomplete personal-agent operation")),
         })

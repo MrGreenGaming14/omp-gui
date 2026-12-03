@@ -142,6 +142,7 @@ impl GrantService {
             Resource::Surface { uri } => Request::surface(action, uri),
             Resource::Folder { path } => Request::folder(action, path),
             Resource::PersonalAgent => Request::personal_agent(action),
+            Resource::RunHistory { agent, run_id } => Request::run_history(action, agent, run_id),
             _ => return false,
         };
         self.access.allows(&PublicKey::from(peer).into(), &request, now_ms())

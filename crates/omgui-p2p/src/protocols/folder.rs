@@ -1,4 +1,4 @@
-use crate::node::Node;
+use crate::node::{CALL_TIMEOUT, Node};
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
 use crate::{NodeId, protocol};
@@ -35,7 +35,10 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
 fn reply(error: String) -> FolderReply { FolderReply::ack(Some(error)) }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> Result<()> {
-    let request: FolderRequest = wire::recv(&mut stream.recv).await?.ok_or_else(|| protocol("no request"))?;
+    let request: FolderRequest = tokio::time::timeout(CALL_TIMEOUT, wire::recv(&mut stream.recv))
+        .await.map_err(|_| Error::new(Errc::Timeout, "the folder request timed out"))??
+        .ok_or_else(|| protocol("no request"))?;
+    if request.op == super::history::OPEN { return super::history::serve(node, conn, stream, request).await; }
     node.0.grants.challenge(conn.remote(), &mut stream).await?;
     let peer = PublicKey::from(conn.remote()).into();
     let op = Op::parse(&request.op);
