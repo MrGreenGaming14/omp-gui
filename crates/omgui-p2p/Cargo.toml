@@ -29,5 +29,8 @@ yamux = "0.14"
 tokio-util = { version = "0.7", features = ["compat"] }
 ed25519-dalek = { version = "2.2", features = ["pkcs8"] }
 
-[dev-dependencies]
+same-file = "1"
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

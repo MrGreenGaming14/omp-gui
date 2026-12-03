@@ -224,6 +224,13 @@ impl Panel {
 
     fn is_peer(&self, key: NodeId) -> bool { self.data.peers.iter().any(|p| p.key == key) }
 
+    pub(super) fn can_open_conversation(&self, key: NodeId) -> bool {
+        let client_right = |a: &Action| matches!(a, Action::Read | Action::Submit);
+        self.verified_agent.as_ref().is_some_and(|(peer, rights)| *peer == key && rights.iter().any(client_right))
+            || self.data.peers.iter().any(|p| p.key == key && !p.online && self.data.agent_available(p)
+                && self.data.agent_scopes(key).any(|scope| scope.actions.iter().any(client_right)))
+    }
+
     pub(crate) fn valid_key(&self) -> bool {
         self.data.status.as_ref().is_some_and(|s| Node::parse_key(self.add_key.trim()).is_ok_and(|key| key != s.key))
     }
@@ -377,6 +384,7 @@ impl Panel {
         let verified = self.verified_agent.as_ref().filter(|(id, _)| *id == key).map(|(_, rights)| {
             caption(format!("Verified personal agent ({key}): {}", agent_rights(|a| rights.contains(a))))
         });
+        let conversation = self.can_open_conversation(key).then(|| action("Open agent conversation", B::Secondary, Some(M::OpenAgent(key))));
         let local = self.data.status.as_ref().and_then(|s| parse_version(&s.app_version).ok());
         let (online, seen, v) = peer.status();
         let relation = match local.map(|l| standing(&l, parse_version(v).ok().as_ref())) {
@@ -394,7 +402,7 @@ impl Panel {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
         });
-        item(online, title, column![caption(details), caption(protocol), actions, connect, verified, removing, rename])
+        item(online, title, column![caption(details), caption(protocol), actions, connect, verified, conversation, removing, rename])
     }
 
     fn sessions(&self) -> Element<'_, M> {

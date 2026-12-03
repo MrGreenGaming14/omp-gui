@@ -1,8 +1,10 @@
+mod client;
 mod executor;
 mod placement;
 
 use crate::protocols::agent::check_delivery_size;
-use crate::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, DeliveryBody, NodeId, ReportBody};
+use crate::client::ClientSubmission;
+use crate::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, DeliveryBody, HistoryHash, InputPin, NodeId, ReportBody};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::text::random_hex;
@@ -30,6 +32,12 @@ impl AgentStore {
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS agent_outbox_pending
                  ON agent_outbox (owner, agent, submission_id) WHERE run_id IS NULL;
+             CREATE TABLE IF NOT EXISTS agent_outbox_details (
+                 sequence INTEGER PRIMARY KEY, owner BLOB NOT NULL, agent BLOB NOT NULL, submission_id TEXT NOT NULL,
+                 pin BLOB CHECK (length(pin) = 32),
+                 UNIQUE (owner, agent, submission_id),
+                 FOREIGN KEY (owner, agent, submission_id) REFERENCES agent_outbox (owner, agent, submission_id)
+             );
              CREATE TABLE IF NOT EXISTS runner_assignments (
                  owner BLOB NOT NULL, agent BLOB NOT NULL, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
                  PRIMARY KEY (owner, agent, run_id, attempt_id)
@@ -39,6 +47,11 @@ impl AgentStore {
                  submission_id TEXT NOT NULL, text TEXT NOT NULL, runner BLOB, attempt_id TEXT,
                  PRIMARY KEY (owner, run_id), UNIQUE (owner, client, submission_id),
                  CHECK ((runner IS NULL) = (attempt_id IS NULL))
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS agent_run_inputs (
+                 owner BLOB NOT NULL, run_id TEXT NOT NULL, scope TEXT NOT NULL, commit_hash BLOB NOT NULL CHECK (length(commit_hash) = 32),
+                 PRIMARY KEY (owner, run_id), UNIQUE (owner, scope),
+                 FOREIGN KEY (owner, run_id) REFERENCES agent_runs (owner, run_id)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS agent_deliveries (
                  cursor INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,27 +73,41 @@ impl AgentStore {
         ).map_err(db_error)?;
         placement::init(&db)?;
         executor::init(&db)?;
+        client::init(&db)?;
         Ok(Self { owner, db: Mutex::new(db) })
     }
 
     fn owner(&self) -> &[u8] { self.owner.as_bytes() }
 
     pub(crate) fn queue(&self, agent: NodeId, id: &str, text: &str) -> Result<()> {
-        let db = self.db.locked();
+        self.queue_pinned(agent, id, text, None)
+    }
+
+    pub(crate) fn queue_pinned(&self, agent: NodeId, id: &str, text: &str, pin: Option<HistoryHash>) -> Result<()> {
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let owner = self.owner();
         let agent: &[u8] = agent.as_bytes();
-        let inserted = db.execute(
+        let pin = pin.as_ref().map(|hash| hash.as_slice());
+        let inserted = tx.execute(
             "INSERT INTO agent_outbox (owner, agent, submission_id, text) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (owner, agent, submission_id) DO NOTHING",
             params![owner, agent, id, text],
         ).map_err(db_error)?;
-        if inserted == 0 && !db.query_row(
-            "SELECT text = ?4 FROM agent_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3",
-            params![owner, agent, id, text], |row| row.get::<_, bool>(0),
+        if inserted != 0 {
+            tx.execute(
+                "INSERT INTO agent_outbox_details (owner, agent, submission_id, pin) VALUES (?1, ?2, ?3, ?4)",
+                params![owner, agent, id, pin],
+            ).map_err(db_error)?;
+        } else if !tx.query_row(
+            "SELECT o.text = ?4 AND d.pin IS ?5 FROM agent_outbox o
+             LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id)
+             WHERE o.owner = ?1 AND o.agent = ?2 AND o.submission_id = ?3",
+            params![owner, agent, id, text, pin], |row| row.get::<_, bool>(0),
         ).map_err(db_error)? {
-            return fail(Errc::Conflict, "submission ID already has different text");
+            return fail(Errc::Conflict, "submission ID already has different text or input");
         }
-        Ok(())
+        tx.commit().map_err(db_error)
     }
 
     pub(crate) fn accepted(&self, agent: NodeId, id: &str, run_id: &str) -> Result<()> {
@@ -96,13 +123,35 @@ impl AgentStore {
     pub(crate) fn pending(&self, agent: NodeId) -> Result<Vec<AgentSubmission>> {
         let db = self.db.locked();
         let mut stmt = db.prepare(
-            "SELECT submission_id, text FROM agent_outbox
-             WHERE owner = ?1 AND agent = ?2 AND run_id IS NULL ORDER BY submission_id",
+            "SELECT o.submission_id, o.text FROM agent_outbox o
+             LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id)
+             WHERE o.owner = ?1 AND o.agent = ?2 AND o.run_id IS NULL AND d.pin IS NULL ORDER BY o.submission_id",
         ).map_err(db_error)?;
         let rows = stmt.query_map(params![self.owner(), agent.as_bytes().as_slice()], |row| {
             Ok(AgentSubmission { submission_id: row.get(0)?, text: row.get(1)? })
         }).map_err(db_error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
+    pub(crate) fn submissions(&self, agent: NodeId) -> Result<Vec<ClientSubmission>> {
+        let db = self.db.locked();
+        // Rows from older versions have no recorded order; show them first by ID.
+        let mut stmt = db.prepare(
+            "SELECT o.submission_id, o.text, o.run_id, d.pin FROM agent_outbox o
+             LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id)
+             WHERE o.owner = ?1 AND o.agent = ?2 ORDER BY d.sequence, o.submission_id",
+        ).map_err(db_error)?;
+        let rows = stmt.query_map(params![self.owner(), agent.as_bytes().as_slice()], read_submission).map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
+    pub(crate) fn submission(&self, agent: NodeId, id: &str) -> Result<Option<ClientSubmission>> {
+        self.db.locked().query_row(
+            "SELECT o.submission_id, o.text, o.run_id, d.pin FROM agent_outbox o
+             LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id)
+             WHERE o.owner = ?1 AND o.agent = ?2 AND o.submission_id = ?3",
+            params![self.owner(), agent.as_bytes().as_slice(), id], read_submission,
+        ).optional().map_err(db_error)
     }
 
     pub(crate) fn remember_assignment(&self, agent: NodeId, run_id: &str, attempt: &str) -> Result<()> {
@@ -127,11 +176,13 @@ impl AgentStore {
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let current = tx.query_row(
-            "SELECT runner IS NOT NULL, CASE WHEN runner = ?3 THEN attempt_id END
-             FROM agent_runs WHERE owner = ?1 AND run_id = ?2",
-            params![owner, run_id, runner], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+            "SELECT runner IS NOT NULL, CASE WHEN runner = ?3 THEN attempt_id END,
+                EXISTS (SELECT 1 FROM agent_run_inputs i WHERE i.owner = r.owner AND i.run_id = r.run_id)
+             FROM agent_runs r WHERE owner = ?1 AND run_id = ?2",
+            params![owner, run_id, runner], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, bool>(2)?)),
         ).optional().map_err(db_error)?;
-        let Some((assigned, same_attempt)) = current else { return fail(Errc::NotFound, "unknown agent run"); };
+        let Some((assigned, same_attempt, pinned)) = current else { return fail(Errc::NotFound, "unknown agent run"); };
+        if pinned { return fail(Errc::Conflict, "a run with pinned input requires a managed task plan"); }
         placement::reject_planned_assignment(&tx, owner, run_id)?;
         if let Some(attempt) = same_attempt { return Ok(attempt); }
         if assigned { return fail(Errc::Conflict, "agent run is already assigned to a different runner"); }
@@ -152,7 +203,8 @@ impl AgentStore {
         match request {
             AgentRequest::Connect => fail(Errc::Protocol, "connection checks do not use the agent store"),
             AgentRequest::Runner(_) => fail(Errc::Protocol, "runner operations require the authenticated runner handler"),
-            AgentRequest::Submit { submission_id, text } => self.submit(peer, submission_id, &text),
+            AgentRequest::Submit { submission_id, text } => self.submit(peer, submission_id, &text, None),
+            AgentRequest::SubmitPinned { .. } => fail(Errc::Protocol, "pinned submissions require verified input"),
             AgentRequest::Read { run_id, after } => self.next_delivery(
                 "SELECT delivery, cursor FROM agent_deliveries
                  WHERE owner = ?1 AND run_id = ?2 AND cursor > ?3 AND runner IS NULL ORDER BY cursor LIMIT 1",
@@ -179,28 +231,36 @@ impl AgentStore {
                 self.report(peer, run_id, attempt_id, event)
             }
             AgentRequest::Decide { run_id, decision_id, allow } => self.decide(run_id, decision_id, allow),
+            AgentRequest::DecisionState { run_id, decision_id } => self.decision_state(&run_id, decision_id),
         }
     }
 
-    fn submit(&self, client: NodeId, submission_id: String, text: &str) -> Result<AgentReply> {
+    pub(crate) fn pinned_receipt(&self, client: NodeId, id: &str, text: &str, commit: HistoryHash) -> Result<Option<AgentReceipt>> {
+        // An exact retry can return its original durable receipt without re-reading immutable files.
+        Ok(saved_run(&self.db.locked(), self.owner(), client, id, text, Some(&commit))?
+            .map(|run_id| AgentReceipt { submission_id: id.into(), run_id }))
+    }
+
+    pub(crate) fn submit(&self, client: NodeId, submission_id: String, text: &str, pin: Option<InputPin>) -> Result<AgentReply> {
         let owner = self.owner();
-        let client: &[u8] = client.as_bytes();
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-        let saved = tx.query_row(
-            "SELECT run_id, text = ?4 FROM agent_runs WHERE owner = ?1 AND client = ?2 AND submission_id = ?3",
-            params![owner, client, submission_id, text], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-        ).optional().map_err(db_error)?;
-        let run_id = match saved {
-            Some((run_id, true)) => run_id,
-            Some((_, false)) => return fail(Errc::Conflict, "submission ID already has different text"),
+        let commit = pin.as_ref().map(|p| p.commit.as_slice());
+        let run_id = match saved_run(&tx, owner, client, &submission_id, text, commit)? {
+            Some(run_id) => run_id,
             None => {
                 let run_id = random_hex(16);
                 tx.execute(
                     "INSERT INTO agent_runs (owner, run_id, client, submission_id, text) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![owner, run_id, client, submission_id, text],
+                    params![owner, run_id, client.as_bytes().as_slice(), submission_id, text],
                 ).map_err(db_error)?;
-                placement::plan_submission(&tx, owner, &run_id, text.len())?;
+                if let Some(pin) = &pin {
+                    tx.execute(
+                        "INSERT INTO agent_run_inputs (owner, run_id, scope, commit_hash) VALUES (?1, ?2, ?3, ?4)",
+                        params![owner, run_id, pin.run_id, pin.commit],
+                    ).map_err(db_error)?;
+                }
+                placement::plan_submission(&tx, owner, &run_id, text.len(), pin)?;
                 run_id
             }
         };
@@ -248,6 +308,18 @@ impl AgentStore {
         Ok(AgentReply::Recorded)
     }
 
+    fn decision_state(&self, run_id: &str, decision_id: String) -> Result<AgentReply> {
+        let allow = self.db.locked().query_row(
+            "SELECT allow FROM agent_decisions WHERE owner = ?1 AND run_id = ?2 AND decision_id = ?3",
+            params![self.owner(), run_id, decision_id], |row| row.get::<_, Option<bool>>(0),
+        ).optional().map_err(db_error)?;
+        match allow {
+            Some(Some(allow)) => Ok(AgentReply::Decided(AgentDisposition { decision_id, allow })),
+            Some(None) => Ok(AgentReply::Empty),
+            None => fail(Errc::NotFound, "unknown agent decision"),
+        }
+    }
+
     fn decide(&self, run_id: String, decision_id: String, allow: bool) -> Result<AgentReply> {
         let owner = self.owner();
         let mut db = self.db.locked();
@@ -283,6 +355,25 @@ impl AgentStore {
         append_delivery(&tx, owner, Some(&runner), &delivery)?;
         tx.commit().map_err(db_error)?;
         Ok(AgentReply::Decided(disposition))
+    }
+}
+
+fn read_submission(row: &Row<'_>) -> rusqlite::Result<ClientSubmission> {
+    Ok(ClientSubmission { submission_id: row.get(0)?, text: row.get(1)?, run_id: row.get(2)?, input: row.get(3)? })
+}
+
+fn saved_run(db: &Connection, owner: &[u8], client: NodeId, id: &str, text: &str, commit: Option<&[u8]>) -> Result<Option<String>> {
+    let saved = db.query_row(
+        "SELECT r.run_id, r.text = ?4 AND i.commit_hash IS ?5
+         FROM agent_runs r LEFT JOIN agent_run_inputs i USING (owner, run_id)
+         WHERE r.owner = ?1 AND r.client = ?2 AND r.submission_id = ?3",
+        params![owner, client.as_bytes().as_slice(), id, text, commit],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+    ).optional().map_err(db_error)?;
+    match saved {
+        Some((run_id, true)) => Ok(Some(run_id)),
+        Some((_, false)) => fail(Errc::Conflict, "submission ID already has different text or input"),
+        None => Ok(None),
     }
 }
 

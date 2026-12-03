@@ -39,6 +39,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
         .await.map_err(|_| Error::new(Errc::Timeout, "the folder request timed out"))??
         .ok_or_else(|| protocol("no request"))?;
     if request.op == super::history::OPEN { return super::history::serve(node, conn, stream, request).await; }
+    if request.op == super::attachments::OPEN { return super::attachments::serve(node, conn, stream, request).await; }
     node.0.grants.challenge(conn.remote(), &mut stream).await?;
     let peer = PublicKey::from(conn.remote()).into();
     let op = Op::parse(&request.op);

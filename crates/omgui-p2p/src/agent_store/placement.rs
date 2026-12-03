@@ -1,7 +1,7 @@
 use super::{AgentStore, append_delivery, db_error};
 use crate::protocols::agent::check_managed_size;
 use crate::runner::{effects_overlap, key};
-use crate::{AgentDelivery, AgentReport, Bid, DeliveryBody, EndAttempt, Handoff, ManagedAssignment, NodeId, ReportBody, ResumePoint, RunAttempt, RunPhase, RunState, TaskSpec};
+use crate::{AgentDelivery, AgentReport, Bid, DeliveryBody, EndAttempt, Handoff, HistoryHash, HistoryRun, InputPin, ManagedAssignment, NodeId, ReportBody, ResumePoint, RunAttempt, RunPhase, RunState, TaskSpec};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::text::random_hex;
@@ -60,31 +60,66 @@ impl AgentStore {
         Ok(())
     }
 
-    pub(crate) fn plan(&self, run_id: &str, spec: &TaskSpec) -> Result<()> {
+    pub(crate) fn plan(&self, run_id: &str, mut spec: TaskSpec) -> Result<TaskSpec> {
         spec.validate()?;
         let owner = self.owner();
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let row = tx.query_row(
-            "SELECT r.runner IS NOT NULL, p.spec, length(CAST(r.text AS BLOB))
+            "SELECT r.runner IS NOT NULL, p.spec, length(CAST(r.text AS BLOB)), i.scope, i.commit_hash
              FROM agent_runs r LEFT JOIN agent_run_plans p USING (owner, run_id)
+             LEFT JOIN agent_run_inputs i USING (owner, run_id)
              WHERE r.owner = ?1 AND r.run_id = ?2",
-            params![owner, run_id], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, i64>(2)?)),
+            params![owner, run_id], |r| {
+                let scope: Option<String> = r.get(3)?;
+                let pin = scope.map(|run_id| -> rusqlite::Result<_> {
+                    Ok(InputPin { run_id, commit: r.get(4)?, source: owner.to_vec() })
+                }).transpose()?;
+                Ok((r.get::<_, bool>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, i64>(2)?, pin))
+            },
         ).optional().map_err(db_error)?;
-        let text_len = match row {
-            Some((_, Some(saved), _)) if decode_spec(&saved)? == *spec => return Ok(()),
-            Some((_, Some(_), _)) => return fail(Errc::Conflict, "this run already has a different task specification"),
-            Some((true, None, _)) => return fail(Errc::Conflict, "this run has a manual assignment"),
-            None => return fail(Errc::NotFound, "unknown agent run"),
-            Some((false, None, text_len)) => text_len,
-        };
-        check_managed_size(run_id.len(), ATTEMPT_ID_BYTES * 2, text_len as usize, spec)?;
+        let Some((assigned, saved, text_len, pin)) = row else { return fail(Errc::NotFound, "unknown agent run"); };
+        bind_input(&mut spec, pin)?;
+        if let Some(saved) = saved {
+            return if decode_spec(&saved)? == spec { Ok(spec) }
+                else { fail(Errc::Conflict, "this run already has a different task specification") };
+        }
+        if assigned { return fail(Errc::Conflict, "this run has a manual assignment"); }
+        check_managed_size(run_id.len(), ATTEMPT_ID_BYTES * 2, text_len as usize, &spec)?;
         insert_plan(&tx, owner, run_id, &spec.encode_to_vec())?;
-        tx.commit().map_err(db_error)
+        tx.commit().map_err(db_error)?;
+        Ok(spec)
     }
 
     pub(crate) fn spec(&self, run_id: &str) -> Result<TaskSpec> {
         load_spec(&self.db.locked(), self.owner(), run_id)
+    }
+
+    pub(crate) fn may_read_input(&self, peer: NodeId, scope: &HistoryRun) -> Result<bool> {
+        if scope.agent != self.owner { return Ok(false); }
+        self.db.locked().query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM agent_run_inputs i JOIN agent_runs r USING (owner, run_id)
+                JOIN agent_run_attempts a USING (owner, run_id, attempt_id)
+                WHERE i.owner = ?1 AND i.scope = ?2 AND r.runner = ?3 AND a.runner = ?3 AND a.phase IN (?4, ?5)
+             )",
+            params![self.owner(), scope.run_id, peer.as_bytes().as_slice(), ASSIGNED, RUNNING],
+            |r| r.get(0),
+        ).map_err(db_error)
+    }
+
+    pub(crate) fn may_quote_input(&self, task: &str, scope: &HistoryRun, pin: HistoryHash) -> Result<bool> {
+        if scope.agent != self.owner { return Ok(false); }
+        self.db.locked().query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM agent_run_inputs i JOIN agent_runs r USING (owner, run_id)
+                JOIN agent_run_plans p USING (owner, run_id)
+                LEFT JOIN agent_run_attempts a USING (owner, run_id, attempt_id)
+                WHERE i.owner = ?1 AND i.run_id = ?2 AND i.scope = ?3 AND i.commit_hash = ?4
+                AND (r.attempt_id IS NULL OR (a.phase = ?5 AND NOT a.uncertain AND length(a.checkpoint) = 32))
+             )",
+            params![self.owner(), task, scope.run_id, pin.as_slice(), STOPPED], |r| r.get(0),
+        ).map_err(db_error)
     }
 
     pub(crate) fn waiting(&self) -> Result<Vec<String>> {
@@ -210,14 +245,31 @@ impl AgentStore {
     }
 }
 
-pub(super) fn plan_submission(db: &Connection, owner: &[u8], run_id: &str, text_len: usize) -> Result<()> {
+pub(super) fn plan_submission(db: &Connection, owner: &[u8], run_id: &str, text_len: usize, pin: Option<InputPin>) -> Result<()> {
     let saved: Option<Vec<u8>> = db.query_row("SELECT spec FROM agent_default_plan WHERE owner = ?1", [owner], |r| r.get(0))
         .optional().map_err(db_error)?;
     if let Some(encoded) = saved {
-        check_managed_size(run_id.len(), ATTEMPT_ID_BYTES * 2, text_len, &decode_spec(&encoded)?)?;
+        let mut spec = decode_spec(&encoded)?;
+        let changed = bind_input(&mut spec, pin)?;
+        check_managed_size(run_id.len(), ATTEMPT_ID_BYTES * 2, text_len, &spec)?;
+        let encoded = if changed { spec.encode_to_vec() } else { encoded };
         insert_plan(db, owner, run_id, &encoded)?;
     }
     Ok(())
+}
+
+fn bind_input(spec: &mut TaskSpec, pin: Option<InputPin>) -> Result<bool> {
+    let Some(pin) = pin else { return Ok(false); };
+    let mut missing = true;
+    for other in spec.inputs.iter().filter(|p| p.run_id == pin.run_id) {
+        if *other != pin { return fail(Errc::Conflict, "task specification conflicts with the accepted input"); }
+        missing = false;
+    }
+    if missing {
+        spec.inputs.push(pin);
+        spec.validate()?;
+    }
+    Ok(missing)
 }
 
 fn insert_plan(db: &Connection, owner: &[u8], run_id: &str, spec: &[u8]) -> Result<()> {
@@ -423,7 +475,7 @@ mod tests {
 
     fn plan(store: &AgentStore, id: &str, effects: &[&str]) -> String {
         let run = submit(store, id, format!("work {id}"));
-        store.plan(&run, &spec(effects)).unwrap();
+        store.plan(&run, spec(effects)).unwrap();
         run
     }
 
@@ -548,10 +600,10 @@ mod tests {
         let [a, b] = [peer(3), peer(4)];
         let legacy = submit(&store, "legacy", "manual".into());
         let attempt = store.assign(&legacy, a).unwrap();
-        assert_eq!(store.plan(&legacy, &spec(&["legacy"])).unwrap_err().code, Errc::Conflict);
+        assert_eq!(store.plan(&legacy, spec(&["legacy"])).unwrap_err().code, Errc::Conflict);
         let managed = plan(&store, "managed", &["managed"]);
-        store.plan(&managed, &spec(&["managed"])).unwrap();
-        assert_eq!(store.plan(&managed, &spec(&["changed"])).unwrap_err().code, Errc::Conflict);
+        store.plan(&managed, spec(&["managed"])).unwrap();
+        assert_eq!(store.plan(&managed, spec(&["changed"])).unwrap_err().code, Errc::Conflict);
         assert_eq!(store.spec(&managed).unwrap(), spec(&["managed"]));
         let waiting = place(&store, &managed, b, bid());
         assert_eq!(waiting.phase, WAITING);
@@ -572,7 +624,7 @@ mod tests {
     fn maestro_runner_oversized_plan_does_not_poison_legacy_assignment() {
         let store = store();
         let run = submit(&store, "edge", "a".repeat(crate::wire::MAX_FRAME_SIZE - 128));
-        assert_eq!(store.plan(&run, &spec(&["edge"])).unwrap_err().code, Errc::Protocol);
+        assert_eq!(store.plan(&run, spec(&["edge"])).unwrap_err().code, Errc::Protocol);
         assert!(store.assign(&run, peer(3)).is_ok());
     }
 
@@ -670,5 +722,77 @@ mod tests {
         assert_eq!(first.spec(&ready).unwrap(), spec(&[]));
         let next = submit(&first, "disabled", "manual work".into());
         assert_eq!(first.spec(&next).unwrap_err().code, Errc::NotFound);
+    }
+
+    #[test]
+    fn maestro_pinned_manual_plan_fences_reads_and_quotes_by_current_assignment() {
+        let store = store();
+        let (agent, client, runner, other) = (peer(1), peer(2), peer(3), peer(4));
+        let id = "a".repeat(32);
+        let scope = crate::protocols::attachments::scope(agent, client, &id).unwrap();
+        let hash = [9; 32];
+        let pin = InputPin { run_id: scope.run_id.clone(), commit: hash.to_vec(), source: agent.as_bytes().to_vec() };
+        let AgentReply::Receipt(receipt) = store.submit(client, id, "attached work", Some(pin.clone())).unwrap() else {
+            panic!("expected receipt");
+        };
+        let run = &receipt.run_id;
+        assert!(!store.may_quote_input(run, &scope, hash).unwrap(), "unplanned jobs are not placement candidates");
+        assert!(!store.may_read_input(runner, &scope).unwrap());
+        assert_eq!(store.assign(run, runner).unwrap_err().code, Errc::Conflict, "legacy assignments cannot drop the pin");
+
+        let requirements = spec(&[]);
+        let mut matching = requirements.clone();
+        matching.inputs.push(pin);
+        let mut divergent = matching.clone();
+        divergent.inputs[0].source = other.as_bytes().to_vec();
+        assert_eq!(store.plan(run, divergent).unwrap_err().code, Errc::Conflict);
+        assert_eq!(store.plan(run, requirements).unwrap(), matching);
+        store.plan(run, matching.clone()).unwrap(); // Supplying the identical pin does not duplicate it.
+        assert_eq!(store.spec(run).unwrap(), matching);
+        assert!(store.may_quote_input(run, &scope, hash).unwrap());
+        assert!(!store.may_quote_input("other run", &scope, hash).unwrap());
+        assert!(!store.may_quote_input(run, &scope, [8; 32]).unwrap());
+
+        let first = place(&store, run, runner, bid());
+        assert!(!store.may_quote_input(run, &scope, hash).unwrap());
+        assert!(store.may_read_input(runner, &scope).unwrap());
+        assert!(!store.may_read_input(other, &scope).unwrap());
+        let foreign = HistoryRun { agent: other, run_id: scope.run_id.clone() };
+        assert!(!store.may_read_input(runner, &foreign).unwrap());
+        store.begin(runner, &attempt(&first)).unwrap();
+        assert!(store.may_read_input(runner, &scope).unwrap());
+
+        let commit = [3; 32];
+        store.apply(runner, checkpoint(&attempt(&first), commit)).unwrap();
+        store.end(runner, &EndAttempt { run_id: run.clone(), attempt_id: first.attempt_id.clone(),
+            checkpoint: commit.to_vec(), reason: "stopped".into(), completed: false, uncertain: false }).unwrap();
+        assert!(!store.may_read_input(runner, &scope).unwrap());
+        assert!(store.may_quote_input(run, &scope, hash).unwrap(), "a confirmed stop can be handed off");
+        let handoff = Handoff { run_id: run.clone(), previous: first.attempt_id, target: other.as_bytes().to_vec(),
+            source: runner.as_bytes().to_vec(), checkpoint: commit.to_vec() };
+        store.place(run, Some(&handoff), &[(other, bid(), 1)], "no runner", |_| true).unwrap();
+        assert!(!store.may_read_input(runner, &scope).unwrap());
+        assert!(store.may_read_input(other, &scope).unwrap());
+    }
+
+    #[test]
+    fn maestro_conflicting_default_rolls_back_pinned_acceptance() {
+        let store = store();
+        let (agent, client) = (peer(1), peer(2));
+        let id = "b".repeat(32);
+        let scope = crate::protocols::attachments::scope(agent, client, &id).unwrap();
+        let pin = InputPin { run_id: scope.run_id, commit: vec![9; 32], source: agent.as_bytes().to_vec() };
+        let mut requirements = spec(&[]);
+        requirements.inputs.push(InputPin { commit: vec![3; 32], ..pin.clone() });
+        store.set_default_plan(Some(&requirements)).unwrap();
+        assert_eq!(store.submit(client, id.clone(), "first", Some(pin.clone())).unwrap_err().code, Errc::Conflict);
+
+        requirements.inputs.clear();
+        store.set_default_plan(Some(&requirements)).unwrap();
+        let AgentReply::Receipt(receipt) = store.submit(client, id, "replacement after rejected request", Some(pin.clone())).unwrap() else {
+            panic!("expected receipt");
+        };
+        requirements.inputs.push(pin);
+        assert_eq!(store.spec(&receipt.run_id).unwrap(), requirements);
     }
 }

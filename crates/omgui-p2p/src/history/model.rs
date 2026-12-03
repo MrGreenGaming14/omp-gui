@@ -171,28 +171,37 @@ impl Manifest {
     pub(crate) fn parent(&self) -> Option<HistoryHash> { self.0.parent.as_deref().map(hash_array) }
     pub(crate) fn attempt_id(&self) -> &str { &self.0.attempt_id }
     pub(crate) fn adapter_version(&self) -> &str { &self.0.adapter_version }
+
+    pub(crate) fn is_root_snapshot(&self, attempt: &str, adapter: &str, next_step: &str) -> bool {
+        self.0.parent.is_none()
+            && self.0.attempt_id == attempt
+            && self.0.adapter_version == adapter
+            && self.0.next_step == next_step
+            && self.0.completed_actions.is_empty()
+            && self.0.pending_decisions.is_empty()
+    }
+
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = (EntryKind, &str, usize)> + '_ {
+        self.0.entries.iter().map(|entry| (
+            EntryKind::try_from(entry.kind).expect("validated history entry kind"),
+            entry.name.as_str(),
+            entry.size as usize,
+        ))
+    }
+
     pub(crate) fn chunks(&self) -> impl Iterator<Item = HistoryHash> + '_ { self.chunk_sizes().map(|(hash, _)| hash) }
     pub(crate) fn chunk_sizes(&self) -> impl Iterator<Item = (HistoryHash, usize)> + '_ { self.0.entries.iter().flat_map(WireEntry::chunk_sizes) }
 
+    pub(crate) fn entry(&self, kind: EntryKind, name: &str, mut get: impl FnMut(HistoryHash) -> Result<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+        self.0.entries.iter().find(|e| e.kind == kind as i32 && e.name == name)
+            .map(|entry| entry.restore(&mut get)).transpose()
+    }
+
     pub(crate) fn restore(&self, mut get: impl FnMut(HistoryHash) -> Result<Vec<u8>>) -> Result<Checkpoint> {
-        let mut load = |hash, size| {
-            let data = get(hash)?;
-            if data.len() != size || digest(Part::Chunk, &data) != hash { return Err(corrupt("history chunk size or hash does not match")); }
-            Ok(data)
-        };
         let wire = &self.0;
         let mut entries = Vec::with_capacity(wire.entries.len());
         for entry in &wire.entries {
-            let size = entry.size as usize;
-            let data = match entry.chunks.as_slice() {
-                [] => Vec::new(),
-                [hash] => load(hash_array(hash), size)?,
-                _ => {
-                    let mut data = Vec::with_capacity(size);
-                    for (hash, len) in entry.chunk_sizes() { data.extend_from_slice(&load(hash, len)?); }
-                    data
-                }
-            };
+            let data = entry.restore(&mut get)?;
             let kind = EntryKind::try_from(entry.kind).expect("validated history entry kind");
             entries.push(HistoryEntry { kind, name: entry.name.clone(), data });
         }
@@ -210,6 +219,24 @@ impl Manifest {
 impl WireEntry {
     fn chunk_sizes(&self) -> impl Iterator<Item = (HistoryHash, usize)> + '_ {
         self.chunks.iter().enumerate().map(|(i, hash)| (hash_array(hash), (self.size as usize - i * MAX_PART).min(MAX_PART)))
+    }
+
+    fn restore(&self, mut get: impl FnMut(HistoryHash) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+        let mut load = |hash, size| {
+            let data = get(hash)?;
+            if data.len() != size || digest(Part::Chunk, &data) != hash { return Err(corrupt("history chunk size or hash does not match")); }
+            Ok(data)
+        };
+        let size = self.size as usize;
+        match self.chunks.as_slice() {
+            [] => Ok(Vec::new()),
+            [hash] => load(hash_array(hash), size),
+            _ => {
+                let mut data = Vec::with_capacity(size);
+                for (hash, len) in self.chunk_sizes() { data.extend_from_slice(&load(hash, len)?); }
+                Ok(data)
+            }
+        }
     }
 }
 
@@ -251,6 +278,9 @@ fn validate_entries<'a>(entries: impl ExactSizeIterator<Item = Validation<(Entry
     }
     Ok(())
 }
+
+/// One portable filename, safe to append to a directory explicitly chosen by the user.
+pub fn is_portable_filename(name: &str) -> bool { valid_id(name) && !name.contains('/') && portable_name(name) }
 
 // Treat '/' as the only separator on all platforms. Reject Windows aliases and device names even on Unix.
 fn portable_name(name: &str) -> bool {
@@ -366,6 +396,10 @@ mod tests {
     #[test]
     fn maestro_history_rejects_unsafe_portable_paths() {
         let run = run();
+        assert!(is_portable_filename("approved summary.txt"));
+        for name in ["docs/result.txt", "../result", "C:\\result", "CON", "file:stream", "x\n", "file."] {
+            assert!(!is_portable_filename(name), "not a single portable filename: {name:?}");
+        }
         for kind in [EntryKind::Input, EntryKind::File, EntryKind::Result] {
             for name in ["", "/abs", "a//b", "a/./b", "a/../b", "a/", "a\\b", "C:relative", "C:/abs", "//host/share", "file:stream", "a\0b", "x/NuL.txt", "x/COM¹.txt", "x/PRN .txt", "y/file.", "z/file "] {
                 assert_eq!(build(&run, &checkpoint(vec![entry(kind, name, Vec::new())])).unwrap_err().code, Errc::InvalidArgument, "{name:?}");

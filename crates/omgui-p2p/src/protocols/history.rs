@@ -1,3 +1,7 @@
+mod price;
+
+pub(crate) use price::input_cost;
+
 use crate::history::model::{MAX_PART, Manifest, Part, digest};
 use crate::history::{HistoryHash, HistoryRun, HistorySync};
 use crate::node::{CALL_TIMEOUT, Node};
@@ -41,7 +45,7 @@ struct Command {
     agent: Vec<u8>,
     #[prost(string, tag = "2")]
     run_id: String,
-    #[prost(oneof = "Query", tags = "3, 4, 5, 6")]
+    #[prost(oneof = "Query", tags = "3, 4, 5, 6, 7")]
     query: Option<Query>,
 }
 
@@ -55,11 +59,13 @@ enum Query {
     Commit(Vec<u8>),
     #[prost(bytes, tag = "6")]
     Chunk(Vec<u8>),
+    #[prost(message, tag = "7")]
+    Price(price::Request),
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct Answer {
-    #[prost(oneof = "Outcome", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "Outcome", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
     outcome: Option<Outcome>,
 }
 
@@ -79,6 +85,8 @@ enum Outcome {
     Corrupt(()),
     #[prost(message, tag = "7")]
     Unavailable(()),
+    #[prost(uint64, tag = "8")]
+    TransferBytes(u64),
 }
 
 impl Packet {
@@ -129,17 +137,31 @@ fn count_bytes(total: &mut usize, len: usize) -> Result<()> {
     Ok(())
 }
 
-fn dispatch(node: &Node, proven: &[VerifiedGrant], packet: Packet, seq: u32) -> Result<Outcome> {
+fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], packet: Packet, seq: u32) -> Result<Outcome> {
     let Direction::Request(Command { agent, run_id, query: Some(query) }) = packet.addressed(node.key(), seq)? else {
         return Err(protocol("expected a history query"));
     };
     let agent = NodeId::try_from(PublicKey(hash(&agent)?)).map_err(|_| protocol("invalid history authority key"))?;
     let run = HistoryRun { agent, run_id };
     run.validate()?;
+    let input = run.agent == node.key() && super::attachments::is_input(&run.run_id);
+    let runner = || node.0.grants.access.allows_presented(proven, &Request::personal_agent(Action::Run), now_ms());
+    let denied = || Error::new(Errc::PermissionDenied, "history read is not authorized for this run");
+    if let Query::Price(request) = query {
+        if seq != 1 || !input || !runner() { return Err(denied()); }
+        let pin = hash(&request.pin)?;
+        let planned = || node.0.agent.may_quote_input(&request.task, &run, pin);
+        if !planned()? { return Err(denied()); }
+        let price = price::published_bytes(node, &run, pin)?;
+        return if runner() && planned()? { Ok(Outcome::TransferBytes(price)) } else { Err(denied()) };
+    }
     let agent = PublicKey::from(run.agent).to_string();
-    let allows = || node.0.grants.access.allows_presented(proven, &Request::run_history(Action::Read, &agent, &run.run_id), now_ms());
-    let denied = || Error::new(Errc::PermissionDenied, "missing history read grant for this run");
-    if !allows() { return Err(denied()); }
+    let read = Request::run_history(Action::Read, &agent, &run.run_id);
+    let allows = || -> Result<bool> {
+        Ok(node.0.grants.access.allows_presented(proven, &read, now_ms())
+            || (input && runner() && node.0.agent.may_read_input(peer, &run)?))
+    };
+    if !allows()? { return Err(denied()); }
 
     let store = &node.0.history;
     let offer = |kind, pin: Vec<u8>| match store.offer(&run, kind, hash(&pin)?) {
@@ -152,7 +174,7 @@ fn dispatch(node: &Node, proven: &[VerifiedGrant], packet: Packet, seq: u32) -> 
         (1, Query::Complete(pin)) => {
             let complete = store.complete(&run, hash(&pin)?);
             // Closure verification can outlast the grant checked before the disk work.
-            if !allows() { return Err(denied()); }
+            if !allows()? { return Err(denied()); }
             Ok(if complete? { Outcome::Verified(()) } else { Outcome::Absent(()) })
         }
         (2.., Query::Commit(pin)) => offer(Part::Commit, pin),
@@ -174,7 +196,7 @@ pub(super) async fn serve(node: Node, conn: Connection, mut stream: Stream, open
             let Some(packet) = step(wire::recv(&mut stream.recv)).await? else { return Ok(()); };
             let (node, proven) = (node.clone(), proven.clone());
             let result = step(async {
-                tokio::task::spawn_blocking(move || dispatch(&node, &proven, packet, seq)).await?
+                tokio::task::spawn_blocking(move || dispatch(&node, peer, &proven, packet, seq)).await?
             }).await.and_then(|outcome| {
                 if let Outcome::Data(data) = &outcome && seq > 1 { count_bytes(&mut bytes, data.len())?; }
                 Ok(outcome)

@@ -16,7 +16,12 @@ pub(super) async fn cost(node: &Node, agent: NodeId, run: &str, spec: &TaskSpec,
     let mut bytes = 0;
     for p in pins(run, spec, resume) {
         let scope = HistoryRun { agent, run_id: p.run.to_owned() };
-        bytes += graphs.entry(p.run).or_default().missing(node, key(p.source)?, &scope, hash(p.id)?, p.previous.map(|a| (a, spec.adapter.as_str()))).await?;
+        let (source, pin) = (key(p.source)?, hash(p.id)?);
+        bytes += if p.previous.is_none() && source == agent && crate::protocols::attachments::is_input(p.run) {
+            crate::protocols::history::input_cost(node, &scope, pin, run).await?
+        } else {
+            graphs.entry(p.run).or_default().missing(node, source, &scope, pin, p.previous.map(|a| (a, spec.adapter.as_str()))).await?
+        };
     }
     Ok(bytes)
 }

@@ -1,5 +1,6 @@
 mod agent_store;
 mod auth;
+mod client;
 mod discovery;
 mod history;
 mod node;
@@ -12,8 +13,10 @@ mod transport;
 mod wire;
 
 pub use auth::{GrantDirection, GrantInfo};
+pub use client::{ClientResult, ClientSubmission};
 pub use discovery::{Availability, NearbyPeer, NearbySource};
 pub use history::{Checkpoint, EntryKind, HistoryEntry, HistoryHash, HistoryRun, HistorySync, ReplicaSet};
+pub use history::model::is_portable_filename;
 pub use omgui_settings::app::DEFAULT_PORT;
 pub use omgui_trust::KeySource;
 pub use node::{Endpoint, Node, NodeConfig, NodeEvent, NodeStatus, data_dir, local_protocols, resource_label};

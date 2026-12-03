@@ -128,6 +128,38 @@ impl HistoryStore {
         tx.commit().map_err(db_error)
     }
 
+    // Reserve a single upload root before accepting its parts. A partial transfer can
+    // then reuse staged chunks without allowing divergent retries to accumulate data.
+    pub(crate) fn reserve_root(&self, run: &HistoryRun, hash: HistoryHash, bytes: &[u8]) -> Result<bool> {
+        if digest(Part::Commit, bytes) != hash { return Err(corrupt()); }
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let scope = RunStore::new(self, &tx, run)?;
+        let head = scope.head()?;
+        let other: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_parts
+             WHERE owner = ?1 AND agent = ?2 AND run_id = ?3 AND kind = ?4 AND hash <> ?5)",
+            params![&self.owner[..], run.agent.as_bytes(), &run.run_id, kind_index(Part::Commit), &hash[..]],
+            |row| row.get(0),
+        ).map_err(db_error)?;
+        if other || head.is_some_and(|head| head != hash) { return fail(Errc::Conflict, "the attachment snapshot has changed"); }
+        if head == Some(hash) && scope.verify(hash, true)?.is_some() { return Ok(true); }
+        scope.insert(Part::Commit, hash, bytes)?;
+        tx.commit().map_err(db_error)?;
+        Ok(false)
+    }
+
+    pub(crate) fn publish_root(&self, run: &HistoryRun, hash: HistoryHash, authorize: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let scope = RunStore::new(self, &tx, run)?;
+        let head = scope.head()?;
+        if head.is_some_and(|head| head != hash) { return fail(Errc::Conflict, "the attachment snapshot has changed"); }
+        scope.advance(hash, head)?;
+        authorize()?;
+        tx.commit().map_err(db_error)
+    }
+
     pub(crate) fn promote(&self, run: &HistoryRun, hash: HistoryHash) -> Result<()> {
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;

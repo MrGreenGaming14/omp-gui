@@ -3,8 +3,9 @@ mod messages;
 mod tests;
 
 pub use messages::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, CheckpointRef, DeliveryBody, ReportBody};
-use messages::{Answer, Command, Direction, Op, Outcome, Packet, RIGHTS, RunnerCommand};
+use messages::{Answer, Command, Decide, DecisionState, Direction, Op, Outcome, Packet, RIGHTS, RunnerCommand};
 
+use super::attachments;
 use crate::node::{CALL_TIMEOUT, Node};
 use crate::runner::{Handoff, RunnerOp, TaskSpec};
 use crate::transport::{Connection, Stream};
@@ -28,10 +29,28 @@ const ID_CHARS: usize = 32; // random_hex(16)
 pub(crate) fn check_delivery_size(unnumbered: &AgentDelivery) -> Result<()> { fits_reply(unnumbered.encoded_len() + CURSOR_BYTES) }
 
 pub(crate) fn check_managed_size(run_id_len: usize, attempt_len: usize, text_len: usize, spec: &TaskSpec) -> Result<()> {
+    check_managed_payload(run_id_len, attempt_len, text_len, spec.encoded_len())
+}
+
+fn check_managed_payload(run_id_len: usize, attempt_len: usize, text_len: usize, spec_len: usize) -> Result<()> {
     // Leave room for the predecessor's generated ID, its exact checkpoint, and the source key.
     let resume = field(ID_CHARS) + 2 * field(32);
-    let assignment = field(text_len) + field(spec.encoded_len()) + field(resume);
+    let assignment = field(text_len) + field(spec_len) + field(resume);
     fits_reply(CURSOR_BYTES + field(run_id_len) + field(attempt_len) + field(assignment))
+}
+
+pub(crate) fn validate_submission(id: &str, text: &str, pinned: bool) -> Result<()> {
+    if id.is_empty() || text.is_empty() { return Err(protocol("incomplete personal-agent submission")); }
+    if pinned && !attachments::valid_submission_id(id) { return Err(protocol("invalid attachment submission ID")); }
+    let submission = field(id.len()) + field(text.len()) + if pinned { field(32) } else { 0 };
+    fits(field(32) + field(field(submission)))?;
+    fits_reply(field(id.len()) + field(ID_CHARS))?;
+    if pinned {
+        // A later plan needs at least its required adapter and model plus the accepted input.
+        let pin = field(attachments::SCOPE_BYTES) + 2 * field(32);
+        return check_managed_payload(ID_CHARS, ID_CHARS, text.len(), 2 * field(1) + field(pin));
+    }
+    fits_reply(CURSOR_BYTES + 2 * field(ID_CHARS) + field(text.len()))
 }
 
 impl ReportBody {
@@ -47,16 +66,12 @@ impl AgentRequest {
     pub(crate) fn validate(&self) -> Result<()> {
         let valid = match self {
             Self::Connect | Self::Poll { .. } => true,
-            Self::Submit { submission_id, text } => {
-                // A committed submission must fit both its receipt and its future assignment.
-                fits_reply(field(submission_id.len()) + field(ID_CHARS))?;
-                fits_reply(CURSOR_BYTES + 2 * field(ID_CHARS) + field(text.len()))?;
-                !submission_id.is_empty() && !text.is_empty()
-            }
+            Self::Submit { submission_id, text } => return validate_submission(submission_id, text, false),
+            Self::SubmitPinned { submission_id, text, .. } => return validate_submission(submission_id, text, true),
             Self::Read { run_id, .. } => !run_id.is_empty(),
             Self::Report { run_id, attempt_id, event_id, body } => !run_id.is_empty() && !attempt_id.is_empty() && !event_id.is_empty() && body.valid(),
             Self::Checkpoint { run_id, attempt_id, .. } => !run_id.is_empty() && !attempt_id.is_empty(),
-            Self::Decide { run_id, decision_id, .. } => !run_id.is_empty() && !decision_id.is_empty(),
+            Self::Decide { run_id, decision_id, .. } | Self::DecisionState { run_id, decision_id } => !run_id.is_empty() && !decision_id.is_empty(),
             Self::Runner(op) => return op.validate().map_err(|error| protocol(error.msg)),
         };
         if valid { Ok(()) } else { Err(protocol("incomplete personal-agent operation")) }
@@ -76,8 +91,9 @@ impl Op {
             (Self::Runner(RunnerCommand { op: Some(RunnerOp::Probe(_)) }), AgentReply::Bid(bid)) => bid.validate().is_ok(),
             (Self::Runner(RunnerCommand { op: Some(RunnerOp::Status(run)) }), AgentReply::State(s)) => s.run_id == *run && s.validate().is_ok(),
             (Self::Submit(s), AgentReply::Receipt(r)) => s.submission_id == r.submission_id && !r.run_id.is_empty(),
-            (Self::Decide(d), AgentReply::Decided(saved)) => d.decision_id == saved.decision_id,
-            (Self::Poll(_) | Self::Read(_), AgentReply::Empty) => true,
+            (Self::SubmitPinned(s), AgentReply::Receipt(r)) => s.submission_id == r.submission_id && !r.run_id.is_empty(),
+            (Self::Decide(Decide { decision_id, .. }) | Self::DecisionState(DecisionState { decision_id, .. }), AgentReply::Decided(saved)) => *decision_id == saved.decision_id,
+            (Self::Poll(_) | Self::Read(_) | Self::DecisionState(_), AgentReply::Empty) => true,
             (_, AgentReply::Delivery(d)) if !d.run_id.is_empty() && !d.attempt_id.is_empty() => match (self, &d.body) {
                 (Self::Poll(after), Some(DeliveryBody::Assignment(text))) => d.cursor > *after && !text.is_empty(),
                 (Self::Poll(after), Some(DeliveryBody::Managed(assignment))) => d.cursor > *after && assignment.validate_delivery(&d.run_id, &d.attempt_id).is_ok(),
@@ -106,8 +122,13 @@ fn prepare(node: &Node, agent: NodeId, request: AgentRequest) -> Result<Packet> 
     request.validate()?;
     let packet = Packet::request(agent, request);
     fits(packet.encoded_len())?;
-    if let Some(Direction::Request(Command { op: Some(Op::Submit(s)) })) = &packet.body {
-        node.0.agent.queue(agent, &s.submission_id, &s.text)?;
+    match &packet.body {
+        Some(Direction::Request(Command { op: Some(Op::Submit(s)) })) => node.0.agent.queue(agent, &s.submission_id, &s.text)?,
+        Some(Direction::Request(Command { op: Some(Op::SubmitPinned(s)) })) => {
+            let pin = s.commit.as_slice().try_into().map_err(|_| protocol("invalid input checkpoint digest"))?;
+            node.0.agent.queue_pinned(agent, &s.submission_id, &s.text, Some(pin))?;
+        }
+        _ => {}
     }
     Ok(packet)
 }
@@ -142,7 +163,7 @@ fn finish(node: &Node, agent: NodeId, packet: &Packet, mut incoming: Packet) -> 
     Ok(reply)
 }
 
-fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], request: AgentRequest) -> Result<AgentReply> {
+async fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], request: AgentRequest) -> Result<AgentReply> {
     request.validate()?;
     let allows = |action| node.0.grants.access.allows_presented(proven, &Request::personal_agent(action), now_ms());
     let required = match &request {
@@ -150,14 +171,28 @@ fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], request: AgentR
             let rights: Vec<_> = RIGHTS.into_iter().filter(|&a| allows(a)).collect();
             return if rights.is_empty() { fail(Errc::PermissionDenied, "no personal-agent enrollment") } else { Ok(AgentReply::Connected(rights)) };
         }
-        AgentRequest::Submit { .. } => Action::Submit,
-        AgentRequest::Read { .. } => Action::Read,
+        AgentRequest::Submit { .. } | AgentRequest::SubmitPinned { .. } => Action::Submit,
+        AgentRequest::Read { .. } | AgentRequest::DecisionState { .. } => Action::Read,
         AgentRequest::Poll { .. } | AgentRequest::Report { .. } | AgentRequest::Checkpoint { .. } => Action::Run,
         AgentRequest::Decide { .. } => Action::Approve,
         AgentRequest::Runner(_) => return Err(protocol("runner operations use addressed dispatch")),
     };
     if !allows(required) { return fail(Errc::PermissionDenied, "missing personal-agent right"); }
-    let reply = node.0.agent.apply(peer, request)?;
+    let reply = if let AgentRequest::SubmitPinned { submission_id, text, commit } = request {
+        if let Some(receipt) = node.0.agent.pinned_receipt(peer, &submission_id, &text, commit)? {
+            AgentReply::Receipt(receipt)
+        } else {
+            let verify = node.clone();
+            let (submission_id, pin) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let pin = attachments::verified(&verify, peer, &submission_id, commit)?;
+                Ok((submission_id, pin))
+            }).await.map_err(|_| Error::new(Errc::Io, "could not verify the input checkpoint"))??;
+            if !allows(required) { return fail(Errc::PermissionDenied, "missing personal-agent right"); }
+            node.0.agent.submit(peer, submission_id, &text, Some(pin))?
+        }
+    } else {
+        node.0.agent.apply(peer, request)?
+    };
     if matches!(&reply, AgentReply::Receipt(_)) { node.0.placement_wake.notify_one(); }
     Ok(reply)
 }
@@ -176,7 +211,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
                 }
                 Err(error) => Err(protocol(error.msg)),
             },
-            Ok(request) => dispatch(&node, peer, &proven, request),
+            Ok(request) => dispatch(&node, peer, &proven, request).await,
             Err(error) => Err(error),
         };
         let mut reply = Packet::reply(peer, result);

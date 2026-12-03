@@ -30,6 +30,9 @@ pub struct ReplicaSet {
 impl Node {
     /// Save a complete portable checkpoint locally, including while the agent is offline.
     pub fn commit_history(&self, run: &HistoryRun, parent: Option<HistoryHash>, checkpoint: &Checkpoint) -> Result<HistoryHash> {
+        if crate::protocols::attachments::is_input(&run.run_id) {
+            return fail(Errc::PermissionDenied, "a submitted input is immutable; save runner work to the assigned run");
+        }
         if !self.grant_store().permits_local(&self.0.grants.identity, &PublicKey::from(run.agent), &Request::personal_agent(Action::Run), now_ms())? {
             return fail(Errc::PermissionDenied, "the local run enrollment has expired or was revoked");
         }
@@ -54,6 +57,9 @@ impl Node {
 
     /// Pull the exact pinned commit, or the peer's current tip if no pin was specified.
     pub async fn replicate_history(&self, peer: NodeId, run: &HistoryRun, pin: Option<HistoryHash>) -> Result<HistorySync> {
+        if crate::protocols::attachments::is_input(&run.run_id) && (self.key() == run.agent || peer != run.agent || pin.is_none()) {
+            return fail(Errc::PermissionDenied, "submission inputs must be uploaded by their author or fetched at an exact pin from the authority");
+        }
         let saved = history::replicate(self, peer, run, pin).await?;
         self.changed();
         Ok(saved)

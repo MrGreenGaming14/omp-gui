@@ -50,8 +50,7 @@ impl Node {
 
     /// Plan a previously accepted run on its authority. Effects come from the trusted planner, not the submitting peer.
     pub async fn schedule_run(&self, run_id: &str, spec: TaskSpec) -> Result<RunState> {
-        spec.validate()?;
-        self.0.agent.plan(run_id, &spec)?;
+        let spec = self.0.agent.plan(run_id, spec)?;
         place(self, run_id, &spec, None, || true).await
     }
 

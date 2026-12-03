@@ -1,3 +1,4 @@
+mod conversation;
 mod panel;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -48,6 +49,8 @@ pub enum Msg {
     Check,
     ScanTailnet,
     ConnectAgent(NodeId),
+    OpenAgent(NodeId),
+    Conversation(conversation::Msg),
     OpenRemote { peer: String, session: String },
     ForkRemote { peer: String, session: String },
     Browse { peer: String, folder: String },
@@ -79,6 +82,7 @@ pub struct State {
     panel: Panel,
     generation: u64,
     folder: Option<Browser>,
+    conversation: conversation::State,
 }
 
 enum Preview {
@@ -242,6 +246,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
         Outcome::Opened(view) => {
             let name = app.peers.panel.data.peer_name(view.peer());
             app.peers.folder = None;
+            conversation::dismiss(app);
             task = sessions::remote::opened(app, view, name);
         }
         Outcome::Forked(id) => {
@@ -249,6 +254,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
             app.notify("Forked into a session on this node; it runs on this node's harness and keys");
         }
         Outcome::Folder { peer, folder, entries, can_write } => {
+            conversation::dismiss(app);
             let peer_name = name(app, &peer);
             app.peers.folder = Some(Browser { peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false });
             task = Task::batch([sessions::remote::close(app), shell::show_screen(app, SCREEN)]);
@@ -279,6 +285,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
 
 fn restart(app: &mut App) -> Task<Message> {
     app.peers.folder = None;
+    conversation::reset(app);
     app.peers.panel.verified_agent = None;
     let closed = sessions::remote::close(app);
     let stopped = match app.services.peer.get() {
@@ -296,10 +303,19 @@ fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
 pub fn open_recent(app: &mut App, id: String) -> Task<Message> {
     let Some((peer, session)) = sessions::remote::split(&id) else { return Task::none() };
     if let Some(task) = sessions::remote::show(app, &id) {
+        conversation::dismiss(app);
         app.peers.folder = None;
         return task;
     }
     open_remote(app, peer.to_owned(), session.to_owned())
+}
+
+fn open_agent(app: &mut App, peer: NodeId) -> Task<Message> {
+    shell::windows::close_overlay(app);
+    app.peers.folder = None;
+    let close = sessions::remote::close(app);
+    let show = shell::show_screen(app, SCREEN);
+    Task::batch([close, show, conversation::open(app, peer)])
 }
 
 pub fn open(app: &mut App) -> Task<Message> {
@@ -318,6 +334,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         M::Started(result) => {
             let _ = app.report("The peer endpoint didn't start", result);
             sync(app);
+            if let Some(node) = app.services.peer.get()
+                && let Some(Some(peer)) = app.report("Can't restore the active personal agent", node.active_client_agent())
+            {
+                if app.peers.panel.data.peers.iter().any(|p| p.key == peer) { return open_agent(app, peer); }
+                app.report("Can't clear the removed personal agent", node.set_active_client_agent(None));
+            }
         }
         M::Node(event) => return node_event(app, event),
         M::Done(Ok(outcome)) => return done(app, outcome),
@@ -378,6 +400,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
             });
         }
+        M::OpenAgent(peer) => {
+            if app.peers.panel.can_open_conversation(peer) { return open_agent(app, peer); }
+        }
+        M::Conversation(conversation::Msg::Close) => {
+            conversation::dismiss(app);
+            return shell::close_screen(app, SCREEN);
+        }
+        M::Conversation(msg) => return conversation::update(app, msg),
         M::OpenRemote { peer, session } => return open_remote(app, peer, session),
         M::ForkRemote { peer, session } => return call(app, |node| async move { node.fork_remote(&peer, &session).await.map(Outcome::Forked) }),
         M::Browse { peer, folder } => return call(app, |node| async move {
@@ -491,10 +521,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    app.services.peer.get().map_or_else(Subscription::none, |node| {
+    let events = app.services.peer.get().map_or_else(Subscription::none, |node| {
         let opened = node.clone();
         watch((node.key(), app.peers.generation), move || opened.events(), |event| Some(own(Msg::Node(event.unwrap_or(NodeEvent::Changed)))))
-    })
+    });
+    Subscription::batch([events, conversation::subscription(app)])
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (id == TAB).then(|| app.peers.panel.view().map(own)) }
@@ -502,7 +533,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (i
 pub fn view_screen(app: &App) -> Element<'_, Message> {
     match &app.peers.folder {
         Some(browser) => browser_view(browser).map(own),
-        None => sessions::remote::view(app).unwrap_or_else(|| iced::widget::Space::new().into()),
+        None => conversation::view(app).or_else(|| sessions::remote::view(app)).unwrap_or_else(|| iced::widget::Space::new().into()),
     }
 }
 
@@ -674,11 +705,19 @@ mod tests {
         test.send(connect.clone());
         let verified = format!("Verified personal agent ({}): Read updates", authority.key());
         render(&test.app).find(verified.as_str()).unwrap();
+        let open = click(&test.app, "Open agent conversation");
+        test.send(open.clone());
+        assert_eq!(client.active_client_agent().unwrap(), Some(authority.key()));
+        assert!(shell::screen_is(&test.app, SCREEN));
+        test.send(own(Msg::Conversation(conversation::Msg::Close)));
+        assert_eq!(client.active_client_agent().unwrap(), None, "explicitly leaving must not restore this screen on launch");
         let issuer = authority.clone();
         test.run(Task::perform(async move { issuer.revoke_grant(&received.id).await.unwrap() }, |()| own(Msg::Node(NodeEvent::Changed))));
         let mut ui = render(&test.app);
         assert!(ui.find(CONNECT).is_err() && ui.find(verified.as_str()).is_err(), "revocation removes both Connect and the verified rights");
         drop(ui);
+        test.send(open);
+        assert_eq!(client.active_client_agent().unwrap(), None, "a stale card cannot reopen a revoked personal agent");
         test.send(connect); // An action from before the revocation must still check live rights.
         let notice = test.app.shell.notice.as_deref().expect("connection failure notice");
         assert!(notice.contains("denied"), "{notice}");

@@ -10,11 +10,13 @@ pub(super) const RIGHTS: [Action; 5] = [Action::Read, Action::Submit, Action::Ap
 pub enum AgentRequest {
     Connect,
     Submit { submission_id: String, text: String },
+    SubmitPinned { submission_id: String, text: String, commit: crate::HistoryHash },
     Read { run_id: String, after: u64 },
     Poll { after: u64 },
     Report { run_id: String, attempt_id: String, event_id: String, body: ReportBody },
     Checkpoint { run_id: String, attempt_id: String, commit: crate::HistoryHash },
     Decide { run_id: String, decision_id: String, allow: bool },
+    DecisionState { run_id: String, decision_id: String },
     Runner(RunnerOp),
 }
 
@@ -85,12 +87,16 @@ impl From<AgentSubmission> for AgentRequest {
 // Request and reply have disjoint envelope tags. The sender is never a wire field.
 wire::messages! {
     Packet { #[prost(bytes="vec", tag="1")] destination: Vec<u8>, #[prost(oneof="Direction", tags="2,3")] body: Option<Direction> }
-    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7,8")] op: Option<Op> }
+    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7,8,9,10")] op: Option<Op> }
     RunnerCommand { #[prost(oneof="RunnerOp", tags="1,2,3,4,5,6")] op: Option<RunnerOp> }
     Answer {
         #[prost(oneof="Outcome", tags="1,2,3,4,5,6,7,8,9,10,11,12,13")] outcome: Option<Outcome>,
         // The predecessor's pin is immutable even when the successor's own checkpoint changes.
         #[prost(message, optional, tag="14")] handoff: Option<Handoff>,
+    }
+    PinnedSubmission {
+        #[prost(string, tag="1")] submission_id: String, #[prost(string, tag="2")] text: String,
+        #[prost(bytes="vec", tag="3")] commit: Vec<u8>,
     }
     Read { #[prost(string, tag="1")] run_id: String, #[prost(uint64, tag="2")] after: u64 }
     Report {
@@ -99,6 +105,7 @@ wire::messages! {
     }
     SaveCheckpoint { #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] attempt_id: String, #[prost(bytes="vec", tag="3")] commit: Vec<u8> }
     Decide { #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] decision_id: String, #[prost(bool, optional, tag="3")] allow: Option<bool> }
+    DecisionState { #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] decision_id: String }
     Rights { #[prost(string, repeated, tag="1")] actions: Vec<String> }
 }
 
@@ -118,6 +125,8 @@ pub enum Op {
     #[prost(message, tag="6")] Decide(Decide),
     #[prost(message, tag="7")] Checkpoint(SaveCheckpoint),
     #[prost(message, tag="8")] Runner(RunnerCommand),
+    #[prost(message, tag="9")] SubmitPinned(PinnedSubmission),
+    #[prost(message, tag="10")] DecisionState(DecisionState),
 }
 
 #[derive(Clone, PartialEq, Oneof)]
@@ -142,11 +151,13 @@ impl Packet {
         let op = match request {
             AgentRequest::Connect => Op::Connect(()),
             AgentRequest::Submit { submission_id, text } => Op::Submit(AgentSubmission { submission_id, text }),
+            AgentRequest::SubmitPinned { submission_id, text, commit } => Op::SubmitPinned(PinnedSubmission { submission_id, text, commit: commit.to_vec() }),
             AgentRequest::Read { run_id, after } => Op::Read(Read { run_id, after }),
             AgentRequest::Poll { after } => Op::Poll(after),
             AgentRequest::Report { run_id, attempt_id, event_id, body } => Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }),
             AgentRequest::Checkpoint { run_id, attempt_id, commit } => Op::Checkpoint(SaveCheckpoint { run_id, attempt_id, commit: commit.to_vec() }),
             AgentRequest::Decide { run_id, decision_id, allow } => Op::Decide(Decide { run_id, decision_id, allow: Some(allow) }),
+            AgentRequest::DecisionState { run_id, decision_id } => Op::DecisionState(DecisionState { run_id, decision_id }),
             AgentRequest::Runner(op) => Op::Runner(RunnerCommand { op: Some(op) }),
         };
         Self { destination: to.as_bytes().to_vec(), body: Some(Direction::Request(Command { op: Some(op) })) }
@@ -183,6 +194,9 @@ impl Packet {
         Ok(match op {
             Op::Connect(()) => AgentRequest::Connect,
             Op::Submit(s) => s.into(),
+            Op::SubmitPinned(PinnedSubmission { submission_id, text, commit }) => AgentRequest::SubmitPinned {
+                submission_id, text, commit: commit.try_into().map_err(|_| protocol("invalid input checkpoint digest"))?,
+            },
             Op::Read(Read { run_id, after }) => AgentRequest::Read { run_id, after },
             Op::Poll(after) => AgentRequest::Poll { after },
             Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }) => AgentRequest::Report { run_id, attempt_id, event_id, body },
@@ -190,6 +204,7 @@ impl Packet {
                 run_id, attempt_id, commit: commit.try_into().map_err(|_| protocol("invalid checkpoint digest"))?,
             },
             Op::Decide(Decide { run_id, decision_id, allow: Some(allow) }) => AgentRequest::Decide { run_id, decision_id, allow },
+            Op::DecisionState(DecisionState { run_id, decision_id }) => AgentRequest::DecisionState { run_id, decision_id },
             Op::Runner(RunnerCommand { op: Some(op) }) => AgentRequest::Runner(op),
             _ => return Err(protocol("incomplete personal-agent operation")),
         })

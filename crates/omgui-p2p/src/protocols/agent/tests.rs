@@ -1,6 +1,6 @@
 use super::*;
 use crate::auth::Refuse;
-use crate::{Endpoint, NodeConfig};
+use crate::{Endpoint, EntryKind, HistoryEntry, NodeConfig};
 use omgui_bus::{JournalOptions, Store};
 use omgui_session::library::Library;
 use omgui_trust::{GrantId, GrantStore, KeySource, NodeIdentity, Resource, Scope};
@@ -118,6 +118,122 @@ async fn maestro_receipt_survives_a_lost_reply_and_concurrent_retries() {
     assert_eq!(raw(&client, agent, Packet::request(agent, changed)).await.unwrap_err().code, Errc::Conflict);
     assert_eq!(client.agent_call(agent, replay).await.unwrap(), expected);
     tokio::join!(host.stop(), client.stop());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn maestro_pinned_receipt_replays_after_reopen_but_content_cannot_change() {
+    use crate::protocols::attachments::{snapshot, upload};
+
+    let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+    let (host, client, other) = tokio::join!(device(dirs[0].path(), 1), device(dirs[1].path(), 2), device(dirs[2].path(), 3));
+    let agent = host.key();
+    meet(&host, &client).await;
+    meet(&host, &other).await;
+    grant(&host, &client, &[Action::Submit]).await;
+    grant(&host, &other, &[Action::Submit]).await;
+
+    let submission_id = "a".repeat(32);
+    let text = "include this input";
+    let commit = snapshot(&client, agent, &submission_id, vec![
+        HistoryEntry { kind: EntryKind::Input, name: "todo.txt".into(), data: b"original bytes".to_vec() },
+    ]).unwrap();
+    let request = AgentRequest::SubmitPinned { submission_id: submission_id.clone(), text: text.into(), commit };
+    assert_eq!(client.agent_call(agent, request.clone()).await.unwrap_err().code, Errc::NotFound,
+        "a local pin is not a verified authority attachment");
+    let plain = AgentSubmission { submission_id: "0-text".into(), text: "plain".into() };
+    client.0.agent.queue(agent, &plain.submission_id, &plain.text).unwrap();
+    assert_eq!(client.pending_agent_submissions(agent).unwrap(), [plain.clone()]);
+    upload(&client, agent, &submission_id, commit).await.unwrap();
+
+    let mut malformed = Packet::request(agent, request.clone());
+    let Some(Direction::Request(Command { op: Some(Op::SubmitPinned(s)) })) = &mut malformed.body else { unreachable!() };
+    s.commit.pop();
+    assert_eq!(raw(&client, agent, malformed).await.unwrap_err().code, Errc::Protocol);
+    let oversized = AgentRequest::SubmitPinned { submission_id: submission_id.clone(), text: "x".repeat(wire::MAX_FRAME_SIZE - 180), commit };
+    assert_eq!(prepare(&client, agent, oversized.clone()).unwrap_err().code, Errc::Protocol);
+    let packet = Packet::request(agent, oversized);
+    assert!(packet.encoded_len() <= wire::MAX_FRAME_SIZE);
+    assert_eq!(raw(&client, agent, packet).await.unwrap_err().code, Errc::Protocol, "the request fits but its managed assignment would not");
+
+    let db = rusqlite::Connection::open(host.config().data_dir.join("agent.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER stop_pin BEFORE INSERT ON agent_run_inputs BEGIN SELECT RAISE(ABORT, 'pin failure'); END;").unwrap();
+    assert_eq!(client.agent_call(agent, request.clone()).await.unwrap_err().code, Errc::Io);
+    db.execute_batch("DROP TRIGGER stop_pin").unwrap();
+    drop(db);
+
+    // The raw client won't acknowledge the receipt to its outbox.
+    let expected = raw(&client, agent, Packet::request(agent, request.clone())).await.unwrap();
+    let AgentReply::Receipt(receipt) = &expected else { panic!("expected committed receipt"); };
+    assert_eq!(raw(&other, agent, Packet::request(agent, request.clone())).await.unwrap_err().code, Errc::NotFound,
+        "the same pin cannot speak for another client");
+    tokio::join!(host.stop(), client.stop(), other.stop());
+    drop((host, client, other));
+
+    let (host, client) = tokio::join!(device(dirs[0].path(), 1), device(dirs[1].path(), 2));
+    meet(&host, &client).await;
+    let queued = client.0.agent.submissions(agent).unwrap();
+    let [first, second] = queued.as_slice() else { panic!("expected both queued submissions"); };
+    assert_eq!((first.submission_id.as_str(), first.text.as_str(), first.input, first.run_id.as_ref()),
+        (submission_id.as_str(), text, Some(commit), None));
+    assert_eq!(second.submission_id, plain.submission_id);
+    assert_eq!(client.pending_agent_submissions(agent).unwrap(), [plain]);
+
+    let (a, b) = tokio::join!(client.agent_call(agent, request.clone()), client.agent_call(agent, request.clone()));
+    assert_eq!(a.unwrap(), expected);
+    assert_eq!(b.unwrap(), expected);
+    let saved = client.0.agent.submission(agent, &submission_id).unwrap().unwrap();
+    assert_eq!((saved.run_id.as_ref(), saved.input), (Some(&receipt.run_id), Some(commit)));
+
+    let text_only = AgentRequest::Submit { submission_id: submission_id.clone(), text: text.into() };
+    let changed_text = AgentRequest::SubmitPinned { submission_id: submission_id.clone(), text: "new text".into(), commit };
+    let changed_pin = AgentRequest::SubmitPinned { submission_id, text: text.into(), commit: [1; 32] };
+    for changed in [text_only, changed_text, changed_pin] {
+        assert_eq!(prepare(&client, agent, changed.clone()).unwrap_err().code, Errc::Conflict, "client outbox is immutable");
+        assert_eq!(raw(&client, agent, Packet::request(agent, changed)).await.unwrap_err().code, Errc::Conflict, "authority acceptance is immutable");
+    }
+    assert_eq!(client.agent_call(agent, request).await.unwrap(), expected);
+    tokio::join!(host.stop(), client.stop());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn maestro_decision_state_distinguishes_pending_missing_and_saved_denial() {
+    let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+    let (host, reader, approver) = tokio::join!(device(dirs[0].path(), 1), device(dirs[1].path(), 2), device(dirs[2].path(), 3));
+    let agent = host.key();
+    meet(&host, &reader).await;
+    meet(&host, &approver).await;
+    grant(&host, &reader, &[Action::Submit, Action::Run]).await;
+    let read_grant = grant(&host, &reader, &[Action::Read]).await;
+    grant(&host, &approver, &[Action::Approve]).await;
+    let AgentReply::Receipt(r) = reader.agent_call(agent, AgentSubmission::new("needs review").into()).await.unwrap() else {
+        panic!("expected receipt");
+    };
+    let attempt_id = host.assign_agent_run(&r.run_id, reader.key()).unwrap();
+    let query = AgentRequest::DecisionState { run_id: r.run_id.clone(), decision_id: "d".into() };
+    let decide = |allow| AgentRequest::Decide { run_id: r.run_id.clone(), decision_id: "d".into(), allow };
+    assert_eq!(reader.agent_call(agent, query.clone()).await.unwrap_err().code, Errc::NotFound);
+    assert_eq!(approver.agent_call(agent, query.clone()).await.unwrap_err().code, Errc::PermissionDenied);
+    let report = |id: &str, expires_ms| AgentRequest::Report { run_id: r.run_id.clone(), attempt_id: attempt_id.clone(),
+        event_id: id.into(), body: ReportBody::DecisionRequested(AgentDecision {
+            decision_id: id.into(), action: "save".into(), destination: "result.txt".into(), inputs: String::new(), expires_ms,
+        }),
+    };
+    reader.agent_call(agent, report("d", now_ms() + 60_000)).await.unwrap();
+    reader.agent_call(agent, report("expired", now_ms() - 1)).await.unwrap();
+    let expired = AgentRequest::DecisionState { run_id: r.run_id.clone(), decision_id: "expired".into() };
+    assert_eq!(reader.agent_call(agent, expired).await.unwrap(), AgentReply::Empty);
+    assert_eq!(reader.agent_call(agent, query.clone()).await.unwrap(), AgentReply::Empty);
+    assert_eq!(reader.agent_call(agent, decide(true)).await.unwrap_err().code, Errc::PermissionDenied);
+
+    let expected = AgentReply::Decided(AgentDisposition { decision_id: "d".into(), allow: false });
+    assert_eq!(approver.agent_call(agent, decide(false)).await.unwrap(), expected);
+    assert_eq!(approver.agent_call(agent, decide(true)).await.unwrap(), expected);
+    assert_eq!(reader.agent_call(agent, query.clone()).await.unwrap(), expected);
+    let (_conn, mut proven) = open(&reader, agent).await.unwrap();
+    host.revoke_grant(&read_grant).await.unwrap();
+    wire::send(&mut proven.send, &Packet::request(agent, query)).await.unwrap();
+    assert_eq!(receive(&mut proven).await.unwrap().into_reply(reader.key()).unwrap_err().code, Errc::PermissionDenied);
+    tokio::join!(host.stop(), reader.stop(), approver.stop());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

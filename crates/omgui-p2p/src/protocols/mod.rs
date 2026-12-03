@@ -1,4 +1,5 @@
 pub mod agent;
+pub(crate) mod attachments;
 pub mod control;
 pub mod extra;
 pub mod folder;

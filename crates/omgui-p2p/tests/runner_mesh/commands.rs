@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
+use super::conversation::Conversation;
 use super::process::endpoint;
 use super::work::Job;
 
@@ -34,10 +35,11 @@ pub struct Commands {
     node: Node,
     dir: PathBuf,
     job: Option<Job>,
+    conversation: Conversation,
 }
 
 impl Commands {
-    pub fn new(node: Node, dir: PathBuf) -> Self { Self { node, dir, job: None } }
+    pub fn new(node: Node, dir: PathBuf) -> Self { Self { node, dir, job: None, conversation: Conversation::default() } }
 
     pub async fn handle(&mut self, cmd: Value) -> Result<Value> {
         let node = &self.node;
@@ -64,7 +66,8 @@ impl Commands {
             "configure" => {
                 node.configure_runner(Node::parse_key(arg(1))?, Some(RunnerProfile {
                     adapters: vec![ADAPTER.into()], models: vec![arg(2).into()],
-                    tools: serde_json::from_value(cmd[4].clone()).unwrap(), memory_bytes: 8 * MEMORY, disk_bytes: 8 * DISK,
+                    tools: serde_json::from_value(cmd[4].clone()).unwrap(), memory_bytes: 8 * MEMORY,
+                    disk_bytes: cmd[5].as_u64().unwrap_or(8 * DISK),
                     slots: 4, awake_until_ms: now_ms() + cmd[3].as_i64().unwrap(),
                 }))?;
                 Value::Null
@@ -132,6 +135,7 @@ impl Commands {
             }
             "reconnect" => { node.start().await?; json!(endpoint(node).0.to_string()) }
             "starts" => json!(super::work::starts(&self.dir)),
+            op if op.starts_with("client-") || op.starts_with("runner-") => self.conversation.handle(node, cmd).await?,
             other => panic!("unknown fixture command {other}"),
         };
         Ok(value)

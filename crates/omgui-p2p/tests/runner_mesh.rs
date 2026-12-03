@@ -3,6 +3,10 @@
 
 #[path = "runner_mesh/commands.rs"]
 mod commands;
+#[path = "runner_mesh/conversation.rs"]
+mod conversation;
+#[path = "runner_mesh/desktop.rs"]
+mod desktop;
 #[path = "runner_mesh/process.rs"]
 mod process;
 #[path = "runner_mesh/work.rs"]
