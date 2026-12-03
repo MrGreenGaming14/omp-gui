@@ -1,5 +1,6 @@
 mod conversation;
 mod panel;
+mod recovery;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -51,6 +52,7 @@ pub enum Msg {
     ConnectAgent(NodeId),
     OpenAgent(NodeId),
     Conversation(conversation::Msg),
+    Recovery(recovery::Msg),
     OpenRemote { peer: String, session: String },
     ForkRemote { peer: String, session: String },
     Browse { peer: String, folder: String },
@@ -287,6 +289,7 @@ fn restart(app: &mut App) -> Task<Message> {
     app.peers.folder = None;
     conversation::reset(app);
     app.peers.panel.verified_agent = None;
+    app.peers.panel.recovery = Default::default();
     let closed = sessions::remote::close(app);
     let stopped = match app.services.peer.get() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
@@ -361,7 +364,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         M::AddPeer => {}
         M::AddNearby(key) => return call(app, |node| async move { node.add_nearby(&key).await.map(|()| Outcome::Done) }),
         M::Copy(text) => {
-            app.notify("Key copied");
+            app.notify("Copied to clipboard");
             return iced::clipboard::write(text);
         }
         M::Confirm => match app.peers.panel.take_confirm() {
@@ -408,6 +411,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return shell::close_screen(app, SCREEN);
         }
         M::Conversation(msg) => return conversation::update(app, msg),
+        M::Recovery(msg) => return recovery::update(app, msg),
         M::OpenRemote { peer, session } => return open_remote(app, peer, session),
         M::ForkRemote { peer, session } => return call(app, |node| async move { node.fork_remote(&peer, &session).await.map(Outcome::Forked) }),
         M::Browse { peer, folder } => return call(app, |node| async move {

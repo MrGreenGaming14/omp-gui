@@ -1,5 +1,6 @@
 //! A candidate needs a transfer price, not a grant to read the submitted files.
 use super::{Exchange, Outcome, Query};
+use crate::history::HistoryStore;
 use crate::history::model::{MAX_PART, Manifest, Part};
 use crate::protocols::attachments::{MAX_FILES, MAX_FILE_BYTES};
 use crate::{HistoryHash, HistoryRun, Node, protocol};
@@ -33,23 +34,30 @@ pub(super) fn published_bytes(node: &Node, run: &HistoryRun, pin: HistoryHash) -
     count(run, &store.offer(run, Part::Commit, pin)?, |_, _| Ok(true))
 }
 
-pub(crate) async fn input_cost(node: &Node, run: &HistoryRun, pin: HistoryHash, task: &str) -> Result<u64> {
-    let (local, scope) = (node.clone(), run.clone());
-    let cached = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
-        let store = &local.0.history;
-        if let Some(head) = store.tip(&scope)? {
-            if head != pin { return fail(Errc::Conflict, "different input already published for this submission"); }
-            if store.complete(&scope, pin)? { return Ok(None); }
+fn cached_bytes(store: &HistoryStore, run: &HistoryRun, pin: HistoryHash, is_authority: bool) -> Result<Option<u64>> {
+    if let Some(head) = store.recorded_tip(run)? {
+        if head != pin { return fail(Errc::Conflict, "different input already published for this submission"); }
+        match store.complete(run, pin) {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
+            Err(error) if error.code == Errc::Corrupt && !is_authority => {}
+            Err(error) => return Err(error),
         }
-        // A runner always stages this immutable manifest before fetching any of its chunks.
-        let Some(raw) = store.part(&scope, Part::Commit, pin)? else { return Ok(Some(0)) };
-        count(&scope, &raw, |chunk, size| match store.part(&scope, Part::Chunk, chunk)? {
-            Some(data) if data.len() == size => Ok(true), None => Ok(false),
-            Some(_) => fail(Errc::Corrupt, "cached input chunk has the wrong length"),
-        }).map(Some)
-    }).await??;
+    }
+    // Without the immutable manifest there is no safe credit for cached chunks.
+    let Some(raw) = store.repair_cache(run, Part::Commit, pin)? else { return Ok(Some(0)) };
+    count(run, &raw, |chunk, size| match store.repair_cache(run, Part::Chunk, chunk)? {
+        Some(data) if data.len() == size => Ok(true), None => Ok(false),
+        Some(_) => fail(Errc::Corrupt, "cached input chunk has the wrong length"),
+    }).map(Some)
+}
+
+pub(crate) async fn input_cost(node: &Node, run: &HistoryRun, pin: HistoryHash, task: &str) -> Result<u64> {
+    let is_authority = node.key() == run.agent;
+    let (local, scope) = (node.clone(), run.clone());
+    let cached = tokio::task::spawn_blocking(move || cached_bytes(&local.0.history, &scope, pin, is_authority)).await??;
     let Some(cached) = cached else { return Ok(0) };
-    if node.key() == run.agent { return fail(Errc::NotFound, "the authority has no complete copy of its pinned input"); }
+    if is_authority { return fail(Errc::NotFound, "the authority has no complete copy of its pinned input"); }
     let mut exchange = Exchange::open(node, run.agent, run).await?;
     let request = Request { task: task.into(), pin: pin.to_vec() };
     match exchange.call(run, Query::Price(request)).await? {
@@ -81,5 +89,30 @@ mod tests {
         let partial = count(&run, &raw, |chunk, _| Ok(chunk == shared)).unwrap();
         assert_eq!(full, raw.len() as u64 + 13);
         assert_eq!(full - partial, b"missing".len() as u64);
+    }
+
+    #[test]
+    fn maestro_recovery_portable_pricing_excludes_corrupt_cached_bytes_without_replacing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        let identity = NodeIdentity::from_secret_bytes(&[38; 32]);
+        let agent = NodeIdentity::from_secret_bytes(&[39; 32]).public_key().try_into().unwrap();
+        let store = HistoryStore::open(&path, &identity).unwrap();
+        let run = HistoryRun { agent, run_id: "input-v1-test".into() };
+        let input = |name: &str, data: &[u8]| HistoryEntry { kind: EntryKind::Input, name: name.into(), data: data.into() };
+        let checkpoint = Checkpoint {
+            attempt_id: "submission".into(), adapter_version: "input".into(), next_step: "submit".into(),
+            completed_actions: vec![], pending_decisions: vec![],
+            entries: vec![input("good.txt", b"good"), input("broken.txt", b"broken")],
+        };
+        let pin = store.commit(&run, None, &checkpoint).unwrap();
+        let raw = store.offer(&run, Part::Commit, pin).unwrap();
+        let full = count(&run, &raw, |_, _| Ok(true)).unwrap();
+        let broken = digest(Part::Chunk, b"broken");
+        let db = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(db.execute("UPDATE history_parts SET publication = zeroblob(32) WHERE kind = 1 AND hash = ?1", [&broken[..]]).unwrap(), 1);
+        assert_eq!(full - cached_bytes(&store, &run, pin, false).unwrap().unwrap(), b"broken".len() as u64);
+        assert_eq!(cached_bytes(&store, &run, pin, true).unwrap_err().code, Errc::Corrupt, "the sole source cannot quote a nonexistent healthy transfer");
+        assert_eq!(store.restore(&run, pin).unwrap_err().code, Errc::Corrupt, "placement pricing cannot repair or publish bytes");
     }
 }

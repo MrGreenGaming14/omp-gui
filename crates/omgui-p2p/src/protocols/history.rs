@@ -1,9 +1,11 @@
 mod price;
+pub(crate) mod repair;
+pub(crate) mod writer;
 
 pub(crate) use price::input_cost;
 
 use crate::history::model::{MAX_PART, Manifest, Part, digest};
-use crate::history::{HistoryHash, HistoryRun, HistorySync};
+use crate::history::{HistoryHash, HistoryRun, HistorySync, RepairParts};
 use crate::node::{CALL_TIMEOUT, Node};
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest};
@@ -45,7 +47,7 @@ struct Command {
     agent: Vec<u8>,
     #[prost(string, tag = "2")]
     run_id: String,
-    #[prost(oneof = "Query", tags = "3, 4, 5, 6, 7")]
+    #[prost(oneof = "Query", tags = "3, 4, 5, 6, 7, 8")]
     query: Option<Query>,
 }
 
@@ -61,11 +63,13 @@ enum Query {
     Chunk(Vec<u8>),
     #[prost(message, tag = "7")]
     Price(price::Request),
+    #[prost(bytes, tag = "8")]
+    Writer(Vec<u8>),
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct Answer {
-    #[prost(oneof = "Outcome", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
+    #[prost(oneof = "Outcome", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9")]
     outcome: Option<Outcome>,
 }
 
@@ -87,6 +91,8 @@ enum Outcome {
     Unavailable(()),
     #[prost(uint64, tag = "8")]
     TransferBytes(u64),
+    #[prost(message, tag = "9")]
+    Writer(wire::PresentedGrant),
 }
 
 impl Packet {
@@ -144,6 +150,8 @@ fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], packet: Packet,
     let agent = NodeId::try_from(PublicKey(hash(&agent)?)).map_err(|_| protocol("invalid history authority key"))?;
     let run = HistoryRun { agent, run_id };
     run.validate()?;
+    if crate::source::is_source(&run.run_id) { return fail(Errc::PermissionDenied, "source-only files cannot be served"); }
+    let workspace = run.run_id.starts_with(omgui_trust::FILE_TREE_PREFIX);
     let input = run.agent == node.key() && super::attachments::is_input(&run.run_id);
     let runner = || node.0.grants.access.allows_presented(proven, &Request::personal_agent(Action::Run), now_ms());
     let denied = || Error::new(Errc::PermissionDenied, "history read is not authorized for this run");
@@ -158,6 +166,7 @@ fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], packet: Packet,
     let agent = PublicKey::from(run.agent).to_string();
     let read = Request::run_history(Action::Read, &agent, &run.run_id);
     let allows = || -> Result<bool> {
+        if workspace { writer::local_read(node, &run)?; }
         Ok(node.0.grants.access.allows_presented(proven, &read, now_ms())
             || (input && runner() && node.0.agent.may_read_input(peer, &run)?))
     };
@@ -165,7 +174,8 @@ fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], packet: Packet,
 
     let store = &node.0.history;
     let offer = |kind, pin: Vec<u8>| match store.offer(&run, kind, hash(&pin)?) {
-        Ok(data) => Ok(Outcome::Data(data)),
+        Ok(data) if allows()? => Ok(Outcome::Data(data)),
+        Ok(_) => Err(denied()),
         Err(error) if error.code == Errc::NotFound => Ok(Outcome::Absent(())),
         Err(error) => Err(error),
     };
@@ -176,6 +186,11 @@ fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], packet: Packet,
             // Closure verification can outlast the grant checked before the disk work.
             if !allows()? { return Err(denied()); }
             Ok(if complete? { Outcome::Verified(()) } else { Outcome::Absent(()) })
+        }
+        (1, Query::Writer(nonce)) if workspace => {
+            let proof = writer::present(node, peer, &run, &nonce)?;
+            if !allows()? { return Err(denied()); }
+            Ok(Outcome::Writer(proof))
         }
         (2.., Query::Commit(pin)) => offer(Part::Commit, pin),
         (2.., Query::Chunk(pin)) => offer(Part::Chunk, pin),
@@ -224,6 +239,9 @@ impl Drop for Exchange {
 impl Exchange {
     async fn open(node: &Node, peer: NodeId, run: &HistoryRun) -> Result<Self> {
         run.validate()?;
+        if crate::source::is_source(&run.run_id) {
+            return fail(Errc::PermissionDenied, "source-only references are not portable history");
+        }
         step(async {
             let opening = FolderRequest { op: OPEN.into(), ..FolderRequest::default() };
             let (conn, stream) = super::open(node, peer, wire::FOLDER, &opening).await?;
@@ -259,23 +277,10 @@ impl Exchange {
         }
     }
 
-    async fn part(&mut self, node: &Node, run: &Arc<HistoryRun>, kind: Part, pin: HistoryHash, bytes: &mut usize) -> Result<(Vec<u8>, usize)> {
-        let (local, scope) = (node.clone(), Arc::clone(run));
-        if let Some(data) = tokio::task::spawn_blocking(move || local.0.history.part(&scope, kind, pin)).await?? {
-            count_bytes(bytes, data.len())?;
-            return Ok((data, 0));
-        }
+    async fn download_part(&mut self, run: &HistoryRun, kind: Part, pin: HistoryHash) -> Result<Vec<u8>> {
         let query = match kind { Part::Commit => Query::Commit(pin.to_vec()), Part::Chunk => Query::Chunk(pin.to_vec()) };
         match self.call(run, query).await? {
-            Outcome::Data(data) if data.len() <= MAX_PART => {
-                count_bytes(bytes, data.len())?;
-                let (local, scope) = (node.clone(), Arc::clone(run));
-                let data = tokio::task::spawn_blocking(move || -> Result<_> {
-                    local.0.history.stage(&scope, kind, pin, &data)?;
-                    Ok(data)
-                }).await??;
-                Ok((data, 1))
-            }
+            Outcome::Data(data) if !data.is_empty() && data.len() <= MAX_PART => Ok(data),
             Outcome::Absent(()) => fail(Errc::NotFound, "the source does not offer a required history part"),
             _ => Err(protocol("expected a bounded history part")),
         }
@@ -288,45 +293,44 @@ pub(crate) async fn complete(node: &Node, peer: NodeId, run: &HistoryRun, pin: H
 }
 
 pub(crate) async fn replicate(node: &Node, peer: NodeId, run: &HistoryRun, pin: Option<HistoryHash>) -> Result<HistorySync> {
+    repair::replicate(node, peer, run, pin).await
+}
+
+/// Parcel the unseen branch into bounded local encrypted scratch without changing published history.
+pub(crate) async fn fetch_tree_tip(node: &Node, peer: NodeId, run: &HistoryRun) -> Result<(HistoryHash, RepairParts)> {
     let run = Arc::new(run.clone());
-    let sync = bounded(EXCHANGE_TIMEOUT, async {
+    bounded(EXCHANGE_TIMEOUT, async {
         let mut exchange = Exchange::open(node, peer, &run).await?;
-        let commit = if let Some(pin) = pin {
-            // Even a wholly cached pin needs an authenticated, published copy on this source.
-            if !exchange.complete(&run, pin).await? { return fail(Errc::NotFound, "the source has no complete copy of the pinned history"); }
-            pin
-        } else {
-            match exchange.call(&run, Query::Tip(())).await? {
-                Outcome::Data(bytes) => hash(&bytes)?,
-                Outcome::Absent(()) => return fail(Errc::NotFound, "the source has no history tip for this run"),
-                _ => return Err(protocol("expected a history tip reply")),
-            }
+        let commit = match exchange.call(&run, Query::Tip(())).await? {
+            Outcome::Data(bytes) => hash(&bytes)?,
+            Outcome::Absent(()) => return fail(Errc::NotFound, "the source has no file workspace tip"),
+            _ => return Err(protocol("expected a history tip reply")),
         };
-        let mut sync = HistorySync { commit, fetched_commits: 0, fetched_chunks: 0 };
-        let (mut commits, mut chunks) = (HashSet::new(), HashSet::new());
+        let (mut commits, mut chunks) = (HashSet::new(), HashMap::new());
+        let mut parts = RepairParts::default();
         let (mut bytes, mut refs) = (0, 0);
-        let mut current = Some(commit);
-        while let Some(pin) = current {
-            if !commits.insert(pin) { return fail(Errc::Corrupt, "cycle in history parents"); }
-            if commits.len() > MAX_COMMITS || commits.len() + chunks.len() >= MAX_REQUESTS as usize { return Err(work_limit()); }
-            let (data, fetched) = exchange.part(node, &run, Part::Commit, pin, &mut bytes).await?;
-            sync.fetched_commits += fetched;
+        let mut pending = vec![commit];
+        while let Some(pin) = pending.pop() {
+            if !commits.insert(pin) { continue; }
+            if commits.len() > MAX_COMMITS { return Err(work_limit()); }
+            let (local, scope) = (node.clone(), Arc::clone(&run));
+            if tokio::task::spawn_blocking(move || local.0.history.has_tree_revision(&scope, pin)).await?? { continue; }
+            let (data, _) = exchange.repair_part(node, &run, Part::Commit, pin, &mut parts, &mut bytes).await?;
             let manifest = Manifest::parse(&run, &data)?;
-            current = manifest.parent();
-            for chunk in manifest.chunks() {
+            pending.extend(manifest.parents());
+            for (chunk, size) in manifest.chunk_sizes() {
                 refs += 1;
                 if refs > MAX_REFS { return Err(work_limit()); }
-                if chunks.insert(chunk) {
-                    if commits.len() + chunks.len() >= MAX_REQUESTS as usize { return Err(work_limit()); }
-                    sync.fetched_chunks += exchange.part(node, &run, Part::Chunk, chunk, &mut bytes).await?.1;
+                if let Some(previous) = chunks.insert(chunk, size) {
+                    if previous != size { return fail(Errc::Corrupt, "inconsistent workspace chunk sizes"); }
+                } else {
+                    let (data, _) = exchange.repair_part(node, &run, Part::Chunk, chunk, &mut parts, &mut bytes).await?;
+                    if data.len() != size { return fail(Errc::Corrupt, "workspace chunk has an incorrect size"); }
                 }
             }
         }
-        Ok(sync)
-    }).await?;
-    let (node, commit) = (node.clone(), sync.commit);
-    tokio::task::spawn_blocking(move || node.0.history.promote(&run, commit)).await??;
-    Ok(sync)
+        Ok((commit, parts))
+    }).await
 }
 
 /// A read-only placement probe. Fetch manifests, never chunks, and neither stage nor publish a copy.
@@ -344,8 +348,11 @@ impl InputCost {
         let (n, r, resuming) = (node.clone(), run.clone(), resume.is_some());
         let (local, head) = tokio::task::spawn_blocking(move || -> Result<_> {
             let store = &n.0.history;
-            let local = store.complete(&r, pin)?;
-            Ok((local, if !local || resuming { store.tip(&r)? } else { None }))
+            let local = match store.complete(&r, pin) {
+                Err(error) if error.code == Errc::Corrupt && source != n.key() => false,
+                result => result?,
+            };
+            Ok((local, if !local || resuming { store.recorded_tip(&r)? } else { None }))
         }).await??;
         if local {
             if let Some((attempt, adapter)) = resume {
@@ -365,13 +372,15 @@ impl InputCost {
             if self.manifests.contains_key(&id) { break; }
             if self.manifests.len() >= MAX_COMMITS { return Err(work_limit()); }
             let (n, r) = (node.clone(), run.clone());
-            let cached = tokio::task::spawn_blocking(move || n.0.history.part(&r, Part::Commit, id)).await??;
+            let cached = tokio::task::spawn_blocking(move || n.0.history.repair_cache(&r, Part::Commit, id)).await??;
             let raw = match cached {
                 Some(raw) => raw,
-                None => match exchange.call(run, Query::Commit(id.to_vec())).await? {
-                    Outcome::Data(raw) if raw.len() <= MAX_PART && digest(Part::Commit, &raw) == id => { missing += raw.len() as u64; raw }
-                    _ => return fail(Errc::Corrupt, "pinned input manifest missing or corrupt"),
-                },
+                None => {
+                    let raw = exchange.download_part(run, Part::Commit, id).await?;
+                    if digest(Part::Commit, &raw) != id { return fail(Errc::Corrupt, "pinned input manifest has the wrong digest"); }
+                    missing += raw.len() as u64;
+                    raw
+                }
             };
             count_bytes(&mut self.bytes, raw.len())?;
             let m = Manifest::parse(run, &raw)?;
@@ -393,7 +402,7 @@ impl InputCost {
                 missing += tokio::task::spawn_blocking(move || -> Result<u64> {
                     let mut bytes = 0;
                     for (chunk, len) in check {
-                        match n.0.history.part(&r, Part::Chunk, chunk)? {
+                        match n.0.history.repair_cache(&r, Part::Chunk, chunk)? {
                             None => bytes += len as u64, Some(data) if data.len() == len => {}
                             Some(_) => return fail(Errc::Corrupt, "cached input chunk has the wrong length"),
                         }
@@ -404,12 +413,16 @@ impl InputCost {
         }
         let (_, attempt, adapter) = &self.manifests[&pin];
         if resume.is_some_and(|(a, v)| a != attempt || v != adapter) { return fail(Errc::Conflict, "checkpoint attempt or adapter changed"); }
-        // The copy path only promotes fast-forwards. A reachable but divergent commit is not an eligible input.
+        // A handoff needs the exact head. An ordinary input may also be a repaired ancestor.
         let mut cursor = Some(pin);
         for _ in 0..=self.manifests.len() {
             if cursor == head { return Ok(missing); }
             let Some((parent, _, _)) = cursor.and_then(|id| self.manifests.get(&id)) else { break; };
             cursor = *parent;
+        }
+        if resume.is_none() {
+            let (n, r) = (node.clone(), run.clone());
+            if tokio::task::spawn_blocking(move || n.0.history.is_recorded_ancestor(&r, pin)).await?? { return Ok(missing); }
         }
         fail(Errc::Conflict, "pinned history cannot fast-forward the runner's local copy")
     }

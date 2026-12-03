@@ -11,7 +11,7 @@ use crate::kit::text::format_bytes;
 use crate::kit::theme::{SpaceRole as S, TextRole as T, sp, text_size};
 use crate::kit::widgets::{card, field, label, row_button, text_button};
 
-use super::{Conversation, MAX_ATTACHMENTS, Msg};
+use super::{AttachmentKind, Conversation, Msg};
 use super::poll::{DecisionState, Watch};
 
 pub(super) fn conversation<'a>(app: &App, c: &'a Conversation) -> Element<'a, Msg> {
@@ -40,21 +40,28 @@ fn composer(c: &Conversation) -> Element<'_, Msg> {
     let editor = if c.queuing { editor } else { editor.on_action(Msg::Edit) };
     let has_text = c.draft.lines().any(|line| !line.text.trim().is_empty());
     let tools = row![
-        action("Attach file", B::Secondary, (c.can_queue() && c.attachments.len() < MAX_ATTACHMENTS).then_some(Msg::Attach)),
+        action("Attach portable file…", B::Secondary, c.can_attach(AttachmentKind::Portable).then_some(Msg::Attach(AttachmentKind::Portable))),
+        action("Attach owner-only file…", B::Secondary, c.can_attach(AttachmentKind::SourceOnly).then_some(Msg::Attach(AttachmentKind::SourceOnly))),
         action(if c.queuing { "Saving locally…" } else { "Submit request" }, B::Primary, (c.can_queue() && has_text).then_some(Msg::Submit)),
-    ].spacing(sp(S::S));
+    ].spacing(sp(S::S)).wrap();
     let files = c.attachments.iter().enumerate().map(|(index, path)| {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         row![body(name), action("Remove", B::Ghost, (!c.queuing).then_some(Msg::RemoveAttachment(index)))].align_y(Alignment::Center).into()
     });
     let hint = if c.live_rights().is_some() && !c.has(Action::Submit) {
         "This connection does not grant Submit requests."
+    } else if c.source.is_some() {
+        "Only this device may use the exact selected file, and only as an opted-in runner. The agent keeps a reference, never the file bytes. The runner may publish a derived summary. If the file changes, attach it in a new request."
     } else if c.live_rights().is_none() {
         "Requests are stored here; delivery waits for a live Submit requests grant."
     } else {
-        "Attachments are snapshotted locally before delivery (up to 4, 16 MiB each)."
+        "Portable attachments are snapshotted locally before delivery (up to 4, 16 MiB each)."
     };
-    let content = column![heading("Request"), editor].extend(files).push(tools).push(line(hint))
+    let source = c.source.as_ref().map(|path| {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        row![body(format!("Owner-only · {name}")), action("Remove", B::Ghost, (!c.queuing && !c.chooser).then_some(Msg::RemoveSource))].align_y(Alignment::Center)
+    });
+    let content = column![heading("Request"), editor].extend(files).push(source).push(tools).push(line(hint))
         .push(c.local_error.as_deref().map(warning)).spacing(sp(S::S));
     card(content).width(Fill).into()
 }
@@ -63,7 +70,11 @@ fn request_list(c: &Conversation) -> Element<'_, Msg> {
     let items = c.requests.iter().rev().map(|request| {
         let selected = c.selected.as_deref() == Some(&request.submission_id);
         let title = preview(&request.text);
-        let status = if request.run_id.is_some() { "Accepted by mesh" } else { "Queued on this device" };
+        let status = match (request.run_id.is_some(), request.source_only) {
+            (true, true) => "Reference accepted by personal agent",
+            (true, false) => "Accepted by mesh",
+            (false, _) => "Queued on this device",
+        };
         row_button(column![body(title), line(status)].width(Fill), selected, Msg::Select(request.submission_id.clone()))
     });
     let list = column![].extend(items).push(c.requests.is_empty().then(|| line("No requests on this device yet."))).spacing(sp(S::Xs));
@@ -73,10 +84,18 @@ fn request_list(c: &Conversation) -> Element<'_, Msg> {
 fn selected<'a>(app: &App, c: &'a Conversation) -> Column<'a, Msg> {
     let Some(request) = c.selected() else { return column![line("Select a request to see its run and results.")]; };
     let mut detail = column![heading("Selected request"), body(request.text.as_str())].spacing(sp(S::M)).width(Fill);
-    if let Some(input) = request.input.as_ref() { detail = detail.push(line(format!("Input checkpoint · {}", digest(input)))); }
+    if request.source_only {
+        detail = detail.push(source_access(c, request));
+    } else if let Some(input) = request.input.as_ref() {
+        detail = detail.push(line(format!("Input checkpoint · {}", digest(input))));
+    }
     let Some(run) = request.run_id.as_deref() else { return detail.push(queued(c, request)); };
-    detail = detail.push(body(format!("Accepted by mesh · run {run}")));
-    if request.input.is_some() { detail = detail.push(line("1 verified mesh copy of attachments at acceptance")); }
+    if request.source_only {
+        detail = detail.push(body(format!("Reference accepted by personal agent · run {run}")));
+    } else {
+        detail = detail.push(body(format!("Accepted by mesh · run {run}")));
+        if request.input.is_some() { detail = detail.push(line("1 verified mesh copy of attachments at acceptance")); }
+    }
     if c.live_rights().is_some() && !c.has(Action::Read) {
         return detail.push(line("This connection does not grant Read updates. The receipt stays on this device."));
     }
@@ -97,12 +116,49 @@ fn selected<'a>(app: &App, c: &'a Conversation) -> Column<'a, Msg> {
     detail
 }
 
+fn source_access<'a>(c: &'a Conversation, request: &'a ClientSubmission) -> Element<'a, Msg> {
+    let id = &request.submission_id;
+    let mut info = column![
+        heading("Owner-only file"),
+        line("File bytes stay on this device. The personal agent retains only a reference. A changed file requires a new request."),
+        request.input.as_ref().map(|pin| line(format!("Source SHA-256 · {}", digest(pin)))),
+        request.run_id.as_ref().map(|_| line(format!("Submission ID · {id}"))),
+    ].spacing(sp(S::Xs));
+    info = if matches!(c.source_access, Some(Ok(true))) {
+        info.push(body("Local source access revoked. The request and any past results remain."))
+    } else if c.revoking_source.as_deref() == Some(id) {
+        info.push(line("Revoking local source access…"))
+    } else if c.confirm_source_revocation.as_deref() == Some(id) {
+        info.push(line("This blocks future access to this pinned file for this submission. It does not cancel the request or remove past results."))
+            .push(row![
+                action("Confirm source revocation", B::Danger, Some(Msg::RevokeSource(id.clone()))),
+                action("Cancel", B::Ghost, Some(Msg::ConfirmSourceRevocation(None))),
+            ].spacing(sp(S::S)).wrap())
+    } else if let Some(Err(error)) = &c.source_access {
+        info.push(warning(format!("Couldn't verify local source access: {error}")))
+    } else {
+        info.push(action("Revoke source access", B::Danger, c.can_revoke_source(id).then(|| Msg::ConfirmSourceRevocation(Some(id.clone())))))
+    };
+    if request.run_id.is_some() && matches!(c.source_access, Some(Ok(false))) {
+        info = info
+            .push(line("The built-in summary can share only the byte count, line-feed count and SHA-256, not the file contents."))
+            .push((!c.has(Action::Run) || !c.has(Action::Submit)).then(|| line("To run here, connect with both Submit requests and Act as runner.")))
+            .push(action(if c.summarizing_source.as_deref() == Some(id) { "Running file summary…" } else { "Run file summary on this device" },
+                B::Primary, c.can_summarize_source(request).then(|| Msg::SummarizeSource(id.clone()))));
+    }
+    if let Some((_, result)) = c.source_summary.as_ref().filter(|(submission_id, _)| submission_id == id) {
+        info = info.push(match result { Ok(message) => body(message.as_str()), Err(error) => warning(error.as_str()) });
+    }
+    card(info).width(Fill).into()
+}
+
 fn queued<'a>(c: &'a Conversation, request: &'a ClientSubmission) -> Element<'a, Msg> {
     let id = &request.submission_id;
     let delivering = c.delivering.as_deref() == Some(id);
     let error = c.failed_delivery.get(id).map(|error| warning(format!("Delivery not confirmed · {error}")));
     let status = if delivering { "Delivering request…" }
         else if !c.has(Action::Submit) { "Waiting for a connection with Submit requests." }
+        else if error.is_some() && request.source_only { "Retry sends the stored reference unchanged; it never pins a new file version." }
         else if error.is_some() { "Retry uses the original request and attachments." }
         else { "Waiting to deliver the stored request." };
     card(column![
@@ -185,6 +241,9 @@ fn approval<'a>(c: &'a Conversation, run: &'a str, watch: &'a Watch, attempt: &s
 
 fn results<'a>(c: &'a Conversation, run: &'a str, watch: &'a Watch, state: &'a RunState) -> Element<'a, Msg> {
     let mut files = column![heading("Result files"), line(format!("Result checkpoint · {}", digest(&state.checkpoint)))].spacing(sp(S::S));
+    if let Ok(pin) = state.checkpoint.as_slice().try_into() {
+        files = files.push(action("Repair this result…", B::Secondary, Some(Msg::RepairResult { run: run.to_owned(), pin })));
+    }
     if watch.listing { files = files.push(line("Verifying result files…")); }
     if let Some(error) = watch.results_error.as_deref() {
         files = files.push(warning(format!("Results unavailable · {error}"))).push(line("Use Refresh to check again."));

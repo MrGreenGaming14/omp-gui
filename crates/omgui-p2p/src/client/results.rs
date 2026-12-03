@@ -49,18 +49,30 @@ impl ResultPin {
     }
 
     fn permits_cached_read(&self, node: &Node, source: NodeId) -> Result<bool> {
+        if source == node.key() { return Ok(source == self.runner); }
         let authority = PublicKey::from(self.run.agent).to_string();
         node.grant_store().permits_local(&node.0.grants.identity, &PublicKey::from(source),
             &Request::run_history(Action::Read, &authority, &self.run.run_id), now_ms())
     }
 
     async fn verified_source(&self, node: &Node) -> Result<NodeId> {
-        // Cached data still requires a live authority status and a locally valid scoped
-        // grant from a source that previously proved it had this exact published closure.
-        if let Some(source) = node.0.agent.client_result_source(&self.run, self.hash)?
-            && self.permits_cached_read(node, source)? {
+        // A producer can read its own verified output after the same live authority
+        // check. Other local copies need a still-valid grant from their proven replica.
+        let cached = if self.runner == node.key() { Some(self.runner) }
+            else { node.0.agent.client_result_source(&self.run, self.hash)? };
+        let mut corrupt = false;
+        if let Some(source) = cached && self.permits_cached_read(node, source)? {
             let (n, pin) = (node.clone(), self.clone());
-            if tokio::task::spawn_blocking(move || n.0.history.complete(&pin.run, pin.hash)).await?? { return Ok(source); }
+            match tokio::task::spawn_blocking(move || -> Result<bool> {
+                if !n.0.history.complete(&pin.run, pin.hash)? { return Ok(false); }
+                pin.manifest(&n)?;
+                Ok(true)
+            }).await? {
+                Ok(true) => return Ok(source),
+                Ok(false) => {}
+                Err(error) if error.code == Errc::Corrupt => corrupt = true,
+                Err(error) => return Err(error),
+            }
         }
         let now = now_ms();
         let resource = self.run.resource();
@@ -69,16 +81,16 @@ impl ResultPin {
                 scopes.iter().any(|s| s.resource == resource && s.actions.contains(&Action::Read))
             }))
             .filter_map(|g| NodeId::try_from(g.root).ok()).collect();
+        sources.retain(|&source| source != node.key());
         sources.sort_unstable_by_key(|&source| (source != self.runner, source));
         sources.dedup();
         if sources.is_empty() {
+            if corrupt { return fail(Errc::Corrupt, "the cached result is corrupt and no authorized replica is available"); }
             return fail(Errc::PermissionDenied, "result unavailable: no scoped history read grant from the runner or a replica");
         }
         let mut first_error = None;
         for source in sources {
-            // replicate_history checks the authenticated source's exact pin, scopes every
-            // request to this run, and validates the closure before publishing local data.
-            let error = match node.replicate_history(source, &self.run, Some(self.hash)).await {
+            let error = match node.repair_history(&self.run, self.hash, &[source]).await {
                 Ok(_) if self.permits_cached_read(node, source)? => {
                     node.0.agent.remember_client_result_source(&self.run, self.hash, source)?;
                     return Ok(source);
@@ -86,7 +98,7 @@ impl ResultPin {
                 Ok(_) => Error::new(Errc::PermissionDenied, "the scoped history grant ended during transfer"),
                 Err(e) => e,
             };
-            if first_error.is_none() { first_error = Some(Error::new(error.code, format!("result unavailable from {source}: {error}"))); }
+            if first_error.is_none() { first_error = Some(error); }
         }
         Err(first_error.expect("at least one result source was tried"))
     }

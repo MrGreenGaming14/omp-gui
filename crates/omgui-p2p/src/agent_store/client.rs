@@ -15,8 +15,7 @@ pub(super) fn init(db: &Connection) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS agent_client_selection (
              owner BLOB NOT NULL, agent BLOB NOT NULL, submission_id TEXT NOT NULL,
-             PRIMARY KEY (owner, agent),
-             FOREIGN KEY (owner, agent, submission_id) REFERENCES agent_outbox (owner, agent, submission_id)
+             PRIMARY KEY (owner, agent)
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS agent_client_result_source (
              owner BLOB NOT NULL, agent BLOB NOT NULL, run_id TEXT NOT NULL, pin BLOB NOT NULL, source BLOB NOT NULL,
@@ -27,7 +26,24 @@ pub(super) fn init(db: &Connection) -> Result<()> {
              path BLOB NOT NULL, stage TEXT NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (owner, agent, run_id, pin, name)
          ) WITHOUT ROWID;",
-    ).map_err(db_error)
+    ).map_err(db_error)?;
+    // Existing selections referenced only the legacy text/portable outbox. The write
+    // below now checks both outboxes; neither owns the selection.
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('agent_client_selection'))",
+        [], |row| row.get::<_, bool>(0)).map_err(db_error)? {
+        let tx = db.unchecked_transaction().map_err(db_error)?;
+        tx.execute_batch(
+            "ALTER TABLE agent_client_selection RENAME TO agent_client_selection_legacy;
+             CREATE TABLE agent_client_selection (
+                 owner BLOB NOT NULL, agent BLOB NOT NULL, submission_id TEXT NOT NULL,
+                 PRIMARY KEY (owner, agent)
+             ) WITHOUT ROWID;
+             INSERT INTO agent_client_selection SELECT * FROM agent_client_selection_legacy;
+             DROP TABLE agent_client_selection_legacy;",
+        ).map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+    }
+    Ok(())
 }
 
 impl AgentStore {
@@ -59,7 +75,9 @@ impl AgentStore {
         if let Some(id) = id {
             let updated = db.execute(
                 "INSERT INTO agent_client_selection (owner, agent, submission_id)
-                 SELECT owner, agent, submission_id FROM agent_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3
+                 SELECT ?1, ?2, ?3
+                 WHERE EXISTS (SELECT 1 FROM agent_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3)
+                    OR EXISTS (SELECT 1 FROM agent_source_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3)
                  ON CONFLICT (owner, agent) DO UPDATE SET submission_id = excluded.submission_id",
                 params![owner, agent, id],
             ).map_err(db_error)?;

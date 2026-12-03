@@ -8,18 +8,49 @@ use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::time::now_ms;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError as TryMutexError};
 
 #[derive(Default)]
 pub(crate) struct RunnerService {
     state: Mutex<RunnerState>,
+    source_io: Mutex<()>,
+}
+
+impl RunnerService {
+    pub(crate) fn try_source_read(&self) -> Result<MutexGuard<'_, ()>> {
+        match self.source_io.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryMutexError::Poisoned(err)) => Ok(err.into_inner()),
+            Err(TryMutexError::WouldBlock) => fail(Errc::Busy, crate::source::BUSY),
+        }
+    }
 }
 
 #[derive(Default)]
 struct RunnerState {
     profiles: HashMap<NodeId, RunnerProfile>,
+    // A desktop summary click temporarily offers one exact task, not general worker capacity.
+    summary: Option<(NodeId, TaskSpec)>,
     // Retain ownership across endpoint stop, opt-out, and the full lifetime of a callback.
     lock: Option<File>,
+}
+
+impl RunnerState {
+    fn permits(&self, agent: NodeId, spec: &TaskSpec) -> bool {
+        self.summary.as_ref().is_none_or(|(owner, only)| *owner != agent || only == spec)
+    }
+}
+
+pub(crate) struct SummaryOffer<'a> { node: &'a Node, agent: NodeId }
+
+impl Drop for SummaryOffer<'_> {
+    fn drop(&mut self) {
+        let mut state = self.node.0.runners.state.locked();
+        state.profiles.remove(&self.agent);
+        state.summary = None;
+        drop(state);
+        self.node.changed();
+    }
 }
 
 #[derive(Debug)]
@@ -44,17 +75,10 @@ impl Node {
         match profile {
             Some(profile) => {
                 profile.validate()?;
-                if state.lock.is_none() {
-                    let path = self.config().data_dir.join(format!("runner-{}.lock", PublicKey::from(self.key())));
-                    let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| path.display())?;
-                    match file.try_lock() {
-                        Ok(()) => (),
-                        Err(TryLockError::WouldBlock) => return fail(Errc::Locked, "another process or node owns this runner"),
-                        Err(TryLockError::Error(e)) => return Err(e).with_context(|| path.display()),
-                    }
-                    self.0.agent.recover_local()?;
-                    state.lock = Some(file);
+                if state.summary.as_ref().is_some_and(|(a, _)| *a == agent) {
+                    return fail(Errc::Busy, "this runner is reserved for a file summary");
                 }
+                self.lock_runner(&mut state)?;
                 state.profiles.insert(agent, profile);
             }
             None => { state.profiles.remove(&agent); }
@@ -62,6 +86,42 @@ impl Node {
         drop(state);
         self.changed();
         Ok(())
+    }
+
+    fn lock_runner(&self, state: &mut RunnerState) -> Result<()> {
+        if state.lock.is_some() { return Ok(()); }
+        let path = self.config().data_dir.join(format!("runner-{}.lock", PublicKey::from(self.key())));
+        let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| path.display())?;
+        match file.try_lock() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) => return fail(Errc::Locked, "another process or node owns this runner"),
+            Err(TryLockError::Error(e)) => return Err(e).with_context(|| path.display()),
+        }
+        self.0.agent.recover_local()?;
+        state.lock = Some(file);
+        Ok(())
+    }
+
+    pub(crate) fn permits_summary_offer(&self, agent: NodeId, spec: &TaskSpec) -> bool {
+        self.0.runners.state.locked().permits(agent, spec)
+    }
+
+    pub(crate) fn offer_summary(&self, agent: NodeId, spec: TaskSpec) -> Result<Option<SummaryOffer<'_>>> {
+        let mut state = self.0.runners.state.locked();
+        if state.summary.is_some() { return fail(Errc::Busy, "another file summary is already in progress"); }
+        if let Some(profile) = state.profiles.get(&agent) {
+            if let Some(reason) = profile.blocker(&spec, now_ms()) { return fail(Errc::Busy, reason); }
+            return Ok(None); // Do not replace an explicitly configured worker or tear it down.
+        }
+        self.lock_runner(&mut state)?;
+        state.profiles.insert(agent, RunnerProfile {
+            adapters: vec![spec.adapter.clone()], models: vec![spec.model.clone()], slots: 1,
+            memory_bytes: spec.memory_bytes, disk_bytes: spec.disk_bytes, awake_until_ms: i64::MAX, ..Default::default()
+        });
+        state.summary = Some((agent, spec));
+        drop(state);
+        self.changed();
+        Ok(Some(SummaryOffer { node: self, agent }))
     }
 
     pub(crate) fn runner_profile(&self, agent: NodeId) -> Option<RunnerProfile> {
@@ -81,6 +141,8 @@ impl Node {
     {
         let Some(assignment) = self.0.agent.local_assignment(run, attempt)? else { return Ok(false); };
         let spec = assignment.spec.expect("validated saved assignment spec");
+        spec.validate()?;
+        let source = if spec.source_owner()?.is_some() { Some(&spec.inputs[0]) } else { None };
         let begin = RunAttempt { run_id: run.run_id.clone(), attempt_id: attempt.to_owned() };
         begin.validate()?;
         {
@@ -88,6 +150,7 @@ impl Node {
             self.ready_runner(&state, run.agent, &spec)?;
         }
         let checkpoint = prepare_inputs(self, run.agent, &run.run_id, &spec, assignment.resume.as_ref()).await?;
+        if let Some(pin) = source { self.verify_assigned_source(run.agent, &run.run_id, attempt, pin).await?; }
         let (mut fence, reserved_limits) = {
             let state = self.0.runners.state.locked();
             let profile = self.ready_runner(&state, run.agent, &spec)?;
@@ -95,6 +158,7 @@ impl Node {
             (AttemptFence { node: self, run, attempt, phase: FencePhase::Starting }, limits_of(profile))
         };
         self.runner_record(run.agent, AgentRequest::Runner(RunnerOp::Begin(begin))).await?;
+        if let Some(pin) = source { self.verify_source_input(run.agent, pin).await?; }
         {
             let state = self.0.runners.state.locked();
             let profile = self.ready_runner(&state, run.agent, &spec)?;
@@ -170,13 +234,27 @@ impl Node {
         }
     }
 
-    fn ready_runner<'a>(&self, state: &'a RunnerState, agent: NodeId, spec: &TaskSpec) -> Result<&'a RunnerProfile> {
-        let profile = state.profiles.get(&agent).ok_or_else(|| Error::new(Errc::PermissionDenied, "not configured as a runner for this authority"))?;
-        let now = now_ms();
-        if let Some(reason) = profile.blocker(spec, now) { return fail(Errc::Busy, reason); }
+    pub(crate) fn require_runner_enrollment(&self, agent: NodeId) -> Result<()> {
+        let state = self.0.runners.state.locked();
+        if !state.profiles.contains_key(&agent) {
+            return fail(Errc::PermissionDenied, "not configured as a runner for this authority");
+        }
+        self.require_run_grant(agent, now_ms())
+    }
+
+    fn require_run_grant(&self, agent: NodeId, now: i64) -> Result<()> {
         if !self.grant_store().permits_local(&self.0.grants.identity, &PublicKey::from(agent), &Request::personal_agent(Action::Run), now)? {
             return fail(Errc::PermissionDenied, "the local run enrollment has expired or was revoked");
         }
+        Ok(())
+    }
+
+    fn ready_runner<'a>(&self, state: &'a RunnerState, agent: NodeId, spec: &TaskSpec) -> Result<&'a RunnerProfile> {
+        if !state.permits(agent, spec) { return fail(Errc::PermissionDenied, "this source runner opted in to a different request"); }
+        let profile = state.profiles.get(&agent).ok_or_else(|| Error::new(Errc::PermissionDenied, "not configured as a runner for this authority"))?;
+        let now = now_ms();
+        if let Some(reason) = profile.blocker(spec, now) { return fail(Errc::Busy, reason); }
+        self.require_run_grant(agent, now)?;
         Ok(profile)
     }
 

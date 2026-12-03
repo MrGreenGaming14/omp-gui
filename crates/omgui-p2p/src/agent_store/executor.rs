@@ -73,6 +73,22 @@ impl AgentStore {
         Ok(Some(ManagedAssignment { text: row.get(1).map_err(db_error)?, spec: Some(decode(row, 2)?), resume }))
     }
 
+    pub(crate) fn require_running_source(&self, run: &HistoryRun, attempt: &str, pin: &crate::InputPin) -> Result<()> {
+        let db = self.db.locked();
+        let mut stmt = db.prepare_cached(
+            "SELECT spec FROM runner_local_attempts
+             WHERE owner = ?1 AND agent = ?2 AND run_id = ?3 AND attempt_id = ?4 AND phase = ?5",
+        ).map_err(db_error)?;
+        let mut rows = stmt.query(params![self.owner(), run.agent.as_bytes().as_slice(), run.run_id, attempt, RUNNING]).map_err(db_error)?;
+        let row = rows.next().map_err(db_error)?.ok_or_else(not_assigned)?;
+        let spec: TaskSpec = decode(row, 0)?;
+        spec.validate()?;
+        if spec.source_owner()?.is_none() || spec.inputs.first() != Some(pin) {
+            return fail(Errc::PermissionDenied, "running attempt does not authorize this source pin");
+        }
+        Ok(())
+    }
+
     pub(crate) fn local_capacity(&self, agent: NodeId, profile: &RunnerProfile) -> Result<(u32, u64, u64)> {
         let db = self.db.locked();
         capacity(&db, self.owner(), Some(agent.as_bytes().as_slice()), profile, None)

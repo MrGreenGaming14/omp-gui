@@ -11,6 +11,8 @@ pub enum AgentRequest {
     Connect,
     Submit { submission_id: String, text: String },
     SubmitPinned { submission_id: String, text: String, commit: crate::HistoryHash },
+    /// Submit an owner-only file reference, not a portable attachment.
+    SubmitSource { submission_id: String, text: String, version: crate::HistoryHash },
     Read { run_id: String, after: u64 },
     Poll { after: u64 },
     Report { run_id: String, attempt_id: String, event_id: String, body: ReportBody },
@@ -67,6 +69,11 @@ pub enum DeliveryBody {
     #[prost(message, tag="7")] Managed(ManagedAssignment),
 }
 
+fn source_assignment(delivery: &AgentDelivery) -> bool {
+    matches!(&delivery.body, Some(DeliveryBody::Managed(a)) if a.spec.as_ref().is_some_and(|spec|
+        spec.inputs.iter().any(|pin| crate::source::is_source(&pin.run_id))))
+}
+
 impl CheckpointRef {
     pub fn location(&self) -> Result<(NodeId, crate::HistoryHash)> {
         let producer = self.producer.as_slice().try_into().ok().and_then(|k| NodeId::from_bytes(k).ok()).ok_or_else(|| protocol("invalid checkpoint producer"))?;
@@ -87,16 +94,20 @@ impl From<AgentSubmission> for AgentRequest {
 // Request and reply have disjoint envelope tags. The sender is never a wire field.
 wire::messages! {
     Packet { #[prost(bytes="vec", tag="1")] destination: Vec<u8>, #[prost(oneof="Direction", tags="2,3")] body: Option<Direction> }
-    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7,8,9,10")] op: Option<Op> }
-    RunnerCommand { #[prost(oneof="RunnerOp", tags="1,2,3,4,5,6")] op: Option<RunnerOp> }
+    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7,8,9,10,11")] op: Option<Op> }
+    RunnerCommand { #[prost(oneof="RunnerOp", tags="1,2,3,4,5,6,7,8,9")] op: Option<RunnerOp> }
     Answer {
-        #[prost(oneof="Outcome", tags="1,2,3,4,5,6,7,8,9,10,11,12,13")] outcome: Option<Outcome>,
+        #[prost(oneof="Outcome", tags="1,2,3,4,5,6,7,8,9,10,11,12,13,15")] outcome: Option<Outcome>,
         // The predecessor's pin is immutable even when the successor's own checkpoint changes.
         #[prost(message, optional, tag="14")] handoff: Option<Handoff>,
     }
     PinnedSubmission {
         #[prost(string, tag="1")] submission_id: String, #[prost(string, tag="2")] text: String,
         #[prost(bytes="vec", tag="3")] commit: Vec<u8>,
+    }
+    SourceSubmission {
+        #[prost(string, tag="1")] submission_id: String, #[prost(string, tag="2")] text: String,
+        #[prost(bytes="vec", tag="3")] version: Vec<u8>,
     }
     Read { #[prost(string, tag="1")] run_id: String, #[prost(uint64, tag="2")] after: u64 }
     Report {
@@ -127,6 +138,7 @@ pub enum Op {
     #[prost(message, tag="8")] Runner(RunnerCommand),
     #[prost(message, tag="9")] SubmitPinned(PinnedSubmission),
     #[prost(message, tag="10")] DecisionState(DecisionState),
+    #[prost(message, tag="11")] SubmitSource(SourceSubmission),
 }
 
 #[derive(Clone, PartialEq, Oneof)]
@@ -144,6 +156,8 @@ pub enum Outcome {
     #[prost(message, tag="11")] NotFound(()),
     #[prost(message, tag="12")] Bid(Bid),
     #[prost(message, tag="13")] State(RunState),
+    // An older runner must not accept a source assignment, even if it previously bid for it.
+    #[prost(message, tag="15")] SourceDelivery(AgentDelivery),
 }
 
 impl Packet {
@@ -152,6 +166,7 @@ impl Packet {
             AgentRequest::Connect => Op::Connect(()),
             AgentRequest::Submit { submission_id, text } => Op::Submit(AgentSubmission { submission_id, text }),
             AgentRequest::SubmitPinned { submission_id, text, commit } => Op::SubmitPinned(PinnedSubmission { submission_id, text, commit: commit.to_vec() }),
+            AgentRequest::SubmitSource { submission_id, text, version } => Op::SubmitSource(SourceSubmission { submission_id, text, version: version.to_vec() }),
             AgentRequest::Read { run_id, after } => Op::Read(Read { run_id, after }),
             AgentRequest::Poll { after } => Op::Poll(after),
             AgentRequest::Report { run_id, attempt_id, event_id, body } => Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }),
@@ -168,6 +183,7 @@ impl Packet {
             Ok(AgentReply::Connected(actions)) => Outcome::Connected(Rights { actions: actions.iter().map(|a| a.as_str().into()).collect() }),
             Ok(AgentReply::Receipt(r)) => Outcome::Receipt(r),
             Ok(AgentReply::Empty) => Outcome::Empty(()),
+            Ok(AgentReply::Delivery(d)) if source_assignment(&d) => Outcome::SourceDelivery(d),
             Ok(AgentReply::Delivery(d)) => Outcome::Delivery(d),
             Ok(AgentReply::Recorded) => Outcome::Recorded(()),
             Ok(AgentReply::Decided(d)) => Outcome::Decided(d),
@@ -197,6 +213,9 @@ impl Packet {
             Op::SubmitPinned(PinnedSubmission { submission_id, text, commit }) => AgentRequest::SubmitPinned {
                 submission_id, text, commit: commit.try_into().map_err(|_| protocol("invalid input checkpoint digest"))?,
             },
+            Op::SubmitSource(SourceSubmission { submission_id, text, version }) => AgentRequest::SubmitSource {
+                submission_id, text, version: version.try_into().map_err(|_| protocol("invalid source version digest"))?,
+            },
             Op::Read(Read { run_id, after }) => AgentRequest::Read { run_id, after },
             Op::Poll(after) => AgentRequest::Poll { after },
             Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }) => AgentRequest::Report { run_id, attempt_id, event_id, body },
@@ -224,7 +243,9 @@ impl Packet {
             }
             Outcome::Receipt(r) => AgentReply::Receipt(r),
             Outcome::Empty(()) => AgentReply::Empty,
-            Outcome::Delivery(d) => AgentReply::Delivery(d),
+            Outcome::Delivery(d) if !source_assignment(&d) => AgentReply::Delivery(d),
+            Outcome::SourceDelivery(d) if source_assignment(&d) => AgentReply::Delivery(d),
+            Outcome::Delivery(_) | Outcome::SourceDelivery(_) => return Err(protocol("wrong delivery type for managed input")),
             Outcome::Recorded(()) => AgentReply::Recorded,
             Outcome::Decided(d) => AgentReply::Decided(d),
             Outcome::Bid(bid) => AgentReply::Bid(bid),

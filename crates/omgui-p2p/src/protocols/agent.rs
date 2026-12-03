@@ -40,14 +40,22 @@ fn check_managed_payload(run_id_len: usize, attempt_len: usize, text_len: usize,
 }
 
 pub(crate) fn validate_submission(id: &str, text: &str, pinned: bool) -> Result<()> {
+    validate_submission_payload(id, text, pinned.then_some(attachments::SCOPE_BYTES))
+}
+
+pub(crate) fn validate_source_submission(id: &str, text: &str) -> Result<()> {
+    validate_submission_payload(id, text, Some(crate::source::SCOPE_BYTES))
+}
+
+fn validate_submission_payload(id: &str, text: &str, input_scope: Option<usize>) -> Result<()> {
     if id.is_empty() || text.is_empty() { return Err(protocol("incomplete personal-agent submission")); }
-    if pinned && !attachments::valid_submission_id(id) { return Err(protocol("invalid attachment submission ID")); }
-    let submission = field(id.len()) + field(text.len()) + if pinned { field(32) } else { 0 };
+    if input_scope.is_some() && !attachments::valid_submission_id(id) { return Err(protocol("invalid input submission ID")); }
+    let submission = field(id.len()) + field(text.len()) + input_scope.map_or(0, |_| field(32));
     fits(field(32) + field(field(submission)))?;
     fits_reply(field(id.len()) + field(ID_CHARS))?;
-    if pinned {
+    if let Some(scope_len) = input_scope {
         // A later plan needs at least its required adapter and model plus the accepted input.
-        let pin = field(attachments::SCOPE_BYTES) + 2 * field(32);
+        let pin = field(scope_len) + 2 * field(32);
         return check_managed_payload(ID_CHARS, ID_CHARS, text.len(), 2 * field(1) + field(pin));
     }
     fits_reply(CURSOR_BYTES + 2 * field(ID_CHARS) + field(text.len()))
@@ -68,6 +76,7 @@ impl AgentRequest {
             Self::Connect | Self::Poll { .. } => true,
             Self::Submit { submission_id, text } => return validate_submission(submission_id, text, false),
             Self::SubmitPinned { submission_id, text, .. } => return validate_submission(submission_id, text, true),
+            Self::SubmitSource { submission_id, text, .. } => return validate_source_submission(submission_id, text),
             Self::Read { run_id, .. } => !run_id.is_empty(),
             Self::Report { run_id, attempt_id, event_id, body } => !run_id.is_empty() && !attempt_id.is_empty() && !event_id.is_empty() && body.valid(),
             Self::Checkpoint { run_id, attempt_id, .. } => !run_id.is_empty() && !attempt_id.is_empty(),
@@ -87,11 +96,13 @@ impl Op {
         if handoff.is_some() { return false; }
         match (self, reply) {
             (Self::Connect(()), AgentReply::Connected(_)) | (Self::Report(_) | Self::Checkpoint(_), AgentReply::Recorded) => true,
-            (Self::Runner(RunnerCommand { op: Some(RunnerOp::Ping(()) | RunnerOp::Begin(_) | RunnerOp::End(_)) }), AgentReply::Recorded) => true,
-            (Self::Runner(RunnerCommand { op: Some(RunnerOp::Probe(_)) }), AgentReply::Bid(bid)) => bid.validate().is_ok(),
+            (Self::Runner(RunnerCommand { op: Some(RunnerOp::Ping(()) | RunnerOp::Begin(_) | RunnerOp::End(_) | RunnerOp::DeclineSource(_)) }), AgentReply::Recorded) => true,
+            (Self::Runner(RunnerCommand { op: Some(RunnerOp::Probe(_) | RunnerOp::ProbeSource(_)) }), AgentReply::Bid(bid)) => bid.validate().is_ok(),
             (Self::Runner(RunnerCommand { op: Some(RunnerOp::Status(run)) }), AgentReply::State(s)) => s.run_id == *run && s.validate().is_ok(),
+            (Self::Runner(RunnerCommand { op: Some(RunnerOp::SummarizeSource(id)) }), reply) => crate::source_summary::accepts(id, reply),
             (Self::Submit(s), AgentReply::Receipt(r)) => s.submission_id == r.submission_id && !r.run_id.is_empty(),
             (Self::SubmitPinned(s), AgentReply::Receipt(r)) => s.submission_id == r.submission_id && !r.run_id.is_empty(),
+            (Self::SubmitSource(s), AgentReply::Receipt(r)) => s.submission_id == r.submission_id && !r.run_id.is_empty(),
             (Self::Decide(Decide { decision_id, .. }) | Self::DecisionState(DecisionState { decision_id, .. }), AgentReply::Decided(saved)) => *decision_id == saved.decision_id,
             (Self::Poll(_) | Self::Read(_) | Self::DecisionState(_), AgentReply::Empty) => true,
             (_, AgentReply::Delivery(d)) if !d.run_id.is_empty() && !d.attempt_id.is_empty() => match (self, &d.body) {
@@ -128,6 +139,10 @@ fn prepare(node: &Node, agent: NodeId, request: AgentRequest) -> Result<Packet> 
             let pin = s.commit.as_slice().try_into().map_err(|_| protocol("invalid input checkpoint digest"))?;
             node.0.agent.queue_pinned(agent, &s.submission_id, &s.text, Some(pin))?;
         }
+        Some(Direction::Request(Command { op: Some(Op::SubmitSource(s)) })) => {
+            let version = s.version.as_slice().try_into().map_err(|_| protocol("invalid source version digest"))?;
+            node.0.agent.require_source_submission(agent, &s.submission_id, &s.text, version)?;
+        }
         _ => {}
     }
     Ok(packet)
@@ -139,23 +154,30 @@ pub(crate) async fn call(node: &Node, agent: NodeId, request: AgentRequest) -> R
         let (_pinned, mut stream) = open(node, agent).await?;
         wire::send(&mut stream.send, &packet).await?;
         let reply = receive(&mut stream).await?;
-        finish(node, agent, &packet, reply)
+        finish(node, agent, &packet, reply).await
     }).await
 }
 
-fn finish(node: &Node, agent: NodeId, packet: &Packet, mut incoming: Packet) -> Result<AgentReply> {
+async fn finish(node: &Node, agent: NodeId, packet: &Packet, mut incoming: Packet) -> Result<AgentReply> {
     let handoff = match &mut incoming.body {
         Some(Direction::Reply(answer)) => answer.handoff.take(),
         _ => None,
     };
     let reply = incoming.into_reply(node.key())?;
-    if !matches!(&packet.body, Some(Direction::Request(Command { op: Some(op) })) if op.accepts(&reply, handoff.as_ref())) {
-        return Err(protocol("personal-agent reply does not match the request"));
+    let Some(Direction::Request(Command { op: Some(op) })) = &packet.body else {
+        return Err(protocol("personal-agent reply has no matching request"));
+    };
+    if !op.accepts(&reply, handoff.as_ref()) { return Err(protocol("personal-agent reply does not match the request")); }
+    if let Op::Runner(RunnerCommand { op: Some(RunnerOp::SummarizeSource(id)) }) = op {
+        crate::source_summary::verify_reply(node, agent, id, &reply)?;
     }
-    if let AgentReply::Receipt(r) = &reply { node.0.agent.accepted(agent, &r.submission_id, &r.run_id)?; }
+    if let AgentReply::Receipt(r) = &reply {
+        let source_only = matches!(op, Op::SubmitSource(_));
+        node.0.agent.accepted(agent, &r.submission_id, &r.run_id, source_only)?;
+    }
     if let AgentReply::Delivery(d) = &reply {
         match d.body {
-            Some(DeliveryBody::Managed(_)) => node.0.agent.receive_managed(agent, d)?,
+            Some(DeliveryBody::Managed(_)) => node.receive_managed_assignment(agent, d).await?,
             Some(DeliveryBody::Assignment(_)) => node.0.agent.remember_assignment(agent, &d.run_id, &d.attempt_id)?,
             _ => {}
         }
@@ -171,7 +193,7 @@ async fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], request: 
             let rights: Vec<_> = RIGHTS.into_iter().filter(|&a| allows(a)).collect();
             return if rights.is_empty() { fail(Errc::PermissionDenied, "no personal-agent enrollment") } else { Ok(AgentReply::Connected(rights)) };
         }
-        AgentRequest::Submit { .. } | AgentRequest::SubmitPinned { .. } => Action::Submit,
+        AgentRequest::Submit { .. } | AgentRequest::SubmitPinned { .. } | AgentRequest::SubmitSource { .. } => Action::Submit,
         AgentRequest::Read { .. } | AgentRequest::DecisionState { .. } => Action::Read,
         AgentRequest::Poll { .. } | AgentRequest::Report { .. } | AgentRequest::Checkpoint { .. } => Action::Run,
         AgentRequest::Decide { .. } => Action::Approve,
@@ -179,7 +201,8 @@ async fn dispatch(node: &Node, peer: NodeId, proven: &[VerifiedGrant], request: 
     };
     if !allows(required) { return fail(Errc::PermissionDenied, "missing personal-agent right"); }
     let reply = if let AgentRequest::SubmitPinned { submission_id, text, commit } = request {
-        if let Some(receipt) = node.0.agent.pinned_receipt(peer, &submission_id, &text, commit)? {
+        let scope = attachments::scope(node.key(), peer, &submission_id)?;
+        if let Some(receipt) = node.0.agent.pinned_receipt(peer, &submission_id, &text, &scope.run_id, commit)? {
             AgentReply::Receipt(receipt)
         } else {
             let verify = node.clone();

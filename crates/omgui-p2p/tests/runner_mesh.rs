@@ -9,6 +9,8 @@ mod conversation;
 mod desktop;
 #[path = "runner_mesh/process.rs"]
 mod process;
+#[path = "runner_mesh/workspace.rs"]
+mod workspace;
 #[path = "runner_mesh/work.rs"]
 mod work;
 

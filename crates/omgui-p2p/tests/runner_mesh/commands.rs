@@ -63,6 +63,17 @@ impl Commands {
                 node.issue_grant(arg(3), vec![Scope::new(run()?.resource(), [Action::Read])?], None, false).await?;
                 Value::Null
             }
+            "tree-create" => json!(node.create_file_tree()?.run_id),
+            "tree-writer" => json!(node.issue_grant(arg(3), vec![Scope::new(run()?.resource(), [Action::Write])?], None, false).await?.0),
+            "tree-head" => json!(node.read_file_tree(&run()?)?.head),
+            "tree-edit" => {
+                let pin = serde_json::from_value(cmd[3].clone()).unwrap();
+                json!(node.edit_file_tree(&run()?, pin, arg(4), cmd[5].as_str().map(str::as_bytes))?.head)
+            }
+            "tree-sync" => {
+                let view = node.sync_file_tree(Node::parse_key(arg(3))?, &run()?).await?;
+                json!({"head": view.head, "files": view.files.into_iter().map(|f| (f.path, f.versions)).collect::<Vec<_>>()})
+            }
             "configure" => {
                 node.configure_runner(Node::parse_key(arg(1))?, Some(RunnerProfile {
                     adapters: vec![ADAPTER.into()], models: vec![arg(2).into()],

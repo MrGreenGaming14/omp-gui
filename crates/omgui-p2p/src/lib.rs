@@ -9,13 +9,15 @@ mod projection;
 mod protocols;
 mod runner;
 mod sessions;
+mod source;
+mod source_summary;
 mod transport;
 mod wire;
 
 pub use auth::{GrantDirection, GrantInfo};
 pub use client::{ClientResult, ClientSubmission};
 pub use discovery::{Availability, NearbyPeer, NearbySource};
-pub use history::{Checkpoint, EntryKind, HistoryEntry, HistoryHash, HistoryRun, HistorySync, ReplicaSet};
+pub use history::{Checkpoint, EntryKind, FileTreeView, HistoryEntry, HistoryHash, HistoryRun, HistorySync, MAX_TREE_FILE_BYTES, ReplicaSet, TreeFile};
 pub use history::model::is_portable_filename;
 pub use omgui_settings::app::DEFAULT_PORT;
 pub use omgui_trust::KeySource;
@@ -27,6 +29,7 @@ pub use protocols::folder::{FolderEntry, SharedFolder};
 pub use protocols::session::{DriveOutcome, RemoteSession, RemoteView};
 pub use runner::{Bid, EndAttempt, Handoff, InputPin, ManagedAssignment, Probe, ResumePoint, RunAttempt, RunPhase, RunState, RunnerExit, RunnerOp, RunnerProfile, RunnerWork, TaskSpec};
 pub use sessions::{LocalSession, LocalTurn};
+pub use source::SourceSummary;
 pub use transport::{RelayConfig, Stream, TransportKind};
 
 pub type NodeId = iroh::PublicKey;

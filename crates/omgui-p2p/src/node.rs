@@ -39,6 +39,7 @@ pub fn resource_label(resource: &Resource) -> String {
         Resource::Session { id } => format!("Session {id}"),
         Resource::Prompt { session, turn } => format!("Prompt {} of session {session}", turn.0),
         Resource::PersonalAgent => "Personal agent".into(),
+        Resource::RunHistory { agent, run_id } if omgui_trust::is_file_tree(run_id) => format!("File workspace {run_id} on {agent}"),
         Resource::RunHistory { agent, run_id } => format!("Run history {run_id} on agent {agent}"),
     }
 }

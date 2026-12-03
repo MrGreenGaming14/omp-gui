@@ -5,6 +5,7 @@ use prost::Message;
 use ring::digest::{Context, SHA256};
 
 use crate::NodeId;
+use super::tree::model::Snapshot;
 
 pub type HistoryHash = [u8; 32];
 
@@ -56,6 +57,7 @@ const MAX_SNAPSHOT: usize = 128 * 1024 * 1024;
 const MAX_ITEMS: usize = 4096;
 const MAX_ID: usize = 1024;
 const VERSION: u32 = 1;
+const TREE_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part { Commit, Chunk }
@@ -93,6 +95,10 @@ struct WireManifest {
     pending_decisions: Vec<String>,
     #[prost(message, repeated, tag = "10")]
     entries: Vec<WireEntry>,
+    #[prost(message, optional, tag = "11")]
+    tree: Option<Snapshot>,
+    #[prost(bytes = "vec", optional, tag = "12")]
+    merge_parent: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -113,6 +119,7 @@ pub(crate) struct Manifest(WireManifest);
 impl Manifest {
     pub(crate) fn build(run: &HistoryRun, parent: Option<HistoryHash>, snapshot: &Checkpoint, mut put: impl FnMut(&[u8]) -> Result<HistoryHash>) -> Result<Self> {
         run.validate()?;
+        if run.run_id.starts_with(omgui_trust::FILE_TREE_PREFIX) { return Err(invalid("file trees are not runnable history")); }
         let Checkpoint { attempt_id, adapter_version, next_step, completed_actions, pending_decisions, entries } = snapshot;
         validate_metadata(attempt_id, adapter_version, next_step, completed_actions, pending_decisions).map_err(invalid)?;
         validate_entries(entries.iter().map(|e| Ok((e.kind, e.name.as_str(), e.data.len())))).map_err(invalid)?;
@@ -133,6 +140,8 @@ impl Manifest {
                 // Size the actual wire shape before writing any chunks.
                 chunks: vec![vec![0; 32]; e.data.len().div_ceil(MAX_PART)],
             }).collect(),
+            tree: None,
+            merge_parent: None,
         };
         if wire.encoded_len() > MAX_PART { return Err(invalid("history manifest exceeds the part limit")); }
         for (entry, source) in wire.entries.iter_mut().zip(entries) {
@@ -145,30 +154,70 @@ impl Manifest {
 
     pub(crate) fn bytes(&self) -> Vec<u8> { self.0.encode_to_vec() }
 
+    pub(crate) fn build_tree(run: &HistoryRun, parents: [Option<HistoryHash>; 2], snapshot: Snapshot) -> Result<Self> {
+        if !omgui_trust::is_file_tree(&run.run_id) { return Err(invalid("invalid file workspace ID")); }
+        snapshot.validate().map_err(invalid)?;
+        let [parent, merge_parent] = parents;
+        if merge_parent.is_some_and(|b| !parent.is_some_and(|a| a < b)) {
+            return Err(invalid("invalid file workspace merge parents"));
+        }
+        let wire = WireManifest {
+            version: TREE_VERSION,
+            agent: run.agent.as_bytes().to_vec(),
+            run_id: run.run_id.clone(),
+            parent: parent.map(|hash| hash.to_vec()),
+            merge_parent: merge_parent.map(|hash| hash.to_vec()),
+            tree: Some(snapshot),
+            ..WireManifest::default()
+        };
+        if wire.encoded_len() > MAX_PART { return Err(invalid("file workspace manifest exceeds the part limit")); }
+        Ok(Self(wire))
+    }
+
     pub(crate) fn parse(run: &HistoryRun, data: &[u8]) -> Result<Self> {
         if data.len() > MAX_PART { return Err(corrupt("history manifest exceeds the part limit")); }
         let wire = WireManifest::decode(data).map_err(|_| corrupt("malformed history manifest"))?;
-        if wire.version != VERSION { return Err(corrupt("unsupported history manifest version")); }
         if wire.agent.as_slice() != run.agent.as_bytes() || wire.run_id != run.run_id {
             return Err(corrupt("history manifest belongs to a different run"));
         }
         validate_run_id(&wire.run_id).map_err(corrupt)?;
+        let tree = omgui_trust::is_file_tree(&run.run_id);
+        if (tree && wire.version != TREE_VERSION) || (!tree && (run.run_id.starts_with(omgui_trust::FILE_TREE_PREFIX) || wire.version != VERSION)) {
+            return Err(corrupt("unsupported history manifest version or namespace"));
+        }
         if wire.parent.as_ref().is_some_and(|hash| hash.len() != 32) { return Err(corrupt("malformed history parent hash")); }
-        validate_metadata(&wire.attempt_id, &wire.adapter_version, &wire.next_step, &wire.completed_actions, &wire.pending_decisions).map_err(corrupt)?;
-        validate_entries(wire.entries.iter().map(|entry| {
-            let kind = EntryKind::try_from(entry.kind).map_err(|_| "unknown history entry kind")?;
-            let size = entry.size as usize;
-            if entry.chunks.len() != size.div_ceil(MAX_PART) || entry.chunks.iter().any(|h| h.len() != 32) {
-                return Err("invalid history chunk references");
+        if tree {
+            if !wire.attempt_id.is_empty() || !wire.adapter_version.is_empty() || !wire.next_step.is_empty()
+                || !wire.completed_actions.is_empty() || !wire.pending_decisions.is_empty() || !wire.entries.is_empty()
+                || wire.merge_parent.as_ref().is_some_and(|b| b.len() != 32 || !wire.parent.as_ref().is_some_and(|a| a < b))
+            {
+                return Err(corrupt("invalid file workspace manifest fields"));
             }
-            Ok((kind, entry.name.as_str(), size))
-        })).map_err(corrupt)?;
+            wire.tree.as_ref().ok_or_else(|| corrupt("missing file workspace snapshot"))?.validate().map_err(corrupt)?;
+        } else {
+            if wire.tree.is_some() || wire.merge_parent.is_some() { return Err(corrupt("invalid checkpoint fields")); }
+            validate_metadata(&wire.attempt_id, &wire.adapter_version, &wire.next_step, &wire.completed_actions, &wire.pending_decisions).map_err(corrupt)?;
+            validate_entries(wire.entries.iter().map(|entry| {
+                let kind = EntryKind::try_from(entry.kind).map_err(|_| "unknown history entry kind")?;
+                let size = entry.size as usize;
+                if entry.chunks.len() != size.div_ceil(MAX_PART) || entry.chunks.iter().any(|h| h.len() != 32) {
+                    return Err("invalid history chunk references");
+                }
+                Ok((kind, entry.name.as_str(), size))
+            })).map_err(corrupt)?;
+        }
         // Reject other encodings of the same value (e.g., unknown tags, duplicate scalars, nonminimal varints).
         if wire.encoded_len() != data.len() || wire.encode_to_vec() != data { return Err(corrupt("noncanonical history manifest")); }
         Ok(Self(wire))
     }
 
     pub(crate) fn parent(&self) -> Option<HistoryHash> { self.0.parent.as_deref().map(hash_array) }
+    pub(crate) fn parents(&self) -> impl Iterator<Item = HistoryHash> + '_ {
+        self.parent().into_iter().chain(self.0.merge_parent.as_deref().map(hash_array))
+    }
+    pub(crate) fn into_tree(self) -> Result<Snapshot> {
+        self.0.tree.ok_or_else(|| corrupt("expected a file workspace manifest"))
+    }
     pub(crate) fn attempt_id(&self) -> &str { &self.0.attempt_id }
     pub(crate) fn adapter_version(&self) -> &str { &self.0.adapter_version }
 
@@ -189,15 +238,19 @@ impl Manifest {
         ))
     }
 
-    pub(crate) fn chunks(&self) -> impl Iterator<Item = HistoryHash> + '_ { self.chunk_sizes().map(|(hash, _)| hash) }
-    pub(crate) fn chunk_sizes(&self) -> impl Iterator<Item = (HistoryHash, usize)> + '_ { self.0.entries.iter().flat_map(WireEntry::chunk_sizes) }
+    pub(crate) fn chunk_sizes(&self) -> impl Iterator<Item = (HistoryHash, usize)> + '_ {
+        self.0.entries.iter().flat_map(WireEntry::chunk_sizes)
+            .chain(self.0.tree.iter().flat_map(Snapshot::contents).flat_map(super::tree::model::Content::chunk_sizes))
+    }
 
     pub(crate) fn entry(&self, kind: EntryKind, name: &str, mut get: impl FnMut(HistoryHash) -> Result<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+        if self.0.tree.is_some() { return Err(invalid("file trees are not runnable history")); }
         self.0.entries.iter().find(|e| e.kind == kind as i32 && e.name == name)
             .map(|entry| entry.restore(&mut get)).transpose()
     }
 
     pub(crate) fn restore(&self, mut get: impl FnMut(HistoryHash) -> Result<Vec<u8>>) -> Result<Checkpoint> {
+        if self.0.tree.is_some() { return Err(invalid("file trees are not runnable history")); }
         let wire = &self.0;
         let mut entries = Vec::with_capacity(wire.entries.len());
         for entry in &wire.entries {

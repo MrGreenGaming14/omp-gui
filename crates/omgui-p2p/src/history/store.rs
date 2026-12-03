@@ -1,3 +1,9 @@
+mod repair;
+mod tree;
+
+pub(crate) use repair::{RepairParts, ReplicaInstall};
+pub(super) use tree::TreeEdit;
+
 use super::model::{Checkpoint, HistoryHash, HistoryRun, MAX_PART, Manifest, Part, digest};
 use crate::NodeId;
 use omgui_trust::NodeIdentity;
@@ -22,6 +28,27 @@ pub(crate) struct HistoryStore {
 }
 
 impl HistoryStore {
+    fn binding(&self, run: &HistoryRun, kind: Part, hash: &HistoryHash) -> sha::Digest {
+        // All but the trailing run ID have fixed widths.
+        let mut context = sha::Context::new(&sha::SHA256);
+        context.update(&self.owner);
+        context.update(run.agent.as_bytes());
+        context.update(&[kind_index(kind)]);
+        context.update(hash);
+        context.update(run.run_id.as_bytes());
+        context.finish()
+    }
+
+    fn seal_part(&self, run: &HistoryRun, kind: Part, hash: &HistoryHash, bytes: &[u8]) -> Result<([u8; aead::NONCE_LEN], Vec<u8>)> {
+        let mut nonce = [0; aead::NONCE_LEN];
+        SystemRandom::new().fill(&mut nonce).map_err(|_| crypto_error())?;
+        let mut ciphertext = Vec::with_capacity(bytes.len() + self.key.algorithm().tag_len());
+        ciphertext.extend_from_slice(bytes);
+        let aad = aead::Aad::from(self.binding(run, kind, hash));
+        self.key.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aad, &mut ciphertext).map_err(|_| crypto_error())?;
+        Ok((nonce, ciphertext))
+    }
+
     pub(crate) fn open(path: &Path, id: &NodeIdentity) -> Result<Self> {
         let owner = id.public_key().0;
         let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, b"omgui-maestro-history-store/1").extract(id.secret_bytes());
@@ -160,6 +187,7 @@ impl HistoryStore {
         tx.commit().map_err(db_error)
     }
 
+    #[cfg(test)]
     pub(crate) fn promote(&self, run: &HistoryRun, hash: HistoryHash) -> Result<()> {
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
@@ -192,14 +220,7 @@ impl<'a> RunStore<'a> {
     }
 
     fn binding(&self, kind: Part, hash: &HistoryHash) -> sha::Digest {
-        // All but the trailing run ID have fixed widths.
-        let mut context = sha::Context::new(&sha::SHA256);
-        context.update(&self.store.owner);
-        context.update(self.run.agent.as_bytes());
-        context.update(&[kind_index(kind)]);
-        context.update(hash);
-        context.update(self.run.run_id.as_bytes());
-        context.finish()
+        self.store.binding(self.run, kind, hash)
     }
 
     fn head(&self) -> Result<Option<HistoryHash>> {
@@ -246,12 +267,7 @@ impl<'a> RunStore<'a> {
 
     fn insert(&self, kind: Part, hash: HistoryHash, bytes: &[u8]) -> Result<()> {
         if self.read(kind, hash, false)?.is_some() { return Ok(()); }
-        let mut nonce = [0; aead::NONCE_LEN];
-        SystemRandom::new().fill(&mut nonce).map_err(|_| crypto_error())?;
-        let mut ciphertext = Vec::with_capacity(bytes.len() + self.store.key.algorithm().tag_len());
-        ciphertext.extend_from_slice(bytes);
-        let aad = aead::Aad::from(self.binding(kind, &hash));
-        self.store.key.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aad, &mut ciphertext).map_err(|_| crypto_error())?;
+        let (nonce, ciphertext) = self.store.seal_part(self.run, kind, &hash, bytes)?;
         self.db.prepare_cached(
             "INSERT INTO history_parts (owner, agent, run_id, kind, hash, nonce, ciphertext) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         ).map_err(db_error)?.execute(params![&self.store.owner[..], self.run.agent.as_bytes(), &self.run.run_id, kind_index(kind), &hash[..], &nonce[..], ciphertext]).map_err(db_error)?;
@@ -262,10 +278,17 @@ impl<'a> RunStore<'a> {
         let mut graph = VerifiedGraph { commits: HashSet::new(), unpublished: Vec::new() };
         let mut chunks = HashMap::new();
         let mut total = 0;
-        let mut current = Some(hash);
-        while let Some(hash) = current {
-            if !graph.commits.insert(hash) { return Err(corrupt()); }
-            if graph.commits.len() > MAX_COMMITS { return Err(graph_limit()); }
+        let mut visiting = HashSet::new();
+        let mut pending = vec![(hash, false)];
+        while let Some((hash, finished)) = pending.pop() {
+            if finished {
+                visiting.remove(&hash);
+                graph.commits.insert(hash);
+                continue;
+            }
+            if graph.commits.contains(&hash) { continue; }
+            if !visiting.insert(hash) { return Err(corrupt()); }
+            if graph.commits.len() + visiting.len() > MAX_COMMITS { return Err(graph_limit()); }
             let Some(part) = self.read(Part::Commit, hash, published)? else { return Ok(None) };
             if !part.published { graph.unpublished.push((Part::Commit, hash)); }
             total += part.bytes.len();
@@ -286,7 +309,8 @@ impl<'a> RunStore<'a> {
                     }
                 }
             }
-            current = manifest.parent();
+            pending.push((hash, true));
+            pending.extend(manifest.parents().map(|parent| (parent, false)));
         }
         Ok(Some(graph))
     }
@@ -298,23 +322,30 @@ impl<'a> RunStore<'a> {
             if graph.unpublished.is_empty() { return Ok(()); }
             return fail(Errc::Conflict, "history is not a fast-forward");
         }
-        if !graph.unpublished.is_empty() {
-            let mut publish = self.db.prepare_cached(
-                "UPDATE history_parts SET publication = ?6 WHERE owner = ?1 AND agent = ?2 AND run_id = ?3 AND kind = ?4 AND hash = ?5",
-            ).map_err(db_error)?;
-            for (kind, hash) in graph.unpublished {
-                // A transplanted or otherwise invalid marker cannot make staged bytes visible.
-                let tag = hmac::sign(&self.store.publication_key, self.binding(kind, &hash).as_ref());
-                publish.execute(params![&self.store.owner[..], self.run.agent.as_bytes(), &self.run.run_id, kind_index(kind), &hash[..], tag.as_ref()]).map_err(db_error)?;
-            }
+        self.publish(graph.unpublished)?;
+        if head != Some(hash) { self.set_head(hash)?; }
+        Ok(())
+    }
+
+    fn publish(&self, parts: Vec<(Part, HistoryHash)>) -> Result<()> {
+        if parts.is_empty() { return Ok(()); }
+        let mut publish = self.db.prepare_cached(
+            "UPDATE history_parts SET publication = ?6 WHERE owner = ?1 AND agent = ?2 AND run_id = ?3 AND kind = ?4 AND hash = ?5",
+        ).map_err(db_error)?;
+        for (kind, hash) in parts {
+            // A transplanted or otherwise invalid marker cannot make staged bytes visible.
+            let tag = hmac::sign(&self.store.publication_key, self.binding(kind, &hash).as_ref());
+            publish.execute(params![&self.store.owner[..], self.run.agent.as_bytes(), &self.run.run_id, kind_index(kind), &hash[..], tag.as_ref()]).map_err(db_error)?;
         }
-        if head != Some(hash) {
-            self.db.execute(
-                "INSERT INTO history_heads (owner, agent, run_id, hash) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (owner, agent, run_id) DO UPDATE SET hash = excluded.hash",
-                params![&self.store.owner[..], self.run.agent.as_bytes(), &self.run.run_id, &hash[..]],
-            ).map_err(db_error)?;
-        }
+        Ok(())
+    }
+
+    fn set_head(&self, hash: HistoryHash) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO history_heads (owner, agent, run_id, hash) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (owner, agent, run_id) DO UPDATE SET hash = excluded.hash",
+            params![&self.store.owner[..], self.run.agent.as_bytes(), &self.run.run_id, &hash[..]],
+        ).map_err(db_error)?;
         Ok(())
     }
 }

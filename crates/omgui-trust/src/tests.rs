@@ -176,6 +176,38 @@ fn maestro_history_scope_requires_a_canonical_agent_and_nonempty_run() {
 }
 
 #[test]
+fn maestro_file_writer_needs_the_exact_workspace_authority_and_never_grants_execution() {
+    let (root, storage, writer, grants) = (key(1), key(2), key(3), store());
+    let id = "files-v1-a0123456789bcdef0123456789abcdef";
+    let agent = root.public_key().to_string();
+    let workspace = |id: &str| Resource::RunHistory { agent: agent.clone(), run_id: id.into() };
+    let right = scope(workspace(id), Write);
+    let token = issue(&root, &grants, &writer, vec![right.clone()], false);
+    let proof = verify(&root, &grants, &writer, &token.token, NOW).unwrap();
+    for a in [Read, Write] { proof.authorize(&Request::run_history(a, &agent, id), NOW).unwrap(); }
+    for denied in [Request::personal_agent(Run), Request::personal_agent(Approve), Request::run_history(Write, &agent, "run")] {
+        assert_eq!(proof.authorize(&denied, NOW).unwrap_err().code, Errc::PermissionDenied);
+    }
+    for other in ["files-v1-", "files-v1-0123", "files-v1-A0123456789bcdef0123456789abcdef", "source-v1-private"] {
+        assert_eq!(Scope::new(workspace(other), [Write]).unwrap_err().code, Errc::InvalidArgument);
+    }
+    let spec = |scopes| GrantSpec { scopes, ttl_ms: TTL, reshare: false, until_ms: None };
+    assert_eq!(grants.issue(&storage, writer.public_key(), spec(vec![right.clone()]), NOW).unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(grants.issue(&root, writer.public_key(), spec(vec![right.clone(), scope(Resource::PersonalAgent, Read)]), NOW).unwrap_err().code, Errc::InvalidArgument);
+    let delegable = GrantSpec { reshare: true, ..spec(vec![right.clone()]) };
+    assert!(fails(grants.issue(&root, writer.public_key(), delegable, NOW), Errc::InvalidArgument, "may not be re-shared"));
+    let holder = store();
+    holder.receive(&writer.public_key(), &root.public_key(), &token.token).unwrap();
+    let narrowing = Narrowing { scopes: None, ttl_ms: TTL, reshare: false };
+    assert!(fails(holder.reshare(&writer, &token.id, storage.public_key(), narrowing, NOW), Errc::PermissionDenied, "may not be re-shared"));
+
+    // Verification must also reject a perfectly signed token minted outside our issuance API.
+    let wrong = crate::token::mint(&storage, &GrantId::random(), &writer.public_key(), &[right], NOW + TTL, false).unwrap();
+    let grant = verify(&storage, &grants, &writer, &wrong, NOW).unwrap();
+    assert_eq!(grant.authorize(&Request::run_history(Write, &agent, id), NOW).unwrap_err().code, Errc::PermissionDenied);
+}
+
+#[test]
 fn maestro_history_grants_cannot_be_reshared() {
     let (root, alice, store) = (key(1), key(2), store());
     let resource = Resource::RunHistory { agent: root.public_key().to_string(), run_id: "run".into() };

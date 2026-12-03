@@ -6,11 +6,11 @@ async fn submit(client: &Node, agent: &Node, text: &str) -> HistoryRun {
     HistoryRun { agent: agent.key(), run_id: receipt.run_id }
 }
 
-async fn poll(runner: &Node, run: &HistoryRun) -> String {
-    let Reply::Delivery(d) = runner.agent_call(run.agent, Req::Poll { after: 0 }).await.unwrap() else { panic!("missing current assignment") };
+async fn poll(runner: &Node, run: &HistoryRun, after: u64) -> (u64, String) {
+    let Reply::Delivery(d) = runner.agent_call(run.agent, Req::Poll { after }).await.unwrap() else { panic!("missing current assignment") };
     assert_eq!(d.run_id, run.run_id);
     assert!(matches!(d.body, Some(DeliveryBody::Managed(_))));
-    d.attempt_id
+    (d.cursor, d.attempt_id)
 }
 
 fn output(attempt: &str, bytes: Vec<u8>) -> Checkpoint {
@@ -31,7 +31,7 @@ async fn maestro_runner_prefers_local_bytes_and_fetches_only_authorized_pins_bef
     let input = submit(client, host, "make fixture input").await;
     let state = host.schedule_run(&input.run_id, spec.clone()).await.unwrap();
     assert_eq!(state.runner.as_slice(), a.key().as_bytes());
-    let first = poll(a, &input).await;
+    let (_, first) = poll(a, &input, 0).await;
     assert!(a.run_assigned(&input, &first, |work| async move {
         let pin = a.commit_history(&work.run, None, &output(&work.attempt_id, vec![0x65; 512 * 1024 + 7]))?;
         Ok(RunnerExit::Completed { checkpoint: pin })
@@ -54,13 +54,31 @@ async fn maestro_runner_prefers_local_bytes_and_fetches_only_authorized_pins_bef
     assert_eq!(waiting.phase(), RunPhase::Waiting);
     assert!(waiting.runner.is_empty());
     grant(a, b, input.resource(), Action::Read).await;
-    assert_eq!(host.schedule_run(&two.run_id, dependent).await.unwrap().runner.as_slice(), b.key().as_bytes());
+    assert_eq!(host.schedule_run(&two.run_id, dependent.clone()).await.unwrap().runner.as_slice(), b.key().as_bytes());
     assert!(b.history_tip(&input).unwrap().is_none());
-    let attempt = poll(b, &two).await;
+    let (cursor, attempt) = poll(b, &two, 0).await;
+    let input = &input;
     assert!(b.run_assigned(&two, &attempt, |work| async move {
-        let snapshot = b.restore_history(&input, pin)?;
+        let snapshot = b.restore_history(input, pin)?;
         assert_eq!(snapshot.entries[0].data, vec![0x65; 512 * 1024 + 7]);
         let saved = b.commit_history(&work.run, None, &output(&work.attempt_id, b"read verified input".to_vec()))?;
+        Ok(RunnerExit::Completed { checkpoint: saved })
+    }).await.unwrap());
+
+    let changed = rusqlite::Connection::open(b.config().data_dir.join("history.sqlite")).unwrap().execute(
+        "UPDATE history_parts SET publication = zeroblob(32) WHERE kind = 0 AND run_id = ?1 AND hash = ?2",
+        rusqlite::params![&input.run_id, &pin[..]],
+    ).unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(b.restore_history(input, pin).unwrap_err().code, Errc::Corrupt);
+    dependent.effects = vec!["index/repair".into()];
+    let three = submit(client, host, "repair an authorized pinned input").await;
+    assert_eq!(host.schedule_run(&three.run_id, dependent).await.unwrap().runner.as_slice(), b.key().as_bytes());
+    assert_eq!(b.restore_history(input, pin).unwrap_err().code, Errc::Corrupt, "placement pricing must not modify a corrupt cache");
+    let (_, attempt) = poll(b, &three, cursor).await;
+    assert!(b.run_assigned(&three, &attempt, |work| async move {
+        assert_eq!(b.restore_history(input, pin)?.entries[0].data, vec![0x65; 512 * 1024 + 7]);
+        let saved = b.commit_history(&work.run, None, &output(&work.attempt_id, b"read the repaired input".to_vec()))?;
         Ok(RunnerExit::Completed { checkpoint: saved })
     }).await.unwrap());
     tokio::join!(host.stop(), client.stop(), a.stop(), b.stop());

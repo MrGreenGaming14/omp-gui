@@ -59,6 +59,14 @@ const SESSION: &[Action] = &[Action::View, Action::Suggest, Action::Drive, Actio
 pub(crate) const SANDBOX: &str = "node";
 pub(crate) const PERSONAL_AGENT: &str = "node";
 
+/// A separate, file-only history namespace; execution checkpoints never have writers.
+pub const FILE_TREE_PREFIX: &str = "files-v1-";
+
+pub fn is_file_tree(id: &str) -> bool {
+    id.strip_prefix(FILE_TREE_PREFIX).is_some_and(|suffix|
+        suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+}
+
 #[rustfmt::skip]
 pub(crate) static KINDS: [ResourceKind; 10] = [
     ResourceKind { name: "session", actions: SESSION, right: "session_right", covers: "session(#0)",
@@ -79,7 +87,7 @@ pub(crate) static KINDS: [ResourceKind; 10] = [
         build: |v| Some(Resource::Folder { path: text(v, 0)? }) },
     ResourceKind { name: "personal agent", actions: &[Action::Read, Action::Submit, Action::Approve, Action::Run, Action::Handoff], right: "agent_right", covers: "personal_agent(#0)",
         build: |_| Some(Resource::PersonalAgent) },
-    ResourceKind { name: "run history", actions: &[Action::Read], right: "history_right", covers: "run_history(#0, #1)",
+    ResourceKind { name: "run history", actions: &[Action::Read, Action::Write], right: "history_right", covers: "run_history(#0, #1)",
         build: |v| Some(Resource::RunHistory { agent: text(v, 0)?, run_id: text(v, 1)? }) },
 ];
 
@@ -151,6 +159,8 @@ impl Scope {
             {
                 fail(Errc::InvalidArgument, "a run history grant needs a canonical agent public key and a nonempty run ID")
             }
+            Resource::RunHistory { run_id, .. } if self.actions.contains(&Action::Write) && !is_file_tree(run_id) =>
+                fail(Errc::InvalidArgument, "execution history grants don't support `write`; select a file workspace"),
             _ => Ok(()),
         }
     }

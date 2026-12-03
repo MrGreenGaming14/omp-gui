@@ -1,6 +1,9 @@
 mod client;
 mod executor;
 mod placement;
+mod source;
+mod source_outbox;
+mod summary;
 
 use crate::protocols::agent::check_delivery_size;
 use crate::client::ClientSubmission;
@@ -74,6 +77,8 @@ impl AgentStore {
         placement::init(&db)?;
         executor::init(&db)?;
         client::init(&db)?;
+        source::init(&db)?;
+        source_outbox::init(&db)?;
         Ok(Self { owner, db: Mutex::new(db) })
     }
 
@@ -89,6 +94,12 @@ impl AgentStore {
         let owner = self.owner();
         let agent: &[u8] = agent.as_bytes();
         let pin = pin.as_ref().map(|hash| hash.as_slice());
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_source_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3)",
+            params![owner, agent, id], |row| row.get::<_, bool>(0),
+        ).map_err(db_error)? {
+            return fail(Errc::Conflict, "submission ID already has different text or input");
+        }
         let inserted = tx.execute(
             "INSERT INTO agent_outbox (owner, agent, submission_id, text) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (owner, agent, submission_id) DO NOTHING",
@@ -96,8 +107,8 @@ impl AgentStore {
         ).map_err(db_error)?;
         if inserted != 0 {
             tx.execute(
-                "INSERT INTO agent_outbox_details (owner, agent, submission_id, pin) VALUES (?1, ?2, ?3, ?4)",
-                params![owner, agent, id, pin],
+                "INSERT INTO agent_outbox_details (owner, agent, submission_id, pin, sequence) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![owner, agent, id, pin, source_outbox::next_sequence(&tx)?],
             ).map_err(db_error)?;
         } else if !tx.query_row(
             "SELECT o.text = ?4 AND d.pin IS ?5 FROM agent_outbox o
@@ -110,12 +121,15 @@ impl AgentStore {
         tx.commit().map_err(db_error)
     }
 
-    pub(crate) fn accepted(&self, agent: NodeId, id: &str, run_id: &str) -> Result<()> {
-        let updated = self.db.locked().execute(
+    pub(crate) fn accepted(&self, agent: NodeId, id: &str, run_id: &str, source_only: bool) -> Result<()> {
+        let update = if source_only {
+            "UPDATE agent_source_outbox SET run_id = ?4 WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3
+             AND (run_id IS NULL OR run_id = ?4)"
+        } else {
             "UPDATE agent_outbox SET run_id = ?4 WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3
-             AND (run_id IS NULL OR run_id = ?4)",
-            params![self.owner(), agent.as_bytes().as_slice(), id, run_id],
-        ).map_err(db_error)?;
+             AND (run_id IS NULL OR run_id = ?4)"
+        };
+        let updated = self.db.locked().execute(update, params![self.owner(), agent.as_bytes().as_slice(), id, run_id]).map_err(db_error)?;
         if updated == 0 { return fail(Errc::Conflict, "receipt does not match the queued submission"); }
         Ok(())
     }
@@ -137,9 +151,11 @@ impl AgentStore {
         let db = self.db.locked();
         // Rows from older versions have no recorded order; show them first by ID.
         let mut stmt = db.prepare(
-            "SELECT o.submission_id, o.text, o.run_id, d.pin FROM agent_outbox o
-             LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id)
-             WHERE o.owner = ?1 AND o.agent = ?2 ORDER BY d.sequence, o.submission_id",
+            "SELECT o.submission_id, o.text, o.run_id, d.pin, 0 AS source_only, d.sequence FROM agent_outbox o
+             LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id) WHERE o.owner = ?1 AND o.agent = ?2
+             UNION ALL
+             SELECT submission_id, text, run_id, version, 1, sequence FROM agent_source_outbox WHERE owner = ?1 AND agent = ?2
+             ORDER BY sequence, submission_id",
         ).map_err(db_error)?;
         let rows = stmt.query_map(params![self.owner(), agent.as_bytes().as_slice()], read_submission).map_err(db_error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_error)
@@ -147,9 +163,11 @@ impl AgentStore {
 
     pub(crate) fn submission(&self, agent: NodeId, id: &str) -> Result<Option<ClientSubmission>> {
         self.db.locked().query_row(
-            "SELECT o.submission_id, o.text, o.run_id, d.pin FROM agent_outbox o
+            "SELECT o.submission_id, o.text, o.run_id, d.pin, 0 FROM agent_outbox o
              LEFT JOIN agent_outbox_details d USING (owner, agent, submission_id)
-             WHERE o.owner = ?1 AND o.agent = ?2 AND o.submission_id = ?3",
+             WHERE o.owner = ?1 AND o.agent = ?2 AND o.submission_id = ?3
+             UNION ALL
+             SELECT submission_id, text, run_id, version, 1 FROM agent_source_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3",
             params![self.owner(), agent.as_bytes().as_slice(), id], read_submission,
         ).optional().map_err(db_error)
     }
@@ -205,6 +223,11 @@ impl AgentStore {
             AgentRequest::Runner(_) => fail(Errc::Protocol, "runner operations require the authenticated runner handler"),
             AgentRequest::Submit { submission_id, text } => self.submit(peer, submission_id, &text, None),
             AgentRequest::SubmitPinned { .. } => fail(Errc::Protocol, "pinned submissions require verified input"),
+            AgentRequest::SubmitSource { submission_id, text, version } => {
+                let pin = InputPin { run_id: crate::source::scope(peer, &submission_id)?,
+                    commit: version.to_vec(), source: peer.as_bytes().to_vec() };
+                self.submit(peer, submission_id, &text, Some(pin))
+            }
             AgentRequest::Read { run_id, after } => self.next_delivery(
                 "SELECT delivery, cursor FROM agent_deliveries
                  WHERE owner = ?1 AND run_id = ?2 AND cursor > ?3 AND runner IS NULL ORDER BY cursor LIMIT 1",
@@ -213,6 +236,11 @@ impl AgentStore {
             AgentRequest::Poll { after } => self.next_delivery(
                 "SELECT d.delivery, d.cursor FROM agent_deliveries d
                  WHERE d.owner = ?1 AND d.runner = ?2 AND d.cursor > ?3
+                 AND NOT EXISTS (
+                     SELECT 1 FROM agent_run_attempts a
+                     WHERE a.owner = d.owner AND a.run_id = d.run_id AND a.assignment_cursor = d.cursor
+                     AND a.phase = 3 AND NOT a.uncertain AND length(a.checkpoint) = 0
+                 )
                  AND NOT EXISTS (
                      SELECT 1 FROM agent_runs r JOIN agent_run_attempts a USING (owner, run_id, attempt_id)
                      WHERE r.owner = d.owner AND r.run_id = d.run_id
@@ -235,9 +263,9 @@ impl AgentStore {
         }
     }
 
-    pub(crate) fn pinned_receipt(&self, client: NodeId, id: &str, text: &str, commit: HistoryHash) -> Result<Option<AgentReceipt>> {
+    pub(crate) fn pinned_receipt(&self, client: NodeId, id: &str, text: &str, scope: &str, commit: HistoryHash) -> Result<Option<AgentReceipt>> {
         // An exact retry can return its original durable receipt without re-reading immutable files.
-        Ok(saved_run(&self.db.locked(), self.owner(), client, id, text, Some(&commit))?
+        Ok(saved_run(&self.db.locked(), self.owner(), client, id, text, Some((scope, &commit)))?
             .map(|run_id| AgentReceipt { submission_id: id.into(), run_id }))
     }
 
@@ -245,8 +273,8 @@ impl AgentStore {
         let owner = self.owner();
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-        let commit = pin.as_ref().map(|p| p.commit.as_slice());
-        let run_id = match saved_run(&tx, owner, client, &submission_id, text, commit)? {
+        let input = pin.as_ref().map(|p| (p.run_id.as_str(), p.commit.as_slice()));
+        let run_id = match saved_run(&tx, owner, client, &submission_id, text, input)? {
             Some(run_id) => run_id,
             None => {
                 let run_id = random_hex(16);
@@ -359,15 +387,16 @@ impl AgentStore {
 }
 
 fn read_submission(row: &Row<'_>) -> rusqlite::Result<ClientSubmission> {
-    Ok(ClientSubmission { submission_id: row.get(0)?, text: row.get(1)?, run_id: row.get(2)?, input: row.get(3)? })
+    Ok(ClientSubmission { submission_id: row.get(0)?, text: row.get(1)?, run_id: row.get(2)?, input: row.get(3)?, source_only: row.get(4)? })
 }
 
-fn saved_run(db: &Connection, owner: &[u8], client: NodeId, id: &str, text: &str, commit: Option<&[u8]>) -> Result<Option<String>> {
+fn saved_run(db: &Connection, owner: &[u8], client: NodeId, id: &str, text: &str, input: Option<(&str, &[u8])>) -> Result<Option<String>> {
+    let (scope, commit) = input.unzip();
     let saved = db.query_row(
-        "SELECT r.run_id, r.text = ?4 AND i.commit_hash IS ?5
+        "SELECT r.run_id, r.text = ?4 AND i.commit_hash IS ?5 AND i.scope IS ?6
          FROM agent_runs r LEFT JOIN agent_run_inputs i USING (owner, run_id)
          WHERE r.owner = ?1 AND r.client = ?2 AND r.submission_id = ?3",
-        params![owner, client.as_bytes().as_slice(), id, text, commit],
+        params![owner, client.as_bytes().as_slice(), id, text, commit, scope],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
     ).optional().map_err(db_error)?;
     match saved {

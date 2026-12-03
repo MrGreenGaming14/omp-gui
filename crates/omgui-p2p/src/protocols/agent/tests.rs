@@ -42,7 +42,7 @@ async fn raw(client: &Node, agent: NodeId, packet: Packet) -> Result<AgentReply>
 }
 
 // Run the unmodified server and forward its grant challenge. Cut only the committed reply.
-async fn lost_receipt(host: &Node, client: &Node, submission: AgentSubmission) -> AgentReceipt {
+async fn lost_receipt(host: &Node, client: &Node, request: AgentRequest) -> AgentReceipt {
     use crate::protocols::handler;
     use crate::transport::{Net, RecvHalf, Router};
     use crate::{DiscoverySource, RelayConfig};
@@ -73,7 +73,7 @@ async fn lost_receipt(host: &Node, client: &Node, submission: AgentSubmission) -
     let net = Net::bind(*host.0.grants.identity.secret_bytes(), host.config().bind, RelayConfig::Off, router).await.unwrap();
     let (udp, tcp) = net.local_addrs();
     client.0.peers.save(&agent, None, &[udp[0], tcp], DiscoverySource::Manual).unwrap();
-    client.agent_call(agent, submission.into()).await.expect_err("a missing receipt is uncertain delivery");
+    client.agent_call(agent, request).await.expect_err("a missing receipt is uncertain delivery");
     let packet = tokio::time::timeout(CALL_TIMEOUT, captured.recv()).await.unwrap().expect("server reply");
     net.close().await;
     let AgentReply::Receipt(receipt) = packet.into_reply(client.key()).unwrap() else { panic!("expected receipt") };
@@ -88,7 +88,7 @@ async fn maestro_receipt_survives_a_lost_reply_and_concurrent_retries() {
     meet(&host, &client).await;
     grant(&host, &client, &[Action::Submit]).await;
     let submission = AgentSubmission::new("summarize");
-    let original = lost_receipt(&host, &client, submission.clone()).await;
+    let original = lost_receipt(&host, &client, submission.clone().into()).await;
     let request = Packet::request(agent, submission.clone().into());
     assert_eq!(original.submission_id, submission.submission_id);
     let wrong_id = AgentReceipt { submission_id: "other".into(), run_id: original.run_id.clone() };
@@ -97,7 +97,7 @@ async fn maestro_receipt_survives_a_lost_reply_and_concurrent_retries() {
         Packet::reply(client.key(), Ok(AgentReply::Receipt(wrong_id))),
         Packet::reply(client.key(), Ok(AgentReply::Recorded)),
     ] {
-        assert_eq!(finish(&client, agent, &request, unexpected).unwrap_err().code, Errc::Protocol);
+        assert_eq!(finish(&client, agent, &request, unexpected).await.unwrap_err().code, Errc::Protocol);
     }
     tokio::join!(host.stop(), client.stop());
     drop((host, client));
@@ -193,6 +193,126 @@ async fn maestro_pinned_receipt_replays_after_reopen_but_content_cannot_change()
     }
     assert_eq!(client.agent_call(agent, request).await.unwrap(), expected);
     tokio::join!(host.stop(), client.stop());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn maestro_recovery_source_receipt_replays_exact_reference_and_kind_after_reopen() {
+    let dirs = [(); 2].map(|_| tempfile::tempdir().unwrap());
+    let (host, client) = tokio::join!(device(dirs[0].path(), 1), device(dirs[1].path(), 2));
+    let agent = host.key();
+    meet(&host, &client).await;
+    let grant_id = grant(&host, &client, &[Action::Submit]).await;
+    let source_file = dirs[1].path().join("private path.txt");
+    let contents = b"owner-local bytes, never a portable attachment\n";
+    std::fs::write(&source_file, contents).unwrap();
+    let version = ring::digest::digest(&ring::digest::SHA256, contents).as_ref().try_into().unwrap();
+    let submission = AgentSubmission { submission_id: "a".repeat(32), text: "count lines".into() };
+    let (id, text) = (&submission.submission_id, &submission.text);
+    let source = |version| AgentRequest::SubmitSource { submission_id: id.clone(), text: text.clone(), version };
+    let portable = AgentRequest::SubmitPinned { submission_id: id.clone(), text: text.clone(), commit: version };
+    let plain: AgentRequest = submission.clone().into();
+
+    assert_eq!(prepare(&client, agent, source(version)).unwrap_err().code, Errc::NotFound);
+    client.queue_source_submission(agent, submission.clone(), source_file.clone()).await.unwrap();
+    client.queue_source_submission(agent, submission.clone(), source_file.clone()).await.unwrap();
+    client.set_active_client_submission(agent, Some(id)).unwrap();
+    assert!(client.pending_agent_submissions(agent).unwrap().is_empty(), "legacy text retries cannot see the source reference");
+    for operation in [plain.clone(), portable.clone(), source([9; 32])] {
+        assert_eq!(prepare(&client, agent, operation).unwrap_err().code, Errc::Conflict);
+    }
+    assert_eq!(client.queue_client_submission(agent, submission.clone(), vec![source_file.clone()]).await.unwrap_err().code,
+        Errc::Conflict, "switching formats may not stage this file");
+    let portable_scope = attachments::scope(agent, client.key(), id).unwrap();
+    assert_eq!(client.0.history.tip(&portable_scope).unwrap(), None);
+
+    let mut malformed = Packet::request(agent, source(version));
+    let Some(Direction::Request(Command { op: Some(Op::SubmitSource(s)) })) = &mut malformed.body else { unreachable!() };
+    s.version.pop();
+    assert_eq!(raw(&client, agent, malformed).await.unwrap_err().code, Errc::Protocol);
+    let receipt = lost_receipt(&host, &client, source(version)).await;
+    assert!(client.client_submissions(agent).unwrap()[0].run_id.is_none());
+    client.stop().await;
+    drop((host, client));
+    std::fs::remove_file(source_file).unwrap();
+
+    let (host, client) = tokio::join!(device(dirs[0].path(), 1), device(dirs[1].path(), 2));
+    meet(&host, &client).await;
+    let saved = client.client_submissions(agent).unwrap().pop().unwrap();
+    assert_eq!((saved.source_only, saved.input, saved.run_id), (true, Some(version), None));
+    assert_eq!(client.active_client_submission(agent).unwrap().as_deref(), Some(id.as_str()));
+    let (left, right) = tokio::join!(client.deliver_client_submission(agent, id), client.deliver_client_submission(agent, id));
+    assert_eq!((left.unwrap(), right.unwrap()), (receipt.clone(), receipt.clone()), "delivery reuses the reference, not current bytes");
+    assert!(client.0.agent.source_receipt_matches(agent, id, &receipt.run_id).unwrap());
+    let changed_text = AgentRequest::SubmitSource { submission_id: id.clone(), text: "edited prompt".into(), version };
+    for operation in [plain, portable, source([9; 32]), changed_text] {
+        assert_eq!(raw(&client, agent, Packet::request(agent, operation)).await.unwrap_err().code, Errc::Conflict,
+            "typed conflicts must be detected on the authority independently of the client queue");
+    }
+    assert_eq!(raw(&client, agent, Packet::request(agent, source(version))).await.unwrap(), AgentReply::Receipt(receipt));
+
+    let other_id = "b".repeat(32);
+    let portable_version = attachments::snapshot(&client, agent, &other_id, vec![
+        HistoryEntry { kind: EntryKind::Input, name: "input.txt".into(), data: b"separate portable file".to_vec() }
+    ]).unwrap();
+    attachments::upload(&client, agent, &other_id, portable_version).await.unwrap();
+    let request = AgentRequest::SubmitPinned { submission_id: other_id.clone(), text: text.clone(), commit: portable_version };
+    assert!(matches!(raw(&client, agent, Packet::request(agent, request)).await.unwrap(), AgentReply::Receipt(_)));
+    let collision = AgentRequest::SubmitSource { submission_id: other_id, text: text.clone(), version: portable_version };
+    assert_eq!(raw(&client, agent, Packet::request(agent, collision)).await.unwrap_err().code, Errc::Conflict);
+    host.revoke_grant(&grant_id).await.unwrap();
+    assert_eq!(raw(&client, agent, Packet::request(agent, source(version))).await.unwrap_err().code, Errc::PermissionDenied,
+        "an exact source replay still requires live submit access");
+    tokio::join!(host.stop(), client.stop());
+}
+
+#[test]
+fn maestro_recovery_old_client_cannot_decode_source_submission_or_assignment() {
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyPacket {
+        #[prost(bytes = "vec", tag = "1")] destination: Vec<u8>,
+        #[prost(message, optional, tag = "2")] command: Option<LegacyCommand>,
+        #[prost(message, optional, tag = "3")] answer: Option<LegacyAnswer>,
+    }
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyCommand {
+        #[prost(oneof = "LegacyOp", tags = "2,9")] op: Option<LegacyOp>,
+    }
+    #[derive(Clone, PartialEq, prost::Oneof)]
+    enum LegacyOp {
+        #[prost(message, tag = "2")] Submit(AgentSubmission),
+        #[prost(message, tag = "9")] SubmitPinned(super::messages::PinnedSubmission),
+    }
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyAnswer {
+        #[prost(oneof = "LegacyOutcome", tags = "4")] outcome: Option<LegacyOutcome>,
+    }
+    #[derive(Clone, PartialEq, prost::Oneof)]
+    enum LegacyOutcome {
+        #[prost(message, tag = "4")] Delivery(AgentDelivery),
+    }
+
+    let agent = iroh::SecretKey::from_bytes(&[1; 32]).public();
+    let submission_id = "a".repeat(32);
+    let text = "include one file".to_owned();
+    let digest = [7; 32];
+    let decode = |request| LegacyPacket::decode(Packet::request(agent, request).encode_to_vec().as_slice()).unwrap().command.unwrap().op;
+    assert!(matches!(decode(AgentRequest::Submit { submission_id: submission_id.clone(), text: text.clone() }), Some(LegacyOp::Submit(_))));
+    assert!(matches!(decode(AgentRequest::SubmitPinned { submission_id: submission_id.clone(), text: text.clone(), commit: digest }),
+        Some(LegacyOp::SubmitPinned(_))));
+    assert!(decode(AgentRequest::SubmitSource { submission_id: submission_id.clone(), text: text.clone(), version: digest }).is_none(),
+        "a pre-source authority sees no recognized operation and must reject the request");
+
+    let mut spec = TaskSpec { adapter: "index".into(), model: "local".into(), ..TaskSpec::default() };
+    let delivery = |spec| AgentReply::Delivery(AgentDelivery { cursor: 1, run_id: "run".into(), attempt_id: "attempt".into(),
+        body: Some(DeliveryBody::Managed(crate::ManagedAssignment { text: text.clone(), spec: Some(spec), resume: None })) });
+    let legacy_outcome = |packet: &Packet| LegacyPacket::decode(packet.encode_to_vec().as_slice()).unwrap().answer.unwrap().outcome;
+    assert!(matches!(legacy_outcome(&Packet::reply(agent, Ok(delivery(spec.clone())))), Some(LegacyOutcome::Delivery(_))));
+    spec.inputs.push(crate::InputPin { run_id: crate::source::scope(agent, &submission_id).unwrap(),
+        source: agent.as_bytes().to_vec(), commit: digest.to_vec() });
+    let assigned = delivery(spec);
+    let source_only = Packet::reply(agent, Ok(assigned.clone()));
+    assert!(legacy_outcome(&source_only).is_none(), "a legacy Poll decoder must reject a source-only assignment");
+    assert_eq!(source_only.into_reply(agent).unwrap(), assigned);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

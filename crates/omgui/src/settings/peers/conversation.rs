@@ -22,6 +22,9 @@ const MAX_ATTACHMENTS: usize = 4;
 const FRESH_FOR: Duration = Duration::from_secs(25);
 type Answer<T> = Result<T, String>;
 
+#[derive(Clone, Copy, Debug)]
+pub enum AttachmentKind { Portable, SourceOnly }
+
 #[derive(Default)]
 pub(crate) struct State {
     generation: u64,
@@ -36,6 +39,12 @@ struct Conversation {
     watches: HashMap<String, Watch>,
     draft: text_editor::Content,
     attachments: Vec<PathBuf>,
+    source: Option<PathBuf>,
+    confirm_source_revocation: Option<String>,
+    revoking_source: Option<String>,
+    source_access: Option<Answer<bool>>,
+    summarizing_source: Option<String>,
+    source_summary: Option<(String, Answer<String>)>,
     chooser: bool,
     queuing: bool,
     delivering: Option<String>,
@@ -55,11 +64,16 @@ pub enum Msg {
     Tick,
     Refresh,
     Edit(text_editor::Action),
-    Attach,
+    Attach(AttachmentKind),
     RemoveAttachment(usize),
+    RemoveSource,
+    ConfirmSourceRevocation(Option<String>),
+    RevokeSource(String),
+    SummarizeSource(String),
     Submit,
     Select(String),
     RetryDelivery(String),
+    RepairResult { run: String, pin: omgui_p2p::HistoryHash },
     Answer { run: String, decision: String, allow: bool },
     Filename { run: String, name: String, value: String },
     Download { run: String, name: String },
@@ -68,7 +82,9 @@ pub enum Msg {
 
 #[derive(Clone, Debug)]
 pub enum Completion {
-    Attachment(Answer<Option<PathBuf>>),
+    Attachment(AttachmentKind, Answer<Option<PathBuf>>),
+    SourceRevoked(String, Answer<()>),
+    SourceSummarized(String, Answer<String>),
     Queued(Answer<String>, u64),
     Delivered(String, Answer<AgentReceipt>),
     Polled(Box<Sample>),
@@ -144,6 +160,8 @@ impl Conversation {
         Self {
             peer, requests: Vec::new(), selected: None, selection: 0, watches: HashMap::new(),
             draft: text_editor::Content::new(), attachments: Vec::new(), chooser: false, queuing: false,
+            source: None, confirm_source_revocation: None, revoking_source: None, source_access: None,
+            summarizing_source: None, source_summary: None,
             delivering: None, failed_delivery: HashMap::new(), rights: None, rights_checked: None, connection_error: None,
             local_error: None, polling: false, next_poll: Instant::now(), failures: 0,
         }
@@ -157,6 +175,8 @@ impl Conversation {
                     // The SDK lists oldest first; an explicit earlier selection still wins.
                     let latest = self.requests.last().map(|s| s.submission_id.clone());
                     self.select(node, latest);
+                } else {
+                    self.refresh_source_access(node);
                 }
             }
             Err(error) => self.local_error = Some(format!("Can't read requests on this device: {error}")),
@@ -170,7 +190,14 @@ impl Conversation {
         }
         self.selected = id;
         self.selection += 1;
+        self.confirm_source_revocation = None;
+        self.refresh_source_access(node);
         self.next_poll = Instant::now();
+    }
+
+    fn refresh_source_access(&mut self, node: &Node) {
+        self.source_access = self.selected().filter(|request| request.source_only)
+            .map(|request| node.source_is_revoked(self.peer, &request.submission_id).map_err(|error| error.to_string()));
     }
 
     fn selected(&self) -> Option<&ClientSubmission> {
@@ -190,6 +217,25 @@ impl Conversation {
 
     fn can_queue(&self) -> bool {
         self.live_rights().is_none_or(|rights| rights.contains(&Action::Submit)) && !self.queuing && !self.chooser
+    }
+
+    fn can_attach(&self, kind: AttachmentKind) -> bool {
+        self.can_queue() && self.source.is_none() && match kind {
+            AttachmentKind::Portable => self.attachments.len() < MAX_ATTACHMENTS,
+            AttachmentKind::SourceOnly => self.attachments.is_empty(),
+        }
+    }
+
+    fn can_revoke_source(&self, id: &str) -> bool {
+        self.revoking_source.is_none() && matches!(self.source_access, Some(Ok(false)))
+            && self.selected().is_some_and(|request| request.source_only && request.submission_id == id)
+    }
+
+    fn can_summarize_source(&self, request: &ClientSubmission) -> bool {
+        self.selected.as_deref() == Some(request.submission_id.as_str()) && request.source_only && request.run_id.is_some()
+            && matches!(self.source_access, Some(Ok(false))) && self.revoking_source.is_none()
+            && self.confirm_source_revocation.is_none() && self.summarizing_source.is_none()
+            && self.has(Action::Submit) && self.has(Action::Run)
     }
 
     fn can_decide(&self, run: &str, watch: &Watch, attempt: &str, decision: &AgentDecision) -> bool {
@@ -271,15 +317,45 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             drive(app, true)
         }
         Msg::Edit(action) if !c.queuing => { c.draft.perform(action); Task::none() }
-        Msg::Attach if c.can_queue() && c.attachments.len() < MAX_ATTACHMENTS => {
+        Msg::Attach(kind) if c.can_attach(kind) => {
             c.chooser = true;
             c.local_error = None;
             let start = app.shell.workspace.cwd.clone();
-            work(generation, peer, async move { Completion::Attachment(dialogs::open_file(start, "*").await) })
+            work(generation, peer, async move { Completion::Attachment(kind, dialogs::open_file(start, "*").await) })
         }
         Msg::RemoveAttachment(index) if !c.queuing && index < c.attachments.len() => {
             c.attachments.remove(index);
             Task::none()
+        }
+        Msg::RemoveSource if !c.queuing && !c.chooser => {
+            c.source = None;
+            Task::none()
+        }
+        Msg::ConfirmSourceRevocation(id) => {
+            c.confirm_source_revocation = id.filter(|id| c.can_revoke_source(id));
+            Task::none()
+        }
+        Msg::RevokeSource(id) if c.confirm_source_revocation.as_deref() == Some(id.as_str()) && c.can_revoke_source(&id) => {
+            c.confirm_source_revocation = None;
+            c.revoking_source = Some(id.clone());
+            c.local_error = None;
+            work(generation, peer, async move {
+                let result = {
+                    let id = id.clone();
+                    tokio::task::spawn_blocking(move || node.revoke_source(peer, &id)).await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result.map_err(|error| error.to_string()))
+                };
+                Completion::SourceRevoked(id, result)
+            })
+        }
+        Msg::SummarizeSource(id) if c.selected().is_some_and(|request| request.submission_id == id && c.can_summarize_source(request)) => {
+            c.summarizing_source = Some(id.clone());
+            c.source_summary = None;
+            work(generation, peer, async move {
+                let result = node.run_source_summary(peer, &id).await.map_err(|error| error.to_string());
+                Completion::SourceSummarized(id, result)
+            })
         }
         Msg::Submit if c.can_queue() => {
             let text = c.draft.text();
@@ -287,14 +363,24 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             c.local_error = None;
             c.queuing = true;
             let paths = c.attachments.clone();
+            let source = c.source.clone();
             let selection = c.selection;
             let submission_id = random_hex(16);
             let submission = AgentSubmission { submission_id: submission_id.clone(), text };
             work(generation, peer, async move {
-                let result = node.queue_client_submission(peer, submission, paths).await
-                    .map(|()| submission_id).map_err(|error| error.to_string());
+                let queued = match source {
+                    Some(path) => node.queue_source_submission(peer, submission, path).await,
+                    None => node.queue_client_submission(peer, submission, paths).await,
+                };
+                let result = queued.map(|()| submission_id).map_err(|error| error.to_string());
                 Completion::Queued(result, selection)
             })
+        }
+        Msg::RepairResult { run, pin } if c.active_run() == Some(run.as_str()) && c.watches.get(&run)
+            .and_then(|watch| watch.state.as_ref()).is_some_and(|state| state.phase() == RunPhase::Completed && state.checkpoint == pin) =>
+        {
+            let run = omgui_p2p::HistoryRun { agent: peer, run_id: run };
+            super::recovery::prepare_repair(app, &run, pin)
         }
         Msg::Select(id) if c.requests.iter().any(|s| s.submission_id == id) => {
             c.select(&node, Some(id));
@@ -362,10 +448,14 @@ fn finished(app: &mut App, generation: u64, peer: NodeId, result: Completion) ->
     }
     let mut force = false;
     match result {
-        Completion::Attachment(choice) => {
+        Completion::Attachment(kind, choice) => {
             c.chooser = false;
             match choice {
-                Ok(Some(path)) if c.attachments.len() < MAX_ATTACHMENTS && !c.attachments.contains(&path) => c.attachments.push(path),
+                Ok(Some(path)) => match kind {
+                    AttachmentKind::Portable if !c.attachments.contains(&path) => c.attachments.push(path),
+                    AttachmentKind::SourceOnly => c.source = Some(path),
+                    AttachmentKind::Portable => {}
+                },
                 Ok(_) => {}
                 Err(error) => c.local_error = Some(error),
             }
@@ -376,12 +466,32 @@ fn finished(app: &mut App, generation: u64, peer: NodeId, result: Completion) ->
                 Ok(id) => {
                     c.draft = text_editor::Content::new();
                     c.attachments.clear();
+                    c.source = None;
                     if selection == c.selection { c.select(&node, Some(id)); }
                     c.reload(&node);
                     force = true;
                 }
                 Err(error) => c.local_error = Some(format!("Couldn't queue the request: {error}")),
             }
+        }
+        Completion::SourceRevoked(id, result) => {
+            c.revoking_source = None;
+            match result {
+                Ok(()) if c.selected.as_deref() == Some(id.as_str()) => c.source_access = Some(Ok(true)),
+                Ok(()) => {}
+                Err(error) => c.local_error = Some(format!("Couldn't revoke source access: {error}")),
+            }
+            force = true;
+        }
+        Completion::SourceSummarized(id, result) => {
+            c.summarizing_source = None;
+            if let Some(run) = c.requests.iter().find(|request| request.submission_id == id).and_then(|request| request.run_id.as_ref())
+                && let Some(watch) = c.watches.get_mut(run)
+            {
+                watch.results_error = None;
+            }
+            c.source_summary = Some((id, result));
+            force = true;
         }
         Completion::Delivered(id, result) => {
             c.delivering = None;

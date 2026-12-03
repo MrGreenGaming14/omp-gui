@@ -6,7 +6,7 @@ use crate::kit::widgets::{action, check, confirm, dot, field, label, menu_row, p
 use iced::widget::{Column, button, column, row, rule};
 use iced::{Alignment, Element, Fill};
 use omgui_p2p::{Availability, DiscoverySource, Endpoint, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
-use omgui_trust::{Action, GrantId, Resource, Scope};
+use omgui_trust::{Action, GrantId, Resource, Scope, is_file_tree};
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::time::ago;
 use omgui_updater::model::Standing;
@@ -31,6 +31,7 @@ omgui_util::str_enum! {
         ActAsRunner => "Act as runner",
         AuthorizeHandoff => "Authorize handoff",
         ReadHistory => "Read history",
+        EditFiles => "Edit files offline",
     }
 }
 
@@ -45,7 +46,8 @@ impl Permission {
             (Resource::PersonalAgent, Self::AuthorizeHandoff) => &[A::Handoff],
             (Resource::PersonalAgent, _) | (_, Self::ReadUpdates | Self::SubmitRequests | Self::ApproveActions | Self::ActAsRunner | Self::AuthorizeHandoff) => return None,
             (Resource::RunHistory { .. }, Self::ReadHistory) => &[A::Read],
-            (Resource::RunHistory { .. }, _) | (_, Self::ReadHistory) => return None,
+            (Resource::RunHistory { run_id, .. }, Self::EditFiles) if is_file_tree(run_id) => &[A::Read, A::Write],
+            (Resource::RunHistory { .. }, _) | (_, Self::ReadHistory | Self::EditFiles) => return None,
             (Resource::Sandbox, Self::Drive) => &[A::Exec],
             (Resource::Sandbox, _) => return None,
             (Resource::Folder { .. } | Resource::Ssh { .. }, Self::View) => &[A::Read],
@@ -121,7 +123,11 @@ impl Snapshot {
         if matches!(scope.resource, Resource::Prompt { .. }) && g.scopes.iter().any(future) { name.push_str(" and every session from now on"); }
         let a = &scope.actions;
         let permission = if scope.resource == Resource::PersonalAgent { Cow::Owned(agent_rights(|action| a.contains(action))) }
-            else if matches!(scope.resource, Resource::RunHistory { .. }) { Cow::Borrowed(Permission::ReadHistory.as_str()) }
+            else if matches!(scope.resource, Resource::RunHistory { .. }) {
+                Cow::Borrowed(if Permission::EditFiles.actions(&scope.resource).is_some() && a.contains(&Action::Write) {
+                    Permission::EditFiles.as_str()
+                } else { Permission::ReadHistory.as_str() })
+            }
             else if [Action::Drive, Action::Exec, Action::Write].iter().any(|p| a.contains(p)) { Cow::Borrowed("drive") }
             else if a.contains(&Action::Suggest) { Cow::Borrowed("suggest") } else if a.contains(&Action::Fork) { Cow::Borrowed("fork") } else { Cow::Borrowed("view") };
         let end = if g.ended {
@@ -157,6 +163,7 @@ pub struct Panel {
     pub(crate) rename: Option<(NodeId, String)>,
     form: GrantForm,
     pub(crate) extra: Vec<(Resource, String)>,
+    pub(super) recovery: super::recovery::State,
 }
 
 struct GrantForm {
@@ -250,9 +257,16 @@ impl Panel {
         }
     }
 
+    fn can_grant(&self, resource: &Resource, permission: Permission) -> bool {
+        permission.actions(resource).is_some() && (permission != Permission::EditFiles ||
+            matches!(resource, Resource::RunHistory { agent, .. } if self.data.status.as_ref()
+                .is_some_and(|status| omgui_trust::PublicKey::from(status.key).to_string() == *agent)))
+    }
+
     pub(crate) fn grant(&self, node: Node) -> Option<impl Future<Output = Result<()>> + Send + 'static + use<>> {
         let peer = self.selected.filter(|k| self.is_peer(*k))?;
         if !self.form.ready() { return None; }
+        if !self.can_grant(self.form.resource.as_ref()?, self.form.permission) { return None; }
         let (r, p, ttl, future) = (self.form.resource.clone()?, self.form.permission, self.form.ttl()?, self.form.future);
         let reshare = self.form.can_reshare() && self.form.reshare;
         Some(async move {
@@ -297,7 +311,8 @@ impl Panel {
             Edit::ResourceFilter(s) => self.resource_filter = s,
             Edit::Resource(r) if self.form.resource.as_ref() == Some(&r) || self.data.resources.iter().any(|(key, _)| key == &r) => self.select_resource(r),
             Edit::Resource(_) => {}
-            Edit::Permission(p) => self.form.permission = p,
+            Edit::Permission(p) if self.form.resource.as_ref().is_some_and(|r| self.can_grant(r, p)) => self.form.permission = p,
+            Edit::Permission(_) => {}
             Edit::Ttl(s) => self.form.ttl_hours = s,
             Edit::Reshare(b) => self.form.reshare = b,
             Edit::FutureSessions(b) => self.form.future = b,
@@ -320,7 +335,7 @@ impl Panel {
         let near_add = column![field("Public key", &self.add_key, |s| M::Edit(Edit::Key(s))), field("Address (optional)", &self.add_address, |s| M::Edit(Edit::Address(s)))];
         let near_add = near_add.push((!valid && !self.add_key.trim().is_empty()).then(|| label("Invalid public key", T::Caption, Tone::Danger))).push(action("Add peer", B::Primary, valid.then_some(M::AddPeer)));
         let divider = || rule::horizontal(1).style(style::rule);
-        scroll(column![self.node(), divider(), section(None, "Peers", peers.spacing(sp(S::S))), section(None, "Discovered nearby", near.spacing(sp(S::S))), section(None, "Add by public key", near_add.spacing(sp(S::S))), divider(), self.sessions(), self.folders(), divider(), self.grants(), divider(), self.received()].spacing(sp(S::M)))
+        scroll(column![self.node(), divider(), self.recovery.view(), divider(), section(None, "Peers", peers.spacing(sp(S::S))), section(None, "Discovered nearby", near.spacing(sp(S::S))), section(None, "Add by public key", near_add.spacing(sp(S::S))), divider(), self.sessions(), self.folders(), divider(), self.grants(), divider(), self.received()].spacing(sp(S::M)))
     }
 
     fn node(&self) -> Element<'_, M> {
@@ -464,7 +479,7 @@ impl Panel {
         let mut col = column![caption("Resource"), filter, hidden].extend(matching.iter().take(ROWS).map(|(r, l)| choice(r, l.clone()))).push(more).push(folder);
         if let Some(resource) = &f.resource {
             col = col.push(matches!(resource, Resource::Prompt { .. }).then(|| check(f.future, "Include every future session", |b| M::Edit(Edit::FutureSessions(b)))));
-            col = col.push(caption("Permission")).extend(Permission::ALL.iter().filter(|p| p.actions(resource).is_some()).map(|&p| menu_row(None, p.as_str(), f.permission == p, M::Edit(Edit::Permission(p)))));
+            col = col.push(caption("Permission")).extend(Permission::ALL.iter().filter(|&&p| self.can_grant(resource, p)).map(|&p| menu_row(None, p.as_str(), f.permission == p, M::Edit(Edit::Permission(p)))));
             if f.ssh() && !f.ssh_confirmed {
                 col = col.push(caption("SSH access is off until explicitly confirmed.")).push(action("Enable SSH grant", B::Ghost, Some(M::Edit(Edit::Ask(Some(Confirm::Ssh))))));
                 col = col.push((self.confirm == Some(Confirm::Ssh)).then(|| confirm("Allow this peer to request SSH access through this node?", "Confirm SSH access", "Cancel", Some(M::Confirm), M::Edit(Edit::Ask(None)))));

@@ -146,6 +146,18 @@ impl GrantStore {
         if spec.reshare && spec.scopes.iter().any(|scope| matches!(scope.resource, Resource::RunHistory { .. })) {
             return fail(Errc::InvalidArgument, "run history grants may not be re-shared");
         }
+        for scope in &spec.scopes {
+            if let Resource::RunHistory { agent, .. } = &scope.resource && scope.actions.contains(&crate::Action::Write) {
+                if *agent != issuer.public_key().to_string() {
+                    return crate::denied("only the workspace authority can enroll a file writer");
+                }
+                // A writer shows its authority-signed credential to other readers at sync.
+                // Never disclose facts about unrelated resources in that proof.
+                if spec.scopes.len() != 1 {
+                    return fail(Errc::InvalidArgument, "issue file workspace editing as a separate grant");
+                }
+            }
+        }
         let expires_ms = spec.token_expiry(id, now_ms)?;
         let token = mint(issuer, id, &holder, &spec.scopes, expires_ms, spec.reshare)?;
         Ok(IssuedGrant { id: id.clone(), holder, token, expires_ms })

@@ -16,6 +16,8 @@ pub struct ClientSubmission {
     pub text: String,
     pub run_id: Option<String>,
     pub input: Option<HistoryHash>,
+    /// The input is an exact owner-only source digest, not a portable history commit.
+    pub source_only: bool,
 }
 
 impl Node {
@@ -34,7 +36,7 @@ impl Node {
                 None
             } else {
                 if let Some(saved) = node.0.agent.submission(agent, &s.submission_id)?
-                    && (saved.text != s.text || saved.input.is_none()) {
+                    && (saved.text != s.text || saved.input.is_none() || saved.source_only) {
                     return fail(Errc::Conflict, "submission ID already has different request content");
                 }
                 attachments::scope(agent, node.key(), &s.submission_id)?;
@@ -45,6 +47,17 @@ impl Node {
         }).await?
     }
 
+    /// Record permission and the exact version of one file without uploading or staging its bytes.
+    pub async fn queue_source_submission(&self, agent: NodeId, s: AgentSubmission, path: PathBuf) -> Result<()> {
+        agent::validate_source_submission(&s.submission_id, &s.text)?;
+        let node = self.clone();
+        tokio::task::spawn_blocking(move || {
+            node.pin_source_with(agent, &s.submission_id, &path, |tx, version| {
+                node.0.agent.queue_source(tx, agent, &s.submission_id, &s.text, version)
+            }).map(|_| ())
+        }).await?
+    }
+
     /// Deliver exactly the locally recorded request. A failed transfer leaves it available for retry.
     pub async fn deliver_client_submission(&self, agent: NodeId, id: &str) -> Result<AgentReceipt> {
         let saved = self.0.agent.submission(agent, id)?
@@ -52,12 +65,14 @@ impl Node {
         if let Some(run_id) = saved.run_id {
             return Ok(AgentReceipt { submission_id: saved.submission_id, run_id });
         }
-        let request = match saved.input {
-            Some(commit) => {
+        let request = match (saved.source_only, saved.input) {
+            (true, Some(version)) => AgentRequest::SubmitSource { submission_id: saved.submission_id, text: saved.text, version },
+            (true, None) => return fail(Errc::Corrupt, "the queued source reference has no version"),
+            (false, Some(commit)) => {
                 attachments::upload(self, agent, id, commit).await?;
                 AgentRequest::SubmitPinned { submission_id: saved.submission_id, text: saved.text, commit }
             }
-            None => AgentRequest::Submit { submission_id: saved.submission_id, text: saved.text },
+            (false, None) => AgentRequest::Submit { submission_id: saved.submission_id, text: saved.text },
         };
         // agent_call checks the addressed receipt and persists its run ID before returning.
         match self.agent_call(agent, request).await? {

@@ -7,7 +7,7 @@ mod token;
 mod tests;
 
 pub use key::{Challenge, KeySource, NodeIdentity, Proof, PublicKey, load_app_identity, prove};
-pub use scope::{Action, Request, Resource, Scope, SessionFacts, Target, turn_of};
+pub use scope::{Action, FILE_TREE_PREFIX, Request, Resource, Scope, SessionFacts, Target, is_file_tree, turn_of};
 pub use store::{GrantSpec, GrantStore, IssuedGrant, IssuedRecord, Narrowing, ReceivedGrant};
 pub use token::{GrantId, Link, VerifiedGrant};
 

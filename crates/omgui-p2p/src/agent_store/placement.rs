@@ -49,6 +49,9 @@ impl AgentStore {
     pub(crate) fn set_default_plan(&self, spec: Option<&TaskSpec>) -> Result<()> {
         let owner = self.owner();
         if let Some(spec) = spec {
+            if spec.inputs.iter().any(|pin| crate::source::is_source(&pin.run_id)) {
+                return fail(Errc::InvalidArgument, "a default plan cannot select an owner-only source");
+            }
             spec.validate()?;
             self.db.locked().execute(
                 "INSERT INTO agent_default_plan VALUES (?1, ?2) ON CONFLICT (owner) DO UPDATE SET spec = excluded.spec",
@@ -66,14 +69,15 @@ impl AgentStore {
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let row = tx.query_row(
-            "SELECT r.runner IS NOT NULL, p.spec, length(CAST(r.text AS BLOB)), i.scope, i.commit_hash
+            "SELECT r.runner IS NOT NULL, p.spec, length(CAST(r.text AS BLOB)), i.scope, i.commit_hash, r.client
              FROM agent_runs r LEFT JOIN agent_run_plans p USING (owner, run_id)
              LEFT JOIN agent_run_inputs i USING (owner, run_id)
              WHERE r.owner = ?1 AND r.run_id = ?2",
             params![owner, run_id], |r| {
                 let scope: Option<String> = r.get(3)?;
                 let pin = scope.map(|run_id| -> rusqlite::Result<_> {
-                    Ok(InputPin { run_id, commit: r.get(4)?, source: owner.to_vec() })
+                    let source = if crate::source::is_source(&run_id) { r.get(5)? } else { owner.to_vec() };
+                    Ok(InputPin { run_id, commit: r.get(4)?, source })
                 }).transpose()?;
                 Ok((r.get::<_, bool>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, i64>(2)?, pin))
             },
@@ -96,7 +100,7 @@ impl AgentStore {
     }
 
     pub(crate) fn may_read_input(&self, peer: NodeId, scope: &HistoryRun) -> Result<bool> {
-        if scope.agent != self.owner { return Ok(false); }
+        if scope.agent != self.owner || crate::source::is_source(&scope.run_id) { return Ok(false); }
         self.db.locked().query_row(
             "SELECT EXISTS (
                 SELECT 1 FROM agent_run_inputs i JOIN agent_runs r USING (owner, run_id)
@@ -109,7 +113,7 @@ impl AgentStore {
     }
 
     pub(crate) fn may_quote_input(&self, task: &str, scope: &HistoryRun, pin: HistoryHash) -> Result<bool> {
-        if scope.agent != self.owner { return Ok(false); }
+        if scope.agent != self.owner || crate::source::is_source(&scope.run_id) { return Ok(false); }
         self.db.locked().query_row(
             "SELECT EXISTS (
                 SELECT 1 FROM agent_run_inputs i JOIN agent_runs r USING (owner, run_id)
@@ -152,10 +156,16 @@ impl AgentStore {
         let mut state = current_state(&tx, owner, run_id)?;
         if handoff.is_none() && state.phase != WAITING { return Ok(state); }
         let spec = load_spec(&tx, owner, run_id)?;
-        let (now, target) = (now_ms(), handoff.map(|h| h.target.as_slice()));
-        let candidate = match reservations(&tx, owner, &spec)? {
-            Ok(usage) => choose(&spec, bids, now, target, &usage, &enrolled, fallback),
-            Err(reason) => Err(reason),
+        let source_owner = spec.source_owner()?;
+        let target = source_owner.as_ref().map(|key| key.as_bytes().as_slice()).or_else(|| handoff.map(|h| h.target.as_slice()));
+        let now = now_ms();
+        let candidate = if source_owner.is_some_and(|owner| !bids.iter().any(|(peer, bid, _)| *peer == owner && bid.reason.is_empty())) {
+            Err(fallback)
+        } else {
+            match reservations(&tx, owner, &spec)? {
+                Ok(usage) => choose(&spec, bids, now, target, &usage, &enrolled, fallback),
+                Err(reason) => Err(reason),
+            }
         };
         let (runner, bid) = match candidate {
             Ok(winner) => winner,
@@ -259,6 +269,12 @@ pub(super) fn plan_submission(db: &Connection, owner: &[u8], run_id: &str, text_
 }
 
 fn bind_input(spec: &mut TaskSpec, pin: Option<InputPin>) -> Result<bool> {
+    let source = pin.as_ref().filter(|p| crate::source::is_source(&p.run_id));
+    if spec.inputs.iter().any(|p| {
+        if let Some(source) = source { p != source } else { crate::source::is_source(&p.run_id) }
+    }) {
+        return fail(Errc::Conflict, "an owner-only task must use just the exact accepted source");
+    }
     let Some(pin) = pin else { return Ok(false); };
     let mut missing = true;
     for other in spec.inputs.iter().filter(|p| p.run_id == pin.run_id) {
@@ -307,6 +323,9 @@ fn current_state(db: &Connection, owner: &[u8], run_id: &str) -> Result<RunState
 
 fn verify_handoff(db: &Connection, owner: &[u8], h: &Handoff) -> Result<Option<RunState>> {
     h.validate()?;
+    if load_spec(db, owner, &h.run_id)?.source_owner()?.is_some_and(|source| source.as_bytes().as_slice() != h.target) {
+        return fail(Errc::PermissionDenied, "only the source owner can run this task");
+    }
     let saved = db.query_row(
         "SELECT s.phase, s.runner, s.attempt_id, s.checkpoint, s.reason, s.last_step, s.confirmed_ms, s.uncertain, p.checkpoint
          FROM agent_run_attempts s JOIN agent_run_attempts p
@@ -794,5 +813,53 @@ mod tests {
         };
         requirements.inputs.push(pin);
         assert_eq!(store.spec(&receipt.run_id).unwrap(), requirements);
+    }
+
+    #[test]
+    fn maestro_recovery_source_plans_keep_authenticated_owner_in_both_plan_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("agent.sqlite");
+        let (agent, file_owner, other) = (peer(1), peer(2), peer(3));
+        let store = AgentStore::open(&db, agent).unwrap();
+        let requirements = spec(&[]);
+        let version = [5; 32];
+        let submit_source = |store: &AgentStore, digit: &str| {
+            let submission_id = digit.repeat(32);
+            let pin = InputPin { run_id: crate::source::scope(file_owner, &submission_id).unwrap(),
+                commit: version.to_vec(), source: file_owner.as_bytes().to_vec() };
+            let AgentReply::Receipt(r) = store.apply(file_owner, AgentRequest::SubmitSource {
+                submission_id, text: "derive metadata".into(), version,
+            }).unwrap() else { panic!("expected source receipt"); };
+            (r.run_id, pin)
+        };
+        store.set_default_plan(Some(&requirements)).unwrap();
+        let (automatic, auto_pin) = submit_source(&store, "a");
+        store.set_default_plan(None).unwrap();
+        let (manual, manual_pin) = submit_source(&store, "b");
+        assert_eq!(store.assign(&manual, other).unwrap_err().code, Errc::Conflict, "legacy assignment may not drop a source");
+        let plain = submit(&store, "text-only", "no source".into());
+        drop(store);
+
+        let store = AgentStore::open(&db, agent).unwrap();
+        assert_eq!(store.spec(&automatic).unwrap().inputs, [auto_pin]);
+        let mut forged = requirements.clone();
+        forged.inputs.push(InputPin { commit: vec![8; 32], ..manual_pin.clone() });
+        assert_eq!(store.plan(&manual, forged).unwrap_err().code, Errc::Conflict);
+        let mut graft = requirements.clone();
+        graft.inputs.push(manual_pin.clone());
+        assert_eq!(store.plan(&plain, graft).unwrap_err().code, Errc::Conflict, "local plans cannot borrow another submission's source");
+        assert_eq!(store.plan(&manual, requirements).unwrap().inputs, [manual_pin.clone()]);
+        drop(store);
+
+        let store = AgentStore::open(&db, agent).unwrap();
+        assert_eq!(store.spec(&manual).unwrap().inputs, [manual_pin]);
+        let waiting = store.place(&manual, None, &[(other, bid(), 1)], "waiting for owner", |_| true).unwrap();
+        assert_eq!(waiting.phase, WAITING);
+        let assigned = store.place(&manual, None, &[(other, bid(), 1), (file_owner, bid(), 10)], "", |_| true).unwrap();
+        assert_eq!(assigned.runner.as_slice(), file_owner.as_bytes());
+        assert_eq!(store.apply(other, AgentRequest::Poll { after: 0 }).unwrap(), AgentReply::Empty);
+        let handoff = Handoff { run_id: manual, previous: assigned.attempt_id, checkpoint: vec![9; 32],
+            target: other.as_bytes().to_vec(), source: file_owner.as_bytes().to_vec() };
+        assert_eq!(store.handoff_replay(&handoff).unwrap_err().code, Errc::PermissionDenied);
     }
 }

@@ -221,6 +221,10 @@ impl VerifiedGrant {
             Target::RunHistory { .. } => "run history",
         };
         let not_granted = || Error::new(Errc::PermissionDenied, format!("the grant has no `{action}` right on this {resource}"));
+        if let Target::RunHistory { agent, run_id } = request.target && action == Action::Write {
+            let [root] = self.chain() else { return Err(not_granted()); };
+            if !crate::is_file_tree(run_id) || root.reshare || root.issuer.to_string() != agent { return Err(not_granted()); }
+        }
         let mut facts = vec![fact("action", &[string(action.as_str())]), fact("time_ms", &[int(now_ms)])];
         match request.target {
             Target::Session { session, turn } => {
