@@ -1,0 +1,283 @@
+use crate::protocols::agent::check_delivery_size;
+use crate::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, DeliveryBody, NodeId, ReportBody};
+use omgui_util::LockExt;
+use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::text::random_hex;
+use omgui_util::time::now_ms;
+use prost::Message;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, params};
+use std::path::Path;
+use std::sync::Mutex;
+
+pub(crate) struct AgentStore {
+    owner: NodeId,
+    db: Mutex<Connection>,
+}
+
+impl AgentStore {
+    pub(crate) fn open(path: &Path, owner: NodeId) -> Result<Self> {
+        let db = Connection::open(path).map_err(db_error)?;
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS agent_outbox (
+                 owner BLOB NOT NULL, agent BLOB NOT NULL, submission_id TEXT NOT NULL,
+                 text TEXT NOT NULL, run_id TEXT,
+                 PRIMARY KEY (owner, agent, submission_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS agent_outbox_pending
+                 ON agent_outbox (owner, agent, submission_id) WHERE run_id IS NULL;
+             CREATE TABLE IF NOT EXISTS agent_runs (
+                 owner BLOB NOT NULL, run_id TEXT NOT NULL, client BLOB NOT NULL,
+                 submission_id TEXT NOT NULL, text TEXT NOT NULL, runner BLOB, attempt_id TEXT,
+                 PRIMARY KEY (owner, run_id), UNIQUE (owner, client, submission_id),
+                 CHECK ((runner IS NULL) = (attempt_id IS NULL))
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS agent_deliveries (
+                 cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+                 owner BLOB NOT NULL, run_id TEXT NOT NULL, runner BLOB, report_id TEXT, delivery BLOB NOT NULL,
+                 UNIQUE (owner, run_id, report_id),
+                 FOREIGN KEY (owner, run_id) REFERENCES agent_runs (owner, run_id)
+             );
+             CREATE INDEX IF NOT EXISTS agent_deliveries_read
+                 ON agent_deliveries (owner, run_id, cursor) WHERE runner IS NULL;
+             CREATE INDEX IF NOT EXISTS agent_deliveries_poll
+                 ON agent_deliveries (owner, runner, cursor) WHERE runner IS NOT NULL;
+             CREATE TABLE IF NOT EXISTS agent_decisions (
+                 owner BLOB NOT NULL, run_id TEXT NOT NULL, decision_id TEXT NOT NULL,
+                 report_cursor INTEGER NOT NULL REFERENCES agent_deliveries (cursor),
+                 expires_ms INTEGER NOT NULL, allow INTEGER,
+                 PRIMARY KEY (owner, run_id, decision_id),
+                 FOREIGN KEY (owner, run_id) REFERENCES agent_runs (owner, run_id)
+             ) WITHOUT ROWID;",
+        ).map_err(db_error)?;
+        Ok(Self { owner, db: Mutex::new(db) })
+    }
+
+    fn owner(&self) -> &[u8] { self.owner.as_bytes() }
+
+    pub(crate) fn queue(&self, agent: NodeId, id: &str, text: &str) -> Result<()> {
+        let db = self.db.locked();
+        let owner = self.owner();
+        let agent: &[u8] = agent.as_bytes();
+        let inserted = db.execute(
+            "INSERT INTO agent_outbox (owner, agent, submission_id, text) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (owner, agent, submission_id) DO NOTHING",
+            params![owner, agent, id, text],
+        ).map_err(db_error)?;
+        if inserted == 0 && !db.query_row(
+            "SELECT text = ?4 FROM agent_outbox WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3",
+            params![owner, agent, id, text], |row| row.get::<_, bool>(0),
+        ).map_err(db_error)? {
+            return fail(Errc::Conflict, "submission ID already has different text");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn accepted(&self, agent: NodeId, id: &str, run_id: &str) -> Result<()> {
+        let updated = self.db.locked().execute(
+            "UPDATE agent_outbox SET run_id = ?4 WHERE owner = ?1 AND agent = ?2 AND submission_id = ?3
+             AND (run_id IS NULL OR run_id = ?4)",
+            params![self.owner(), agent.as_bytes().as_slice(), id, run_id],
+        ).map_err(db_error)?;
+        if updated == 0 { return fail(Errc::Conflict, "receipt does not match the queued submission"); }
+        Ok(())
+    }
+
+    pub(crate) fn pending(&self, agent: NodeId) -> Result<Vec<AgentSubmission>> {
+        let db = self.db.locked();
+        let mut stmt = db.prepare(
+            "SELECT submission_id, text FROM agent_outbox
+             WHERE owner = ?1 AND agent = ?2 AND run_id IS NULL ORDER BY submission_id",
+        ).map_err(db_error)?;
+        let rows = stmt.query_map(params![self.owner(), agent.as_bytes().as_slice()], |row| {
+            Ok(AgentSubmission { submission_id: row.get(0)?, text: row.get(1)? })
+        }).map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
+    pub(crate) fn assign(&self, run_id: &str, runner: NodeId) -> Result<String> {
+        let owner = self.owner();
+        let runner: &[u8] = runner.as_bytes();
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let current = tx.query_row(
+            "SELECT runner IS NOT NULL, CASE WHEN runner = ?3 THEN attempt_id END
+             FROM agent_runs WHERE owner = ?1 AND run_id = ?2",
+            params![owner, run_id, runner], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+        ).optional().map_err(db_error)?;
+        let Some((assigned, same_attempt)) = current else { return fail(Errc::NotFound, "unknown agent run"); };
+        if let Some(attempt) = same_attempt { return Ok(attempt); }
+        if assigned { return fail(Errc::Conflict, "agent run is already assigned to a different runner"); }
+
+        let attempt_id = random_hex(16);
+        let text = tx.query_row(
+            "UPDATE agent_runs SET runner = ?3, attempt_id = ?4 WHERE owner = ?1 AND run_id = ?2 RETURNING text",
+            params![owner, run_id, runner, attempt_id], |row| row.get(0),
+        ).map_err(db_error)?;
+        let delivery = AgentDelivery { cursor: 0, run_id: run_id.into(), attempt_id, body: Some(DeliveryBody::Assignment(text)) };
+        append_delivery(&tx, owner, Some(runner), &delivery)?;
+        tx.commit().map_err(db_error)?;
+        Ok(delivery.attempt_id)
+    }
+
+    pub(crate) fn apply(&self, peer: NodeId, request: AgentRequest) -> Result<AgentReply> {
+        match request {
+            AgentRequest::Connect => fail(Errc::Protocol, "connection checks do not use the agent store"),
+            AgentRequest::Submit { submission_id, text } => self.submit(peer, submission_id, &text),
+            AgentRequest::Read { run_id, after } => self.next_delivery(
+                "SELECT delivery, cursor FROM agent_deliveries
+                 WHERE owner = ?1 AND run_id = ?2 AND cursor > ?3 AND runner IS NULL ORDER BY cursor LIMIT 1",
+                run_id, after,
+            ),
+            AgentRequest::Poll { after } => self.next_delivery(
+                "SELECT delivery, cursor FROM agent_deliveries
+                 WHERE owner = ?1 AND runner = ?2 AND cursor > ?3 ORDER BY cursor LIMIT 1",
+                peer.as_bytes().as_slice(), after,
+            ),
+            AgentRequest::Report { run_id, attempt_id, event_id, body } => self.report(peer, run_id, attempt_id, event_id, body),
+            AgentRequest::Decide { run_id, decision_id, allow } => self.decide(run_id, decision_id, allow),
+        }
+    }
+
+    fn submit(&self, client: NodeId, submission_id: String, text: &str) -> Result<AgentReply> {
+        let owner = self.owner();
+        let client: &[u8] = client.as_bytes();
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let saved = tx.query_row(
+            "SELECT run_id, text = ?4 FROM agent_runs WHERE owner = ?1 AND client = ?2 AND submission_id = ?3",
+            params![owner, client, submission_id, text], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        ).optional().map_err(db_error)?;
+        let run_id = match saved {
+            Some((run_id, true)) => run_id,
+            Some((_, false)) => return fail(Errc::Conflict, "submission ID already has different text"),
+            None => {
+                let run_id = random_hex(16);
+                tx.execute(
+                    "INSERT INTO agent_runs (owner, run_id, client, submission_id, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![owner, run_id, client, submission_id, text],
+                ).map_err(db_error)?;
+                run_id
+            }
+        };
+        tx.commit().map_err(db_error)?;
+        Ok(AgentReply::Receipt(AgentReceipt { submission_id, run_id }))
+    }
+
+    fn next_delivery(&self, query: &str, target: impl ToSql, after: u64) -> Result<AgentReply> {
+        let Ok(after) = i64::try_from(after) else { return Ok(AgentReply::Empty); };
+        let delivery = self.db.locked().query_row(query, params![self.owner(), target, after], read_delivery)
+            .optional().map_err(db_error)?;
+        Ok(delivery.map_or(AgentReply::Empty, AgentReply::Delivery))
+    }
+
+    fn report(&self, runner: NodeId, run_id: String, attempt_id: String, event_id: String, body: ReportBody) -> Result<AgentReply> {
+        let owner = self.owner();
+        let runner: &[u8] = runner.as_bytes();
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let assigned = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent_runs WHERE owner = ?1 AND run_id = ?2 AND runner = ?3 AND attempt_id = ?4)",
+            params![owner, run_id, runner, attempt_id], |row| row.get::<_, bool>(0),
+        ).map_err(db_error)?;
+        if !assigned { return fail(Errc::PermissionDenied, "report does not match this runner's assignment"); }
+
+        let saved = tx.query_row(
+            "SELECT delivery, cursor FROM agent_deliveries WHERE owner = ?1 AND run_id = ?2 AND report_id = ?3",
+            params![owner, run_id, event_id], read_delivery,
+        ).optional().map_err(db_error)?;
+        if let Some(saved) = saved {
+            if matches!(saved.body, Some(DeliveryBody::Report(report)) if report.body.as_ref() == Some(&body)) {
+                return Ok(AgentReply::Recorded);
+            }
+            return fail(Errc::Conflict, "report ID already has different content");
+        }
+        let delivery = AgentDelivery {
+            cursor: 0, run_id, attempt_id, body: Some(DeliveryBody::Report(AgentReport { event_id, body: Some(body) })),
+        };
+        append_delivery(&tx, owner, None, &delivery)?;
+        tx.commit().map_err(db_error)?;
+        Ok(AgentReply::Recorded)
+    }
+
+    fn decide(&self, run_id: String, decision_id: String, allow: bool) -> Result<AgentReply> {
+        let owner = self.owner();
+        let mut db = self.db.locked();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let updated = tx.execute(
+            "UPDATE agent_decisions SET allow = ?4 WHERE owner = ?1 AND run_id = ?2 AND decision_id = ?3
+             AND allow IS NULL AND expires_ms > ?5",
+            params![owner, run_id, decision_id, allow, now_ms()],
+        ).map_err(db_error)?;
+        if updated == 0 {
+            let saved = tx.query_row(
+                "SELECT allow FROM agent_decisions WHERE owner = ?1 AND run_id = ?2 AND decision_id = ?3",
+                params![owner, run_id, decision_id], |row| row.get::<_, Option<bool>>(0),
+            ).optional().map_err(db_error)?;
+            return match saved {
+                Some(Some(allow)) => Ok(AgentReply::Decided(AgentDisposition { decision_id, allow })),
+                Some(None) => fail(Errc::Conflict, "the decision request has expired"),
+                None => fail(Errc::NotFound, "unknown agent decision"),
+            };
+        }
+        let (runner, attempt_id) = tx.query_row(
+            "SELECT runner, attempt_id FROM agent_runs WHERE owner = ?1 AND run_id = ?2",
+            params![owner, run_id], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+        ).map_err(db_error)?;
+        let disposition = AgentDisposition { decision_id, allow };
+        let delivery = AgentDelivery { cursor: 0, run_id, attempt_id, body: Some(DeliveryBody::Decision(disposition.clone())) };
+        append_delivery(&tx, owner, Some(&runner), &delivery)?;
+        tx.commit().map_err(db_error)?;
+        Ok(AgentReply::Decided(disposition))
+    }
+}
+
+fn append_delivery(tx: &Transaction<'_>, owner: &[u8], runner: Option<&[u8]>, delivery: &AgentDelivery) -> Result<()> {
+    let report = match &delivery.body {
+        Some(DeliveryBody::Report(report)) => Some(report),
+        _ => None,
+    };
+    check_delivery_size(delivery)?;
+    tx.execute(
+        "INSERT INTO agent_deliveries (owner, run_id, runner, report_id, delivery) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![owner, delivery.run_id, runner, report.map(|report| report.event_id.as_str()), delivery.encode_to_vec()],
+    ).map_err(db_error)?;
+    if let Some(ReportBody::DecisionRequested(decision)) = report.and_then(|report| report.body.as_ref()) {
+        record_decision(tx, owner, delivery, decision)?;
+    }
+    Ok(())
+}
+
+fn record_decision(tx: &Transaction<'_>, owner: &[u8], delivery: &AgentDelivery, decision: &AgentDecision) -> Result<()> {
+    let inserted = tx.execute(
+        "INSERT INTO agent_decisions (owner, run_id, decision_id, report_cursor, expires_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (owner, run_id, decision_id) DO NOTHING",
+        params![owner, delivery.run_id, decision.decision_id, tx.last_insert_rowid(), decision.expires_ms],
+    ).map_err(db_error)?;
+    if inserted == 0 {
+        let saved = tx.query_row(
+            "SELECT d.delivery, d.cursor FROM agent_deliveries d JOIN agent_decisions a ON a.report_cursor = d.cursor
+             WHERE a.owner = ?1 AND a.run_id = ?2 AND a.decision_id = ?3",
+            params![owner, delivery.run_id, decision.decision_id], read_delivery,
+        ).map_err(db_error)?;
+        if !matches!(saved.body, Some(DeliveryBody::Report(AgentReport { body: Some(ReportBody::DecisionRequested(saved)), .. })) if &saved == decision) {
+            return fail(Errc::Conflict, "decision ID already has different parameters");
+        }
+    }
+    Ok(())
+}
+
+fn read_delivery(row: &Row<'_>) -> rusqlite::Result<AgentDelivery> {
+    let bytes = match row.get_ref(0)? {
+        ValueRef::Blob(bytes) => bytes,
+        value => return Err(rusqlite::Error::InvalidColumnType(0, "delivery".into(), value.data_type())),
+    };
+    let mut delivery = AgentDelivery::decode(bytes).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(error))
+    })?;
+    delivery.cursor = row.get::<_, i64>(1)? as u64;
+    Ok(delivery)
+}
+
+fn db_error(error: rusqlite::Error) -> Error { Error::new(Errc::Io, format!("agent database: {error}")) }

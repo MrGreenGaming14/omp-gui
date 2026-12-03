@@ -1,6 +1,6 @@
 use omgui_util::error::OrCode;
 use crate::key::{NodeIdentity, PublicKey};
-use crate::scope::Scope;
+use crate::scope::{Resource, Scope};
 use crate::token::{Chain, GrantId, attenuate, mint, token_scopes};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
@@ -140,6 +140,9 @@ impl GrantStore {
 
     fn mint_root(issuer: &NodeIdentity, id: &GrantId, holder: PublicKey, spec: &GrantSpec, now_ms: i64) -> Result<IssuedGrant> {
         spec.scopes.iter().try_for_each(Scope::validate)?;
+        if spec.reshare && spec.scopes.iter().any(|scope| matches!(scope.resource, Resource::PersonalAgent)) {
+            return fail(Errc::InvalidArgument, "personal agent grants may not be re-shared");
+        }
         let expires_ms = spec.token_expiry(id, now_ms)?;
         let token = mint(issuer, id, &holder, &spec.scopes, expires_ms, spec.reshare)?;
         Ok(IssuedGrant { id: id.clone(), holder, token, expires_ms })

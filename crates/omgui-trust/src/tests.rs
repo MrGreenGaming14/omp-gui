@@ -1,7 +1,6 @@
 use super::*;
 use crate::key::{Slot, load_identity};
-use crate::scope::KINDS;
-use crate::token::token_scopes;
+use crate::token::{Chain, attenuate, token_scopes};
 use Action::*;
 use futures::executor::block_on;
 use omgui_core::NodeId;
@@ -9,6 +8,7 @@ use omgui_util::error::{Errc, Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
 const TTL: i64 = 60_000;
+const AGENT_ACTIONS: [Action; 4] = [Read, Submit, Approve, Run];
 
 fn key(byte: u8) -> NodeIdentity { NodeIdentity::from_secret_bytes(&[byte; 32]) }
 fn scope(resource: Resource, action: Action) -> Scope { Scope::new(resource, [action]).unwrap() }
@@ -61,12 +61,53 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
     assert!(fails(grant.authorize(&Request::sandbox(Exec), NOW + TTL), Errc::PermissionDenied, "expired"));
     let sorted = |mut s: Vec<Scope>| { s.sort_by_key(|s| format!("{:?}", s.resource)); s };
     assert_eq!(sorted(token_scopes(&issued.token, &root.public_key()).unwrap()), sorted(given));
+
+    for action in AGENT_ACTIONS {
+        let request = Request::personal_agent(action);
+        assert!(fails(grant.authorize(&request, NOW), Errc::PermissionDenied, "right on this personal agent"));
+
+        let scopes = vec![scope(Resource::PersonalAgent, action)];
+        let issued = issue(&root, &store, &alice, scopes.clone(), false);
+        assert_eq!(token_scopes(&issued.token, &root.public_key()).unwrap(), scopes);
+        let enrollment = verify(&root, &store, &alice, &issued.token, NOW).unwrap();
+        let last_live_ms = issued.expires_ms - 1;
+        enrollment.authorize(&request, last_live_ms).unwrap();
+        assert!(fails(enrollment.authorize(&request, issued.expires_ms), Errc::PermissionDenied, "expired"));
+        for other in AGENT_ACTIONS.into_iter().filter(|other| *other != action) {
+            assert!(
+                fails(enrollment.authorize(&Request::personal_agent(other), NOW), Errc::PermissionDenied, "right on this personal agent"),
+                "{action} must not grant {other}",
+            );
+        }
+        assert!(fails(enrollment.authorize(&Request::sandbox(Exec), NOW), Errc::PermissionDenied, "right on this sandbox"));
+    }
+    assert!(fails(Scope::new(Resource::PersonalAgent, [Exec]), Errc::InvalidArgument, "`exec`"));
+    assert!(fails(Scope::new(Resource::Sandbox, [Run]), Errc::InvalidArgument, "`run`"));
+    assert_personal_agent_grants_cannot_be_reshared(&root, &store, &alice);
+
     assert!(fails(Scope::new(Resource::Ssh { host: "b".into() }, [View]), Errc::InvalidArgument, "`view`"));
     assert!(fails(Scope::new(Resource::Project { id: "p".into() }, []), Errc::InvalidArgument, "at least one action"));
     assert_eq!(Scope::new(Resource::Surface { uri: "s".into() }, [Drive]).unwrap().actions, [View, Drive].into());
     for bad in ["relative", "/a/../b", "/a/", "/a//b", ""] {
         assert!(fails(Scope::new(folder(bad), [Read]), Errc::InvalidArgument, "normalized absolute path"), "{bad:?}");
     }
+}
+
+fn assert_personal_agent_grants_cannot_be_reshared(root: &NodeIdentity, issuer: &GrantStore, alice: &NodeIdentity) {
+    let scopes = vec![scope(Resource::Sandbox, Exec), scope(Resource::PersonalAgent, Read)];
+    let spec = GrantSpec { scopes: scopes.clone(), ttl_ms: TTL, reshare: true, until_ms: None };
+    assert!(fails(issuer.issue(root, alice.public_key(), spec, NOW), Errc::InvalidArgument, "may not be re-shared"));
+
+    let enrollment = issue(root, issuer, alice, scopes, false);
+    let (holder, bob) = (store(), key(3));
+    holder.receive(&alice.public_key(), &root.public_key(), &enrollment.token).unwrap();
+    let narrowing = Narrowing { scopes: None, ttl_ms: TTL, reshare: false };
+    assert!(fails(holder.reshare(alice, &enrollment.id, bob.public_key(), narrowing, NOW), Errc::PermissionDenied, "may not be re-shared"));
+
+    // Even a holder that bypasses GrantStore::reshare cannot present a delegated enrollment.
+    let chain = Chain::parse(&enrollment.token, &root.public_key()).unwrap();
+    let token = attenuate(&chain, alice, &GrantId::random(), &bob.public_key(), None, enrollment.expires_ms, false).unwrap();
+    assert!(fails(verify(root, issuer, &bob, &token, NOW), Errc::PermissionDenied, "may not be re-shared"));
 }
 
 #[test]
@@ -198,7 +239,11 @@ fn tokens_minted_before_the_kind_table_still_verify() {
     assert!(fails(grant.authorize(&Request::session(Drive, &one), NOW), Errc::PermissionDenied, "narrowed"));
     assert!(fails(grant.authorize(&Request::sandbox(Exec), NOW), Errc::PermissionDenied, "narrowed"));
     let scopes = token_scopes(token, &root.public_key()).unwrap();
-    assert_eq!(scopes.len(), KINDS.len());
+    assert!(!scopes.iter().any(|scope| scope.resource == Resource::PersonalAgent));
     assert!(scopes.contains(&scope(Resource::Prompt { session: "two".into(), turn: NodeId(3) }, View)));
     assert!(scopes.contains(&scope(Resource::FutureSessions { after_ms: NOW }, Suggest)));
+    for action in AGENT_ACTIONS {
+        let denied = grant.authorize(&Request::personal_agent(action), NOW).unwrap_err();
+        assert_eq!(denied.code, Errc::PermissionDenied);
+    }
 }

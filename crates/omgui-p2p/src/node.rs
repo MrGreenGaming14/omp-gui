@@ -1,6 +1,8 @@
+use crate::agent_store::AgentStore;
 use crate::auth::{GrantInfo, GrantService};
 use crate::discovery::{Availability, Mdns, NearbyPeer, scan_tailnet};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
+use crate::protocols::agent::{self, AgentReply, AgentRequest, AgentSubmission};
 use crate::protocols::extra::AddedProtocol;
 use crate::protocols::folder::{FolderEntry, SharedFolder};
 use crate::protocols::session::{RemoteSession, RemoteView};
@@ -35,10 +37,11 @@ pub fn resource_label(resource: &Resource) -> String {
         Resource::Surface { uri } => format!("Surface {uri}"),
         Resource::Session { id } => format!("Session {id}"),
         Resource::Prompt { session, turn } => format!("Prompt {} of session {session}", turn.0),
+        Resource::PersonalAgent => "Personal agent".into(),
     }
 }
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn local_protocols() -> Vec<String> { PROTOCOLS.iter().map(|p| String::from_utf8_lossy(p.label).into_owned()).collect() }
 
@@ -107,6 +110,7 @@ pub(crate) struct Inner {
     key: NodeId,
     pub(crate) peers: PeerDirectory,
     pub(crate) grants: GrantService,
+    pub(crate) agent: AgentStore,
     pub(crate) sessions: Sessions,
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
@@ -137,6 +141,7 @@ impl Node {
         let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale };
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
+            agent: AgentStore::open(&config.data_dir.join("agent.sqlite"), key)?,
             grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
@@ -425,7 +430,7 @@ impl Node {
         projects.sort_unstable();
         projects.dedup();
         let labelled = |resource: Resource| { let label = resource_label(&resource); (resource, label) };
-        let mut out = vec![labelled(Resource::FutureSessions { after_ms: 0 })];
+        let mut out = vec![labelled(Resource::FutureSessions { after_ms: 0 }), labelled(Resource::PersonalAgent)];
         out.extend(projects.into_iter().map(|id| labelled(Resource::Project { id: id.to_owned() })));
         for session in &sessions {
             let label = session.label();
@@ -456,6 +461,21 @@ impl Node {
     }
 
     pub async fn open_stream(&self, peer: NodeId, name: &'static str, version: u32) -> Result<Stream> { extra::open(self, peer, name, version).await }
+
+    /// Make one authenticated exchange with the explicitly addressed authority.
+    pub async fn agent_call(&self, agent: NodeId, request: AgentRequest) -> Result<AgentReply> { agent::call(self, agent, request).await }
+
+    pub fn pending_agent_submissions(&self, agent: NodeId) -> Result<Vec<AgentSubmission>> { self.0.agent.pending(agent) }
+
+    pub fn assign_agent_run(&self, run_id: &str, runner: NodeId) -> Result<String> {
+        let (holder, now) = (PublicKey::from(runner), now_ms());
+        let enrolled = self.grant_store().issued()?.into_iter().any(|g| {
+            g.holder == holder && g.parent.is_none() && g.revoked_ms.is_none() && g.until_ms.is_none_or(|end| end > now)
+                && g.scopes.iter().flatten().any(|s| s.resource == Resource::PersonalAgent && s.actions.contains(&Action::Run))
+        });
+        if !enrolled { return fail(Errc::PermissionDenied, "the runner has no active personal-agent enrollment"); }
+        self.0.agent.assign(run_id, runner)
+    }
 
     fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
         let now = now_ms();

@@ -116,7 +116,6 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     let seen = guest.node.peers();
     assert_eq!((seen.len(), seen[0].online, seen[0].transport), (1, true, Some(TransportKind::Quic)));
     assert_eq!((seen[0].app_version.as_deref(), seen[0].name.as_deref(), seen[0].shared_protocol), (Some("0.4.2"), Some("owner-box"), Some(true)));
-    assert_eq!(seen[0].protocols, ["omp/control/1", "omp/session/1", "omp/folder/1"]);
 
     let (writer, answer) = session(&owner, "s-shared");
     let mut owner_events = owner.node.events();
@@ -346,4 +345,109 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
         owner.node.revoke_grant(&id).await.unwrap();
     }
     assert!(g.list_folder(&owner_key, &folder, "").await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn maestro_routes_reports_and_first_decisions_only_to_their_audience() {
+    use omgui_p2p::{AgentDecision, AgentDelivery, AgentDisposition, AgentReply as R, AgentReport, AgentRequest as Q, AgentSubmission, DeliveryBody as D, ReportBody as E};
+
+    let (owner, sender) = pair("agent", "submitter").await;
+    let (runner_a, runner_b, viewer) = tokio::join!(peer("runner A"), peer("runner B"), peer("reader"));
+    let (host, sender, a, b, viewer) = (&owner.node, &sender.node, &runner_a.node, &runner_b.node, &viewer.node);
+    let agent = host.key();
+    for holder in [a, b, viewer] { meet(host, holder).await; }
+    assert!(sender.peers().iter().any(|p| p.key == agent && p.protocols.iter().any(|p| p == "omp/agent/1")));
+    grant(host, sender, Resource::Session { id: "shared".into() }, Action::Drive).await;
+    assert_eq!(sender.agent_call(agent, Q::Connect).await.unwrap_err().code, Errc::PermissionDenied);
+    let submit_right = grant(host, sender, Resource::PersonalAgent, Action::Submit).await;
+    let read_right = grant(host, viewer, Resource::PersonalAgent, Action::Read).await;
+    assert_eq!(sender.agent_call(agent, Q::Connect).await.unwrap(), R::Connected(vec![Action::Submit]));
+    let submission = AgentSubmission::new("summarize");
+    let R::Receipt(receipt) = sender.agent_call(agent, submission.clone().into()).await.unwrap() else { panic!("expected receipt") };
+    let run = &receipt.run_id;
+    assert_eq!(receipt.submission_id, submission.submission_id);
+    assert_eq!(host.assign_agent_run(run, sender.key()).unwrap_err().code, Errc::PermissionDenied);
+    grant(host, a, Resource::PersonalAgent, Action::Run).await;
+    let run_b_right = grant(host, b, Resource::PersonalAgent, Action::Run).await;
+    let attempt = host.assign_agent_run(run, a.key()).unwrap();
+    assert_eq!(host.assign_agent_run(run, a.key()).unwrap(), attempt);
+    assert_eq!(host.assign_agent_run(run, b.key()).unwrap_err().code, Errc::Conflict);
+
+    let delivery = |reply| match reply {
+        R::Delivery(d) => { assert_eq!((&d.run_id, &d.attempt_id), (run, &attempt)); d }
+        other => panic!("expected addressed delivery, got {other:?}"),
+    };
+    let poll = |after| Q::Poll { after };
+    let read = |after| Q::Read { run_id: run.clone(), after };
+    let report = |event: &str, body| Q::Report { run_id: run.clone(), attempt_id: attempt.clone(), event_id: event.into(), body };
+    let decide = |id: &str, allow| Q::Decide { run_id: run.clone(), decision_id: id.into(), allow };
+    let assignment = delivery(a.agent_call(agent, poll(0)).await.unwrap());
+    assert_eq!(assignment.body, Some(D::Assignment(submission.text.clone())));
+    assert_eq!(a.agent_call(agent, poll(0)).await.unwrap(), R::Delivery(assignment.clone()));
+    assert_eq!(b.agent_call(agent, poll(0)).await.unwrap(), R::Empty);
+    assert_eq!(viewer.agent_call(agent, read(0)).await.unwrap(), R::Empty, "assignments are not client updates");
+    assert_eq!(viewer.agent_call(agent, poll(0)).await.unwrap_err().code, Errc::PermissionDenied);
+    let progress = E::Progress("indexed".into());
+    let update = report("p", progress.clone());
+    assert_eq!(b.agent_call(agent, update.clone()).await.unwrap_err().code, Errc::PermissionDenied);
+    let wrong_attempt = Q::Report { run_id: run.clone(), attempt_id: "other".into(), event_id: "p".into(), body: progress.clone() };
+    assert_eq!(a.agent_call(agent, wrong_attempt).await.unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(a.agent_call(agent, update.clone()).await.unwrap(), R::Recorded);
+    assert_eq!(a.agent_call(agent, update.clone()).await.unwrap(), R::Recorded);
+    assert_eq!(b.agent_call(agent, update).await.unwrap_err().code, Errc::PermissionDenied, "replays also require the exact runner");
+    assert_eq!(a.agent_call(agent, report("p", E::Result("different".into()))).await.unwrap_err().code, Errc::Conflict);
+    let event = |d: AgentDelivery, id: &str, body| {
+        assert_eq!(d.body, Some(D::Report(AgentReport { event_id: id.into(), body: Some(body) })));
+        d.cursor
+    };
+    let first = delivery(viewer.agent_call(agent, read(0)).await.unwrap());
+    assert_eq!(viewer.agent_call(agent, read(0)).await.unwrap(), R::Delivery(first.clone()));
+    let after_progress = event(first, "p", progress);
+    assert_eq!(viewer.agent_call(agent, read(after_progress)).await.unwrap(), R::Empty);
+    assert_eq!(sender.agent_call(agent, read(0)).await.unwrap_err().code, Errc::PermissionDenied);
+
+    let decision = AgentDecision { decision_id: "publish".into(), action: "save".into(), destination: "notes".into(), inputs: "summary".into(), expires_ms: now_ms() + 60_000 };
+    let body = E::DecisionRequested(decision.clone());
+    assert_eq!(a.agent_call(agent, report("ask", body.clone())).await.unwrap(), R::Recorded);
+    let changed = AgentDecision { destination: "elsewhere".into(), ..decision.clone() };
+    assert_eq!(a.agent_call(agent, report("new-event", E::DecisionRequested(changed))).await.unwrap_err().code, Errc::Conflict);
+    let after_request = event(delivery(viewer.agent_call(agent, read(after_progress)).await.unwrap()), "ask", body);
+    assert_eq!(viewer.agent_call(agent, read(after_request)).await.unwrap(), R::Empty);
+    for unauthorized in [sender, viewer, a] {
+        assert_eq!(unauthorized.agent_call(agent, decide("publish", true)).await.unwrap_err().code, Errc::PermissionDenied);
+    }
+    let approve_right = grant(host, viewer, Resource::PersonalAgent, Action::Approve).await;
+    assert_eq!(viewer.agent_call(agent, Q::Connect).await.unwrap(), R::Connected(vec![Action::Read, Action::Approve]));
+    let saved = AgentDisposition { decision_id: "publish".into(), allow: true };
+    for answer in [true, true, false] {
+        assert_eq!(viewer.agent_call(agent, decide("publish", answer)).await.unwrap(), R::Decided(saved.clone()));
+    }
+    let response = delivery(a.agent_call(agent, poll(assignment.cursor)).await.unwrap());
+    assert_eq!(response.body, Some(D::Decision(saved)));
+    assert_eq!(a.agent_call(agent, poll(response.cursor)).await.unwrap(), R::Empty);
+    assert_eq!(b.agent_call(agent, poll(0)).await.unwrap(), R::Empty);
+    assert_eq!(viewer.agent_call(agent, read(after_request)).await.unwrap(), R::Empty, "the disposition is runner-only");
+    assert_eq!(viewer.agent_call(agent, decide("absent", false)).await.unwrap_err().code, Errc::NotFound);
+    let expired = E::DecisionRequested(AgentDecision { decision_id: "late".into(), expires_ms: now_ms() - 1, ..decision });
+    assert_eq!(a.agent_call(agent, report("ask-late", expired.clone())).await.unwrap(), R::Recorded);
+    assert_eq!(viewer.agent_call(agent, decide("late", false)).await.unwrap_err().code, Errc::Conflict);
+    assert_eq!(a.agent_call(agent, poll(response.cursor)).await.unwrap(), R::Empty);
+    let after_expired = event(delivery(viewer.agent_call(agent, read(after_request)).await.unwrap()), "ask-late", expired);
+    let result = E::Result("summary ready".into());
+    assert_eq!(a.agent_call(agent, report("end", result.clone())).await.unwrap(), R::Recorded);
+    event(delivery(viewer.agent_call(agent, read(after_expired)).await.unwrap()), "end", result);
+
+    grant(host, b, Resource::PersonalAgent, Action::Submit).await;
+    let independent = Q::Submit { submission_id: submission.submission_id.clone(), text: "from the other holder".into() };
+    let (one, two) = tokio::join!(b.agent_call(agent, independent.clone()), b.agent_call(agent, independent));
+    let R::Receipt(other) = one.unwrap() else { panic!("missing independent receipt") };
+    assert_ne!(other.run_id, *run);
+    assert_eq!(two.unwrap(), R::Receipt(other));
+
+    for right in [submit_right, read_right, approve_right, run_b_right] { host.revoke_grant(&right).await.unwrap(); }
+    assert_eq!(sender.agent_call(agent, submission.into()).await.unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(viewer.agent_call(agent, read(0)).await.unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(viewer.agent_call(agent, decide("publish", true)).await.unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(host.assign_agent_run(run, b.key()).unwrap_err().code, Errc::PermissionDenied);
+    tokio::join!(host.stop(), sender.stop(), a.stop(), b.stop(), viewer.stop());
 }

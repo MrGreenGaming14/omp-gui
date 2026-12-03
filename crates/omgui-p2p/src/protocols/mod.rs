@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod control;
 pub mod extra;
 pub mod folder;
@@ -21,6 +22,7 @@ pub(crate) static PROTOCOLS: &[Protocol] = &[
     Protocol { label: wire::CONTROL, serve: |node, conn, stream| control::serve(node, conn, stream).boxed() },
     Protocol { label: wire::SESSION, serve: |node, conn, stream| session::serve(node, conn, stream).boxed() },
     Protocol { label: wire::FOLDER, serve: |node, conn, stream| folder::serve(node, conn, stream).boxed() },
+    Protocol { label: wire::AGENT, serve: |node, conn, stream| agent::serve(node, conn, stream).boxed() },
 ];
 
 pub(crate) async fn open(node: &Node, peer: NodeId, label: &[u8], opening: &impl prost::Message) -> Result<(Connection, Stream)> {

@@ -7,7 +7,7 @@ use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Answer, Prompt};
-use omgui_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RelayConfig, RemoteView};
+use omgui_p2p::{AgentReply, AgentRequest, Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, NodeId, RelayConfig, RemoteView};
 use omgui_settings::app::Relay;
 use omgui_trust::{GrantId, Resource};
 use omgui_util::error::{Errc, Error, Result};
@@ -47,6 +47,7 @@ pub enum Msg {
     RenewGrant(String),
     Check,
     ScanTailnet,
+    ConnectAgent(NodeId),
     OpenRemote { peer: String, session: String },
     ForkRemote { peer: String, session: String },
     Browse { peer: String, folder: String },
@@ -365,6 +366,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let found = node.scan_tailscale().await?;
             Ok(Outcome::Notice(format!("Tailnet scan found {found} node{}", if found == 1 { "" } else { "s" })))
         }),
+        M::ConnectAgent(peer) => return call(app, |node| async move {
+            let AgentReply::Connected(actions) = node.agent_call(peer, AgentRequest::Connect).await? else {
+                return Err(Error::new(Errc::Protocol, "expected a personal agent connection reply"));
+            };
+            let rights = panel::agent_rights(|action| actions.contains(action));
+            Ok(Outcome::Notice(format!("Connected to personal agent {} ({peer}): {rights}", node.peer_name(&peer))))
+        }),
         M::OpenRemote { peer, session } => return open_remote(app, peer, session),
         M::ForkRemote { peer, session } => return call(app, |node| async move { node.fork_remote(&peer, &session).await.map(Outcome::Forked) }),
         M::Browse { peer, folder } => return call(app, |node| async move {
@@ -548,6 +556,126 @@ fn browser_view(b: &Browser) -> Element<'_, Msg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::TestApp;
+    use omgui_bus::{JournalOptions, Store};
+    use omgui_p2p::{GrantDirection, KeySource, NodeSlot};
+    use omgui_session::library::Library;
+    use omgui_trust::{Action, GrantStore, NodeIdentity, Scope};
+    use std::path::Path;
+    use std::time::Duration;
+
+    const CONNECT: &str = "Connect to personal agent";
+
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 1600.0), view_tab(app, TAB).unwrap())
+    }
+
+    fn click(app: &App, label: &str) -> Message {
+        let mut ui = render(app);
+        ui.click(label).unwrap();
+        ui.into_messages().next().unwrap_or_else(|| panic!("{label} did not produce an action"))
+    }
+
+    fn tap(test: &mut TestApp, label: &str) {
+        test.send(click(&test.app, label));
+    }
+
+    fn loopback(data: &Path, name: &str) -> NodeConfig {
+        let mut config = NodeConfig::new(omgui_p2p::data_dir(data), name, env!("CARGO_PKG_VERSION"));
+        config.bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        config.mdns = false;
+        config.tailscale = None;
+        config.presence_interval = Duration::from_secs(3600);
+        config
+    }
+
+    fn address(node: &Node) -> String {
+        match node.status().endpoint {
+            Endpoint::Listening { udp, .. } => udp[0].to_string(),
+            other => panic!("loopback node is not listening: {other:?}"),
+        }
+    }
+
+    fn show_peer_panel(test: &mut TestApp, node: &Node) {
+        test.app.services.peer.set(Some(node.clone()));
+        test.send(own(Msg::Node(NodeEvent::Changed)));
+    }
+
+    #[test]
+    fn maestro_grant_and_connect_use_live_agent_rights() {
+        let authority_data = tempfile::tempdir().unwrap();
+        let mut test = App::test("fake");
+        let services = &test.app.services;
+        let client = Node::open(
+            loopback(&services.dirs.data, "Client"), &services.node.identity, services.node.key_source.clone(),
+            Arc::clone(&services.library), Arc::clone(&services.node.grants),
+        ).unwrap();
+
+        let identity = NodeIdentity::from_secret_bytes(&[42; 32]);
+        let data = authority_data.path();
+        let store = Store::new(data.join("sessions"), JournalOptions::default()).unwrap();
+        let slot = NodeSlot::default();
+        let library = Arc::new(Library::new(store, identity.public_key().into(), Arc::new(slot.authorizer())));
+        let grants = Arc::new(GrantStore::open(&data.join("grants.db")).unwrap());
+        let authority = Node::open(loopback(data, "Maestro"), &identity, KeySource::Memory { reason: "test".into() }, library, grants).unwrap();
+        slot.set(Some(authority.clone()));
+        let start = {
+            let (authority, client) = (authority.clone(), client.clone());
+            async move {
+                authority.start().await.unwrap();
+                client.start().await.unwrap();
+                client.add_peer(&authority.key().to_string(), Some(&address(&authority))).await.unwrap();
+                authority.add_peer(&client.key().to_string(), Some(&address(&client))).await.unwrap();
+            }
+        };
+        test.run(Task::perform(start, |()| own(Msg::Node(NodeEvent::Changed))));
+        show_peer_panel(&mut test, &client);
+        assert!(render(&test.app).find(CONNECT).is_err(), "advertisement alone is not enrollment");
+
+        show_peer_panel(&mut test, &authority);
+        tap(&mut test, "Grants");
+        tap(&mut test, "Every future session");
+        assert!(render(&test.app).find("Approve actions").is_err());
+        test.send(own(Msg::Edit(Edit::Reshare(true))));
+        tap(&mut test, "Personal agent");
+        {
+            let mut ui = render(&test.app);
+            for label in ["Read updates", "Submit requests", "Approve actions", "Act as runner"] {
+                ui.find(label).unwrap();
+            }
+            for label in ["view", "suggest", "drive", "fork"] {
+                assert!(ui.find(label).is_err(), "{label} is not a personal-agent right");
+            }
+        }
+        tap(&mut test, "Create grant");
+        let received = client.grants().into_iter().find(|g| g.direction == GrantDirection::Received).expect("delivered grant");
+        assert_eq!(received.scopes, [Scope::new(Resource::PersonalAgent, [Action::Read]).unwrap()]);
+        assert!(!received.reshare);
+
+        show_peer_panel(&mut test, &client);
+        let connect = click(&test.app, CONNECT);
+        test.send(connect.clone());
+        let connected = format!("Connected to personal agent Maestro ({}): Read updates", authority.key());
+        assert_eq!(test.app.shell.notice.as_deref(), Some(connected.as_str()));
+
+        show_peer_panel(&mut test, &authority);
+        tap(&mut test, "Grants");
+        tap(&mut test, "Revoke");
+        tap(&mut test, "Confirm revoke");
+        assert_eq!(test.app.shell.notice.as_deref(), Some("Grant revoked"));
+
+        show_peer_panel(&mut test, &client);
+        assert!(render(&test.app).find(CONNECT).is_err(), "a revoked grant no longer offers Connect");
+        test.app.shell.notice = None;
+        test.send(connect); // An action from before the revocation must still check live rights.
+        let notice = test.app.shell.notice.as_deref().expect("connection failure notice");
+        assert!(notice.contains("denied"), "{notice}");
+
+        test.run(Task::perform(async move {
+            client.stop().await;
+            authority.stop().await;
+        }, |()| own(Msg::Node(NodeEvent::Changed))));
+    }
 
     #[test]
     fn peer_ids_and_recents_route_to_peers() {

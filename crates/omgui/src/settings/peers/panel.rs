@@ -11,6 +11,7 @@ use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::time::ago;
 use omgui_updater::model::Standing;
 use omgui_updater::peers::{parse_version, standing};
+use std::borrow::Cow;
 
 omgui_util::str_enum! {
     #[derive(Default)]
@@ -19,13 +20,27 @@ omgui_util::str_enum! {
 
 omgui_util::str_enum! {
     #[derive(Default)]
-    pub Permission { View => "view", Suggest => "suggest", Drive => "drive", #[default] Fork => "fork" }
+    pub Permission {
+        View => "view",
+        Suggest => "suggest",
+        Drive => "drive",
+        #[default] Fork => "fork",
+        ReadUpdates => "Read updates",
+        SubmitRequests => "Submit requests",
+        ApproveActions => "Approve actions",
+        ActAsRunner => "Act as runner",
+    }
 }
 
 impl Permission {
     fn actions(self, resource: &Resource) -> Option<&'static [Action]> {
         use Action as A;
         Some(match (resource, self) {
+            (Resource::PersonalAgent, Self::ReadUpdates) => &[A::Read],
+            (Resource::PersonalAgent, Self::SubmitRequests) => &[A::Submit],
+            (Resource::PersonalAgent, Self::ApproveActions) => &[A::Approve],
+            (Resource::PersonalAgent, Self::ActAsRunner) => &[A::Run],
+            (Resource::PersonalAgent, _) | (_, Self::ReadUpdates | Self::SubmitRequests | Self::ApproveActions | Self::ActAsRunner) => return None,
             (Resource::Sandbox, Self::Drive) => &[A::Exec],
             (Resource::Sandbox, _) => return None,
             (Resource::Folder { .. } | Resource::Ssh { .. }, Self::View) => &[A::Read],
@@ -38,6 +53,16 @@ impl Permission {
             (_, Self::Fork) => &[A::Fork],
         })
     }
+}
+
+pub(super) fn agent_rights(contains: impl Fn(&Action) -> bool) -> String {
+    Permission::ALL.iter()
+        .filter(|p| p.actions(&Resource::PersonalAgent).is_some_and(|actions| actions.iter().any(&contains)))
+        .fold(String::new(), |mut rights, p| {
+            if !rights.is_empty() { rights.push_str(", "); }
+            rights.push_str(p.as_str());
+            rights
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +94,14 @@ impl Snapshot {
     fn online(&self, key: NodeId) -> bool { self.peers.iter().any(|p| p.key == key && p.online) }
     fn given(&self, id: &GrantId) -> bool { self.grants.iter().any(|g| &g.id == id && g.direction == GrantDirection::Given) }
 
+    fn agent_available(&self, peer: &PeerInfo) -> bool {
+        peer.protocols.iter().any(|p| p == "omp/agent/1") && self.grants.iter().any(|g| {
+            g.peer == peer.key && g.direction == GrantDirection::Received && !g.ended
+                && g.expires_ms.is_none_or(|at| at > self.now)
+                && g.scopes.iter().any(|s| s.resource == Resource::PersonalAgent)
+        })
+    }
+
     fn resource_label(&self, resource: &Resource) -> String {
         if let Some((_, label)) = self.resources.iter().find(|(r, _)| r == resource) { return label.clone(); }
         if let Resource::Session { id } = resource { return self.remote.iter().find(|s| s.id == *id).map_or_else(|| format!("Session {id}"), crate::sessions::remote::title); }
@@ -81,8 +114,9 @@ impl Snapshot {
         let mut name = self.resource_label(&scope.resource);
         if matches!(scope.resource, Resource::Prompt { .. }) && g.scopes.iter().any(future) { name.push_str(" and every session from now on"); }
         let a = &scope.actions;
-        let permission = if [Action::Drive, Action::Exec, Action::Write].iter().any(|p| a.contains(p)) { "drive" }
-            else if a.contains(&Action::Suggest) { "suggest" } else if a.contains(&Action::Fork) { "fork" } else { "view" };
+        let permission = if scope.resource == Resource::PersonalAgent { Cow::Owned(agent_rights(|action| a.contains(action))) }
+            else if [Action::Drive, Action::Exec, Action::Write].iter().any(|p| a.contains(p)) { Cow::Borrowed("drive") }
+            else if a.contains(&Action::Suggest) { Cow::Borrowed("suggest") } else if a.contains(&Action::Fork) { Cow::Borrowed("fork") } else { Cow::Borrowed("view") };
         let end = if g.ended {
             if g.direction == GrantDirection::Given { "revoked" } else { "revoked by its issuer" }.into()
         } else {
@@ -135,6 +169,7 @@ impl Default for GrantForm {
 
 impl GrantForm {
     fn ssh(&self) -> bool { matches!(self.resource, Some(Resource::Ssh { .. })) }
+    fn can_reshare(&self) -> bool { !matches!(self.resource, Some(Resource::PersonalAgent)) }
 
     fn ttl(&self) -> Option<i64> {
         let hours: u64 = self.ttl_hours.trim().parse().ok()?;
@@ -199,7 +234,8 @@ impl Panel {
     pub(crate) fn grant(&self, node: Node) -> Option<impl Future<Output = Result<()>> + Send + 'static + use<>> {
         let peer = self.selected.filter(|k| self.is_peer(*k))?;
         if !self.form.ready() { return None; }
-        let (r, p, ttl, future, reshare) = (self.form.resource.clone()?, self.form.permission, self.form.ttl()?, self.form.future, self.form.reshare);
+        let (r, p, ttl, future) = (self.form.resource.clone()?, self.form.permission, self.form.ttl()?, self.form.future);
+        let reshare = self.form.can_reshare() && self.form.reshare;
         Some(async move {
             let now = omgui_util::time::now_ms();
             node.issue_grant(&peer.to_string(), scopes(r, p, future, now)?, Some(now.saturating_add(ttl)), reshare).await?;
@@ -215,6 +251,7 @@ impl Panel {
             form.permission = match resource {
                 Resource::Folder { .. } | Resource::Ssh { .. } | Resource::Surface { .. } => Permission::View,
                 Resource::Sandbox => Permission::Drive,
+                Resource::PersonalAgent => Permission::ReadUpdates,
                 _ => Permission::Fork,
             };
         }
@@ -322,6 +359,8 @@ impl Panel {
                 .push(action("Rename", B::Ghost, Some(M::Edit(Edit::Rename(Some((key, peer.name(&self.data))))))))
                 .push(action("Remove", B::Danger, Some(M::Edit(Edit::Ask(Some(Confirm::RemovePeer(key))))))),
         };
+        let connect = matches!(peer, Contact::Saved(p) if self.data.agent_available(p))
+            .then(|| action("Connect to personal agent", B::Ghost, Some(M::ConnectAgent(key))));
         let local = self.data.status.as_ref().and_then(|s| parse_version(&s.app_version).ok());
         let (online, seen, v) = peer.status();
         let relation = match local.map(|l| standing(&l, parse_version(v).ok().as_ref())) {
@@ -339,7 +378,7 @@ impl Panel {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
         });
-        item(online, title, column![caption(details), caption(protocol), actions, removing, rename])
+        item(online, title, column![caption(details), caption(protocol), actions, connect, removing, rename])
     }
 
     fn sessions(&self) -> Element<'_, M> {
@@ -384,7 +423,7 @@ impl Panel {
             let line = row![caption(format!("{direction}: {} · {reshare}", self.data.summary(g))).width(Fill), renew, revoke].spacing(sp(S::S)).align_y(Alignment::Center);
             column![line, (self.confirm.as_ref() == Some(&ask)).then(|| confirm("Revoke this grant?", "Confirm revoke", "Cancel", Some(M::Confirm), M::Edit(Edit::Ask(None))))].into()
         });
-        column![section(None, format!("Grants with {}", self.data.peer_name(peer)), Column::with_children(lines).spacing(sp(S::Xs))), section(None, "Create grant", self.form())].spacing(sp(S::M)).into()
+        column![section(None, format!("Grants with {}", self.data.peer_name(peer)), Column::with_children(lines).spacing(sp(S::Xs))), section(None, "New grant", self.form())].spacing(sp(S::M)).into()
     }
 
     fn form(&self) -> Column<'_, M> {
@@ -393,7 +432,7 @@ impl Panel {
         let term = self.resource_filter.trim().to_lowercase();
         let matching: Vec<_> = self.data.resources.iter().filter(|(_, l)| l.to_lowercase().contains(&term)).collect();
         let choice = |r: &Resource, l: String| menu_row(None, l, f.resource.as_ref() == Some(r), M::Edit(Edit::Resource(r.clone())));
-        let filter = (self.data.resources.len() > ROWS).then(|| field("Filter sessions, prompts, hosts", &self.resource_filter, |s| M::Edit(Edit::ResourceFilter(s))));
+        let filter = (self.data.resources.len() > ROWS).then(|| field("Filter resources", &self.resource_filter, |s| M::Edit(Edit::ResourceFilter(s))));
         let hidden = f.resource.as_ref().filter(|r| !matching.iter().take(ROWS).any(|(x, _)| x == *r)).map(|r| choice(r, self.data.resource_label(r)));
         let more = (matching.len() > ROWS).then(|| caption(format!("{} more; filter to find them", matching.len() - ROWS)));
         let folder = field("Folder on this node, e.g. /home/me/shared", &f.folder, |s| M::Edit(Edit::FolderPath(s))).on_submit(M::Edit(Edit::UseFolder));
@@ -408,7 +447,7 @@ impl Panel {
             }
         }
         let ttl = row![caption("Lasts (hours)"), field("hours", &f.ttl_hours, |s| M::Edit(Edit::Ttl(s))).width(width(LayoutRole::LabelColumn) / 2.0)].spacing(sp(S::S)).align_y(Alignment::Center);
-        col.push(ttl).push(check(f.reshare, "Allow re-share", |b| M::Edit(Edit::Reshare(b)))).push(action("Create grant", B::Primary, f.ready().then_some(M::SubmitGrant))).spacing(sp(S::S))
+        col.push(ttl).push(f.can_reshare().then(|| check(f.reshare, "Allow re-share", |b| M::Edit(Edit::Reshare(b))))).push(action("Create grant", B::Primary, f.ready().then_some(M::SubmitGrant))).spacing(sp(S::S))
     }
 }
 

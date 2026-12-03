@@ -1,6 +1,6 @@
 use crate::GrantStore;
 use crate::key::{Challenge, NodeIdentity, Proof, PublicKey, proof_valid};
-use crate::scope::{Action, KINDS, Request, SANDBOX, Scope, Target, folder_ancestors};
+use crate::scope::{Action, KINDS, PERSONAL_AGENT, Request, SANDBOX, Scope, Target, folder_ancestors};
 use biscuit_auth::builder::{Fact, Term, fact, int, set, string};
 use biscuit_auth::error::{FailedCheck, Logic, Token as BiscuitError};
 use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, BiscuitBuilder, BlockBuilder};
@@ -204,6 +204,7 @@ impl VerifiedGrant {
             Target::Surface { .. } => "surface",
             Target::Sandbox => "sandbox",
             Target::Folder { .. } => "folder",
+            Target::PersonalAgent => "personal agent",
         };
         let not_granted = || Error::new(Errc::PermissionDenied, format!("the grant has no `{action}` right on this {resource}"));
         let mut facts = vec![fact("action", &[string(action.as_str())]), fact("time_ms", &[int(now_ms)])];
@@ -219,6 +220,7 @@ impl VerifiedGrant {
             Target::Surface { uri } => facts.push(fact("surface", &[string(uri)])),
             Target::Sandbox => facts.push(fact("sandbox", &[string(SANDBOX)])),
             Target::Folder { path } => facts.extend(folder_ancestors(path).ok_or_else(not_granted)?.iter().map(|folder| fact("folder", &[string(folder)]))),
+            Target::PersonalAgent => facts.push(fact("personal_agent", &[string(PERSONAL_AGENT)])),
         }
         let mut builder = AuthorizerBuilder::new().code(RULES.as_str()).map_err(engine)?.set_limits(GRANT_LIMITS);
         for f in facts {

@@ -14,18 +14,26 @@ const SESSION_ACTIONS: [Action; 4] = [Action::View, Action::Fork, Action::Sugges
 
 pub(crate) struct GrantAccess {
     store: Arc<GrantStore>,
-    held: Mutex<HashMap<NodeKey, Vec<VerifiedGrant>>>,
+    held: Mutex<HashMap<NodeKey, Arc<[VerifiedGrant]>>>,
 }
 
 impl GrantAccess {
+    fn live(&self, grant: &VerifiedGrant, now: i64) -> bool {
+        grant.expires_ms() > now && !grant.chain().iter().any(|link| self.store.is_revoked(&link.grant))
+    }
+
+    pub fn allows_presented(&self, grants: &[VerifiedGrant], request: &Request<'_>, now: i64) -> bool {
+        grants.iter().any(|g| self.live(g, now) && g.authorize(request, now).is_ok())
+    }
+
     pub fn live_grants(&self, peer: &NodeKey, now: i64) -> Vec<VerifiedGrant> {
         let held = self.held.locked();
-        let live = |g: &&VerifiedGrant| g.expires_ms() > now && !g.chain().iter().any(|link| self.store.is_revoked(&link.grant));
-        held.get(peer).into_iter().flatten().filter(live).cloned().collect()
+        held.get(peer).into_iter().flat_map(|grants| grants.iter()).filter(|g| self.live(g, now)).cloned().collect()
     }
 
     pub fn allows(&self, peer: &NodeKey, request: &Request<'_>, now: i64) -> bool {
-        self.live_grants(peer, now).iter().any(|grant| grant.authorize(request, now).is_ok())
+        let grants = self.held.locked().get(peer).cloned();
+        grants.is_some_and(|grants| self.allows_presented(&grants, request, now))
     }
 
     pub fn session_actions(&self, peer: &NodeKey, facts: &SessionFacts) -> Vec<Action> {
@@ -101,7 +109,7 @@ impl GrantService {
 
     pub fn key(&self) -> PublicKey { self.identity.public_key() }
 
-    pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<()> {
+    pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<Arc<[VerifiedGrant]>> {
         let challenge = Challenge::random()?;
         let reply: Frame = wire::call(stream, &Frame::from(Body::Challenge(WireChallenge { nonce: challenge.0.to_vec() }))).await?;
         let Some(Body::Present(present)) = reply.body else { return Err(protocol("expected the requester's grants")) };
@@ -111,8 +119,9 @@ impl GrantService {
             self.store.verify(&root, &grant.token, &proof, &requester, &challenge, now)
                 .inspect_err(|denied| tracing::debug!(%peer, %denied, "presented grant refused")).ok()
         });
-        self.access.held.locked().insert(requester.into(), proven.collect());
-        Ok(())
+        let proven: Arc<[VerifiedGrant]> = proven.collect();
+        self.access.held.locked().insert(requester.into(), Arc::clone(&proven));
+        Ok(proven)
     }
 
     pub async fn present(&self, peer: NodeId, stream: &mut Stream) -> Result<()> {
@@ -132,6 +141,7 @@ impl GrantService {
             Resource::Ssh { host } => Request::ssh(action, host),
             Resource::Surface { uri } => Request::surface(action, uri),
             Resource::Folder { path } => Request::folder(action, path),
+            Resource::PersonalAgent => Request::personal_agent(action),
             _ => return false,
         };
         self.access.allows(&PublicKey::from(peer).into(), &request, now_ms())

@@ -13,6 +13,9 @@ omgui_util::str_enum! {
         Read => "read",
         Write => "write",
         Exec => "exec",
+        Submit => "submit",
+        Approve => "approve",
+        Run => "run",
     }
 }
 
@@ -22,7 +25,7 @@ impl Action {
             Action::Drive => &[Action::Suggest, Action::View],
             Action::Suggest | Action::Fork => &[Action::View],
             Action::Write => &[Action::Read],
-            Action::View | Action::Read | Action::Exec => &[],
+            Action::View | Action::Read | Action::Exec | Action::Submit | Action::Approve | Action::Run => &[],
         }
     }
 }
@@ -38,6 +41,7 @@ pub enum Resource {
     Surface { uri: String },
     Sandbox,
     Folder { path: String },
+    PersonalAgent,
 }
 
 pub(crate) struct ResourceKind {
@@ -51,9 +55,10 @@ pub(crate) struct ResourceKind {
 const SESSION: &[Action] = &[Action::View, Action::Suggest, Action::Drive, Action::Fork];
 
 pub(crate) const SANDBOX: &str = "node";
+pub(crate) const PERSONAL_AGENT: &str = "node";
 
 #[rustfmt::skip]
-pub(crate) static KINDS: [ResourceKind; 8] = [
+pub(crate) static KINDS: [ResourceKind; 9] = [
     ResourceKind { name: "session", actions: SESSION, right: "session_right", covers: "session(#0)",
         build: |v| Some(Resource::Session { id: text(v, 0)? }) },
     ResourceKind { name: "prompt", actions: SESSION, right: "prompt_right", covers: "session(#0), turn(#1)",
@@ -70,6 +75,8 @@ pub(crate) static KINDS: [ResourceKind; 8] = [
         build: |_| Some(Resource::Sandbox) },
     ResourceKind { name: "folder", actions: &[Action::Read, Action::Write], right: "folder_right", covers: "folder(#0)",
         build: |v| Some(Resource::Folder { path: text(v, 0)? }) },
+    ResourceKind { name: "personal agent", actions: &[Action::Read, Action::Submit, Action::Approve, Action::Run], right: "agent_right", covers: "personal_agent(#0)",
+        build: |_| Some(Resource::PersonalAgent) },
 ];
 
 fn text(values: &[Term], i: usize) -> Option<String> { if let Some(Term::Str(s)) = values.get(i) { Some(s.clone()) } else { None } }
@@ -95,6 +102,7 @@ impl Resource {
             Resource::Surface { uri } => (&KINDS[5], vec![string(uri)]),
             Resource::Sandbox => (&KINDS[6], vec![string(SANDBOX)]),
             Resource::Folder { path } => (&KINDS[7], vec![string(path)]),
+            Resource::PersonalAgent => (&KINDS[8], vec![string(PERSONAL_AGENT)]),
         }
     }
 
@@ -185,6 +193,7 @@ pub enum Target<'a> {
     Surface { uri: &'a str },
     Sandbox,
     Folder { path: &'a str },
+    PersonalAgent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,4 +211,5 @@ impl<'a> Request<'a> {
     pub fn surface(action: Action, uri: &'a str) -> Self { Self { action, target: Target::Surface { uri } } }
     pub fn sandbox(action: Action) -> Self { Self { action, target: Target::Sandbox } }
     pub fn folder(action: Action, path: &'a str) -> Self { Self { action, target: Target::Folder { path } } }
+    pub fn personal_agent(action: Action) -> Self { Self { action, target: Target::PersonalAgent } }
 }

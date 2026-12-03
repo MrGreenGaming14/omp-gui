@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const CONTROL: &[u8] = b"omp/control/1";
 pub const SESSION: &[u8] = b"omp/session/1";
 pub const FOLDER: &[u8] = b"omp/folder/1";
+pub const AGENT: &[u8] = b"omp/agent/1";
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
@@ -56,6 +57,7 @@ macro_rules! messages {
         pub struct $name { $($(#[$f])* pub $field: $ty),* }
     )*};
 }
+pub(crate) use messages;
 
 macro_rules! frame {
     ($frame:ident, $body:ident, $name:tt, $tags:tt { $($variant:ident($ty:ty) = $tag:tt),* $(,)? }) => {
