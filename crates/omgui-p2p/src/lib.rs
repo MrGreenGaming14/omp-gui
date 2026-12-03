@@ -6,6 +6,7 @@ mod node;
 mod peers_db;
 mod projection;
 mod protocols;
+mod runner;
 mod sessions;
 mod transport;
 mod wire;
@@ -21,6 +22,7 @@ pub use protocols::agent::{AgentDecision, AgentDelivery, AgentDisposition, Agent
 pub use protocols::extra::{AddedProtocol, NodeSlot, PeerHandler};
 pub use protocols::folder::{FolderEntry, SharedFolder};
 pub use protocols::session::{DriveOutcome, RemoteSession, RemoteView};
+pub use runner::{Bid, EndAttempt, Handoff, InputPin, ManagedAssignment, Probe, ResumePoint, RunAttempt, RunPhase, RunState, RunnerExit, RunnerOp, RunnerProfile, RunnerWork, TaskSpec};
 pub use sessions::{LocalSession, LocalTurn};
 pub use transport::{RelayConfig, Stream, TransportKind};
 

@@ -641,11 +641,12 @@ mod tests {
         tap(&mut test, "Grants");
         tap(&mut test, "Every future session");
         assert!(render(&test.app).find("Approve actions").is_err());
+        assert!(render(&test.app).find("Authorize handoff").is_err());
         test.send(own(Msg::Edit(Edit::Reshare(true))));
         tap(&mut test, "Personal agent");
         {
             let mut ui = render(&test.app);
-            for label in ["Read updates", "Submit requests", "Approve actions", "Act as runner"] {
+            for label in ["Read updates", "Submit requests", "Approve actions", "Act as runner", "Authorize handoff"] {
                 ui.find(label).unwrap();
             }
             for label in ["view", "suggest", "drive", "fork"] {
@@ -656,9 +657,20 @@ mod tests {
         let received = client.grants().into_iter().find(|g| g.direction == GrantDirection::Received).expect("delivered grant");
         assert_eq!(received.scopes, [Scope::new(Resource::PersonalAgent, [Action::Read]).unwrap()]);
         assert!(!received.reshare);
+        tap(&mut test, "Authorize handoff");
+        tap(&mut test, "Create grant");
+        let handoff = client.grants().into_iter().find(|g| g.direction == GrantDirection::Received && g.id != received.id).expect("delivered handoff grant");
+        assert_eq!(handoff.scopes, [Scope::new(Resource::PersonalAgent, [Action::Handoff]).unwrap()]);
+        assert!(!handoff.reshare);
 
         show_peer_panel(&mut test, &client);
         let connect = click(&test.app, CONNECT);
+        test.send(connect.clone());
+        let verified_handoff = format!("Verified personal agent ({}): Read updates, Authorize handoff", authority.key());
+        render(&test.app).find(verified_handoff.as_str()).unwrap();
+        let issuer = authority.clone();
+        test.run(Task::perform(async move { issuer.revoke_grant(&handoff.id).await.unwrap() }, |()| own(Msg::Node(NodeEvent::Changed))));
+        assert!(render(&test.app).find(verified_handoff.as_str()).is_err());
         test.send(connect.clone());
         let verified = format!("Verified personal agent ({}): Read updates", authority.key());
         render(&test.app).find(verified.as_str()).unwrap();

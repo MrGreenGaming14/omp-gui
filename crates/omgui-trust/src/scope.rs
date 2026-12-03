@@ -16,6 +16,7 @@ omgui_util::str_enum! {
         Submit => "submit",
         Approve => "approve",
         Run => "run",
+        Handoff => "handoff",
     }
 }
 
@@ -25,7 +26,7 @@ impl Action {
             Action::Drive => &[Action::Suggest, Action::View],
             Action::Suggest | Action::Fork => &[Action::View],
             Action::Write => &[Action::Read],
-            Action::View | Action::Read | Action::Exec | Action::Submit | Action::Approve | Action::Run => &[],
+            Action::View | Action::Read | Action::Exec | Action::Submit | Action::Approve | Action::Run | Action::Handoff => &[],
         }
     }
 }
@@ -76,7 +77,7 @@ pub(crate) static KINDS: [ResourceKind; 10] = [
         build: |_| Some(Resource::Sandbox) },
     ResourceKind { name: "folder", actions: &[Action::Read, Action::Write], right: "folder_right", covers: "folder(#0)",
         build: |v| Some(Resource::Folder { path: text(v, 0)? }) },
-    ResourceKind { name: "personal agent", actions: &[Action::Read, Action::Submit, Action::Approve, Action::Run], right: "agent_right", covers: "personal_agent(#0)",
+    ResourceKind { name: "personal agent", actions: &[Action::Read, Action::Submit, Action::Approve, Action::Run, Action::Handoff], right: "agent_right", covers: "personal_agent(#0)",
         build: |_| Some(Resource::PersonalAgent) },
     ResourceKind { name: "run history", actions: &[Action::Read], right: "history_right", covers: "run_history(#0, #1)",
         build: |v| Some(Resource::RunHistory { agent: text(v, 0)?, run_id: text(v, 1)? }) },

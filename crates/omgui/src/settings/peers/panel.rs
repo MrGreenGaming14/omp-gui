@@ -29,6 +29,7 @@ omgui_util::str_enum! {
         SubmitRequests => "Submit requests",
         ApproveActions => "Approve actions",
         ActAsRunner => "Act as runner",
+        AuthorizeHandoff => "Authorize handoff",
         ReadHistory => "Read history",
     }
 }
@@ -41,7 +42,8 @@ impl Permission {
             (Resource::PersonalAgent, Self::SubmitRequests) => &[A::Submit],
             (Resource::PersonalAgent, Self::ApproveActions) => &[A::Approve],
             (Resource::PersonalAgent, Self::ActAsRunner) => &[A::Run],
-            (Resource::PersonalAgent, _) | (_, Self::ReadUpdates | Self::SubmitRequests | Self::ApproveActions | Self::ActAsRunner) => return None,
+            (Resource::PersonalAgent, Self::AuthorizeHandoff) => &[A::Handoff],
+            (Resource::PersonalAgent, _) | (_, Self::ReadUpdates | Self::SubmitRequests | Self::ApproveActions | Self::ActAsRunner | Self::AuthorizeHandoff) => return None,
             (Resource::RunHistory { .. }, Self::ReadHistory) => &[A::Read],
             (Resource::RunHistory { .. }, _) | (_, Self::ReadHistory) => return None,
             (Resource::Sandbox, Self::Drive) => &[A::Exec],

@@ -30,11 +30,10 @@ pub struct ReplicaSet {
 impl Node {
     /// Save a complete portable checkpoint locally, including while the agent is offline.
     pub fn commit_history(&self, run: &HistoryRun, parent: Option<HistoryHash>, checkpoint: &Checkpoint) -> Result<HistoryHash> {
-        self.0.agent.require_assignment(run, &checkpoint.attempt_id)?;
         if !self.grant_store().permits_local(&self.0.grants.identity, &PublicKey::from(run.agent), &Request::personal_agent(Action::Run), now_ms())? {
             return fail(Errc::PermissionDenied, "the local run enrollment has expired or was revoked");
         }
-        let hash = self.0.history.commit(run, parent, checkpoint)?;
+        let hash = self.commit_runner_history(run, &checkpoint.attempt_id, || self.0.history.commit(run, parent, checkpoint))?;
         self.changed();
         Ok(hash)
     }

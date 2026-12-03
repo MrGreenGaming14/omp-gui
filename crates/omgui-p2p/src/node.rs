@@ -114,6 +114,8 @@ pub(crate) struct Inner {
     pub(crate) grants: GrantService,
     pub(crate) agent: AgentStore,
     pub(crate) history: HistoryStore,
+    pub(crate) runners: crate::runner::RunnerService,
+    pub(crate) placement_wake: Arc<tokio::sync::Notify>,
     pub(crate) sessions: Sessions,
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
@@ -146,6 +148,8 @@ impl Node {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
             agent: AgentStore::open(&config.data_dir.join("agent.sqlite"), key)?,
             history: HistoryStore::open(&config.data_dir.join("history.sqlite"), identity)?,
+            runners: Default::default(),
+            placement_wake: Default::default(),
             grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
@@ -200,7 +204,9 @@ impl Node {
         };
         let (udp, tcp) = net.local_addrs();
         *self.0.net.locked() = Some(Arc::new(net));
-        let mut tasks = vec![tokio::spawn(background(weak.clone(), config.presence_interval))];
+        let mut tasks = vec![tokio::spawn(background(weak.clone(), config.presence_interval)),
+            tokio::spawn(crate::runner::dispatcher(weak.clone(), self.0.placement_wake.clone()))];
+        self.0.placement_wake.notify_one();
         let mdns = if !config.mdns {
             Availability::Off("turned off".into())
         } else {
@@ -358,9 +364,11 @@ impl Node {
         let (holder, now) = (Self::parse_key(holder)?, now_ms());
         let ttl_ms = until_ms.map_or(omgui_trust::DEFAULT_TTL_MS, |until| (until - now).min(omgui_trust::DEFAULT_TTL_MS));
         let grants = &self.0.grants;
+        let enrolled_runner = scopes.iter().any(|s| s.resource == Resource::PersonalAgent && s.actions.contains(&Action::Run));
         let issued = grants.store.issue(&grants.identity, PublicKey::from(holder), GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
         self.changed();
         self.deliver(holder, &issued.id, issued.token).await;
+        if enrolled_runner { self.0.placement_wake.notify_one(); }
         Ok(issued.id)
     }
 
@@ -473,12 +481,9 @@ impl Node {
     pub fn pending_agent_submissions(&self, agent: NodeId) -> Result<Vec<AgentSubmission>> { self.0.agent.pending(agent) }
 
     pub fn assign_agent_run(&self, run_id: &str, runner: NodeId) -> Result<String> {
-        let (holder, now) = (PublicKey::from(runner), now_ms());
-        let enrolled = self.grant_store().issued()?.into_iter().any(|g| {
-            g.holder == holder && g.parent.is_none() && g.revoked_ms.is_none() && g.until_ms.is_none_or(|end| end > now)
-                && g.scopes.iter().flatten().any(|s| s.resource == Resource::PersonalAgent && s.actions.contains(&Action::Run))
-        });
-        if !enrolled { return fail(Errc::PermissionDenied, "the runner has no active personal-agent enrollment"); }
+        if !self.runner_enrollments()?.get(&runner).is_some_and(|grants| crate::runner::enrolled(self, grants)) {
+            return fail(Errc::PermissionDenied, "the runner has no active personal-agent enrollment");
+        }
         self.0.agent.assign(run_id, runner)
     }
 
@@ -552,6 +557,7 @@ async fn background(weak: Weak<Inner>, every: Duration) {
         let Some(node) = weak.upgrade().map(Node) else { break };
         node.refresh_presence().await;
         node.renew_due().await;
+        node.0.placement_wake.notify_one();
     }
 }
 

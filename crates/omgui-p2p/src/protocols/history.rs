@@ -1,4 +1,4 @@
-use crate::history::model::{MAX_PART, Manifest, Part};
+use crate::history::model::{MAX_PART, Manifest, Part, digest};
 use crate::history::{HistoryHash, HistoryRun, HistorySync};
 use crate::node::{CALL_TIMEOUT, Node};
 use crate::transport::{Connection, Stream};
@@ -8,7 +8,7 @@ use omgui_trust::{Action, PublicKey, Request, VerifiedGrant};
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::time::now_ms;
 use prost::{Message, Oneof};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
 pub(super) const OPEN: &str = "history";
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -305,4 +305,90 @@ pub(crate) async fn replicate(node: &Node, peer: NodeId, run: &HistoryRun, pin: 
     let (node, commit) = (node.clone(), sync.commit);
     tokio::task::spawn_blocking(move || node.0.history.promote(&run, commit)).await??;
     Ok(sync)
+}
+
+/// A read-only placement probe. Fetch manifests, never chunks, and neither stage nor publish a copy.
+/// Shared ancestors and chunks are priced only once per run, including across multiple input pins.
+#[derive(Default)]
+pub(crate) struct InputCost {
+    manifests: HashMap<HistoryHash, (Option<HistoryHash>, String, String)>,
+    chunks: HashMap<HistoryHash, usize>,
+    refs: usize,
+    bytes: usize,
+}
+
+impl InputCost {
+    pub(crate) async fn missing(&mut self, node: &Node, source: NodeId, run: &HistoryRun, pin: HistoryHash, resume: Option<(&str, &str)>) -> Result<u64> {
+        let (n, r, resuming) = (node.clone(), run.clone(), resume.is_some());
+        let (local, head) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let store = &n.0.history;
+            let local = store.complete(&r, pin)?;
+            Ok((local, if !local || resuming { store.tip(&r)? } else { None }))
+        }).await??;
+        if local {
+            if let Some((attempt, adapter)) = resume {
+                let m = Manifest::parse(run, &node.0.history.offer(run, Part::Commit, pin)?)?;
+                if head != Some(pin) || m.attempt_id() != attempt || m.adapter_version() != adapter {
+                    return fail(Errc::Conflict, "local history is not at the stopped checkpoint for this adapter");
+                }
+            }
+            return Ok(0);
+        }
+        if source == node.key() { return fail(Errc::NotFound, "no local copy of the pinned input"); }
+        let mut exchange = Exchange::open(node, source, run).await?;
+        if !exchange.complete(run, pin).await? { return fail(Errc::NotFound, "no complete source for the pinned input"); }
+        let mut missing = 0u64;
+        let mut current = Some(pin);
+        while let Some(id) = current {
+            if self.manifests.contains_key(&id) { break; }
+            if self.manifests.len() >= MAX_COMMITS { return Err(work_limit()); }
+            let (n, r) = (node.clone(), run.clone());
+            let cached = tokio::task::spawn_blocking(move || n.0.history.part(&r, Part::Commit, id)).await??;
+            let raw = match cached {
+                Some(raw) => raw,
+                None => match exchange.call(run, Query::Commit(id.to_vec())).await? {
+                    Outcome::Data(raw) if raw.len() <= MAX_PART && digest(Part::Commit, &raw) == id => { missing += raw.len() as u64; raw }
+                    _ => return fail(Errc::Corrupt, "pinned input manifest missing or corrupt"),
+                },
+            };
+            count_bytes(&mut self.bytes, raw.len())?;
+            let m = Manifest::parse(run, &raw)?;
+            current = m.parent();
+            self.manifests.insert(id, (current, m.attempt_id().to_owned(), m.adapter_version().to_owned()));
+            let mut check = Vec::new();
+            for (chunk, size) in m.chunk_sizes() {
+                self.refs += 1;
+                if self.refs > MAX_REFS { return Err(work_limit()); }
+                match self.chunks.insert(chunk, size) {
+                    Some(old) if old != size => return fail(Errc::Corrupt, "inconsistent pinned input chunk sizes"),
+                    Some(_) => {}
+                    None => { count_bytes(&mut self.bytes, size)?; check.push((chunk, size)); }
+                }
+            }
+            if self.manifests.len() + self.chunks.len() >= MAX_REQUESTS as usize { return Err(work_limit()); }
+            if !check.is_empty() {
+                let (n, r) = (node.clone(), run.clone());
+                missing += tokio::task::spawn_blocking(move || -> Result<u64> {
+                    let mut bytes = 0;
+                    for (chunk, len) in check {
+                        match n.0.history.part(&r, Part::Chunk, chunk)? {
+                            None => bytes += len as u64, Some(data) if data.len() == len => {}
+                            Some(_) => return fail(Errc::Corrupt, "cached input chunk has the wrong length"),
+                        }
+                    }
+                    Ok(bytes)
+                }).await??;
+            }
+        }
+        let (_, attempt, adapter) = &self.manifests[&pin];
+        if resume.is_some_and(|(a, v)| a != attempt || v != adapter) { return fail(Errc::Conflict, "checkpoint attempt or adapter changed"); }
+        // The copy path only promotes fast-forwards. A reachable but divergent commit is not an eligible input.
+        let mut cursor = Some(pin);
+        for _ in 0..=self.manifests.len() {
+            if cursor == head { return Ok(missing); }
+            let Some((parent, _, _)) = cursor.and_then(|id| self.manifests.get(&id)) else { break; };
+            cursor = *parent;
+        }
+        fail(Errc::Conflict, "pinned history cannot fast-forward the runner's local copy")
+    }
 }

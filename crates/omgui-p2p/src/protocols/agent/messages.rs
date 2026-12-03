@@ -1,9 +1,10 @@
 use crate::{NodeId, protocol, wire};
+use crate::runner::{Bid, Handoff, ManagedAssignment, RunState, RunnerOp};
 use omgui_trust::Action;
 use omgui_util::error::{Errc, Result, fail};
 use prost::{Message, Oneof};
 
-pub(super) const RIGHTS: [Action; 4] = [Action::Read, Action::Submit, Action::Approve, Action::Run];
+pub(super) const RIGHTS: [Action; 5] = [Action::Read, Action::Submit, Action::Approve, Action::Run, Action::Handoff];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgentRequest {
@@ -14,6 +15,7 @@ pub enum AgentRequest {
     Report { run_id: String, attempt_id: String, event_id: String, body: ReportBody },
     Checkpoint { run_id: String, attempt_id: String, commit: crate::HistoryHash },
     Decide { run_id: String, decision_id: String, allow: bool },
+    Runner(RunnerOp),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +26,8 @@ pub enum AgentReply {
     Delivery(AgentDelivery),
     Recorded,
     Decided(AgentDisposition),
+    Bid(Bid),
+    State(RunState),
 }
 
 wire::messages! {
@@ -42,7 +46,7 @@ wire::messages! {
     }
     AgentDelivery {
         #[prost(uint64, tag="1")] cursor: u64, #[prost(string, tag="2")] run_id: String, #[prost(string, tag="3")] attempt_id: String,
-        #[prost(oneof="DeliveryBody", tags="4,5,6")] body: Option<DeliveryBody>,
+        #[prost(oneof="DeliveryBody", tags="4,5,6,7")] body: Option<DeliveryBody>,
     }
 }
 
@@ -58,6 +62,7 @@ pub enum DeliveryBody {
     #[prost(string, tag="4")] Assignment(String),
     #[prost(message, tag="5")] Report(AgentReport),
     #[prost(message, tag="6")] Decision(AgentDisposition),
+    #[prost(message, tag="7")] Managed(ManagedAssignment),
 }
 
 impl CheckpointRef {
@@ -80,8 +85,13 @@ impl From<AgentSubmission> for AgentRequest {
 // Request and reply have disjoint envelope tags. The sender is never a wire field.
 wire::messages! {
     Packet { #[prost(bytes="vec", tag="1")] destination: Vec<u8>, #[prost(oneof="Direction", tags="2,3")] body: Option<Direction> }
-    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7")] op: Option<Op> }
-    Answer { #[prost(oneof="Outcome", tags="1,2,3,4,5,6,7,8,9,10,11")] outcome: Option<Outcome> }
+    Command { #[prost(oneof="Op", tags="1,2,3,4,5,6,7,8")] op: Option<Op> }
+    RunnerCommand { #[prost(oneof="RunnerOp", tags="1,2,3,4,5,6")] op: Option<RunnerOp> }
+    Answer {
+        #[prost(oneof="Outcome", tags="1,2,3,4,5,6,7,8,9,10,11,12,13")] outcome: Option<Outcome>,
+        // The predecessor's pin is immutable even when the successor's own checkpoint changes.
+        #[prost(message, optional, tag="14")] handoff: Option<Handoff>,
+    }
     Read { #[prost(string, tag="1")] run_id: String, #[prost(uint64, tag="2")] after: u64 }
     Report {
         #[prost(string, tag="1")] run_id: String, #[prost(string, tag="2")] attempt_id: String,
@@ -107,6 +117,7 @@ pub enum Op {
     #[prost(message, tag="5")] Report(Report),
     #[prost(message, tag="6")] Decide(Decide),
     #[prost(message, tag="7")] Checkpoint(SaveCheckpoint),
+    #[prost(message, tag="8")] Runner(RunnerCommand),
 }
 
 #[derive(Clone, PartialEq, Oneof)]
@@ -122,6 +133,8 @@ pub enum Outcome {
     #[prost(message, tag="9")] Invalid(()),
     #[prost(message, tag="10")] Unavailable(()),
     #[prost(message, tag="11")] NotFound(()),
+    #[prost(message, tag="12")] Bid(Bid),
+    #[prost(message, tag="13")] State(RunState),
 }
 
 impl Packet {
@@ -134,6 +147,7 @@ impl Packet {
             AgentRequest::Report { run_id, attempt_id, event_id, body } => Op::Report(Report { run_id, attempt_id, event: Some(AgentReport { event_id, body: Some(body), checkpoint: None }) }),
             AgentRequest::Checkpoint { run_id, attempt_id, commit } => Op::Checkpoint(SaveCheckpoint { run_id, attempt_id, commit: commit.to_vec() }),
             AgentRequest::Decide { run_id, decision_id, allow } => Op::Decide(Decide { run_id, decision_id, allow: Some(allow) }),
+            AgentRequest::Runner(op) => Op::Runner(RunnerCommand { op: Some(op) }),
         };
         Self { destination: to.as_bytes().to_vec(), body: Some(Direction::Request(Command { op: Some(op) })) }
     }
@@ -146,6 +160,8 @@ impl Packet {
             Ok(AgentReply::Delivery(d)) => Outcome::Delivery(d),
             Ok(AgentReply::Recorded) => Outcome::Recorded(()),
             Ok(AgentReply::Decided(d)) => Outcome::Decided(d),
+            Ok(AgentReply::Bid(bid)) => Outcome::Bid(bid),
+            Ok(AgentReply::State(state)) => Outcome::State(state),
             Err(e) => match e.code {
                 Errc::PermissionDenied => Outcome::Denied(()),
                 Errc::Conflict => Outcome::Conflict(()),
@@ -154,7 +170,7 @@ impl Packet {
                 _ => { tracing::warn!(%e, "could not serve personal-agent operation"); Outcome::Unavailable(()) }
             },
         };
-        Self { destination: to.as_bytes().to_vec(), body: Some(Direction::Reply(Answer { outcome: Some(outcome) })) }
+        Self { destination: to.as_bytes().to_vec(), body: Some(Direction::Reply(Answer { outcome: Some(outcome), handoff: None })) }
     }
 
     fn addressed(self, to: NodeId) -> Result<Direction> {
@@ -174,12 +190,13 @@ impl Packet {
                 run_id, attempt_id, commit: commit.try_into().map_err(|_| protocol("invalid checkpoint digest"))?,
             },
             Op::Decide(Decide { run_id, decision_id, allow: Some(allow) }) => AgentRequest::Decide { run_id, decision_id, allow },
+            Op::Runner(RunnerCommand { op: Some(op) }) => AgentRequest::Runner(op),
             _ => return Err(protocol("incomplete personal-agent operation")),
         })
     }
 
     pub(super) fn into_reply(self, to: NodeId) -> Result<AgentReply> {
-        let Direction::Reply(Answer { outcome: Some(outcome) }) = self.addressed(to)? else { return Err(protocol("expected a personal-agent reply")); };
+        let Direction::Reply(Answer { outcome: Some(outcome), .. }) = self.addressed(to)? else { return Err(protocol("expected a personal-agent reply")); };
         Ok(match outcome {
             Outcome::Connected(rights) => {
                 if rights.actions.is_empty() || rights.actions.len() > RIGHTS.len() { return Err(protocol("invalid personal-agent rights")); }
@@ -195,11 +212,13 @@ impl Packet {
             Outcome::Delivery(d) => AgentReply::Delivery(d),
             Outcome::Recorded(()) => AgentReply::Recorded,
             Outcome::Decided(d) => AgentReply::Decided(d),
+            Outcome::Bid(bid) => AgentReply::Bid(bid),
+            Outcome::State(state) => AgentReply::State(state),
             Outcome::Denied(()) => return fail(Errc::PermissionDenied, "personal-agent access denied for this operation"),
             Outcome::Conflict(()) => return fail(Errc::Conflict, "operation conflicts with the saved personal-agent state"),
             Outcome::Invalid(()) => return Err(protocol("invalid personal-agent operation or recipient")),
             Outcome::Unavailable(()) => return fail(Errc::Io, "the personal agent could not complete this operation"),
-            Outcome::NotFound(()) => return fail(Errc::NotFound, "no matching personal-agent decision"),
+            Outcome::NotFound(()) => return fail(Errc::NotFound, "no matching personal-agent record"),
         })
     }
 }

@@ -1,3 +1,6 @@
+mod executor;
+mod placement;
+
 use crate::protocols::agent::check_delivery_size;
 use crate::{AgentDecision, AgentDelivery, AgentDisposition, AgentReceipt, AgentReply, AgentReport, AgentRequest, AgentSubmission, DeliveryBody, NodeId, ReportBody};
 use omgui_util::LockExt;
@@ -55,6 +58,8 @@ impl AgentStore {
                  FOREIGN KEY (owner, run_id) REFERENCES agent_runs (owner, run_id)
              ) WITHOUT ROWID;",
         ).map_err(db_error)?;
+        placement::init(&db)?;
+        executor::init(&db)?;
         Ok(Self { owner, db: Mutex::new(db) })
     }
 
@@ -107,6 +112,9 @@ impl AgentStore {
     }
 
     pub(crate) fn require_assignment(&self, run: &crate::HistoryRun, attempt: &str) -> Result<()> {
+        if let Some(running) = self.managed_running(run, attempt)? {
+            return if running { Ok(()) } else { fail(Errc::PermissionDenied, "this managed attempt is not running on this node") };
+        }
         let held: bool = self.db.locked().query_row("SELECT EXISTS (SELECT 1 FROM runner_assignments WHERE owner=?1 AND agent=?2 AND run_id=?3 AND attempt_id=?4)",
             params![self.owner(), run.agent.as_bytes().as_slice(), run.run_id, attempt], |r| r.get(0)).map_err(db_error)?;
         if !held { return fail(Errc::PermissionDenied, "this node did not receive this run and attempt assignment"); }
@@ -124,8 +132,10 @@ impl AgentStore {
             params![owner, run_id, runner], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
         ).optional().map_err(db_error)?;
         let Some((assigned, same_attempt)) = current else { return fail(Errc::NotFound, "unknown agent run"); };
+        placement::reject_planned_assignment(&tx, owner, run_id)?;
         if let Some(attempt) = same_attempt { return Ok(attempt); }
         if assigned { return fail(Errc::Conflict, "agent run is already assigned to a different runner"); }
+        placement::require_legacy_capacity(&tx, owner)?;
 
         let attempt_id = random_hex(16);
         let text = tx.query_row(
@@ -141,6 +151,7 @@ impl AgentStore {
     pub(crate) fn apply(&self, peer: NodeId, request: AgentRequest) -> Result<AgentReply> {
         match request {
             AgentRequest::Connect => fail(Errc::Protocol, "connection checks do not use the agent store"),
+            AgentRequest::Runner(_) => fail(Errc::Protocol, "runner operations require the authenticated runner handler"),
             AgentRequest::Submit { submission_id, text } => self.submit(peer, submission_id, &text),
             AgentRequest::Read { run_id, after } => self.next_delivery(
                 "SELECT delivery, cursor FROM agent_deliveries
@@ -148,8 +159,13 @@ impl AgentStore {
                 run_id, after,
             ),
             AgentRequest::Poll { after } => self.next_delivery(
-                "SELECT delivery, cursor FROM agent_deliveries
-                 WHERE owner = ?1 AND runner = ?2 AND cursor > ?3 ORDER BY cursor LIMIT 1",
+                "SELECT d.delivery, d.cursor FROM agent_deliveries d
+                 WHERE d.owner = ?1 AND d.runner = ?2 AND d.cursor > ?3
+                 AND NOT EXISTS (
+                     SELECT 1 FROM agent_runs r JOIN agent_run_attempts a USING (owner, run_id, attempt_id)
+                     WHERE r.owner = d.owner AND r.run_id = d.run_id
+                     AND (a.phase NOT IN (1, 2) OR d.cursor < a.assignment_cursor)
+                 ) ORDER BY d.cursor LIMIT 1",
                 peer.as_bytes().as_slice(), after,
             ),
             AgentRequest::Report { run_id, attempt_id, event_id, body } => self.report(peer, run_id, attempt_id, AgentReport { event_id, body: Some(body), checkpoint: None }),
@@ -184,6 +200,7 @@ impl AgentStore {
                     "INSERT INTO agent_runs (owner, run_id, client, submission_id, text) VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![owner, run_id, client, submission_id, text],
                 ).map_err(db_error)?;
+                placement::plan_submission(&tx, owner, &run_id, text.len())?;
                 run_id
             }
         };
@@ -200,24 +217,28 @@ impl AgentStore {
 
     fn report(&self, runner: NodeId, run_id: String, attempt_id: String, event: AgentReport) -> Result<AgentReply> {
         let owner = self.owner();
-        let runner: &[u8] = runner.as_bytes();
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-        let assigned = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM agent_runs WHERE owner = ?1 AND run_id = ?2 AND runner = ?3 AND attempt_id = ?4)",
-            params![owner, run_id, runner, attempt_id], |row| row.get::<_, bool>(0),
-        ).map_err(db_error)?;
-        if !assigned { return fail(Errc::PermissionDenied, "report does not match this runner's assignment"); }
+        let route = placement::report_route(&tx, owner, runner, &run_id, &attempt_id)?;
+        if route == placement::ReportRoute::Inactive && event.checkpoint.is_none() {
+            return fail(Errc::PermissionDenied, "reports require a running attempt");
+        }
 
         let saved = tx.query_row(
             "SELECT delivery, cursor FROM agent_deliveries WHERE owner = ?1 AND run_id = ?2 AND report_id = ?3",
             params![owner, run_id, event.event_id], read_delivery,
         ).optional().map_err(db_error)?;
         if let Some(saved) = saved {
-            if matches!(saved.body, Some(DeliveryBody::Report(report)) if report == event) {
+            if saved.attempt_id == attempt_id && matches!(saved.body, Some(DeliveryBody::Report(report)) if report == event) {
                 return Ok(AgentReply::Recorded);
             }
             return fail(Errc::Conflict, "report ID already has different content");
+        }
+        if route == placement::ReportRoute::Inactive {
+            return fail(Errc::PermissionDenied, "reports require a running attempt");
+        }
+        if route == placement::ReportRoute::Running {
+            placement::note_report(&tx, owner, &run_id, &attempt_id, &event)?;
         }
         let delivery = AgentDelivery {
             cursor: 0, run_id, attempt_id, body: Some(DeliveryBody::Report(event)),
@@ -231,25 +252,31 @@ impl AgentStore {
         let owner = self.owner();
         let mut db = self.db.locked();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-        let updated = tx.execute(
-            "UPDATE agent_decisions SET allow = ?4 WHERE owner = ?1 AND run_id = ?2 AND decision_id = ?3
-             AND allow IS NULL AND expires_ms > ?5",
-            params![owner, run_id, decision_id, allow, now_ms()],
-        ).map_err(db_error)?;
-        if updated == 0 {
-            let saved = tx.query_row(
-                "SELECT allow FROM agent_decisions WHERE owner = ?1 AND run_id = ?2 AND decision_id = ?3",
-                params![owner, run_id, decision_id], |row| row.get::<_, Option<bool>>(0),
-            ).optional().map_err(db_error)?;
-            return match saved {
-                Some(Some(allow)) => Ok(AgentReply::Decided(AgentDisposition { decision_id, allow })),
-                Some(None) => fail(Errc::Conflict, "the decision request has expired"),
-                None => fail(Errc::NotFound, "unknown agent decision"),
-            };
+        let saved = tx.query_row(
+            "SELECT d.delivery, d.cursor, q.allow, q.expires_ms, r.runner, r.attempt_id, a.phase
+             FROM agent_decisions q JOIN agent_deliveries d ON d.cursor = q.report_cursor
+             JOIN agent_runs r ON r.owner = q.owner AND r.run_id = q.run_id
+             LEFT JOIN agent_run_attempts a ON a.owner = r.owner AND a.run_id = r.run_id AND a.attempt_id = r.attempt_id
+             WHERE q.owner = ?1 AND q.run_id = ?2 AND q.decision_id = ?3",
+            params![owner, run_id, decision_id],
+            |row| Ok((read_delivery(row)?, row.get::<_, Option<bool>>(2)?, row.get::<_, i64>(3)?,
+                row.get::<_, Vec<u8>>(4)?, row.get::<_, String>(5)?, row.get::<_, Option<i32>>(6)?)),
+        ).optional().map_err(db_error)?;
+        let Some((request, saved, expires, runner, attempt_id, phase)) = saved else {
+            return fail(Errc::NotFound, "unknown agent decision");
+        };
+        if let Some(allow) = saved {
+            return Ok(AgentReply::Decided(AgentDisposition { decision_id, allow }));
         }
-        let (runner, attempt_id) = tx.query_row(
-            "SELECT runner, attempt_id FROM agent_runs WHERE owner = ?1 AND run_id = ?2",
-            params![owner, run_id], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+        if request.attempt_id != attempt_id || phase.is_some_and(|p| p != crate::RunPhase::Running as i32) {
+            return fail(Errc::Conflict, "the requesting attempt is no longer running");
+        }
+        if expires <= now_ms() {
+            return fail(Errc::Conflict, "the decision request has expired");
+        }
+        tx.execute(
+            "UPDATE agent_decisions SET allow = ?4 WHERE owner = ?1 AND run_id = ?2 AND decision_id = ?3 AND allow IS NULL",
+            params![owner, run_id, decision_id, allow],
         ).map_err(db_error)?;
         let disposition = AgentDisposition { decision_id, allow };
         let delivery = AgentDelivery { cursor: 0, run_id, attempt_id, body: Some(DeliveryBody::Decision(disposition.clone())) };
@@ -287,7 +314,9 @@ fn record_decision(tx: &Transaction<'_>, owner: &[u8], delivery: &AgentDelivery,
              WHERE a.owner = ?1 AND a.run_id = ?2 AND a.decision_id = ?3",
             params![owner, delivery.run_id, decision.decision_id], read_delivery,
         ).map_err(db_error)?;
-        if !matches!(saved.body, Some(DeliveryBody::Report(AgentReport { body: Some(ReportBody::DecisionRequested(saved)), .. })) if &saved == decision) {
+        if saved.attempt_id != delivery.attempt_id
+            || !matches!(saved.body, Some(DeliveryBody::Report(AgentReport { body: Some(ReportBody::DecisionRequested(saved)), .. })) if &saved == decision)
+        {
             return fail(Errc::Conflict, "decision ID already has different parameters");
         }
     }

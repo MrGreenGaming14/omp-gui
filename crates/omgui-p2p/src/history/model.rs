@@ -170,6 +170,7 @@ impl Manifest {
 
     pub(crate) fn parent(&self) -> Option<HistoryHash> { self.0.parent.as_deref().map(hash_array) }
     pub(crate) fn attempt_id(&self) -> &str { &self.0.attempt_id }
+    pub(crate) fn adapter_version(&self) -> &str { &self.0.adapter_version }
     pub(crate) fn chunks(&self) -> impl Iterator<Item = HistoryHash> + '_ { self.chunk_sizes().map(|(hash, _)| hash) }
     pub(crate) fn chunk_sizes(&self) -> impl Iterator<Item = (HistoryHash, usize)> + '_ { self.0.entries.iter().flat_map(WireEntry::chunk_sizes) }
 

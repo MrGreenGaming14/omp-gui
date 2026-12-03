@@ -12,6 +12,8 @@ use std::time::Duration;
 
 #[path = "two_nodes/history.rs"]
 mod history;
+#[path = "two_nodes/placement.rs"]
+mod placement;
 
 #[derive(Default)]
 struct Late(OnceLock<Arc<dyn omgui_bus::Authorize>>);

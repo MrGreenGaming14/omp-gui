@@ -8,7 +8,7 @@ use omgui_util::error::{Errc, Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
 const TTL: i64 = 60_000;
-const AGENT_ACTIONS: [Action; 4] = [Read, Submit, Approve, Run];
+const AGENT_ACTIONS: [Action; 5] = [Read, Submit, Approve, Run, Handoff];
 
 fn key(byte: u8) -> NodeIdentity { NodeIdentity::from_secret_bytes(&[byte; 32]) }
 fn scope(resource: Resource, action: Action) -> Scope { Scope::new(resource, [action]).unwrap() }
@@ -59,6 +59,9 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
         assert!(if allowed { result.is_ok() } else { fails(result.clone(), Errc::PermissionDenied, "right on this") }, "{request:?}: {result:?}");
     }
     assert!(fails(grant.authorize(&Request::sandbox(Exec), NOW + TTL), Errc::PermissionDenied, "expired"));
+    for scope in &given {
+        assert!(fails(Scope::new(scope.resource.clone(), [Handoff]), Errc::InvalidArgument, "`handoff`"), "{:?}", scope.resource);
+    }
     let sorted = |mut s: Vec<Scope>| { s.sort_by_key(|s| format!("{:?}", s.resource)); s };
     assert_eq!(sorted(token_scopes(&issued.token, &root.public_key()).unwrap()), sorted(given));
 
@@ -108,6 +111,24 @@ fn assert_grant_cannot_be_reshared(root: &NodeIdentity, issuer: &GrantStore, ali
     let chain = Chain::parse(&enrollment.token, &root.public_key()).unwrap();
     let token = attenuate(&chain, alice, &GrantId::random(), &bob.public_key(), None, enrollment.expires_ms, false).unwrap();
     assert!(fails(verify(root, issuer, &bob, &token, NOW), Errc::PermissionDenied, "may not be re-shared"));
+}
+
+#[test]
+fn maestro_handoff_revocation_leaves_existing_agent_rights_intact() {
+    let (root, alice, issuer) = (key(1), key(2), store());
+    let prior = [Read, Submit, Approve, Run];
+    let legacy = issue(&root, &issuer, &alice, vec![Scope::new(Resource::PersonalAgent, prior).unwrap()], false);
+    let handoff = issue(&root, &issuer, &alice, vec![scope(Resource::PersonalAgent, Handoff)], false);
+    let request = Request::personal_agent(Handoff);
+    verify(&root, &issuer, &alice, &handoff.token, NOW).unwrap().authorize(&request, NOW).unwrap();
+
+    issuer.revoke(&root.public_key(), &handoff.id, NOW + 1).unwrap();
+    assert!(fails(verify(&root, &issuer, &alice, &handoff.token, NOW + 2), Errc::PermissionDenied, "revoked"));
+    let legacy = verify(&root, &issuer, &alice, &legacy.token, NOW + 2).unwrap();
+    assert!(fails(legacy.authorize(&request, NOW + 2), Errc::PermissionDenied, "right on this personal agent"));
+    for action in prior {
+        legacy.authorize(&Request::personal_agent(action), NOW + 2).unwrap();
+    }
 }
 
 #[test]
