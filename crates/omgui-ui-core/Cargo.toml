@@ -14,6 +14,7 @@ omgui-bus = { path = "../omgui-bus" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-session = { path = "../omgui-session" }
+omgui-jam = { path = "../omgui-jam" }
 omgui-models = { path = "../omgui-models" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-trust = { path = "../omgui-trust" }

@@ -68,6 +68,10 @@ impl TestApp {
 
 impl TestApp {
     fn open(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>) -> Self {
+        Self::open_with_boot(runtime, harness, name, dir, opener, false)
+    }
+
+    fn open_with_boot(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>, boot: bool) -> Self {
         let dirs = Dirs::new(dir.path().join("omgui"));
         let config = omgui_settings::app::ConfigStore::in_dir(&dirs.data);
         let mut settings = config.load().expect("the default config");
@@ -87,14 +91,27 @@ impl TestApp {
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
         let (app, startup) = build(services);
-        drop((startup, entered));
+        let startup = boot.then_some(startup);
+        drop(entered);
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
-        let (rows, problems, empty) = omgui_ui_session::sessions::scan(&test.app.services.library);
-        test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
+        if let Some(startup) = startup {
+            test.run(startup);
+        } else {
+            let (rows, problems, empty) = omgui_ui_session::sessions::scan(&test.app.services.library);
+            test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
+        }
         test
     }
 
     pub(crate) fn reopen(self) -> Self {
+        self.reopen_with_boot(false)
+    }
+
+    pub(crate) fn reopen_booted(self) -> Self {
+        self.reopen_with_boot(true)
+    }
+
+    fn reopen_with_boot(self, boot: bool) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
         {
@@ -104,7 +121,7 @@ impl TestApp {
         // The old runtime owns subscription tasks that can still hold journal handles.
         drop(runtime);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        Self::open(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser))
+        Self::open_with_boot(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser), boot)
     }
 
     pub(crate) fn send(&mut self, message: Message) {

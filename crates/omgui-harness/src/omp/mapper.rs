@@ -880,7 +880,13 @@ impl Mapper {
             }
             _ => return Ok(()),
         };
+        // RPC omits the call id from its approval Select. Only the generated header and a
+        // unique, still-running call in this turn can identify the tool.
+        let call = if kind == DecisionKind::Approval && matches!(request, UiRequest::Select { .. }) {
+            self.approval_call(&title)
+        } else { None };
         let mut attrs = vec![(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, request.id().into()), (attr::TITLE, title.into()), (attr::OPTIONS, options.into()), (attr::MULTI, multi.into())];
+        attrs.extend(call.map(|call| (attr::CALL, call.into())));
         attrs.extend(timeout.map(|t| (attr::TIMEOUT_MS, Value::Int(t as i64))));
         if !default_values.is_empty() {
             attrs.push((attr::DEFAULT, default_values.into()));
@@ -893,6 +899,15 @@ impl Mapper {
         self.open.requests.insert(node, request.clone());
         self.ledger.wait(node);
         w.set(turn, attr::STATUS, TurnStatus::Waiting)
+    }
+
+    fn approval_call(&self, title: &str) -> Option<NodeId> {
+        let tool = title.strip_prefix("Allow tool: ")?;
+        let mut matching = self.open.calls.iter().filter_map(|(id, call)| {
+            (!self.open.closed.contains(call) && self.open.tools.get(id).is_some_and(|name| name == tool)).then_some(*call)
+        });
+        let call = matching.next()?;
+        matching.next().is_none().then_some(call)
     }
 
     fn sync_status(&self, w: &DomWriter) -> Result<()> {
@@ -1283,6 +1298,30 @@ mod tests {
         let call = dom.iter().find(|node| node.kind == K::Call).unwrap();
         let job = dom.iter().find(|node| node.kind == K::Job).unwrap();
         assert_eq!(job.attr(attr::CALL), Some(&Value::from(call.id)));
+    }
+
+    #[test]
+    fn tool_approval_links_only_an_exact_unique_running_call() {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        mapper.tool_start(&w, "first", "delegate", None, None).unwrap();
+        let first = mapper.open.calls["first"];
+        let approval = |mapper: &mut Mapper, id: &str, title: &str| {
+            let event = Incoming::from_json(json!({
+                "type": "extension_ui_request", "id": id, "method": "select", "title": title,
+                "options": ["Approve", "Deny"],
+            }));
+            mapper.apply(Input::Frame(event), &w).unwrap();
+            sink.with_dom(|dom| dom.get(mapper.open.decisions[id]).unwrap().attr(attr::CALL).cloned())
+        };
+        assert_eq!(approval(&mut mapper, "exact", "Allow tool: delegate\nArguments: {}"), Some(first.into()));
+        assert_eq!(approval(&mut mapper, "wrong", "Allow tool: delegate_extra"), None);
+        assert_eq!(approval(&mut mapper, "embedded", "Question\nAllow tool: delegate"), None);
+        mapper.tool_start(&w, "second", "delegate", None, None).unwrap();
+        assert_eq!(approval(&mut mapper, "ambiguous", "Allow tool: delegate"), None);
+        mapper.tool_end(&w, "first", None, false).unwrap();
+        mapper.tool_end(&w, "second", None, false).unwrap();
+        assert_eq!(approval(&mut mapper, "closed", "Allow tool: delegate"), None);
     }
 
     #[test]

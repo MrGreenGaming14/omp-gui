@@ -90,6 +90,10 @@ MCP servers are subprocesses (stdio) or HTTP endpoints you configure. The app ca
 - `env` and `headers` values (which may contain API tokens) are stored in plain text in `config.toml`.
 - MCP servers are not sandboxed. A compromised or malicious server can read and write files as your user, so treat third-party servers as code you are running.
 
+## Jams
+
+The Jam tile's permissions picker controls program nodes and app tools that make changes, such as delegating or editing a graph. **Ask first** prompts for those app actions and for unapproved programs. **Auto agents** skips prompts for the app actions only. **Full access** also runs programs without prompting, including programs already waiting for approval. Read-only app tools do not need approval, and harness tools such as shell and file edits still follow each member's chat permissions. Changes apply immediately and set the default for new jams. See [Jams](user-guide.md#jams).
+
 ## Sandboxing: change isolation vs OS sandbox
 
 The **sandbox_task** tool (see the [user guide](user-guide.md)) runs a worker agent whose commands and file operations happen in a sandbox. There are two very different kinds of isolation, and the docs are careful to distinguish them:

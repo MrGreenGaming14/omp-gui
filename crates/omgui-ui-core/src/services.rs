@@ -44,11 +44,15 @@ impl NodeServices {
 pub struct Dirs {
     pub data: PathBuf,
     pub sessions: PathBuf,
+    pub boards: PathBuf,
+    pub jams: PathBuf,
     pub omp: PathBuf,
 }
 
 impl Dirs {
-    pub fn new(data: PathBuf) -> Self { Self { sessions: data.join("sessions"), omp: data.join("omp"), data } }
+    pub fn new(data: PathBuf) -> Self {
+        Self { sessions: data.join("sessions"), boards: data.join("boards"), jams: data.join("jams"), omp: data.join("omp"), data }
+    }
 }
 
 pub struct Harness {
@@ -170,6 +174,7 @@ pub struct Services {
     pub config: ConfigStore,
     pub workspace: PathBuf,
     pub library: Arc<Library>,
+    pub boards: omgui_jam::board::Boards,
     pub harnesses: Harnesses,
     pub models: Backend,
     pub omp_program: OmpProgram,
@@ -226,12 +231,13 @@ impl Services {
 
     pub fn assemble(node: NodeServices, dirs: Dirs, workspace: PathBuf, parts: Parts) -> Result<Self, String> {
         let store = Store::new(&dirs.sessions, JournalOptions::default()).map_err(|error| format!("Can't open the session store {}: {error}", dirs.sessions.display()))?;
+        let boards = omgui_jam::board::Boards::open(&dirs.boards).map_err(|error| format!("Can't open the board store {}: {error}", dirs.boards.display()))?;
         let peer = omgui_p2p::NodeSlot::default();
         let netd = omgui_p2p::NetdSlot::default();
         let library = Arc::new(Library::new(store, node.bus_key(), Arc::new(peer.authorizer()) as Arc<dyn Authorize>));
         let Parts { harnesses, models, omp_program, summarizer, home, opener } = parts;
         let config = ConfigStore::in_dir(&dirs.data);
-        Ok(Self { node, dirs, config, workspace, library, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
+        Ok(Self { node, dirs, config, workspace, library, boards, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
     }
 }
 

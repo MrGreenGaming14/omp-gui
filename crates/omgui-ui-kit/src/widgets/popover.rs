@@ -8,16 +8,23 @@ pub struct Popover<'a, M, T, R> {
     popup: Option<Element<'a, M, T, R>>,
     gap: f32,
     fit_anchor: bool,
+    align_end: bool,
     on_dismiss: Option<M>,
 }
 
 pub fn popover<'a, M, T, R>(anchor: impl Into<Element<'a, M, T, R>>, popup: Option<Element<'a, M, T, R>>) -> Popover<'a, M, T, R> {
-    Popover { anchor: anchor.into(), popup, gap: 6.0, fit_anchor: true, on_dismiss: None }
+    Popover { anchor: anchor.into(), popup, gap: 6.0, fit_anchor: true, align_end: false, on_dismiss: None }
 }
 
 impl<M, T, R> Popover<'_, M, T, R> {
     pub fn own_width(mut self) -> Self {
         self.fit_anchor = false;
+        self
+    }
+
+    /// Aligns the popup's right edge with its anchor instead of the left edge.
+    pub fn align_end(mut self) -> Self {
+        self.align_end = true;
         self
     }
 
@@ -62,8 +69,8 @@ impl<M: Clone, T, R: renderer::Renderer> Widget<M, T, R> for Popover<'_, M, T, R
         let anchor = self.anchor.as_widget_mut().overlay(children.next()?, l, r, v, at);
         let popup = match (&mut self.popup, children.next()) {
             (Some(popup), Some(tree)) => {
-                let (gap, fit_anchor, on_dismiss) = (self.gap, self.fit_anchor, self.on_dismiss.clone());
-                Some(overlay::Element::new(Box::new(Overlay { popup, tree, anchor: l.bounds() + at, gap, fit_anchor, on_dismiss })))
+                Some(overlay::Element::new(Box::new(Overlay { popup, tree, anchor: l.bounds() + at, gap: self.gap,
+                    fit_anchor: self.fit_anchor, align_end: self.align_end, on_dismiss: self.on_dismiss.clone() })))
             }
             _ => None,
         };
@@ -80,6 +87,7 @@ struct Overlay<'a, 'b, M, T, R> {
     anchor: Rectangle,
     gap: f32,
     fit_anchor: bool,
+    align_end: bool,
     on_dismiss: Option<M>,
 }
 
@@ -92,7 +100,9 @@ impl<M: Clone, T, R: renderer::Renderer> overlay::Overlay<M, T, R> for Overlay<'
         let node = self.popup.as_widget_mut().layout(self.tree, r, &limits);
         let Size { width, height } = node.size();
         let y = if height <= above || above >= below { self.anchor.y - self.gap - height } else { self.anchor.y + self.anchor.height + self.gap };
-        let x = if self.fit_anchor { self.anchor.x } else { self.anchor.x.min(bounds.width - width).max(0.0) };
+        let x = if self.align_end {
+            (self.anchor.x + self.anchor.width - width).min(bounds.width - width).max(0.0)
+        } else if self.fit_anchor { self.anchor.x } else { self.anchor.x.min(bounds.width - width).max(0.0) };
         node.move_to(Point::new(x, y.max(0.0)))
     }
 

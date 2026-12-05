@@ -1,5 +1,6 @@
 #[doc(hidden)]
 pub mod interop;
+pub mod jam;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]
@@ -92,6 +93,8 @@ pub enum Msg {
     ServersOpened(Shared<Registry>),
     InteropServing(Result<Arc<omgui_mcp::HttpHost>, String>),
     Interop(interop::Request),
+    JamBoard(omgui_jam::board::Event),
+    JamRun(jam::Invocation),
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     PluginsRefresh,
@@ -137,6 +140,7 @@ pub struct State {
     registry: Option<Arc<Registry>>,
     servers: Vec<Server>,
     pub interop: interop::Interop,
+    pub jam: jam::State,
     remote: Remote,
     ssh: Arc<OpenSshCli>,
     omp_tools: Option<Result<Vec<ToolInfo>, String>>,
@@ -176,7 +180,7 @@ impl State {
         let ssh = Arc::new(OpenSshCli::new(home.join(".ssh").join("config")));
         let state = Self {
             section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
-            interop: Default::default(), registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
+            interop: Default::default(), jam: Default::default(), registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
             server_form: None, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None, plugins: Default::default(),
         };
         (state, warning)
@@ -436,6 +440,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tools = app.tools_mut();
     match msg {
         Msg::Interop(request) => return interop::handle(app, request),
+        Msg::JamBoard(event) => return jam::pings::event(app, event),
+        Msg::JamRun(run) => return jam::start(app, run),
         Msg::Section(section) => {
             tools.section = section;
             return if section == Section::Plugins { plugins::refresh(app) } else { load_omp_tools(app) };
@@ -639,12 +645,13 @@ pub fn forget_session(app: &App, id: &str) {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let delegation = interop::changed(app, change);
+    let jam = jam::changed(app, change);
     match change {
         Change::Loaded(id) => remote::cancel_stale(app, id),
         Change::Closed(id) => forget_session(app, id.as_str()),
         _ => {}
     }
-    Task::batch([delegation, match change {
+    Task::batch([delegation, jam, match change {
         Change::Activated(_) | Change::Loaded(_) | Change::Closed(_) => load_omp_tools(app),
         _ => Task::none(),
     }])
@@ -712,11 +719,15 @@ pub fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId
 }
 
 pub fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {
-    interop::finish(app, id, status, text)
+    let delegation = interop::finish(app, id, status, text);
+    let jam = if status == omgui_core::JobStatus::Error { jam::runner::send_failed(app, id) } else { Task::none() };
+    Task::batch([delegation, jam])
 }
 
 pub fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> {
-    interop::release_ready(app, id)
+    let delegation = interop::release_ready(app, id);
+    let notice = jam::runner::release(app, id).unwrap_or_else(|| jam::release(app, id));
+    Task::batch([delegation, notice, jam::pings::release_blocked(app, id)])
 }
 
 pub fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { interop::reserve_turn(app, id) }
@@ -739,6 +750,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools().remote.queue));
     Subscription::batch([
         app.tools().interop.subscription(),
+        jam::subscription(app),
         watch("tools.mcp", move || mcp.events(), |_| Some(Message::from(Msg::ServersChanged))),
         watch(PtrKey(&app.tools().remote.queue), move || queue.subscribe(), |()| Some(Message::from(Msg::PromptsChanged))),
     ])

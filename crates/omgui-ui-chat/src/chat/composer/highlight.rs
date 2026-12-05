@@ -14,12 +14,13 @@ struct Keyword {
     lightness: Option<(f32, f32)>,
 }
 
-const KEYWORDS: [Keyword; 5] = [
+const KEYWORDS: [Keyword; 6] = [
     Keyword { word: "ultrathink", hue: (0.0, 330.0), lightness: None },
     Keyword { word: "chillax", hue: (180.0, 235.0), lightness: Some((62.0, 45.0)) },
     Keyword { word: "orchestrate", hue: (150.0, 280.0), lightness: None },
     Keyword { word: "workflowz", hue: (30.0, 150.0), lightness: None },
     Keyword { word: "jevify", hue: (300.0, 420.0), lightness: None },
+    Keyword { word: "jammin", hue: (20.0, 320.0), lightness: None },
 ];
 
 /// The composer chip colour for image `#n` (`chip.1`..`chip.5`, cycling).

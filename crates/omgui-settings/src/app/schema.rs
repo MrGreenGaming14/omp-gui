@@ -85,12 +85,28 @@ pub struct Config {
     pub sandbox: SandboxSettings,
     #[serde(default, skip_serializing_if = "InteropSettings::is_default")]
     pub interop: InteropSettings,
+    #[serde(default, skip_serializing_if = "JamSettings::is_default")]
+    pub jam: JamSettings,
     #[serde(skip)]
     pub(crate) unknown: Vec<UnknownKey>,
 }
 
 impl Default for Config {
     fn default() -> Self { Table::new().try_into().expect("serde defaults deserialize") }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JamSettings {
+    pub permissions: String,
+}
+
+impl Default for JamSettings {
+    fn default() -> Self { Self { permissions: "ask".into() } }
+}
+
+impl JamSettings {
+    fn is_default(&self) -> bool { self.permissions == "ask" }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,6 +496,16 @@ mod tests {
     use super::*;
 
     fn config(text: &str) -> Config { text.parse::<Table>().unwrap().try_into().unwrap() }
+
+    #[test]
+    fn jam_permissions_save_only_a_nondefault_mode() {
+        let defaults = Config::default();
+        assert_eq!(defaults.jam.permissions, "ask");
+        assert!(!toml::to_string(&defaults).unwrap().contains("[jam]"));
+        let loaded = config("[jam]\npermissions = 'tools'");
+        let saved = toml::to_string(&loaded).unwrap();
+        assert_eq!(config(&saved).jam.permissions, "tools");
+    }
 
     #[test]
     fn reduce_motion_is_system_unless_set_and_only_saved_when_set() {

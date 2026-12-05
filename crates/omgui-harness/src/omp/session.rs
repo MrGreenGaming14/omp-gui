@@ -8,7 +8,7 @@ use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
 use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
-use omgui_contracts::tools::CallCtx;
+use omgui_contracts::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -63,13 +63,16 @@ impl OmpAdapterConfig {
         if digests {
             arg("--config", write_state_file(&self.state_dir, "memory-off.yml", MEMORY_OFF)?.into());
         }
+        let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let id = if id.is_empty() { "session" } else { id.as_str() };
+        if let Some(approvals) = host_tool_approvals(&session.host_tools) {
+            arg("--config", write_state_file(&self.state_dir, &format!("host-tools-{id}.yml"), &approvals)?.into());
+        }
         let context = session.context.as_deref().filter(|s| digests && !s.trim().is_empty());
         let instructions = session.instructions.as_deref().filter(|s| !s.trim().is_empty());
         let prompt: Vec<&str> = context.into_iter().chain(instructions).collect();
         if !prompt.is_empty() {
-            let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-            let name = format!("context-{}.md", if id.is_empty() { "session" } else { id.as_str() });
-            arg("--append-system-prompt", write_state_file(&self.state_dir, &name, &prompt.join("\n\n"))?.into());
+            arg("--append-system-prompt", write_state_file(&self.state_dir, &format!("context-{id}.md"), &prompt.join("\n\n"))?.into());
         }
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
@@ -118,6 +121,14 @@ fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
         *arg = next;
         true
     }
+}
+
+/// omp puts host tools in its exec tier, so it asks before each call in every mode but yolo. Read-only app
+/// tools (board, status, capability lookups) are allowed outright, as the app already does for MCP harnesses.
+fn host_tool_approvals(tools: &[ToolSpec]) -> Option<String> {
+    let mut allowed = tools.iter().filter(|tool| tool.read_only).peekable();
+    allowed.peek()?;
+    Some(allowed.fold("tools:\n  approval:\n".to_owned(), |out, tool| out + &format!("    {}: allow\n", serde_json::Value::from(tool.name.as_str()))))
 }
 
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
@@ -1021,6 +1032,22 @@ mod tests {
         assert!(args.windows(2).any(|w| w[0] == "--approval-mode" && w[1] == "always-ask"));
         config.approval_mode = Some("bypassPermissions".into());
         assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--approval-mode"));
+    }
+
+    #[test]
+    fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = |name: &str, read_only| ToolSpec {
+            name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive: false,
+            run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts::tools::ToolOutput::text("")) })),
+        };
+        let session = SessionConfig { session_id: "s1".into(), host_tools: vec![tool("board_post", true), tool("delegate", false)], ..Default::default() };
+        let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
+        let args = config.spawn_options(&session, None).unwrap().args;
+        let overlay = args.windows(2).find(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).unwrap();
+        assert_eq!(overlay, "tools:\n  approval:\n    \"board_post\": allow\n");
+        let session = SessionConfig { host_tools: vec![tool("delegate", false)], ..session };
+        assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--config"));
     }
 
     #[test]

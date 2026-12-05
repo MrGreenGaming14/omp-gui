@@ -4,7 +4,7 @@ pub mod child_decisions;
 pub mod session_tools;
 
 use omgui_ui_session::sessions::StateAccess as _;
-use crate::tools::StateAccess as _;
+use crate::tools::{StateAccess as _, jam};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -57,12 +57,12 @@ pub struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Wake(String, Arc<Mutex<Delivery>>) }
+pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>) }
 
 pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
 #[derive(Clone, Debug)]
-pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
+pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
 
 use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
@@ -94,7 +94,7 @@ impl Source for Requests {
 pub struct Child {
     parent: String,
     job: NodeId,
-    writer: Arc<SessionWriter>,
+    writer: ParentJournal,
     pub status: watch::Sender<Json>,
     delivery: Arc<Mutex<Delivery>>,
     answer_by: child_decisions::AnswerBy,
@@ -103,6 +103,7 @@ pub struct Child {
     previous_turn: Option<NodeId>,
     announced: HashSet<NodeId>,
     pub question: Option<(NodeId, Request)>,
+    board_join: Option<(String, String)>,
 }
 
 pub struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
@@ -249,6 +250,7 @@ impl Interop {
         }).destructive();
         let mut tools = vec![info, caps, delegate, status, cancel, child_decisions::spec(&self.send)];
         tools.extend(session_tools::specs(&self.send));
+        tools.extend(jam::specs(&self.send));
         tools
     }
 
@@ -320,7 +322,7 @@ pub fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::C
     Ok(session.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom)))
 }
 
-pub fn handle(app: &mut App, mut request: Request) -> Task<Message> {
+pub fn handle(app: &mut App, request: Request) -> Task<Message> {
     if let Operation::Wake(id, delivery) = &request.operation {
         return queue_result(app, &request.session, id, delivery.clone());
     }
@@ -341,6 +343,17 @@ pub fn handle(app: &mut App, mut request: Request) -> Task<Message> {
         }
         return Task::none();
     }
+    let mut request = match request {
+        Request { session, operation: Operation::Jam(op), reply, .. } => {
+            let (result, task) = match caller_access(app, &session, config.as_ref()) {
+                Ok(_) => jam::handle(app, &session, op),
+                Err(code) => (Err(code.to_owned()), Task::none()),
+            };
+            if let Some(reply) = reply.locked().take() { let _ = reply.send(Reply::Jam(result)); }
+            return task;
+        }
+        request => request,
+    };
     let result = (|| {
         let access = caller_access(app, &request.session, config.as_ref())?;
         let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
@@ -359,7 +372,7 @@ pub fn handle(app: &mut App, mut request: Request) -> Task<Message> {
             Operation::Status(id) => task_status(app, &request.session, id, access).map(|status| (Reply::Status(Ok(status)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) => unreachable!(),
         }
     })();
     match result {
@@ -375,7 +388,7 @@ pub fn handle(app: &mut App, mut request: Request) -> Task<Message> {
                 Operation::Status(_) => Reply::Status(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) => unreachable!(),
             });
             Task::none()
         }
@@ -395,69 +408,164 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
+    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, policy, caller_access, |app, _, role| {
+        let mut prompt = format!("Act as the {role} sub-agent.\n\n{}", args.task.trim());
+        append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
+        Ok(prompt)
+    })?;
+    if let Some(root) = super::jam::root_of(app, parent_id) {
+        let label = super::jam::label_slug(args.role.as_deref().or(args.title.as_deref()).unwrap_or("agent"));
+        app.tools_mut().interop.live.get_mut(&reply.0).unwrap().board_join = Some((root, label));
+    }
+    Ok((Reply::Delegate(Ok(reply)), task))
+}
+
+pub(super) fn start_run_node(
+    app: &mut App, root: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings,
+    prompt: impl FnOnce(&mut App, &str) -> Result<String, &'static str>,
+) -> Result<(String, Task<Message>), &'static str> {
+    if args.harness != "omp" || args.access.as_deref() != Some("read-only") { return Err("target_access_unsupported"); }
+    if !policy.inject("omp") { return Err("target_disabled"); }
+    if app.sessions().get(root).is_some_and(|session| session.writer.is_none()) { return Err("parent_not_active"); }
+    let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
+    let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, AccessLevel::ReadOnly, |app, id, _| prompt(app, id))?;
+    Ok((id, task))
+}
+
+pub(super) fn append_jam_prompt(prompt: &mut String, board: Option<String>) {
+    if let Some(board) = board {
+        prompt.push_str("\n\n");
+        prompt.push_str(&board);
+    }
+}
+
+// Graphs can run before their root is opened. Leave normal session recovery to the lifecycle.
+enum ParentJournal {
+    Open(Arc<SessionWriter>),
+    Stored(Arc<omgui_session::library::Library>, String),
+}
+
+impl ParentJournal {
+    fn read<T>(&self, read: impl FnOnce(&Dom) -> T) -> omgui_util::error::Result<T> {
+        match self {
+            Self::Open(writer) => Ok(writer.with_dom(read)),
+            Self::Stored(library, id) => match library.live(id) {
+                Some(live) => Ok(live.writer.with_dom(read)),
+                None => Ok(read(library.load(id)?.as_ref())),
+            },
+        }
+    }
+
+    fn with_dom<T: Default>(&self, read: impl FnOnce(&Dom) -> T) -> T {
+        self.read(read).unwrap_or_default()
+    }
+
+    fn commit(&self, draft: Draft) -> omgui_util::error::Result<omgui_core::Patch> {
+        match self {
+            Self::Open(writer) => writer.commit(draft),
+            Self::Stored(library, id) => library.commit(id, draft),
+        }
+    }
+}
+
+fn start_job(
+    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate,
+    policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel,
+    make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<String, &'static str>,
+) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Task<Message>), &'static str> {
     if !policy.target(&args.harness) { return Err("target_disabled"); }
     let adapter = app.services.harnesses.runnable(&args.harness).ok_or("target_unavailable")?;
     let requested = args.access.as_deref().map(AccessLevel::parse).transpose().map_err(|_| "unknown_access_level")?;
     let access = caller_access.for_child(requested, adapter.delegation_access()).map_err(|error|
         if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
     validate(args)?;
-    let (call, cwd, project) = writer.with_dom(|dom| -> Result<_, &'static str> {
+    let (call, container, cwd, project) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
-        let call = call_node(dom, args).ok_or("parent_call_pending")?;
+        let call = if graph { None } else { Some(call_node(dom, args).ok_or("parent_call_pending")?) };
         let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
-        Ok((call, PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
-    })?;
+        Ok((call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
+    }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if app.sessions().starting.is_some() { return Err("session_starting"); }
     let id = sessions::new_session_id();
-    check_capacity(app, parent_id, &id, policy)?;
+    check_capacity(app, parent_id, &id, policy, graph)?;
     let role = args.role.as_deref().unwrap_or("general");
     let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
-    let (config, prompt) = (
-        SessionConfig {
-            session_id: id.clone(), node: app.services.node.key.clone(), cwd, project,
-            executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
-            model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
-            ..Default::default()
-        },
-        Prompt { text: format!("Act as the {role} sub-agent.\n\n{}", args.task.trim()), by: "delegate".into(), ..Default::default() },
-    );
-    let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()), (attr::CALL, call.into()),
+    let config = SessionConfig {
+        session_id: id.clone(), node: app.services.node.key.clone(), cwd, project,
+        executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
+        model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
+        ..Default::default()
+    };
+    let text = make_prompt(app, &id, role)?;
+    let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
+    let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
     attrs.push((attr::HARNESS, args.harness.as_str().into()));
     attrs.extend(args.model.as_deref().map(|model| (attr::MODEL, model.into())));
+    attrs.extend(call.map(|call| (attr::CALL, call.into())));
     attrs.extend(args.request_id.as_deref().map(|value| (attr::REQUEST_ID, value.into())));
-    let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
+    let job = writer.commit(Draft::insert(container, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
-    let delivery = Arc::new(Mutex::new(if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
-    let start = start_child(app, args, parent_id, call, title, adapter);
+    let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
+    app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
+    let start = start_child(app, &args.isolation, parent_id, call.unwrap_or(job), title, adapter);
     let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
-    Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
+    Ok(((id, updates, delivery), task))
+}
+
+fn runner_job(dom: &Dom, job: &Node) -> bool {
+    dom.root().is_some_and(|root| job.parent == root.id) && job.attr(attr::CALL).is_none()
+}
+
+pub(super) fn runner_child(app: &App, parent: &str, child: &str) -> bool {
+    session_tools::with_local_dom(app, parent, |dom| task_job(dom, child).is_some_and(|job| runner_job(dom, job))).unwrap_or(false)
+}
+
+fn runner_child_live(child: &Child) -> bool {
+    child.writer.with_dom(|dom| dom.get(child.job).is_some_and(|job| runner_job(dom, job)))
+}
+
+pub(super) fn recover_graph_jobs(app: &App, parent: &str) {
+    for child in app.tools().interop.live.values().filter(|child| child.parent == parent && !child.follow_up) {
+        if child.writer.with_dom(|dom| dom.get(child.job).is_some_and(|job|
+            runner_job(dom, job) && job.str_attr(attr::STATUS) == Some(JobStatus::Cancelled.as_str())
+        )) {
+            let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, JobStatus::Running));
+            let _ = child.writer.commit(Draft::clear(child.job, attr::ENDED));
+        }
+    }
 }
 
 pub fn running_counts(app: &App, parent_id: &str, id: &str) -> (usize, usize) {
     let live = &app.tools().interop.live;
     let mut total = live.len();
-    let mut siblings = live.values().filter(|child| child.parent == parent_id).count();
+    let mut siblings = live.values().filter(|child| child.parent == parent_id && !runner_child_live(child)).count();
+    // A reminder uses the node's existing slot; new turns may not take it while queued.
+    let count_queued = !super::jam::runner::has_queued_ask(app, id);
     // Reopened and user-detached sessions can run without an owner in this process.
     for (session_id, session) in &app.sessions().open {
-        if session_id.as_str() == id || live.contains_key(session_id.as_str()) || !session.is_local()
-            || (app.tools().interop.idle.contains_key(session_id.as_str()) && session.live_harness().is_some()) { continue; }
+        if session_id.as_str() == id || live.contains_key(session_id.as_str()) || !session.is_local() { continue; }
+        if count_queued && super::jam::runner::has_queued_ask(app, session_id.as_str()) {
+            total += 1;
+            continue;
+        }
+        if app.tools().interop.idle.contains_key(session_id.as_str()) && session.live_harness().is_some() { continue; }
         if session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())
             && (session.busy() || (session.live_harness().is_some() && sessions::dom_busy(dom)))) {
             total += 1;
-            if is_active_child(app, parent_id, session_id.as_str()) { siblings += 1; }
+            if is_active_child(app, parent_id, session_id.as_str()) && !runner_child(app, parent_id, session_id.as_str()) { siblings += 1; }
         }
     }
     (siblings, total)
 }
 
-pub fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings) -> Result<(), &'static str> {
+fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings, graph: bool) -> Result<(), &'static str> {
     let ancestors = ancestors(app, parent_id)?;
     let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
-    let (siblings, total) = running_counts(app, parent_id, id);
-    check_delegation_limits(&ancestor_refs, id, siblings, total, policy.max_depth, policy.max_children, policy.max_live)
+    let (siblings, total) = running_counts(app, if graph { "" } else { parent_id }, id);
+    check_delegation_limits(&ancestor_refs, id, siblings, total, policy.max_depth,
+        if graph { usize::MAX } else { policy.max_children }, policy.max_live)
         .map_err(|error| match error.msg.as_str() {
             "depth_exceeded" => "depth_exceeded",
             "too_many_children" => "too_many_children",
@@ -480,11 +588,11 @@ pub fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
         // A reopened child still belongs to the parent recorded in its journal, unless detached.
         let parent = session.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
         if let Some(parent) = parent.filter(|parent| is_active_child(app, parent, id)) {
-            return check_capacity(app, &parent, id, &config.interop);
+            return check_capacity(app, &parent, id, &config.interop, runner_child(app, &parent, id));
         }
         return if running_counts(app, "", id).1 < config.interop.max_live { Ok(()) } else { Err("too_many_children") };
     };
-    check_capacity(app, &child.parent, id, &config.interop)?;
+    check_capacity(app, &child.parent, id, &config.interop, runner_child_live(child))?;
     if session.live_harness().is_none() { return Ok(()) }
     let previous = session.with_journal(|dom| sessions::turns(dom).filter(|turn| !turn.is_open_turn()).last().map(|turn| turn.id));
     let Some(mut child) = app.tools_mut().interop.idle.remove(id) else { return Ok(()) };
@@ -585,16 +693,19 @@ pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
         let read = |dom: &Dom| dom.root().filter(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
         current = match app.sessions().get(&id) {
             Some(session) => session.with_journal(read),
-            None => read(app.services.library.load(&id).map_err(|_| "parent_not_active")?.as_ref()),
+            None => match app.services.library.live(&id) {
+                Some(live) => live.writer.with_dom(read),
+                None => read(app.services.library.load(&id).map_err(|_| "parent_not_active")?.as_ref()),
+            },
         };
         ancestors.push(id);
     }
     Ok(ancestors)
 }
 
-pub fn start_child(app: &App, args: &Delegate, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>) -> SpawnStart {
+fn start_child(app: &App, isolation: &Isolation, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>) -> SpawnStart {
     let library = Arc::clone(&app.services.library);
-    let worktree = matches!(args.isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
+    let worktree = matches!(isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());
     Arc::new(move |mut config| {
         let (library, worktree, parent, title, adapter) = (library.clone(), worktree.clone(), parent.clone(), title.clone(), Arc::clone(&adapter));
@@ -740,7 +851,8 @@ pub fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
         if writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).is_err() { continue; }
         *state = Delivery::Acknowledged;
         if !pending.is_empty() { app.tools_mut().interop.pending.insert(parent.as_str().to_owned(), pending); }
-        let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
+        let mut text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
+        jam::pings::append_notice(app, parent.as_str(), &mut text);
         return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender);
     }
     Task::none()
@@ -794,6 +906,12 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return decisions,
     };
+    if matches!(change, Change::Loaded(_))
+        && let Some((root, label)) = app.tools_mut().interop.live.get_mut(id).and_then(|child| child.board_join.take())
+        && let Err(error) = super::jam::join_as(app, &root, id, &label)
+    {
+        app.notify(error);
+    }
     let Some(child) = app.tools().interop.live.get(id) else { return decisions };
     let terminal = app.sessions().get(id).and_then(|session| session.with_journal(|dom| {
         let turn = match change {
@@ -865,7 +983,7 @@ pub fn closing(app: &mut App, id: &str) -> Task<Message> {
 }
 
 pub fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
-    if !is_active_child(app, parent, id) { return Task::none(); }
+    if !is_active_child(app, parent, id) || runner_child(app, parent, id) { return Task::none(); }
     if app.sessions().starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
         app.tools().interop.forget(id);
         finish(app, id, JobStatus::Cancelled, String::new())
@@ -886,13 +1004,15 @@ pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
 
 pub fn active_children(app: &App, parent: &str) -> Vec<String> {
     app.sessions().get(parent).map_or_else(Vec::new, |session| {
-        let ids = session.with_journal(|dom| delegations(dom).filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
+        let ids = session.with_journal(|dom| delegations(dom).filter(|job| !runner_job(dom, job))
+            .filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
         ids.into_iter().filter(|id| is_active_child(app, parent, id)).collect()
     })
 }
 
 #[doc(hidden)]
 pub fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel) -> Result<(Json, Task<Message>), &'static str> {
+    if runner_child(app, parent, id) { return Err("graph_node_use_jam_cancel"); }
     let mut tasks = vec![(parent.to_owned(), id.to_owned())];
     let mut seen = HashSet::from([parent.to_owned()]);
     while let Some((parent, child)) = tasks.pop() {

@@ -14,6 +14,8 @@ iced.workspace = true
 omgui-core.workspace = true
 omgui-contracts.workspace = true
 omgui-bus = { path = "../omgui-bus" }
+omgui-jam = { path = "../omgui-jam" }
+omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-projects = { path = "../omgui-projects" }
@@ -24,6 +26,7 @@ omgui-p2p = { path = "../omgui-p2p" }
 omgui-sandbox = { path = "../omgui-sandbox" }
 tokio.workspace = true
 futures.workspace = true
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags", "process-group"] }
 tempfile.workspace = true
 serde.workspace = true
 schemars.workspace = true

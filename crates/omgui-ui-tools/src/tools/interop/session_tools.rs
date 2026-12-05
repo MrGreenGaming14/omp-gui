@@ -227,7 +227,8 @@ pub fn direct_children(dom: &Dom, parent: &str) -> Vec<Descendant> {
             Some(JobStatus::Error) => "failed",
             _ => "cancelled",
         };
-        Some(Descendant { id, parent: parent.to_owned(), call: job.int_attr(attr::CALL),
+        let call = if runner_job(dom, job) { Some(job.id.0 as i64) } else { job.int_attr(attr::CALL) };
+        Some(Descendant { id, parent: parent.to_owned(), call,
             title: job.str_attr(attr::TITLE).map(str::to_owned),
             access: job.str_attr(attr::DELEGATED_ACCESS).and_then(|value| AccessLevel::parse(value).ok()), status })
     }).collect()

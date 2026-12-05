@@ -13,6 +13,7 @@ pub const ALL: Table = &[
     omgui_ui_lifecycle::sessions::plan::COMMANDS,
     omgui_ui_lifecycle::sessions::transfer::COMMANDS,
     omgui_ui_decisions::decisions::COMMANDS,
+    omgui_ui_jam::COMMANDS,
     omgui_ui_lifecycle::harness::COMMANDS,
     omgui_ui_settings::settings::models::COMMANDS,
     omgui_ui_settings::settings::agents::COMMANDS,

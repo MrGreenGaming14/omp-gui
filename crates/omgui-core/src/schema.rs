@@ -103,6 +103,10 @@ schema! {
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
         RUN_DETAILS = "x-omgui-host-agent-run",
+        READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",
+        APPROVED = "approved",
+        PERMISSIONS = "permissions",
+        RUN = "run", ORIGIN = "origin",
     }
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
@@ -153,6 +157,12 @@ schema! {
         opt POINTERS: List, opt MODEL: Str, opt CREATED: Int,
     }
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
+    Board = "board" under [] { req ID: Str, req CREATED: Int, opt APPROVED: List, opt PERMISSIONS: Str }
+    Member = "member" under [Board] { req SESSION: Str, req NAME: Str, opt STATUS: Str, opt STATE: Str, opt READ: List, opt CREATED: Int, opt NODE: Str, opt RUN: Str }
+    Channel = "channel" under [Board] { req NAME: Str, opt MEMBERS: List, opt BY: Str, opt CREATED: Int, opt ORIGIN: Str }
+    Post = "post" under [Channel] { req ID: Str, req TITLE: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }
+    Reply = "reply" under [Post] { req ID: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }
+    Run = "run" under [Board] { req ID: Str, req NAME: Str, opt RECORD: Str, opt CREATED: Int, opt LAYOUT: Str }
 }
 
 /// Adapters can use the x-omgui-host- namespace for new private journal attributes.

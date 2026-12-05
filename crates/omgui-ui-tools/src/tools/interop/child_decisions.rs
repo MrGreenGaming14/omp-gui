@@ -1,5 +1,5 @@
 use omgui_ui_session::sessions::StateAccess as _;
-use crate::tools::StateAccess as _;
+use crate::tools::{StateAccess as _, jam};
 use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, SessionId, Task, caller_access, response, problem, submit, working};
 use omgui_ui_session::decision::Decision;
 use omgui_ui_session::hooks;
@@ -233,7 +233,8 @@ pub fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
     };
     super::reserve_turn(app, parent.as_str()).ok()?;
     app.tools_mut().interop.live.get_mut(&id)?.announced.insert(decision.id);
-    let text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
+    let mut text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
+    jam::pings::append_notice(app, parent.as_str(), &mut text);
     Some(sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender))
 }
 

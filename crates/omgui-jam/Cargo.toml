@@ -1,0 +1,19 @@
+[package]
+name = "omgui-jam"
+description = "Jams: the shared board, saved agent graphs and the pure graph scheduler"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util.workspace = true
+omgui-core.workspace = true
+omgui-bus = { path = "../omgui-bus" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+toml = "1.2"
+omgui-workspace-hack.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1298,7 +1298,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(sessions::goal::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(sessions::goal::chip(app)).push(omgui_ui_session::hooks::jam_chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()

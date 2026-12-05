@@ -92,7 +92,9 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     assert_eq!(seen.configs[0].project.as_deref(), Some("original-project"));
     assert!(seen.configs[0].mcp_servers.is_empty());
     let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "task_question"]);
+    assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer",
+        "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "board_titles", "board_read",
+        "board_post", "board_edit", "board_reply", "board_status", "board_channel", "jam_done", "jam_graph", "jam_graph_write", "task_question"]);
     assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
     let generation = test.app.sessions().get(parent.as_str()).unwrap().feed_generation;
     test.send(Message::from(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
@@ -755,7 +757,9 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     assert!(url.ends_with("/loa"));
     assert!(headers["Authorization"].starts_with("Bearer "));
     assert_eq!(config.allowed_tools, ["mcp__loa__session_info", "mcp__loa__interop_capabilities", "mcp__loa__task_status",
-        "mcp__loa__sessions_list", "mcp__loa__session_read", "mcp__loa__session_wait"]);
+        "mcp__loa__sessions_list", "mcp__loa__session_read", "mcp__loa__session_wait", "mcp__loa__board_titles",
+        "mcp__loa__board_read", "mcp__loa__board_post", "mcp__loa__board_edit", "mcp__loa__board_reply",
+        "mcp__loa__board_status", "mcp__loa__board_channel", "mcp__loa__jam_done", "mcp__loa__jam_graph", "mcp__loa__jam_graph_write"]);
 }
 
 #[test]

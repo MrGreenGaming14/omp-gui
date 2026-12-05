@@ -207,15 +207,16 @@ pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     }
     if is_escape(&event) {
-        return escape(app);
+        return escape(app, &event);
     }
+    if let Some(task) = omgui_ui_jam::key(app, &event) { return task; }
     match app.shell.keymap.resolve(&event).cloned() {
         Some(id) if !app.shell.palette.is_open() || id.as_str() == "palette.toggle" => omgui_ui_core::commands::run(app, id.as_str()),
         _ => Task::none(),
     }
 }
 
-fn escape(app: &mut App) -> Task<Message> {
+fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
     if tiles::cancel_drag(app) {
         return Task::none();
     }
@@ -236,6 +237,7 @@ fn escape(app: &mut App) -> Task<Message> {
     if windows.overlay.take().is_some() {
         return Task::none();
     }
+    if let Some(task) = omgui_ui_jam::key(app, event) { return task; }
     if !app.shell.layout_locked && app.shell.tiles.restore() {
         return Task::none();
     }

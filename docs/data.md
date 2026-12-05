@@ -20,6 +20,8 @@ The paths below are relative to `<data>`; for example `config.toml` is `<data>/c
 | `config.toml` | The app's settings, TOML, schema version 1 (`omgui-settings/src/app`). Includes MCP server definitions, remote hosts, update settings, approved script digests, theme/profile pointers and network settings. |
 | `logs/omgui.log`, `logs/omgui.1.log` | Log file plus the previous run's log (rotated at startup). Set `OMGUI_LOG=debug` before launching for debug-level logging (`omgui/src/main.rs`). |
 | `sessions/<id>/` | One folder per session: `journal.loaj` (append-only patch journal, protobuf on disk — [`omgui-bus/src/journal.rs`]) plus snapshot files written every 1,000 patches, keeping the two newest. XML export is a debug aid only; the journal is the real format. |
+| `boards/<root id>/` | One jam board per root session, stored like a session journal: channels, posts, replies, member status lines and graph run records. Boards are separate from `sessions/`, so they don't appear in session lists and forks or rewinds don't change them. |
+| `jams/<name>.toml` | Your own saved jam graphs, usable in every project. A project's `.omp/jams/<name>.toml` with the same name is used instead. |
 | `projects/` | Per-project settings `<name>.json` and ideas notes `<name>.ideas.md` (`omgui-projects/src/settings.rs`). No project files are written into your repositories. |
 | `profiles/<slug>/` | User profiles: `profile.toml`, plus `scripts/`, `fonts/`, and per-tile instance state under `tiles/` (`omgui-settings/src/app/profile.rs`, `omgui-ui-profiles`). |
 | `node.key` | Fallback node private key file, only used when the OS keychain is unavailable (see below). |

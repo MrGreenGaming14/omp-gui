@@ -252,10 +252,10 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
+    omgui_ui_session::hooks::before_send(app, session, prompt);
     roles::before_send(app, session, prompt);
     hooks::before_send(app, session, prompt);
     plan::before_send(app, session, prompt);
-    omgui_ui_session::hooks::before_send(app, session, prompt);
 }
 
 enum StopTarget<'a> {
