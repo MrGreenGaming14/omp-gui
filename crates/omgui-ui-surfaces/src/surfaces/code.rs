@@ -5,7 +5,7 @@ use crate::editor::VIEW_MAX;
 use omgui_ui_kit::style::{self, ButtonKind};
 use omgui_ui_kit::text::format_bytes;
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp, text_size, tokens};
-use omgui_ui_kit::widgets::plain;
+use omgui_ui_kit::widgets::{plain, width_responsive};
 use iced::widget::text_editor::{Action, Content};
 use iced::widget::{button, column, container, row, rule, scrollable, text_editor};
 use iced::{Element, Fill, Task};
@@ -133,6 +133,10 @@ impl Code {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        if self.parts.len() < 2 { self.view_at(0.0) } else { width_responsive(move |width| self.view_at(width)) }
+    }
+
+    fn view_at(&self, width: f32) -> Element<'_, Message> {
         let body: Element<'_, Message> = match &self.body {
             Body::Idle | Body::Loading => container(hint("Loading source")).center(Fill).into(),
             Body::Failed(error) => container(warning(error.as_str())).center(Fill).into(),
@@ -150,7 +154,7 @@ impl Code {
             let selected = self.part.as_deref() == Some(name.as_str());
             button(plain(name.as_str(), TextRole::Caption)).on_press(Message::Pick(name.clone())).width(Fill).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected })).into()
         }));
-        let list = scrollable(parts).style(style::scrollbar).width(PART_LIST_WIDTH).height(Fill);
+        let list = scrollable(parts).style(style::scrollbar).width(PART_LIST_WIDTH.min(width / 3.0)).height(Fill);
         row![list, rule::vertical(1).style(style::rule), container(body).padding(sp(Sp::S)).width(Fill).height(Fill)].into()
     }
 }

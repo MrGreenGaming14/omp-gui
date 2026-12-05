@@ -7,7 +7,7 @@ use super::{document_palette, hint, warning};
 use omgui_ui_kit::Tone;
 use omgui_ui_kit::style::{self, ButtonKind, Surface as Look};
 use omgui_ui_kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole, for_theme, pad_x, sp};
-use omgui_ui_kit::widgets::{field, label, plain};
+use omgui_ui_kit::widgets::{field, label, plain, width_responsive};
 use bytes::Bytes;
 use iced::keyboard::{self, key::Named};
 use iced::widget::canvas::{self, Action, Event, Stroke};
@@ -578,7 +578,7 @@ impl Deck {
             Some(show) => self.show_view(show),
             None => {
                 let main = match self.layout { Layout::Scroll => self.scroll_view(), Layout::Single => self.single_view() };
-                let mut content = column![self.toolbar(), main].push(self.error.as_deref().map(|e| Element::from(container(warning(e)).padding(pad_x(Sp::M)))));
+                let mut content = column![width_responsive(move |width| self.toolbar(width)), main].push(self.error.as_deref().map(|e| Element::from(container(warning(e)).padding(pad_x(Sp::M)))));
                 let notices = &self.pages[self.current].notices;
                 if !notices.is_empty() {
                     content = content.push(container(warning(format!("Not shown on this page: {}", notices.join("; ")))).padding(pad_x(Sp::M)));
@@ -590,7 +590,8 @@ impl Deck {
         stack![keys, body].into()
     }
 
-    fn toolbar(&self) -> Element<'_, Message> {
+    fn toolbar(&self, width: f32) -> Element<'_, Message> {
+        let compact = width < 600.0;
         let chip = |label: String, selected: bool, on: Option<Message>| button(plain(label, TextRole::Caption)).on_press_maybe(on).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected }));
         let layouts = row![
             chip("Scroll".into(), self.layout == Layout::Scroll, Some(Message::Layout(Layout::Scroll))),
@@ -612,15 +613,21 @@ impl Deck {
             (false, true, None) => "No matches".into(),
         };
         let any = !s.hits.is_empty();
-        let mut bar = row![layouts, zoom, label(position, TextRole::Caption, Tone::Muted), space().width(Fill)]
-            .push(field("Search", &s.query, Message::Search).on_submit(Message::Hit(true)).width(200))
-            .push(chip("↑".into(), false, any.then_some(Message::Hit(false))))
-            .push(chip("↓".into(), false, any.then_some(Message::Hit(true))))
+        let hits = row![
+            chip("↑".into(), false, any.then_some(Message::Hit(false))),
+            chip("↓".into(), false, any.then_some(Message::Hit(true))),
+        ].spacing(sp(Sp::S)).align_y(Center);
+        let mut bar = row![layouts, zoom, label(position, TextRole::Caption, Tone::Muted)]
+            .push((!compact).then(|| space().width(Fill)))
+            .push(field("Search", &s.query, Message::Search).on_submit(Message::Hit(true)).width(if compact { 160 } else { 200 }))
+            .push(hits)
             .push((!found.is_empty()).then(|| Element::from(label(found, TextRole::Caption, Tone::Muted))));
         if self.slides {
             bar = bar.push(chip("Notes".into(), self.notes, Some(Message::Notes))).push(chip("Play".into(), false, Some(Message::Play)));
         }
-        container(bar.spacing(sp(Sp::S)).align_y(Center)).padding([sp(Sp::Xs), sp(Sp::M)]).into()
+        let bar = bar.width(Fill).spacing(sp(Sp::S)).align_y(Center);
+        let bar: Element<'_, Message> = if compact { bar.wrap().into() } else { bar.into() };
+        container(bar).padding([sp(Sp::Xs), sp(Sp::M)]).into()
     }
 
     fn picture(&self, page: usize, scale: f32) -> Option<&Picture> {
