@@ -9,7 +9,7 @@ use omgui_settings::models::agents::{self, AgentDefinition, AgentFile, AgentSour
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_util::error::{Errc, Error, Result};
 
-use omgui_ui_kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row};
+use omgui_ui_kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row, width_responsive};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
@@ -386,6 +386,10 @@ impl State {
     }
 
     fn body<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
+        width_responsive(move |available| self.split_body(app, available))
+    }
+
+    fn split_body<'a>(&'a self, app: &'a App, available: f32) -> Element<'a, Message> {
         let mut list = column![action("New agent", ButtonKind::Secondary, Some(own(Msg::New)))].spacing(sp(SpaceRole::Xs));
         if self.files.is_empty() {
             list = list.push(label("No agents yet", TextRole::Label, Tone::Muted));
@@ -395,7 +399,7 @@ impl State {
             let detail = if file.enabled { source.to_owned() } else { format!("{source}  ·  disabled") };
             list = list.push(two_line_row(file.definition.name(), detail, self.editing.as_ref() == Some(&file.path), own(Msg::Pick(index))));
         }
-        let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth));
+        let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth).min(available * 0.4));
         let form = scrollable(container(self.form(app)).padding(omgui_ui_kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }

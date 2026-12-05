@@ -952,6 +952,20 @@ fn screens_route_to_tiles_or_detached_windows() {
 }
 
 #[test]
+fn agent_definitions_form_fits_default_dock() {
+    let mut test = TestApp::test("omp");
+    test.command("tab.screen.agents");
+    let size = Size::new(1600.0, 1000.0);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+    let new_agent = ui.find("New agent").unwrap().bounds(); // lint:allow
+    let description = ui.find("Description").unwrap().bounds(); // lint:allow
+    assert!(description.x + description.width <= size.width, "the field label is inside the dock: {description:?}");
+    let form_space = size.width - description.x;
+    let list_space = description.x - new_agent.x;
+    assert!(form_space > list_space, "the form needs the larger share of the dock: {form_space} vs {list_space}");
+}
+
+#[test]
 fn detached_unknown_tile_removal_dismisses_without_reattach() {
     fn detach(test: &mut TestApp, layout: &Layout) {
         test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(layout);
