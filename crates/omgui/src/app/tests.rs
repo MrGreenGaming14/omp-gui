@@ -476,6 +476,40 @@ fn composer_attachment_picker_routes_rendered_clicks() {
         if matches!(action.feature::<chat::Msg>(), Some(chat::Msg::Composer(key, composer::Message::UploadFile)) if key == &test.app.sessions().active))));
 }
 
+#[test]
+fn composer_action_row_keeps_send_and_stop_reachable() {
+    fn check(test: &TestApp, size: Size, stop: bool) {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+        let action = iced::widget::Id::new("composer.action");
+        let bounds = ui.find(action.clone()).unwrap().bounds();
+        let controls = ui.find(iced::widget::Id::new("composer.controls")).unwrap().bounds();
+        assert!(bounds.width > 0.0 && bounds.is_within(&iced::Rectangle::with_size(size)) && bounds.is_within(&controls),
+            "composer action at {bounds:?} must fit the {size:?} viewport and composer toolbar at {controls:?}");
+        ui.click(action).unwrap();
+        assert!(ui.into_messages().any(|message| matches!((message.feature::<chat::Msg>(), stop),
+            (Some(chat::Msg::Composer(_, composer::Message::Send)), false)
+            | (Some(chat::Msg::Composer(_, composer::Message::Interrupt)), true))));
+    }
+
+    let mut test = TestApp::model_test();
+    test.session("hi");
+    test.type_text("review");
+    check(&test, Size::new(640.0, 480.0), false);
+    test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+    test.prompt("ask");
+    test.until("the turn waits for approval", |app| app.sessions().active().is_some_and(sessions::Session::turn_busy));
+    check(&test, Size::new(480.0, 360.0), true);
+
+    let mut welcome = TestApp::test("omp");
+    welcome.send(Message::from(omgui_ui_settings::settings::models::Msg::PendingRole {
+        session: None, harness: "omp".into(), role: "default".into(),
+        model: "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0".into(), effort: None,
+    }));
+    welcome.type_text("review");
+    welcome.send(Message::from(omgui_ui_profiles::screens::appearance::Msg::Scale("scale.text".to_owned(), 1.2)));
+    check(&welcome, Size::new(1440.0, 900.0), false);
+}
+
 fn predicting_test() -> TestApp {
     let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");

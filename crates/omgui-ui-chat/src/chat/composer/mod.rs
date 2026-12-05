@@ -26,7 +26,7 @@ use omgui_ui_core::app::{App, Message as AppMessage};
 use omgui_ui_kit::icons::{Icon, colored, icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{label, plain, popover, tip, width_responsive};
+use omgui_ui_kit::widgets::{label, plain, popover, tab_scroll, tip, width_responsive};
 use omgui_ui_session::sessions;
 use omgui_ui_session::harness;
 use iced::widget::tooltip::Position::Top;
@@ -1241,10 +1241,10 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         row![].align_y(Center)
     };
     let more = next.map(|_| label(format!("Tab: {} more", state.choices().len() - 1), T::Caption, Tone::Faint));
-    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal()).push(more);
-    let controls = if let Some(mic) = mic { controls.push(mic) } else { controls };
-    let controls = controls.push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top));
-    let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
+    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer));
+    let secondary = row![tab_scroll(controls), more, mic].spacing(sp(Sp::Xs)).align_y(Center);
+    let action = tip(container(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press)).id("composer.action"), hint, Top);
+    let controls = container(row![secondary, action].spacing(sp(Sp::Xs)).align_y(Center)).id("composer.controls").padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
     let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
     let text = state.draft();
     let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
