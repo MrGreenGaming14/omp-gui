@@ -13,7 +13,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_profiles::screens::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
+use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text};
 use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
 use omgui_settings::app::Place;
 use omgui_util::time::{ago, now_ms};
@@ -23,7 +23,7 @@ use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, width_responsive};
+use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, tip_if_cut, width_responsive};
 use omgui_ui_chat::chat;
 use omgui_ui_decisions::decisions;
 use omgui_ui_panels::panels;
@@ -437,13 +437,6 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
         }
     }
     container(left).width(Fill).clip(true).into()
-}
-
-fn tip_if_cut<'a>(el: Element<'a, Message>, shown: &str, full: &str) -> Element<'a, Message> {
-    if shown == full {
-        return el;
-    }
-    omgui_ui_kit::widgets::tip(el, full.to_owned(), tooltip::Position::Bottom)
 }
 
 pub(super) fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

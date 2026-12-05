@@ -51,6 +51,13 @@ pub fn tip<'a, M: 'a>(content: impl Into<Element<'a, M>>, tip: impl text::IntoFr
     tooltip(content, bubble, position).into()
 }
 
+pub fn tip_if_cut<'a, M: 'a>(el: Element<'a, M>, shown: &str, full: &str) -> Element<'a, M> {
+    if shown == full {
+        return el;
+    }
+    tip(el, full.to_owned(), tooltip::Position::Bottom)
+}
+
 pub fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, s: impl text::IntoFragment<'a>, selected: bool, on: M) -> Element<'a, M> {
     let mut r = row![].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     if let Some(i) = icon { r = r.push(tinted(i, TextRole::Body, Tone::Muted)) }

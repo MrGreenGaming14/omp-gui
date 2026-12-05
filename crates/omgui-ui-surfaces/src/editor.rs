@@ -8,16 +8,16 @@ use std::time::SystemTime;
 
 use iced::advanced::text::highlighter::Format;
 use iced::widget::text_editor::{Action, Binding, Content, Cursor, KeyPress, Position, Status};
-use iced::widget::{Space, column, container, markdown, row, scrollable, svg, text_editor};
+use iced::widget::{column, container, markdown, row, scrollable, svg, text, text_editor};
 use iced::{Alignment, Element, Fill, Font, Task};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::shell::tiles::EDITOR_PREFIX;
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
-use omgui_ui_kit::text::format_bytes;
+use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, format_bytes};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, syntax_color, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{label, plain, text_button};
+use omgui_ui_kit::widgets::{icon_button, label, plain, text_button, tip_if_cut, width_responsive};
 
 /// Larger text files open read-only; larger still get no text view.
 #[doc(hidden)]
@@ -348,21 +348,33 @@ pub fn highlight(highlight: &iced::highlighter::Highlight, _theme: &iced::Theme)
 
 /// Renders editor tab `id`; `None` when no buffer is open for it.
 pub fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
-    let doc = app.editor().docs.get(id)?;
+    let (id, doc) = app.editor().docs.get_key_value(id)?;
     let editable = matches!(doc.body, Body::Text { editable: true, .. });
-    let status: Element<'a, Message> = match (&doc.body, doc.dirty) {
-        (Body::Text { editable: true, .. }, dirty) => text_button(if dirty { "Save" } else { "Saved" }, ButtonKind::Primary, dirty.then(|| own(Msg::Save(id.to_owned())))),
-        (Body::Text { .. }, _) => label(format!("Read only, over {}", format_bytes(EDITABLE_MAX)), T::Caption, Tone::Muted).into(),
-        _ => Space::new().into(),
-    };
-    let toggle = (previewable(&doc.path) && matches!(doc.body, Body::Text { .. }))
-        .then(|| text_button(if doc.preview.is_some() { "Edit" } else { "Preview" }, ButtonKind::Secondary, Some(own(Msg::TogglePreview(id.to_owned())))));
-    let header = row![
-        tinted(Icon::FileText, T::Body, Tone::Muted),
-        label(doc.path.display().to_string(), T::Caption, Tone::Muted).width(Fill),
-    ].push(toggle).push(status).spacing(sp(Sp::S)).align_y(Alignment::Center);
-    let tab = id.to_owned();
-    let msg = move |make: fn(String) -> Msg| Some(own(make(tab.clone())));
+    let header = width_responsive(move |width| {
+        let compact = width < 200.0;
+        let status = match (&doc.body, doc.dirty) {
+            (Body::Text { editable: true, .. }, dirty) => Some(text_button(if dirty { "Save" } else { "Saved" }, ButtonKind::Primary, dirty.then(|| own(Msg::Save(id.clone()))))),
+            (Body::Text { .. }, _) => {
+                let full = format!("Read only, over {}", format_bytes(EDITABLE_MAX));
+                let label = |s: std::borrow::Cow<'static, str>| label(s, T::Caption, Tone::Muted).wrapping(text::Wrapping::None).into();
+                Some(if compact { tip_if_cut(label("Read only".into()), "Read only", &full) } else { label(full.into()) })
+            }
+            _ => None,
+        };
+        let toggle = (previewable(&doc.path) && matches!(doc.body, Body::Text { .. })).then(|| {
+            let (icon, title) = if doc.preview.is_some() { (Icon::FileCode, "Edit") } else { (Icon::Eye, "Preview") };
+            let on = Some(own(Msg::TogglePreview(id.clone())));
+            if compact { icon_button(icon, title, on) } else { text_button(title, ButtonKind::Secondary, on) }
+        });
+        let path = width_responsive(move |available| {
+            let full = doc.path.to_string_lossy();
+            let shown = ellipsize_text(&full, available, ts(T::Caption), tokens().font(T::Caption), EllipsisMode::Path);
+            tip_if_cut(label(shown.clone(), T::Caption, Tone::Muted).wrapping(text::Wrapping::None).width(Fill).into(), &shown, &full)
+        });
+        row![].push((!compact).then(|| tinted(Icon::FileText, T::Body, Tone::Muted))).push(path).push(toggle).push(status)
+            .spacing(sp(if compact { Sp::Xs } else { Sp::S })).align_y(Alignment::Center).into()
+    });
+    let msg = |make: fn(String) -> Msg| Some(own(make(id.clone())));
     let banner: Option<Element<'a, Message>> = doc.banner.map(|banner| {
         let (text, actions): (&str, Vec<Element<'a, Message>>) = match banner {
             Banner::Changed => ("This file changed on disk.", vec![

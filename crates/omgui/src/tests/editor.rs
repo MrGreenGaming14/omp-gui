@@ -192,3 +192,32 @@ fn markdown_opens_rendered_toggles_and_follows_relative_links() {
     open(&mut test, &logo, None, None, false);
     assert!(matches!(test.app.editor().docs[&tab_id(&logo)].preview, Some(Preview::Svg(_))), "SVG opens rendered");
 }
+
+fn open_long_path(test: &mut TestApp) -> PathBuf {
+    let directory = ["a-long-directory-name-for-the-editor-layout-test"; 5].join("/");
+    std::fs::create_dir_all(test.dir.path().join(&directory)).unwrap();
+    let path = file(test, &format!("{directory}/notes.md"), "# Editor layout\n\nThis document must stay visible.");
+    open(test, &path, Some(1), None, false);
+    path
+}
+
+#[test]
+fn long_path_keeps_the_editor_visible_in_the_narrow_dock() {
+    let mut test = TestApp::test("omp");
+    test.session("hi");
+    let path = open_long_path(&mut test);
+    let size = iced::Size::new(640.0, 480.0);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, crate::shell::view(&test.app));
+    let id = tab_id(&path);
+    let editor_id = iced::widget::Id::from(format!("omgui-{id}"));
+    let editor = ui.find(editor_id.clone()).unwrap().bounds();
+    assert!(editor.height > 40.0 && editor.y + editor.height <= size.height, "document area must fit inside the viewport: {editor:?}");
+    let saved = ui.find("Saved").unwrap().bounds(); // lint:allow
+    assert!(saved.x >= editor.x && saved.x + saved.width <= editor.x + editor.width);
+    assert!(editor.y - saved.y <= 30.0, "header must stay on one line: {saved:?}, {editor:?}");
+    ui.click(editor_id).unwrap();
+    ui.typewrite("z");
+    let messages: Vec<_> = ui.into_messages().collect();
+    for message in messages { test.send(message) }
+    assert!(buffer(&test, &id).contains('z'), "typing in the visible editor changes the document");
+}
