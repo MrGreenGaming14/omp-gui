@@ -12,7 +12,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use omgui_ui_kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use omgui_ui_kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row, width_responsive};
 use omgui_ui_core::shell::tiles::Tiles;
 use omgui_ui_profiles::script;
 use omgui_ui_profiles::screens;
@@ -630,17 +630,18 @@ fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     if app.shell.windows.docs.full && documents {
         return docs_view(app, tab);
     }
-    let content = match tab {
-        ConfigsTab::Models => settings::models::view_configs(app),
-        ConfigsTab::Tools => tools::view_tab(app, "tools").unwrap_or_else(|| space().into()),
-        ConfigsTab::Agents => settings::agents::view_configs(app).unwrap_or_else(|| docs_view(app, tab)),
-        _ => docs_view(app, tab),
-    };
-    let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
-    let &(_, title, _, blurb) = CONFIGS.iter().find(|row| row.0 == tab).expect("every tab has a row");
-    let body = column![section_header(title, [close]), label(blurb, TextRole::Label, Tone::Muted), container(content).height(Fill)];
     let nav = CONFIGS.map(|(tab, label, group, _)| (tab, label, group));
-    side_nav(None, &nav, tab, |tab| own(Msg::OpenConfigs(tab)), body.spacing(sp(SpaceRole::M)).into())
+    side_nav(None, nav, tab, |tab| own(Msg::OpenConfigs(tab)), move || {
+        let content = match tab {
+            ConfigsTab::Models => settings::models::view_configs(app),
+            ConfigsTab::Tools => tools::view_tab(app, "tools").unwrap_or_else(|| space().into()),
+            ConfigsTab::Agents => settings::agents::view_configs(app).unwrap_or_else(|| docs_view(app, tab)),
+            _ => docs_view(app, tab),
+        };
+        let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
+        let &(_, title, _, blurb) = CONFIGS.iter().find(|row| row.0 == tab).expect("every tab has a row");
+        column![section_header(title, [close]), label(blurb, TextRole::Label, Tone::Muted), container(content).height(Fill)].spacing(sp(SpaceRole::M)).into()
+    })
 }
 
 fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
@@ -664,29 +665,49 @@ fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
 }
 
 fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
-    let content = match tab {
-        SettingsTab::General => general_settings(app),
-        SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
-        SettingsTab::Harnesses => settings::models::view_signin(app),
-        SettingsTab::Updates => settings::updates::view_screen(app),
-        SettingsTab::Interop => interop_settings(app),
-    };
-    let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
-    let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
-    let body = column![section_header(title, [close]), container(content).height(Fill)].spacing(sp(SpaceRole::M));
-    side_nav(Some("Settings"), &SETTINGS, tab, |tab| own(Msg::OpenSettings(tab)), body.into())
+    side_nav(Some("Settings"), SETTINGS, tab, |tab| own(Msg::OpenSettings(tab)), move || {
+        let content = match tab {
+            SettingsTab::General => general_settings(app),
+            SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
+            SettingsTab::Harnesses => settings::models::view_signin(app),
+            SettingsTab::Updates => settings::updates::view_screen(app),
+            SettingsTab::Interop => interop_settings(app),
+        };
+        let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
+        let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
+        column![section_header(title, [close]), container(content).height(Fill)].spacing(sp(SpaceRole::M)).into()
+    })
 }
 
 fn general_settings(app: &App) -> Element<'_, Message> {
+    // Leave room for a readable description next to the longest group of controls.
+    scrollable(width_responsive(move |available| general_settings_rows(app, available < 520.0)))
+        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().spacing(sp(SpaceRole::Xs))))
+        .height(Fill).style(style::scrollbar).into()
+}
+
+fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
+    fn setting_row<'a>(stacked: bool, description: impl Into<Element<'a, Message>>, controls: iced::widget::Row<'a, Message>, gap: SpaceRole) -> Element<'a, Message> {
+        let description = description.into();
+        let controls = controls.align_y(Alignment::Center);
+        if stacked {
+            column![description, controls.wrap()].spacing(sp(SpaceRole::Xs)).into()
+        } else {
+            row![description, controls].spacing(sp(gap)).align_y(Alignment::Center).into()
+        }
+    }
+
     let current = app.shell.appearance.theme.as_str();
     let choices = omgui_ui_kit::theme::theme_choices().into_iter().map(|(id, name)| {
         let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
         text_button(name, kind, Some(Message::Shell(omgui_ui_core::shell::Msg::SetTheme(ThemeRef(id)))))
     });
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
-    let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
+    let setting = setting_row(stacked, help, row(choices).spacing(sp(SpaceRole::Xs)), SpaceRole::L);
+    let appearance = setting_row(stacked, label("Appearance", TextRole::Body, Tone::Normal),
+        row![text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))], SpaceRole::L);
+    let profiles = setting_row(stacked, label("Profiles", TextRole::Body, Tone::Normal),
+        row![text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))], SpaceRole::L);
     let chat_line = {
         let current = app.chat().line_length();
         let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
@@ -708,17 +729,18 @@ fn general_settings(app: &App) -> Element<'_, Message> {
             .font(tokens().font(TextRole::Body))
             .style(style::input)
             .width(sp(SpaceRole::Xl) * 5.0);
-        row![help, input,
+        let controls = row![input,
             text_button("Apply", ButtonKind::Primary, valid.then(|| own(Msg::ChatLineApply))),
             text_button("Theme default", ButtonKind::Secondary, Some(own(Msg::ChatLineReset))),
-        ].spacing(sp(SpaceRole::L)).align_y(Alignment::Center)
+        ].spacing(sp(SpaceRole::L));
+        setting_row(stacked, help, controls, SpaceRole::L)
     };
     let predictions = {
         let (on, alternatives) = app.chat().prompt_predictions();
         let setting = |title, help, current: bool, message: fn(bool) -> Msg| {
             let option = |text, value| text_button(text, if current == value { ButtonKind::Primary } else { ButtonKind::Secondary }, Some(own(message(value))));
             let help = column![label(title, TextRole::Body, Tone::Normal), label(help, TextRole::Label, Tone::Faint)].width(Fill);
-            row![help, option("On", true), option("Off", false)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
+            setting_row(stacked, help, row![option("On", true), option("Off", false)].spacing(sp(SpaceRole::S)), SpaceRole::S)
         };
         let help = "After a turn finishes, a small model guesses your next message and the empty composer shows it: Tab or → inserts it. Each finished turn makes one extra small-model request.";
         let predict = setting("Predict my next prompt", help, on, if alternatives { |on| Msg::SetPredictions(on, true) } else { |on| Msg::SetPredictions(on, false) });
@@ -732,9 +754,8 @@ fn general_settings(app: &App) -> Element<'_, Message> {
         let keep = close_to_tray(app);
         let option = |label, value| text_button(label, if keep == value { ButtonKind::Primary } else { ButtonKind::Secondary },
             Some(own(Msg::SetCloseToTray(value))));
-        row![label("When I close the window", TextRole::Body, Tone::Normal).width(Fill),
-            option("Keep running in the tray", true), option("Quit OMGUI", false)]
-            .spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
+        let controls = row![option("Keep running in the tray", true), option("Quit OMGUI", false)].spacing(sp(SpaceRole::S));
+        setting_row(stacked, label("When I close the window", TextRole::Body, Tone::Normal).width(Fill), controls, SpaceRole::S)
     });
     settings.push(rule::horizontal(1).style(style::rule)).spacing(sp(SpaceRole::M)).into()
 }
@@ -795,6 +816,15 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
 mod tests {
     use super::*;
     use omgui_settings::app::{Layout, Tile};
+
+    #[test]
+    fn general_settings_chat_line_help_has_room_at_narrow_width() {
+        let mut test = crate::app::tests::TestApp::test("omp");
+        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), crate::shell::view(&test.app));
+        let help = ui.find(format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.").as_str()).unwrap().bounds(); // lint:allow
+        assert!(help.width >= 640.0 * 0.4, "Chat line length help is squeezed: {help:?}"); // lint:allow
+    }
 
     fn stack(tabs: &[&str], active: usize) -> Tile {
         Tile::Stack { tabs: tabs.iter().map(|&tab| tab.into()).collect(), active }

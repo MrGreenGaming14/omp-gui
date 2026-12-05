@@ -162,18 +162,21 @@ fn drop_marker() -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, items: &[(T, &'static str, Option<&'static str>)], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
-    let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
-    let mut group = None;
-    for &(item, name, heading) in items {
-        if heading.is_some() && heading != group {
-            group = heading;
-            nav = nav.push(container(label(heading.unwrap_or_default(), TextRole::Caption, Tone::Faint)).padding(sp(SpaceRole::S)));
+pub fn side_nav<'a, T: Copy + PartialEq + 'a, M: Clone + 'a, const N: usize>(title: Option<&'a str>, items: [(T, &'static str, Option<&'static str>); N], selected: T, on: impl Fn(T) -> M + 'a, body: impl Fn() -> Element<'a, M> + 'a) -> Element<'a, M> {
+    width_responsive(move |available| {
+        let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
+        let mut group = None;
+        for (item, name, heading) in items {
+            if heading.is_some() && heading != group {
+                group = heading;
+                nav = nav.push(container(label(heading.unwrap_or_default(), TextRole::Caption, Tone::Faint)).padding(sp(SpaceRole::S)));
+            }
+            nav = nav.push(menu_row(None, name, item == selected, on(item)));
         }
-        nav = nav.push(menu_row(None, name, item == selected, on(item)));
-    }
-    let nav = container(nav).width(tokens().layout(LayoutRole::NavWidth) * 0.75).height(Fill).padding(sp(SpaceRole::S));
-    row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()
+        let nav_width = (tokens().layout(LayoutRole::NavWidth) * 0.75).min(available / 3.0);
+        let nav = container(nav).width(nav_width).height(Fill).padding(sp(SpaceRole::S));
+        row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body()).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()
+    })
 }
 
 
