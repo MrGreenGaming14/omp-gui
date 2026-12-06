@@ -54,6 +54,9 @@ impl Dirs {
         Self { sessions: data.join("sessions"), boards: data.join("boards"), jams: data.join("jams"), omp: data.join("omp"), data }
     }
 
+    /// The app-owned private folder a delegated child's harness keeps its state in (`SessionConfig::private_dir`).
+    pub fn delegated_harness(&self, session: &str) -> PathBuf { self.data.join("delegated-harness").join(session) }
+
     /// Resolve a legacy data directory before anything creates the new one.
     pub fn locate() -> (Self, Vec<String>) {
         let mut warnings = Vec::new();

@@ -1,7 +1,7 @@
 use super::HARNESS;
 use super::host::Host;
 use crate::kit::TurnLedger;
-use omgui_contracts::harness::{Answer, Prompt};
+use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
@@ -11,6 +11,7 @@ use omgui_util::error::{Errc, Error, Result};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const X_MODE: &str = "x-acp-mode";
@@ -129,6 +130,23 @@ fn cancelled(id: Json) -> Json {
     respond(id, json!({ "outcome": { "outcome": "cancelled" } }))
 }
 
+/// A delegated child's scratch folder, removed when the session closes (or the mapper is dropped).
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A mapper's scratch folder for a delegated child with a private folder.
+    fn for_config(config: &SessionConfig) -> Option<Self> {
+        let private = config.private_dir.as_ref().filter(|_| config.delegated_access.is_some())?;
+        Some(Self(private.join("tmp")))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub struct AcpMapper {
     pub(super) ledger: TurnLedger<String>,
     turn: Turn,
@@ -143,12 +161,20 @@ pub struct AcpMapper {
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
     replay: bool,
     pub(super) host: Arc<Host>,
+    pub(super) scratch: Option<Scratch>,
+    /// A delegated child may read the client's files but never write them or run client terminals.
+    pub(super) delegated: bool,
 }
 
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false }
+    }
+
+    /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
+    pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
+        self.scratch = Scratch::for_config(config);
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {

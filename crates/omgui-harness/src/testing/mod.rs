@@ -5,6 +5,7 @@ pub use scripted::{ScriptedAdapter, Seen};
 use crate::kit::NativeCodec;
 use omgui_core::{Dom, Draft, MemorySink, Patch, PatchSink};
 use omgui_util::error::Result;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,6 +56,11 @@ const SCRIPT: &str = r#"#!/usr/bin/env bash
 dir='@DIR@'
 if [[ "$1" == "--version" ]]; then cat "$dir/version"; exit 0; fi
 printf '%s\n' "$@" > "$dir/args"
+env > "$dir/env"
+# MSYS bash on Windows rewrites the temp variables to /tmp; record the Windows folders the harness was given.
+if command -v cygpath > /dev/null; then
+  for key in TEMP TMP TMPDIR; do [[ -n "${!key-}" ]] && printf '%s=%s\n' "$key" "$(cygpath -w "${!key}")" >> "$dir/env"; done
+fi
 : > "$dir/stdin.log"
 declare -A ids
 exec 3< "$dir/script"
@@ -106,6 +112,12 @@ impl FakeProcess {
 
     pub fn args(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("args")).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    /// The environment the fake harness was last started with.
+    pub fn env(&self) -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(self.dir.join("env")).unwrap_or_default();
+        text.lines().filter_map(|line| line.split_once('=').map(|(key, value)| (key.to_owned(), value.to_owned()))).collect()
     }
 
     pub fn received(&self) -> Vec<serde_json::Value> {

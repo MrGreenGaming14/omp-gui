@@ -211,6 +211,7 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         let mut config = SessionConfig {
             delegated_access: Some(omgui_contracts::harness::AccessLevel::parse(access).unwrap_or(omgui_contracts::harness::AccessLevel::ReadOnly)),
             approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
+            private_dir: Some(app.services.dirs.delegated_harness(target.session.as_str())),
             named: true, ..base
         };
         omgui_ui_session::hooks::contribute_delegated(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));

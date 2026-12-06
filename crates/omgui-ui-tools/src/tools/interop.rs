@@ -1,6 +1,8 @@
 #[doc(hidden)]
 pub mod child_decisions;
 #[doc(hidden)]
+pub mod launch_review;
+#[doc(hidden)]
 pub mod session_tools;
 
 use omgui_ui_session::sessions::StateAccess as _;
@@ -12,7 +14,7 @@ use std::time::Duration;
 
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{AccessLevel, Prompt, SessionConfig, check_delegation_limits};
+use omgui_contracts::harness::{AccessLevel, LaunchReviewFile, Prompt, SessionConfig, check_delegation_limits, same_launch_review};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
@@ -58,7 +60,7 @@ pub struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>) }
+pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
 
 pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
@@ -117,13 +119,14 @@ pub struct Interop {
     pub live: HashMap<String, Child>,
     pub idle: HashMap<String, Child>,
     pub pending: HashMap<String, VecDeque<PendingResult>>,
+    launches: HashMap<String, launch_review::Pending>,
     session_tools: session_tools::State,
 }
 
 impl Default for Interop {
     fn default() -> Self {
         let (send, recv) = mpsc::channel(32);
-        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), session_tools: Default::default() }
+        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
     }
 }
 
@@ -330,6 +333,9 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
     if let Operation::Wake(id, delivery) = &request.operation {
         return queue_result(app, &request.session, id, delivery.clone());
     }
+    if let Operation::LaunchReview(id) = &request.operation {
+        return launch_review::settle(app, id);
+    }
     let config = app.services.config.load().ok();
     if let Operation::Answer(args) = &request.operation {
         let result = caller_access(app, &request.session, config.as_ref())
@@ -376,7 +382,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
             Operation::Status(id) => task_status(app, &request.session, id, access).map(|status| (Reply::Status(Ok(status)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
         }
     })();
     match result {
@@ -392,7 +398,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
                 Operation::Status(_) => Reply::Status(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
             });
             Task::none()
         }
@@ -530,13 +536,18 @@ fn start_job(
     let role = args.role.as_deref().unwrap_or("general");
     let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
     let config = SessionConfig {
-        session_id: id.clone(), node: app.services.node.key.clone(), cwd, project,
+        session_id: id.clone(), node: app.services.node.key.clone(), cwd: cwd.clone(), project,
+        private_dir: Some(app.services.dirs.delegated_harness(&id)),
         executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
         ..Default::default()
     };
     let text = make_prompt(app, &id, role)?;
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
+    // Review the folder the child will actually start in: `dir` moves it to another checkout of the repository.
+    let review_cwd = dir.and_then(|dir| repository_checkout(&cwd, dir).ok()).unwrap_or_else(|| cwd.clone());
+    let review = adapter.launch_review(&review_cwd).map_err(|_| "launch_review_failed")?;
+    let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
     attrs.push((attr::HARNESS, args.harness.as_str().into()));
@@ -547,9 +558,18 @@ fn start_job(
     let (status, updates) = watch::channel(working(&id));
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
     app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
-    let start = start_child(app, &args.isolation, dir.map(str::to_owned), parent_id, call.unwrap_or(job), title, adapter);
-    let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
-    Ok(((id, updates, delivery), task))
+    let Some(decision) = decision else {
+        let start = start_child(app, &args.isolation, dir.map(str::to_owned), parent_id, call.unwrap_or(job), title, adapter, Vec::new());
+        let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
+        return Ok(((id, updates, delivery), task));
+    };
+    let pending = launch_review::Pending {
+        parent: parent_id.to_owned(), id: id.clone(), decision, harness: args.harness.clone(), adapter,
+        isolation: args.isolation.clone(), dir: dir.map(str::to_owned), call: call.unwrap_or(job), title: title.to_owned(),
+        config, prompt, cwd: review_cwd, files: review, answer: None,
+    };
+    app.tools_mut().interop.launches.insert(id.clone(), pending);
+    Ok(((id, updates, delivery), Task::none()))
 }
 
 fn runner_job(dom: &Dom, job: &Node) -> bool {
@@ -737,12 +757,15 @@ pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     Ok(ancestors)
 }
 
-fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>) -> SpawnStart {
+/// `approved` are the launch-review files the user approved (empty when there were none). The child's
+/// own checkout is reviewed again right before the harness starts, so a worktree or a late edit can't
+/// slip in startup files the user didn't see.
+fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
     let library = Arc::clone(&app.services.library);
     let worktree = matches!(isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());
     Arc::new(move |mut config| {
-        let (library, worktree, dir, parent, title, adapter) = (library.clone(), worktree.clone(), dir.clone(), parent.clone(), title.clone(), Arc::clone(&adapter));
+        let (library, worktree, dir, parent, title, adapter, approved) = (library.clone(), worktree.clone(), dir.clone(), parent.clone(), title.clone(), Arc::clone(&adapter), approved.clone());
         Box::pin(async move {
             let checkout = if let Some(worktree) = worktree {
                 let (cwd, child) = (config.cwd.clone(), config.session_id.clone());
@@ -758,6 +781,10 @@ fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &s
                 }
                 None
             };
+            let found = adapter.launch_review(&config.cwd).map_err(|_| "launch_review_failed")?;
+            if !same_launch_review(&found, &approved) {
+                return Err("launch_review_changed".into());
+            }
             let id = config.session_id.clone();
             let access = config.delegated_access.ok_or("target_access_unsupported")?;
             let writer = library.create(&id).map_err(|error| error.to_string())?.writer;
@@ -1041,6 +1068,7 @@ pub fn closing(app: &mut App, id: &str) -> Task<Message> {
 
 pub fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     if !is_active_child(app, parent, id) || runner_child(app, parent, id) { return Task::none(); }
+    if launch_review::cancel(app, parent, id) { return finish(app, id, JobStatus::Cancelled, String::new()); }
     if app.sessions().starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
         app.tools().interop.forget(id);
         finish(app, id, JobStatus::Cancelled, String::new())

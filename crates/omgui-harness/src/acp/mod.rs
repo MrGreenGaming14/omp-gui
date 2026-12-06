@@ -2,6 +2,7 @@ mod host;
 mod mapper;
 
 use crate::antigravity;
+use crate::kit::jsonrpc::METHOD_NOT_FOUND;
 use crate::kit::rpc::{STARTUP_TIMEOUT, startup_error};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcError, Start};
 use host::Host;
@@ -17,6 +18,8 @@ use tokio::process::Command;
 
 pub const HARNESS: &str = "acp";
 const PROTOCOL_VERSION: u64 = 1;
+/// The ACP mode that asks before acting; a delegated child runs in it so its permission requests reach the user.
+const ASK_MODE: &str = "default";
 
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
@@ -29,12 +32,17 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     models: |offered| Ok(offered_models(&offered)),
     ledger: |m| &mut m.ledger,
     quit: None,
-    new_mapper: |root, config| Ok(AcpMapper::new(root, config.model.clone(), Host::new(&config.cwd)?)),
+    new_mapper: |root, config| {
+        let mut mapper = AcpMapper::new(root, config.model.clone(), Host::new(&config.cwd)?);
+        mapper.delegated = config.delegated_access.is_some();
+        Ok(mapper)
+    },
     resume_mapper,
     import: None,
     export: None,
     probe: Probe::Handshake,
     delegation_access: &[],
+    launch_review: |_| Ok(Vec::new()),
 };
 
 fn caps(m: Option<&AcpMapper>) -> Capabilities {
@@ -62,6 +70,7 @@ fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
     let model = config.model.clone().or_else(|| root.str_attr(attr::MODEL).map(str::to_owned));
     let mut mapper = AcpMapper::new(root.id, model, Host::new(&config.cwd)?);
+    mapper.delegated = config.delegated_access.is_some();
     mapper.adopt(dom);
     Ok(mapper)
 }
@@ -79,7 +88,14 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
         let agy = e.harness() == antigravity::HARNESS;
         let label = if agy { "Antigravity" } else { "ACP" };
         let boot = async {
-            let params = initialize_params(json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true }));
+            // A delegated child never gets to write through this client or run its terminals; agy writes nothing
+            // through ACP itself, so this mostly denies a misbehaving or malicious agent.
+            let capabilities = if config.delegated_access.is_some() {
+                json!({ "fs": { "readTextFile": true, "writeTextFile": false }, "terminal": false })
+            } else {
+                json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true })
+            };
+            let params = initialize_params(capabilities);
             let failed = |stage: &str, error: RpcError| {
                 if agy && error.code() == Some(antigravity::AUTH_REQUIRED) {
                     antigravity::sign_in_error()
@@ -97,7 +113,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             }
             let info = &init["agentInfo"];
             if agy {
-                antigravity::check_version(info["version"].as_str())?;
+                antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
             }
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {
@@ -160,15 +176,20 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
             set_config_option(e, category, value).await?;
         }
     }
-    let Some(current) = modes["currentModeId"].as_str() else { return Ok(()) };
+    let delegated = config.delegated_access.is_some();
+    let Some(current) = modes["currentModeId"].as_str() else { return if delegated { ask_unsupported(&[]) } else { Ok(()) } };
     let available = modes["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned));
     let target = e.with(|m, w| {
         m.modes = available.collect();
         m.initial_mode = Some(current.to_owned());
         m.mode_changed(w, current)?;
+        if delegated {
+            return Ok(Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())));
+        }
         Ok(config.mode.map(|mode| m.native_mode(mode)))
     })?;
     match target {
+        Some(None) if delegated => e.with(|m, _| ask_unsupported(&m.modes)),
         Some(None) => Err(unsupported(HARNESS, "the configured mode")),
         Some(Some(target)) if target != current => {
             switch(e, "mode", &target).await?;
@@ -176,6 +197,16 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         }
         _ => Ok(()),
     }
+}
+
+/// Client-side actions a delegated child may never take, whatever it asks for.
+fn client_action_refused(method: &str) -> bool {
+    method == "fs/write_text_file" || method.starts_with("terminal/")
+}
+
+fn ask_unsupported(modes: &[String]) -> Result<()> {
+    let offered = if modes.is_empty() { "none".to_owned() } else { modes.join(", ") };
+    fail(Errc::Unsupported, format!("target_access_unsupported: the agent offers no ask-first `{ASK_MODE}` mode (it offers {offered})"))
 }
 
 async fn switch(e: &Engine<AcpMapper>, what: &str, id: &str) -> Result<Json> {
@@ -267,11 +298,16 @@ fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>
         Frame::Note(..) => Vec::new(),
         Frame::Request(id, "session/request_permission", params) => m.permission(w, id.clone(), params)?,
         Frame::Request(_, method, params) => {
+            if m.delegated && client_action_refused(method) {
+                let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()) };
+                return Ok(vec![Out::Answer(Box::pin(std::future::ready(Err(refused))))]);
+            }
             let (host, method, params) = (m.host.clone(), method.to_owned(), params.clone());
             return Ok(vec![Out::Answer(Box::pin(async move { host.serve(&method, params).await }))]);
         }
         Frame::Response(id, result) => m.response(w, id, result.as_ref().map_err(ToString::to_string))?,
         Frame::Closed(shutdown) => {
+            m.scratch = None;
             m.host.release_all();
             m.closed(w, shutdown)?
         }

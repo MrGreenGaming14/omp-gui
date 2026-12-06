@@ -2,7 +2,7 @@ use super::ledger::{TurnLedger, insert_root};
 use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    AccessLevel, Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
+    AccessLevel, Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig,
     SessionState, unsupported,
 };
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
@@ -85,6 +85,8 @@ pub struct Dialect<M: 'static> {
     pub probe: Probe,
     /// Access ceilings the harness can enforce for a delegated child; empty means it can't be a delegation target.
     pub delegation_access: &'static [AccessLevel],
+    /// Files a delegated launch must show the user first; see `Adapter::launch_review`.
+    pub launch_review: fn(&Path) -> Result<Vec<LaunchReviewFile>>,
 }
 
 struct Shared<M: 'static> {
@@ -416,6 +418,10 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     fn delegation_access(&self) -> &'static [AccessLevel] {
         self.dialect.delegation_access
+    }
+
+    fn launch_review(&self, cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
+        (self.dialect.launch_review)(cwd)
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {

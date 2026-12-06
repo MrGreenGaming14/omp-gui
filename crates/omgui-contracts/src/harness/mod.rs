@@ -215,6 +215,9 @@ pub struct SessionConfig {
     /// The original caller's working directory for delegated policy, not the worker's checkout.
     /// Only filled from local OMP lineage; this path does not itself grant tool access.
     pub delegation_source_cwd: Option<PathBuf>,
+    /// An app-owned folder for a delegated child's private harness state (settings, scratch files).
+    /// The adapter may create anything inside it and keeps it between launches of the same child.
+    pub private_dir: Option<PathBuf>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,
@@ -237,6 +240,29 @@ impl std::fmt::Debug for SessionConfig {
         d.field("approval_mode", &self.approval_mode).field("host_tools", &self.host_tools.len());
         d.field("mcp_servers", &self.mcp_servers.len()).finish_non_exhaustive()
     }
+}
+
+/// A file the harness loads and runs at startup without asking, shown to the user before a delegated launch.
+/// Two reviews match only when every file has the same `level`, file name and full `content`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchReviewFile {
+    pub path: PathBuf,
+    /// How many folders above the session folder the file's `.agents` folder sits (0 = the session folder).
+    pub level: usize,
+    /// The file's full content; files too large or unreadable to show refuse the launch instead.
+    pub content: String,
+}
+
+impl LaunchReviewFile {
+    /// Whether `other` is the same startup file: same place relative to the session folder, same name, same bytes.
+    pub fn same(&self, other: &Self) -> bool {
+        self.level == other.level && self.path.file_name() == other.path.file_name() && self.content == other.content
+    }
+}
+
+/// Whether two launch reviews list the same startup files in the same order; see `LaunchReviewFile::same`.
+pub fn same_launch_review(a: &[LaunchReviewFile], b: &[LaunchReviewFile]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +341,10 @@ pub trait Adapter: Send + Sync {
     fn capabilities(&self) -> Capabilities;
 
     fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
+
+    /// Files in or above `cwd` that this harness would load and run at startup without asking
+    /// (hooks, MCP servers). A delegated launch shows them to the user and waits for approval.
+    fn launch_review(&self, _cwd: &Path) -> Result<Vec<LaunchReviewFile>> { Ok(Vec::new()) }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
 

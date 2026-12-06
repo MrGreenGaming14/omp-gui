@@ -754,7 +754,8 @@ pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Targ
 }
 
 pub fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    interop::child_decisions::answer_card(app, id, decision, answer)
+    interop::launch_review::answer_card(app, id, decision, answer)
+        .or_else(|| interop::child_decisions::answer_card(app, id, decision, answer))
 }
 
 pub fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {

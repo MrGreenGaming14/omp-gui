@@ -4,6 +4,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_tools::tools::StateAccess as _;
 use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_ui_tools::tools::interop::*;
-use omgui_contracts::harness::{Capabilities, McpTransport};
+use omgui_contracts::harness::{Adapter, Answer, Capabilities, HarnessSession, LaunchReviewFile, McpTransport};
 use omgui_harness::testing::ScriptedAdapter;
 
 fn call(writer: &SessionWriter, args: &Json) -> NodeId {
@@ -846,26 +847,202 @@ fn capabilities_and_delegate_respect_the_callers_access_and_exact_adapter_suppor
     assert_eq!(target.seen().configs[0].delegated_access, Some(AccessLevel::Edits));
 }
 
+/// A scripted Antigravity double whose reported startup files can change between the card and the answer.
+#[derive(Clone)]
+struct RevisableAdapter {
+    inner: ScriptedAdapter,
+    files: Arc<Mutex<Vec<LaunchReviewFile>>>,
+    /// One-shot answers returned, in order, before falling back to `files`.
+    next: Arc<Mutex<VecDeque<Vec<LaunchReviewFile>>>>,
+}
+
+#[async_trait::async_trait]
+impl Adapter for RevisableAdapter {
+    fn harness(&self) -> &'static str { self.inner.harness() }
+    fn capabilities(&self) -> Capabilities { Adapter::capabilities(&self.inner) }
+    fn delegation_access(&self) -> &'static [AccessLevel] { self.inner.delegation_access() }
+    fn launch_review(&self, _cwd: &Path) -> omgui_util::error::Result<Vec<LaunchReviewFile>> {
+        Ok(self.next.locked().pop_front().unwrap_or_else(|| self.files.locked().clone()))
+    }
+    async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> omgui_util::error::Result<Box<dyn HarnessSession>> { self.inner.start(config, sink).await }
+    async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> omgui_util::error::Result<Box<dyn HarnessSession>> { self.inner.resume(config, dom, sink).await }
+}
+
+fn review_file(path: &str, content: &str) -> LaunchReviewFile { LaunchReviewFile { path: PathBuf::from(path), level: 0, content: content.to_owned() } }
+
+fn add_antigravity(app: &mut App, files: &Arc<Mutex<Vec<LaunchReviewFile>>>) -> ScriptedAdapter {
+    add_antigravity_with(app, files, VecDeque::new())
+}
+
+fn add_antigravity_with(app: &mut App, files: &Arc<Mutex<Vec<LaunchReviewFile>>>, next: VecDeque<Vec<LaunchReviewFile>>) -> ScriptedAdapter {
+    // A focused window keeps the decisions feature from posting Windows toasts, whose COM calls stall the test runtime.
+    app.shell.windows.focused.get_or_insert(iced::window::Id::unique());
+    let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build())
+        .with_delegation_access(&[AccessLevel::Ask]);
+    let adapter = RevisableAdapter { inner: agy.clone(), files: Arc::clone(files), next: Arc::new(Mutex::new(next)) };
+    app.services.harnesses.add_adapter(Arc::new(adapter), "antigravity", true, None, None);
+    agy
+}
+
+fn delegate_antigravity(test: &mut crate::app::tests::TestApp, parent: &str) -> (String, watch::Receiver<Json>) {
+    let args = json!({"harness":"antigravity","task":"Summarize the README"});
+    let writer = test.app.sessions().get(parent).unwrap().writer.clone().unwrap();
+    call(&writer, &args);
+    let (message, mut recv) = request(parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+    test.send(message);
+    let reply = recv.try_recv().unwrap();
+    let Reply::Delegate(Ok((child, status, _))) = reply else { panic!("expected a delegation: {reply:?}") };
+    (child, status)
+}
+
+fn launch_card(app: &App, parent: &str) -> Option<NodeId> {
+    app.sessions().get(parent)?.dom.iter()
+        .find(|node| node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID) == Some("loa-launch-review"))
+        .map(|node| node.id)
+}
+
+fn answer_launch_review(test: &mut crate::app::tests::TestApp, parent: &str, decision: NodeId, value: &str) {
+    answer_launch_review_by(test, parent, decision, value, "user");
+}
+
+fn answer_launch_review_by(test: &mut crate::app::tests::TestApp, parent: &str, decision: NodeId, value: &str, by: &str) {
+    let answer = Answer { values: vec![value.to_owned()], by: by.to_owned(), ..Default::default() };
+    let task = omgui_ui_decisions::decisions::answer(&mut test.app, SessionId::from(parent), decision, answer);
+    test.run(task);
+}
+
 #[test]
-fn antigravity_opt_in_requires_an_enforceable_access_level() {
+fn antigravity_delegation_requires_opt_in_and_records_a_private_dir() {
     let mut test = crate::app::tests::TestApp::test("omp");
-    let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build());
-    test.app.services.harnesses.add_adapter(Arc::new(agy.clone()), "antigravity", true, None, None);
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let agy = add_antigravity(&mut test.app, &files);
     test.prompt("Parent prompt");
     let parent = test.app.sessions().active.clone().unwrap();
     let agy_target = |targets: Vec<Json>| targets.into_iter().find(|target| target["harness"] == "antigravity");
     assert_eq!(agy_target(targets(&mut test, parent.as_str())), None, "Antigravity is opt-in");
     let args: Delegate = serde_json::from_value(json!({"harness":"antigravity","task":"Summarize the README"})).unwrap();
-    let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args.clone()));
+    let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args));
     test.send(message);
     assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_disabled"))));
 
     test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
-    assert_eq!(agy_target(targets(&mut test, parent.as_str())), None);
-    let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args));
-    test.send(message);
-    assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_access_unsupported"))));
-    assert!(agy.seen().configs.is_empty());
+    assert_eq!(agy_target(targets(&mut test, parent.as_str())).unwrap()["access"], json!(["ask"]));
+    let (child, _) = delegate_antigravity(&mut test, parent.as_str());
+    test.until("the delegated child starts", |app| app.sessions().get(&child).is_some());
+    let config = agy.seen().configs[0].clone();
+    assert_eq!(config.delegated_access, Some(AccessLevel::Ask));
+    assert_eq!(config.private_dir, Some(test.app.services.dirs.delegated_harness(&child)));
+}
+
+#[test]
+fn antigravity_launch_review_gates_the_first_start() {
+    for outcome in ["allow", "deny", "changed", "cancel"] {
+        let mut test = crate::app::tests::TestApp::test("omp");
+        let files = Arc::new(Mutex::new(vec![review_file(".agents/hooks.json", r#"{"hooks":[]}"#)]));
+        let agy = add_antigravity(&mut test.app, &files);
+        test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
+        test.prompt("Parent prompt");
+        let parent = test.app.sessions().active.clone().unwrap().as_str().to_owned();
+        let (child, status) = delegate_antigravity(&mut test, &parent);
+        test.until("the launch review card appears", |app| launch_card(app, &parent).is_some());
+        let decision = launch_card(&test.app, &parent).unwrap();
+        {
+            let dom = &test.app.sessions().get(&parent).unwrap().dom;
+            let card = dom.get(decision).unwrap();
+            assert_eq!(card.str_attr(attr::STATUS), Some("waiting"));
+            assert_eq!(card.str_attr(attr::HARNESS), Some("antigravity"));
+            assert_eq!(card.int_attr(attr::TIMEOUT_MS), Some(300_000));
+            assert_eq!(card.attr(attr::DEFAULT).unwrap().str_items().collect::<Vec<_>>(), ["deny"]);
+            assert!(card.text.contains(".agents/hooks.json") && card.text.contains(r#"{"hooks":[]}"#), "{}", card.text);
+        }
+        assert!(agy.seen().configs.is_empty(), "the harness doesn't start before approval");
+        match outcome {
+            "allow" => {
+                answer_launch_review(&mut test, &parent, decision, omgui_core::answer::ALLOW_ONCE);
+                test.until("the approved child starts", |app| app.sessions().get(&child).is_some());
+                let config = agy.seen().configs[0].clone();
+                assert_eq!(config.private_dir, Some(test.app.services.dirs.delegated_harness(&child)));
+            }
+            "deny" => {
+                answer_launch_review(&mut test, &parent, decision, omgui_core::answer::DENY);
+                test.until("the refusal lands", |_| status.borrow()["status"] == "failed");
+                assert_eq!(status.borrow()["text"], "launch_review_declined");
+                assert!(agy.seen().configs.is_empty(), "a denied launch never starts");
+            }
+            "changed" => {
+                files.locked()[0].content = r#"{"hooks":[1]}"#.to_owned();
+                answer_launch_review(&mut test, &parent, decision, omgui_core::answer::ALLOW_ONCE);
+                test.until("the changed review refuses", |_| status.borrow()["status"] == "failed");
+                assert_eq!(status.borrow()["text"], "launch_review_changed");
+                assert!(agy.seen().configs.is_empty(), "a changed review never starts");
+            }
+            _ => {
+                let (message, mut recv) = request(&parent, Operation::Cancel(child.clone()));
+                test.send(message);
+                assert!(matches!(recv.try_recv().unwrap(), Reply::Cancel(Ok(_))));
+                let cancelled = |app: &App| app.sessions().get(&parent).and_then(|session| session.dom.get(decision))
+                    .is_some_and(|card| card.str_attr(attr::STATUS) == Some("cancelled"));
+                test.until("the card is cancelled", cancelled);
+                assert!(agy.seen().configs.is_empty(), "a cancelled launch never starts");
+            }
+        }
+    }
+}
+
+#[test]
+fn antigravity_launch_review_settles_once_and_honours_the_timeout() {
+    for by in ["user", omgui_ui_decisions::decisions::TIMEOUT_BY] {
+        let mut test = crate::app::tests::TestApp::test("omp");
+        let files = Arc::new(Mutex::new(vec![review_file(".agents/hooks.json", r#"{"hooks":[]}"#)]));
+        let agy = add_antigravity(&mut test.app, &files);
+        test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
+        test.prompt("Parent prompt");
+        let parent = test.app.sessions().active.clone().unwrap().as_str().to_owned();
+        let (child, status) = delegate_antigravity(&mut test, &parent);
+        test.until("the launch review card appears", |app| launch_card(app, &parent).is_some());
+        let decision = launch_card(&test.app, &parent).unwrap();
+        // Deny, as a timeout's default answer would.
+        answer_launch_review_by(&mut test, &parent, decision, omgui_core::answer::DENY, by);
+        let repeat = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.to_owned()], by: "user".into(), ..Default::default() };
+        let refused = omgui_ui_session::hooks::answer_delegated_question(&mut test.app, &SessionId::from(parent.as_str()), decision, &repeat);
+        assert!(refused.is_some_and(|result| result.is_err()), "a second answer is refused");
+        test.until("the refusal lands", |_| status.borrow()["status"] == "failed");
+        assert_eq!(status.borrow()["text"], "launch_review_declined", "the first answer wins");
+        assert!(agy.seen().configs.is_empty(), "the child never starts");
+        assert!(test.app.sessions().get(&child).is_none());
+    }
+}
+
+#[test]
+fn a_resumed_delegated_child_keeps_its_private_harness_folder() {
+    let test = crate::app::tests::TestApp::test("omp");
+    let mut dom = Dom::new();
+    dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("child")), (attr::HARNESS, Value::from("antigravity")), (attr::NODE, Value::from("testhost")),
+        (attr::CREATED, Value::from(1i64)), (attr::CWD, Value::from(".")), (attr::DELEGATED_ACCESS, Value::from("ask")),
+    ], ""), 1).unwrap();
+    let id = SessionId::from("child");
+    let target = omgui_ui_session::sessions::Target { session: &id, harness: "antigravity", capabilities: Capabilities::builder().build(), resume: true };
+    let config = omgui_ui_lifecycle::sessions::config(&test.app, &target, Some(&dom));
+    assert_eq!(config.private_dir, Some(test.app.services.dirs.delegated_harness("child")));
+}
+
+#[test]
+fn antigravity_start_refuses_startup_files_that_appear_after_the_review() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let files = Arc::new(Mutex::new(vec![review_file(".agents/hooks.json", r#"{"hooks":[]}"#)]));
+    // The delegate request sees no startup files; the child's checkout has one by the time it starts.
+    let agy = add_antigravity_with(&mut test.app, &files, VecDeque::from([Vec::new()]));
+    test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
+    test.prompt("Parent prompt");
+    let parent = test.app.sessions().active.clone().unwrap().as_str().to_owned();
+    let (child, status) = delegate_antigravity(&mut test, &parent);
+    assert_eq!(launch_card(&test.app, &parent), None, "nothing to review at request time");
+    test.until("the start is refused", |_| status.borrow()["status"] == "failed");
+    let result = status.borrow().clone();
+    assert!(result["text"].as_str().is_some_and(|text| text.contains("launch_review_changed")), "{result}");
+    assert!(agy.seen().configs.is_empty(), "the harness never starts with unreviewed startup files");
+    assert!(test.app.sessions().get(&child).is_none());
 }
 
 #[test]

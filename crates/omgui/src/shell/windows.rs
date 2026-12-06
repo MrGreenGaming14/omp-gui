@@ -815,7 +815,7 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
             control("Allow delegation target", allows(false), false),
         ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
         if harness.id == "antigravity" {
-            controls = controls.push(label("Delegation is unavailable pending verification that agy asks before every edit and other mutating action (#216).", TextRole::Caption, Tone::Muted));
+            controls = controls.push(label("Tasks run on your Antigravity plan. Every file change, command and MCP tool call waits for your approval. Repository hooks and MCP servers are shown before a task starts.", TextRole::Caption, Tone::Muted));
         }
     }
     let drafts = &app.shell.windows.interop_limits;
