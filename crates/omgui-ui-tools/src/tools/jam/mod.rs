@@ -216,15 +216,10 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     };
     if root != id { return; }
     if let Ok(board) = app.services.boards.load(&root) {
-        if first {
-            prompt.text.push_str("\n\n");
-            prompt.text.push_str(&introduction(&board, id));
-        }
-        if design_graph {
-            prompt.text.push_str("\n\n");
-            prompt.text.push_str(LEAD_GRAPH_INSTRUCTIONS);
-        }
-        pings::append_unread(&mut prompt.text, &board, id);
+        use omgui_contracts::harness::ContextBlock;
+        if first { prompt.context.push(ContextBlock::Note(introduction(&board, id))); }
+        if design_graph { prompt.context.push(ContextBlock::Instruction { instruction: LEAD_GRAPH_INSTRUCTIONS.to_owned() }); }
+        prompt.context.push(ContextBlock::Note(pings::unread_digest(&board, id)));
     }
 }
 

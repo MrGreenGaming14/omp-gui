@@ -488,7 +488,6 @@ pub fn release(app: &mut App, id: &SessionId) -> Option<Task<Message>> {
     let session = app.sessions().get(id.as_str())?;
     if session.live_harness().is_none() || session.busy() || session.with_journal(sessions::dom_busy) { return None; }
     let ask = queue.front()?.ask;
-    let delegated = session.is_delegated();
     let send = match sessions::reserve_notice(app, id) {
         Ok(send) => send,
         Err(wait) => return Some(wait),
@@ -496,10 +495,10 @@ pub fn release(app: &mut App, id: &SessionId) -> Option<Task<Message>> {
     if ask && interop::reserve_turn(app, id.as_str()).is_err() { return None; }
     let queues = &mut app.tools_mut().jam.runs.notices;
     let queue = queues.get_mut(id.as_str()).unwrap();
-    let mut text = queue.pop_front().unwrap().text;
+    let text = queue.pop_front().unwrap().text;
     if queue.is_empty() { queues.remove(id.as_str()); }
-    if delegated { pings::append_notice(app, id.as_str(), &mut text); }
-    Some(sessions::send_notice(app, id.clone(), Prompt { text, by: "jam".into(), ..Default::default() }, send))
+    let context = pings::notice_context(app, id.as_str());
+    Some(sessions::send_notice(app, id.clone(), Prompt { text, context, by: "jam".into(), ..Default::default() }, send))
 }
 
 pub(super) fn drive(app: &mut App) -> Task<Message> {
@@ -557,9 +556,7 @@ fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> 
             app.notify(error);
             return Err("board_membership_unavailable");
         }
-        let mut prompt = args.task.clone();
-        interop::append_jam_prompt(&mut prompt, opening_prompt(app, root, session));
-        Ok(prompt)
+        Ok((args.task.clone(), opening_prompt(app, root, session)))
     })
 }
 

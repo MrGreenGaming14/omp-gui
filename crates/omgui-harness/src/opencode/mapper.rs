@@ -743,18 +743,20 @@ impl Mapper {
 
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
         let payload = without(part, EXT_FIELDS).to_string();
+        let context = part.pointer("/metadata/omguiTurnContext").and_then(Json::as_bool) == Some(true) && str_at(part, "/type") == Some("text");
         let file = str_at(part, "/type") == Some("file");
-        let text = if file { omgui_contracts::session::FILE_PART_PLACEHOLDER } else { &payload };
+        let private = context || file;
+        let text = if context { "" } else if file { omgui_contracts::session::FILE_PART_PLACEHOLDER } else { &payload };
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
             let tokens = ["input", "output", "reasoning", "cache/read", "cache/write"].map(|key| int_at(part, &format!("/tokens/{key}")).unwrap_or(0));
             self.current.steps.insert(id.to_owned(), (tokens, part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0)));
         }
         match self.parts.get_mut(id) {
             Some(Part { kind: PartKind::Ext { node, text: current }, oc, .. }) => {
-                if file && *oc != payload {
+                if private && *oc != payload {
                     w.set(*node, X_FILE, payload.as_str())?;
                     oc.clone_from(&payload);
-                } else if !file && !oc.is_empty() {
+                } else if !private && !oc.is_empty() {
                     w.clear(*node, X_FILE)?;
                     oc.clear();
                 }
@@ -765,11 +767,11 @@ impl Mapper {
             }
             Some(_) => {}
             None => {
-                let mut attrs = vec![(attr::HARNESS, HARNESS), (attr::TYPE, EXT_PART), (X_PART, id), (X_MESSAGE, message)];
-                if file { attrs.push((X_FILE, &payload)); }
+                let mut attrs = vec![(attr::HARNESS, HARNESS), (attr::TYPE, if context { super::CONTEXT_PART } else { EXT_PART }), (X_PART, id), (X_MESSAGE, message)];
+                if private { attrs.push((X_FILE, &payload)); }
                 let node = w.insert(turn, K::Ext, attrs, text)?;
                 self.parts.insert(id.to_owned(), Part { turn, message: message.to_owned(), kind: PartKind::Ext { node, text: text.to_owned() },
-                    oc: if file { payload } else { String::new() } });
+                    oc: if private { payload } else { String::new() } });
             }
         }
         Ok(())
@@ -1038,7 +1040,7 @@ impl Mapper {
                     self.messages.insert(message, Msg { turn: turn.id, user: false, ext: Some(node.id), oc: node.text.clone(), model, compacted: true });
                     continue;
                 }
-                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) => (node.str_attr(X_PART), node.str_attr(X_FILE).unwrap_or_default().to_owned(), PartKind::Ext { node: node.id, text: node.text.clone() }),
+                K::Ext if matches!(node.str_attr(attr::TYPE), Some(EXT_PART | super::CONTEXT_PART)) => (node.str_attr(X_PART), node.str_attr(X_FILE).unwrap_or_default().to_owned(), PartKind::Ext { node: node.id, text: node.text.clone() }),
                 K::Message => {
                     let status = node.str_attr(attr::STATUS).and_then(MessageStatus::parse).unwrap_or(MessageStatus::Done);
                     (node.str_attr(attr::ID), oc, PartKind::Text { node: node.id, text: node.text.clone(), status })

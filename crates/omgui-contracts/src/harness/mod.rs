@@ -12,7 +12,7 @@ pub use account::{
 };
 pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
-pub use editor_files::DraftAttachments;
+pub use editor_files::{DraftAttachments, message_context, with_context};
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
 use crate::tools::ToolSpec;
@@ -243,11 +243,33 @@ pub fn mention(path: &str) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
+    /// What the user wrote; the transcript shows only this.
     pub text: String,
+    /// App-supplied context, kept out of the user's transcript text.
+    pub context: Vec<ContextBlock>,
     pub attachments: Vec<Attachment>,
     /// Local editor references used to compose this prompt, preserved on its journal message.
     pub editor_files: DraftAttachments,
     pub by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContextBlock {
+    /// Supplemental content, including text supplied by project files or other agents.
+    Note(String),
+    /// Trusted app-authored instructions. Never put agent output or project data here.
+    Instruction { instruction: String },
+}
+
+impl ContextBlock {
+    pub fn text(&self) -> &str {
+        match self { Self::Note(text) | Self::Instruction { instruction: text } => text }
+    }
+
+    pub fn instruction(&self) -> Option<&str> {
+        match self { Self::Instruction { instruction } => Some(instruction), Self::Note(_) => None }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

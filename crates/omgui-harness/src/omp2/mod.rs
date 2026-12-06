@@ -140,7 +140,7 @@ fn command(e: Engine<Omp2Mapper>, cmd: Cmd) -> Fut<'static, Json> {
 }
 
 async fn prompt_params(prompt: &Prompt) -> Result<Json> {
-    let (mut params, mut images) = (json!({ "message": prompt.text }), Vec::new());
+    let (mut params, mut images) = (json!({ "message": prompt.model_text() }), Vec::new());
     // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
     let mut remaining_image_bytes = 20 * 1024 * 1024;
     for attachment in &prompt.attachments {

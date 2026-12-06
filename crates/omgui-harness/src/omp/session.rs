@@ -7,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, message_context, unsupported, with_context};
 use omgui_contracts::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -615,7 +615,8 @@ impl OmpSession {
         }
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
-        let message = prompt_message(prompt.text, &prompt.editor_files.files).into_owned();
+        // omp's RPC takes one user message and has no per-turn system channel, so host context rides along in it.
+        let message = with_context(prompt_message(prompt.text, &prompt.editor_files.files), prompt.context.iter().map(|block| block.text())).into_owned();
         let command = Command::Prompt { message, images, streaming_behavior: Some("steer") };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
@@ -888,11 +889,11 @@ impl HarnessSession for OmpSession {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
-        let files = match DraftAttachments::from_message(selected) {
-            Ok(files) => files.files,
+        let (files, context) = match DraftAttachments::from_message(selected).and_then(|files| Ok((files.files, message_context(selected)?))) {
+            Ok(found) => found,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
-        let message = prompt_message(text, &files);
+        let message = with_context(prompt_message(text, &files), context.iter().map(|block| block.text()));
         let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, &message).await {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),

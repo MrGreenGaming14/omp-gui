@@ -135,6 +135,21 @@ fn jammin_attaches_the_board_and_second_send_keeps_it() {
     });
     let first = test.harness.seen();
     assert!(first.prompts[0].contains("board_titles"));
+    let dom = test.app.services.library.load(&root).unwrap();
+    let user = dom.iter().find(|node| node.is_user_message()).unwrap();
+    assert_eq!(user.text, "jammin");
+    let context = omgui_contracts::harness::message_context(user).unwrap();
+    assert!(context.iter().any(|block| block.text().contains("You are the jam lead")));
+    let toggle = |test: &mut TestApp, label| {
+        let messages = {
+            let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), crate::shell::view(&test.app));
+            ui.click(label).unwrap();
+            ui.into_messages()
+        };
+        for message in messages { test.send(message); }
+    };
+    toggle(&mut test, "Context");
+    toggle(&mut test, "Hide context");
     let boards = test.app.services.boards.clone();
     assert_eq!(boards.roots().unwrap(), [root.as_str()]);
     let post = boards.post(&root, USER, None, "Review brief", "This stays on the board.").unwrap();

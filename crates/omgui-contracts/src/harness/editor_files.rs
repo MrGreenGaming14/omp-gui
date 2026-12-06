@@ -1,8 +1,8 @@
-use super::Prompt;
-use omgui_core::{Draft, NodeId, attr};
+use super::{ContextBlock, Prompt};
+use omgui_core::{Draft, Node, NodeId, attr};
 use omgui_util::error::Result;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftAttachments {
@@ -33,8 +33,30 @@ impl Prompt {
         if !self.editor_files.is_empty() {
             attrs.insert(attr::EDITOR_FILES.into(), serde_json::to_string(&self.editor_files)?.into());
         }
+        if !self.context.is_empty() {
+            attrs.insert(attr::PROMPT_CONTEXT.into(), serde_json::to_string(&self.context)?.into());
+        }
         Ok(Draft::insert(turn, omgui_core::ElementKind::Message, attrs, &self.text))
     }
+
+    /// The prompt as one string for harnesses that take a single message: the user's text, then each context block.
+    pub fn model_text(&self) -> Cow<'_, str> { with_context(self.text.as_str(), self.context.iter().map(ContextBlock::text)) }
+}
+
+/// Host context journaled on a user message, in send order.
+pub fn message_context(node: &Node) -> Result<Vec<ContextBlock>> {
+    Ok(node.str_attr(attr::PROMPT_CONTEXT).map(serde_json::from_str).transpose()?.unwrap_or_default())
+}
+
+/// Joins text and context blocks with blank lines, the layout single-message harnesses receive.
+pub fn with_context<'a, 'b>(text: impl Into<Cow<'a, str>>, context: impl IntoIterator<Item = &'b str>) -> Cow<'a, str> {
+    let mut text = text.into();
+    for block in context {
+        let out = text.to_mut();
+        if !out.is_empty() { out.push_str("\n\n") }
+        out.push_str(block);
+    }
+    text
 }
 
 impl DraftAttachments {

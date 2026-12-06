@@ -152,7 +152,7 @@ async fn plan_mode_denies_tool_approvals_until_the_plan_is_approved() {
     let step = plan::begin(&dom(), writer.as_ref()).unwrap();
     assert!(plan::open_step(&dom()) == Some(step));
 
-    session.send(prompt(&plan::wrap_prompt("add a cache"))).await.unwrap();
+    session.send(Prompt { context: vec![omgui_contracts::harness::ContextBlock::Instruction { instruction: plan::PLAN_STEP.into() }], ..prompt("add a cache") }).await.unwrap();
     let turn = lib.turn_seqs("p1").unwrap()[0].0;
     let approval = writer.commit(Draft::insert(turn, K::Decision, [(attr::KIND, Value::from("approval")), (attr::STATUS, Value::from("waiting"))], "rm")).unwrap().node;
     assert_eq!(plan::verdict(dom().get(approval).unwrap()).unwrap().values, ["deny"]);
@@ -161,7 +161,7 @@ async fn plan_mode_denies_tool_approvals_until_the_plan_is_approved() {
     let review = plan::submit(writer.as_ref(), root, step, plan::plan_text(&dom(), turn).unwrap()).unwrap();
     assert!(plan::is_app_plan(&dom(), review) && !plan::is_app_plan(&dom(), approval));
     let Outcome::Revise { step, prompt: again } = plan::answer_plan(session.as_ref(), &dom(), writer.as_ref(), review, "me", Verdict::Reject("smaller".into())).await.unwrap() else { panic!("reject keeps plan mode") };
-    assert!(again.contains("smaller") && again.ends_with(plan::PLAN_STEP));
+    assert!(again.contains("smaller") && !again.contains(plan::PLAN_STEP), "plan mode adds its step as context, not prompt text: {again}");
     let review = plan::submit(writer.as_ref(), root, step, "1. small cache").unwrap();
     let Outcome::Execute { prompt: go } = plan::answer_plan(session.as_ref(), &dom(), writer.as_ref(), review, "me", Verdict::Edit("1. tiny cache".into())).await.unwrap() else { panic!("edit approves") };
     assert!(go.contains("1. tiny cache"));
@@ -226,10 +226,9 @@ fn rules_feed_the_context_and_each_turn() {
     let mut config = config("h1");
     let mut turn_hooks = TurnHooks::start(&mut config, Some(text.clone()));
     assert!(config.context.as_deref().unwrap().contains("Use four spaces."));
-    assert_eq!(turn_hooks.before_turn(Some(text), "go"), "go");
+    assert!(turn_hooks.before_turn(Some(text)).is_empty());
     turn_hooks.advise("Mind the rule.".into());
-    let sent = turn_hooks.before_turn(Some("Use tabs only.".into()), "next");
-    assert!(sent.starts_with("[The project rules changed]\nUse tabs only.") && sent.contains("[Advisor note on your last turn]\nMind the rule.") && sent.ends_with("next"), "{sent}");
+    assert_eq!(turn_hooks.before_turn(Some("Use tabs only.".into())), ["[The project rules changed]\nUse tabs only.", "[Advisor note on your last turn]\nMind the rule."]);
 }
 
 #[test]

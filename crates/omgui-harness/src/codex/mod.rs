@@ -242,13 +242,14 @@ fn mcp_overrides(config: &SessionConfig) -> Vec<String> {
 }
 
 fn turn_input(prompt: &Prompt) -> Json {
-    let text = |text: String| json!({ "type": "text", "text": text, "text_elements": [] });
-    let mut input = vec![text(prompt.text.clone())];
+    let text = |text: &str| json!({ "type": "text", "text": text, "text_elements": [] });
+    let mut input = vec![text(&prompt.text)];
+    input.extend(prompt.context.iter().map(|context| text(context.text())));
     for attachment in &prompt.attachments {
         let path = attachment.path.to_string_lossy();
         input.push(match attachment.image_mime().is_some() {
             true => json!({ "type": "localImage", "path": path }),
-            false => text(format!("Attached file: {path}")),
+            false => text(&format!("Attached file: {path}")),
         });
     }
     Json::Array(input)

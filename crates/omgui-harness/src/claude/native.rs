@@ -708,7 +708,8 @@ impl Writer<'_> {
                 if node.str_attr(attr::ROLE).and_then(Role::parse) == Some(Role::System) {
                     extra.insert("isMeta".to_owned(), J::Bool(true));
                 }
-                ("user", user(J::String(node.text.clone())))
+                let context = omgui_contracts::harness::message_context(node)?;
+                ("user", user(super::user_content(&node.text, &context, Vec::new())))
             }
             E::Call => {
                 if node.str_attr(attr::CALL_ID).is_none() {

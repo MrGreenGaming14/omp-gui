@@ -9,10 +9,6 @@ user to review. Do not make any changes yet.";
 
 const DENY_REASON: &str = "Plan mode is read-only: write a plan for the user to review instead.";
 
-pub fn wrap_prompt(text: &str) -> String {
-    format!("{text}\n\n{PLAN_STEP}")
-}
-
 pub fn verdict(decision: &Node) -> Option<Answer> {
     decision.is_waiting_approval().then(|| Answer {
         values: vec![answer::DENY.to_owned()],
@@ -87,7 +83,7 @@ pub async fn answer_plan(session: &dyn HarnessSession, dom: &Dom, sink: &dyn Pat
     let plan = match verdict {
         Verdict::Reject(feedback) => {
             let step = insert_step(sink, root, "Revise the plan")?;
-            let prompt = wrap_prompt(&format!("The user rejected the plan. Feedback: {feedback}\nRevise the plan."));
+            let prompt = format!("The user rejected the plan. Feedback: {feedback}\nRevise the plan.");
             return Ok(Outcome::Revise { prompt, step });
         }
         Verdict::Edit(edited) => edited,

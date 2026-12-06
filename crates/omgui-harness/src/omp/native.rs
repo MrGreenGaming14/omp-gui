@@ -425,7 +425,7 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     }
     for child in dom.children(session.id) {
         match child.kind {
-            K::Turn if !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)) => writer.turn(dom, child),
+            K::Turn if !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)) => writer.turn(dom, child)?,
             K::Compaction if !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty() => {
                 if child.text == super::session::CONTEXT_CLEARED {
                     writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "reset_boundary"}));
@@ -474,14 +474,16 @@ impl Writer {
         self.entries.push(entry);
     }
 
-    fn turn(&mut self, dom: &Dom, turn: &Node) {
+    fn turn(&mut self, dom: &Dom, turn: &Node) -> Result<()> {
         let ts = turn.int_attr(attr::STARTED).unwrap_or(0);
         let mut group: Vec<&Node> = Vec::new();
         for item in dom.children(turn.id) {
             match (item.kind, item.str_attr(attr::ROLE).and_then(Role::parse)) {
                 (K::Message, Some(Role::User)) => {
                     self.assistant(dom, turn.id, &mut group, ts);
-                    let message = json!({"role": "user", "content": [{"type": "text", "text": item.text}], "timestamp": ts});
+                    use omgui_contracts::harness::{message_context, with_context};
+                    let text = with_context(item.text.as_str(), message_context(item)?.iter().map(|block| block.text()));
+                    let message = json!({"role": "user", "content": [{"type": "text", "text": text}], "timestamp": ts});
                     self.emit(item.id, ts, json!({"type": "message", "message": message}));
                 }
                 (K::Message, Some(Role::Assistant)) | (K::Call, _) => group.push(item),
@@ -489,6 +491,7 @@ impl Writer {
             }
         }
         self.assistant(dom, turn.id, &mut group, ts);
+        Ok(())
     }
 
     fn assistant(&mut self, dom: &Dom, turn: NodeId, group: &mut Vec<&Node>, ts: i64) {

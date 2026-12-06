@@ -368,6 +368,7 @@ fn file_uri(path: &Path) -> String {
 
 fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
     let mut blocks = vec![json!({ "type": "text", "text": prompt.text })];
+    blocks.extend(prompt.context.iter().map(|block| json!({ "type": "text", "text": block.text() })));
     for attachment in &prompt.attachments {
         let name = attachment.path.file_name().unwrap_or(attachment.path.as_os_str()).to_string_lossy();
         let mut block = json!({ "type": "resource_link", "name": name, "uri": file_uri(&attachment.path) });

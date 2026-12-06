@@ -12,7 +12,7 @@ mod resume;
 mod version;
 pub use driver::{ClaudeAdapter, HOST_SERVER};
 use omgui_core::attr;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,19 @@ const USAGE: [(&str, &str); 4] = [
     (attr::CACHE_READ_TOKENS, "cache_read_input_tokens"),
     (attr::CACHE_WRITE_TOKENS, "cache_creation_input_tokens"),
 ];
+
+/// Claude Code stream input carries reminders as separate, tagged user content blocks.
+fn user_content(text: &str, context: &[omgui_contracts::harness::ContextBlock], attachments: Vec<Value>) -> Value {
+    if context.is_empty() && attachments.is_empty() { return Value::String(text.to_owned()) }
+    let reminders = context.iter().map(|block| {
+        if let Some(instruction) = block.instruction() {
+            json!({"type": "text", "text": format!("<system-reminder>\n{instruction}\n</system-reminder>")})
+        } else {
+            json!({"type": "text", "text": block.text()})
+        }
+    });
+    Value::Array(std::iter::once(json!({"type": "text", "text": text})).chain(attachments).chain(reminders).collect())
+}
 
 fn servers_with_status(servers: &Value, status: &str) -> BTreeSet<String> {
     servers.as_array().into_iter().flatten()

@@ -540,7 +540,9 @@ impl Exporter<'_> {
                     Some(Role::User) => ("user", "input_text"),
                     _ => ("developer", "input_text"),
                 };
-                self.line_of("response_item", json!({ "type": "message", "role": role, "content": [{ "type": part, "text": node.text }] }))
+                let context = omgui_contracts::harness::message_context(node)?;
+                let content: Vec<Json> = std::iter::once(node.text.as_str()).chain(context.iter().map(|block| block.text())).map(|text| json!({ "type": part, "text": text })).collect();
+                self.line_of("response_item", json!({ "type": "message", "role": role, "content": content }))
             }
         };
         if let Some(id) = node.str_attr(attr::ID) {

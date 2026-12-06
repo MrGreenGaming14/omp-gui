@@ -170,7 +170,7 @@ impl Ctx<'_> {
                     out.push(Out { id: id.to_owned(), info, parts: Vec::new() });
                     continue;
                 }
-                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) && node.str_attr(attr::HARNESS) == Some(HARNESS) => {
+                K::Ext if matches!(node.str_attr(attr::TYPE), Some(EXT_PART | super::CONTEXT_PART)) && node.str_attr(attr::HARNESS) == Some(HARNESS) => {
                     // A projected part is a label without an exportable payload.
                     let Some(id) = node.str_attr(X_PART) else { continue };
                     let mut part = object(node.str_attr(X_FILE).unwrap_or(&node.text), node)?;
@@ -193,6 +193,21 @@ impl Ctx<'_> {
             };
             fill(&mut part, [("/sessionID", json!(self.session_id)), ("/messageID", json!(out[message].id))]);
             out[message].parts.push(part);
+            if node.is_user_message() && node.attr(attr::PROMPT_CONTEXT).is_some() {
+                use omgui_contracts::harness::{message_context, with_context};
+                let context = message_context(node)?;
+                let record = &mut out[message];
+                if record.info.get("system").is_none() {
+                    let system = with_context("", context.iter().filter_map(|block| block.instruction()));
+                    if !system.is_empty() { put(&mut record.info, "/system", json!(system)); }
+                }
+                let echoed = owner.is_some() && dom.children_of_kind(turn.id, K::Ext).any(|part|
+                    part.str_attr(attr::TYPE) == Some(super::CONTEXT_PART) && part.str_attr(X_MESSAGE) == owner);
+                if !echoed && let Some(mut note) = super::context_notes(&context) {
+                    fill(&mut note, [("/id", json!(ascending("prt", started))), ("/sessionID", json!(self.session_id)), ("/messageID", json!(record.id))]);
+                    record.parts.push(note);
+                }
+            }
         }
         messages.extend(out.into_iter().map(|m| json!({ "info": m.info, "parts": m.parts })));
         Ok(())

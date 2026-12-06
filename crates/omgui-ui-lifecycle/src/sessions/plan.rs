@@ -58,6 +58,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     {
                         open.plan = Some(Plan { step: Some(step) });
                     }
+                    let mut prompt = Prompt { text: prompt, by: app.services.node.key.clone(), ..Prompt::default() };
+                    if revise.is_some() { add_plan_context(&mut prompt); }
                     prompt
                 }
                 Err(error) => {
@@ -67,7 +69,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
             };
             if app.sessions().is_active(session.as_str()) {
-                return super::send(app, session, Prompt { text: prompt, by: app.services.node.key.clone(), ..Prompt::default() });
+                return super::send(app, session, prompt);
             }
         }
     }
@@ -152,7 +154,15 @@ pub fn pick_mode(app: &mut App, mode: SessionMode) -> Task<Message> {
 }
 
 pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
-    if app.sessions().get(session.as_str()).is_some_and(|s| s.plan.is_some()) && !prompt.text.contains(plan_mode::PLAN_STEP) { prompt.text = plan_mode::wrap_prompt(&prompt.text) }
+    if app.sessions().get(session.as_str()).is_some_and(|s| s.plan.is_some()) {
+        add_plan_context(prompt);
+    }
+}
+
+fn add_plan_context(prompt: &mut Prompt) {
+    if !prompt.context.iter().any(|block| block.instruction() == Some(plan_mode::PLAN_STEP)) {
+        prompt.context.push(omgui_contracts::harness::ContextBlock::Instruction { instruction: plan_mode::PLAN_STEP.to_owned() });
+    }
 }
 
 pub fn answer_plan(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {

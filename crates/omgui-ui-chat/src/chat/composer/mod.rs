@@ -536,7 +536,7 @@ impl State {
         if !recovered && self.queue.items.is_empty() && self.content.is_empty() && self.history.texts().next().is_none() {
             self.mentions.clear();
         }
-        Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images, files: names }, by: String::new() }
+        Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images, files: names }, ..Default::default() }
     }
 
     fn accept(&mut self, row: Option<usize>) {

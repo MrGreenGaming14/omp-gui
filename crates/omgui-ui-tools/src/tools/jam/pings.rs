@@ -87,8 +87,8 @@ pub(super) fn release(app: &mut App, id: &SessionId) -> Task<Message> {
     let pending = queue.remove(member).expect("pending pings");
     let mut text = String::from("Jam board pings:");
     for ping in pending.pings { let _ = write!(text, "\n- {ping}"); }
-    append_notice(app, member, &mut text);
-    sessions::send_notice(app, id.clone(), Prompt { text, by: "jam".into(), ..Default::default() }, sender)
+    let context = notice_context(app, member);
+    sessions::send_notice(app, id.clone(), Prompt { text, context, by: "jam".into(), ..Default::default() }, sender)
 }
 
 pub(in crate::tools) fn release_blocked(app: &mut App, skip: &SessionId) -> Task<Message> {
@@ -97,21 +97,21 @@ pub(in crate::tools) fn release_blocked(app: &mut App, skip: &SessionId) -> Task
     Task::batch(blocked.into_iter().map(|id| release(app, &id)))
 }
 
-pub fn append_notice(app: &mut App, member: &str, text: &mut String) {
-    // Root notices pass through before_send; delegated notices don't.
-    if !app.sessions().get(member).is_some_and(|session| session.is_delegated()) { return; }
-    let Some(root) = root_of(app, member) else { return };
-    if super::board::join(app, &root, member).is_err() { return; }
-    if let Ok(board) = app.services.boards.load(&root) { append_unread(text, &board, member); }
+/// The unread digest a delegated member's notice carries as context. Root notices get it from before_send.
+pub fn notice_context(app: &mut App, member: &str) -> Vec<omgui_contracts::harness::ContextBlock> {
+    if !app.sessions().get(member).is_some_and(|session| session.is_delegated()) { return Vec::new(); }
+    let Some(root) = root_of(app, member) else { return Vec::new() };
+    if super::board::join(app, &root, member).is_err() { return Vec::new(); }
+    app.services.boards.load(&root).map(|board| vec![omgui_contracts::harness::ContextBlock::Note(unread_digest(&board, member))]).unwrap_or_default()
 }
 
-pub(super) fn append_unread(text: &mut String, board: &Board, member: &str) {
-    digest(text, &board.unread(member));
+pub(super) fn unread_digest(board: &Board, member: &str) -> String {
+    digest(&board.unread(member))
 }
 
-fn digest(text: &mut String, unread: &[Unread]) {
+fn digest(unread: &[Unread]) -> String {
     const MAX: usize = 10;
-    let _ = write!(text, "\n\nJam board: {} unread", unread.len());
+    let mut text = format!("Jam board: {} unread", unread.len());
     for item in unread.iter().take(MAX) {
         let _ = write!(text, "\n- {} {}", item.channel, item.post);
         if let Some(reply) = &item.reply { let _ = write!(text, "/{reply}"); }
@@ -119,6 +119,7 @@ fn digest(text: &mut String, unread: &[Unread]) {
         if item.mentions_me { text.push_str(" [mentions you]"); }
     }
     if unread.len() > MAX { let _ = write!(text, "\n+{} more", unread.len() - MAX); }
+    text
 }
 
 #[cfg(test)]
@@ -127,15 +128,12 @@ mod tests {
 
     #[test]
     fn formats_unread_threads_and_caps_the_digest() {
-        let mut text = "Notice".to_owned();
-        digest(&mut text, &[]);
-        assert_eq!(text, "Notice\n\nJam board: 0 unread");
+        assert_eq!(digest(&[]), "Jam board: 0 unread");
 
         let unread: Vec<_> = (0..12).map(|i| Unread { post: format!("p{i}"), reply: (i == 1).then(|| "r14".into()),
             channel: "#main".into(), title: format!("Title {i}"), author: "lead".into(), mentions_me: i == 1, created: i }).collect();
-        let mut text = String::new();
-        digest(&mut text, &unread);
-        assert!(text.starts_with("\n\nJam board: 12 unread\n- #main p0 @lead: Title 0\n- #main p1/r14 @lead: Title 1 [mentions you]"));
+        let text = digest(&unread);
+        assert!(text.starts_with("Jam board: 12 unread\n- #main p0 @lead: Title 0\n- #main p1/r14 @lead: Title 1 [mentions you]"));
         assert!(text.ends_with("\n- #main p9 @lead: Title 9\n+2 more"));
         assert!(!text.contains("Title 10"));
     }

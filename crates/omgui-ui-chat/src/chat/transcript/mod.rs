@@ -624,6 +624,7 @@ const OMP_SHOWN_EXT: &[&str] = &["command_output", "notice", "open_url", "prompt
 fn is_suppressed_ext(node: &Node) -> bool {
     let kind = node.str_attr(attr::TYPE);
     if kind == Some(omgui_ui_session::sessions::COMMANDS_EXT) { return true }
+    if node.str_attr(attr::HARNESS) == Some("opencode") && kind == Some("prompt-context") { return true }
     node.str_attr(attr::HARNESS) == Some("omp") && !kind.is_some_and(|k| OMP_SHOWN_EXT.contains(&k)) && ext_summary(node).is_none()
 }
 

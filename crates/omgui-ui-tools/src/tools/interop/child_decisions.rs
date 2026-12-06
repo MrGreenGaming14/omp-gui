@@ -233,9 +233,9 @@ pub fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
     };
     super::reserve_turn(app, parent.as_str()).ok()?;
     app.tools_mut().interop.live.get_mut(&id)?.announced.insert(decision.id);
-    let mut text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
-    jam::pings::append_notice(app, parent.as_str(), &mut text);
-    Some(sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender))
+    let text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
+    let context = jam::pings::notice_context(app, parent.as_str());
+    Some(sessions::send_notice(app, parent.clone(), Prompt { text, context, by: "delegate".into(), ..Default::default() }, sender))
 }
 
 pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel) -> Result<Task<Message>, &'static str> {

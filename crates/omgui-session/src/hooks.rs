@@ -100,19 +100,19 @@ impl TurnHooks {
         Self { rules, note: None }
     }
 
-    pub fn before_turn(&mut self, rules: Option<String>, text: &str) -> String {
-        let mut out = String::new();
+    /// Context blocks for the next turn: changed project rules, then the advisor's note.
+    pub fn before_turn(&mut self, rules: Option<String>) -> Vec<String> {
+        let mut out = Vec::new();
         if rules != self.rules {
-            match &rules {
-                Some(rules) => out.push_str(&format!("[The project rules changed]\n{rules}\n\n")),
-                None => out.push_str("[The project rules were removed]\n\n"),
-            }
+            out.push(match &rules {
+                Some(rules) => format!("[The project rules changed]\n{rules}"),
+                None => "[The project rules were removed]".to_owned(),
+            });
             self.rules = rules;
         }
         if let Some(note) = self.note.take() {
-            out.push_str(&format!("[Advisor note on your last turn]\n{note}\n\n"));
+            out.push(format!("[Advisor note on your last turn]\n{note}"));
         }
-        out.push_str(text);
         out
     }
 

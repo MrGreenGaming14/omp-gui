@@ -100,7 +100,7 @@ schema! {
         TOKENS_BEFORE = "tokens_before", SOURCE_SEQ = "source_seq", STALE = "stale",
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
-        EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
+        EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind", PROMPT_CONTEXT = "x-omgui-host-prompt-context",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
         RUN_DETAILS = "x-omgui-host-agent-run",
         READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",

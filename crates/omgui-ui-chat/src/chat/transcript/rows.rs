@@ -98,6 +98,10 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
 pub fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
     let lines = (cx.node.text.len() / cx.chars_per_line + 1) as f32;
     match item.kind {
+        ItemKind::User if cx.expanded => {
+            let context = cx.node.str_attr(attr::PROMPT_CONTEXT).map_or(0, |context| context.len() / cx.chars_per_line + 1);
+            LINE * (lines + context as f32) + PADDING
+        }
         ItemKind::User | ItemKind::System => LINE * lines + PADDING,
         ItemKind::Assistant => match cx.streamed {
             Some(s) => LINE * (s.lines + s.fed / cx.chars_per_line + 1) as f32,
@@ -354,11 +358,21 @@ fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
     let body = selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body));
     let bubble = container(body).padding(kit::surface_padding(Surface::Raised, [sp(Sp::S), sp(Sp::M)])).style(kit::container(Surface::Raised));
+    // Host context (plan mode, jam, roles, rules) reached the model with this message; it stays folded unless asked for.
+    let has_context = cx.node.attr(attr::PROMPT_CONTEXT).is_some();
+    let context = (has_context && cx.expanded).then(|| {
+        let blocks = omgui_contracts::harness::message_context(cx.node).map_or_else(
+            |error| error.to_string(),
+            |blocks| omgui_contracts::harness::with_context("", blocks.iter().map(|block| block.text())).into_owned(),
+        );
+        muted(blocks).size(ts(T::Label)).line_height(line(LineRole::Prose))
+    });
     let actions = row![
         cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
+        has_context.then(|| button(plain(if cx.expanded { "Hide context" } else { "Context" }, T::Caption)).style(kit::button(ButtonKind::Row { selected: cx.expanded })).on_press(Message::Toggle(cx.node.id))),
         copy_button("Copy message", move || value.to_owned()),
     ].spacing(sp(Sp::Xs));
-    let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
+    let message = column![bubble, actions].push(context).align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
     if cx.wide {
         container(message).align_right(Fill).into()
     } else {

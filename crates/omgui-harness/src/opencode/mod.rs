@@ -27,6 +27,17 @@ use tokio::task::JoinHandle;
 pub const DEFAULT_URL: &str = "http://127.0.0.1:4096";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+const CONTEXT_PART: &str = "prompt-context";
+
+fn context_notes(context: &[omgui_contracts::harness::ContextBlock]) -> Option<Json> {
+    use omgui_contracts::harness::with_context;
+    let text = with_context("", context.iter().filter_map(|block| match block {
+        omgui_contracts::harness::ContextBlock::Note(text) => Some(text.as_str()),
+        _ => None,
+    }));
+    (!text.is_empty()).then(|| json!({ "type": "text", "text": text, "synthetic": true, "metadata": { "omguiTurnContext": true } }))
+}
+
 fn protocol(what: &str, error: impl std::fmt::Display) -> Error {
     Error::new(Errc::Protocol, format!("{what}: {error}"))
 }
@@ -305,12 +316,15 @@ impl HarnessSession for OpenCodeSession {
             let filename = attachment.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             parts.push(json!({ "type": "file", "url": url.as_str(), "filename": filename, "mime": attachment.mime.as_deref().unwrap_or("application/octet-stream") }));
         }
+        parts.extend(context_notes(&prompt.context));
         let mut body = json!({ "messageID": id, "parts": parts });
         if inner.mapper.locked().model().is_some() {
             body["model"] = inner.model()?;
         }
-        if let Some(context) = &inner.context {
-            body["system"] = json!(context);
+        use omgui_contracts::harness::with_context;
+        let system = with_context(inner.context.as_deref().unwrap_or_default(), prompt.context.iter().filter_map(|block| block.instruction()));
+        if inner.context.is_some() || !system.is_empty() {
+            body["system"] = json!(system);
         }
         if *inner.mode.locked() == SessionMode::Plan {
             body["agent"] = json!("plan");

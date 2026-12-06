@@ -30,7 +30,7 @@ pub(super) fn before_send(app: &mut App, id: &SessionId, prompt: &mut Prompt) {
     let rules = rules(app, &cwd);
     if let Some(session) = app.sessions_mut().get_mut(id.as_str()) {
         let hooks = session.hooks.get_or_insert_with(|| TurnHooks::resumed(rules.clone()));
-        prompt.text = hooks.before_turn(rules, &prompt.text);
+        prompt.context.extend(hooks.before_turn(rules).into_iter().map(omgui_contracts::harness::ContextBlock::Note));
     }
 }
 

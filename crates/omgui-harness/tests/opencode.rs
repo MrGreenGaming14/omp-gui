@@ -56,6 +56,7 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let sink = Arc::new(MemorySink::new());
     let config = SessionConfig {
         session_id: "app_1".into(), cwd: "/work".into(), model: Some("p/m".into()),
+        context: Some("Session instructions".into()),
         mcp_servers: vec![omgui_contracts::harness::McpServerSpec {
             name: "loa".into(),
             transport: omgui_contracts::harness::McpTransport::Http {
@@ -75,11 +76,16 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     assert_eq!(models, ["anthropic/claude-haiku Claude Haiku", "openai/gpt-mini gpt-mini"]);
 
     session.send(Prompt { text: "hello".into(), by: "me".into(),
+        context: vec![omgui_contracts::harness::ContextBlock::Instruction { instruction: "Turn instructions".into() },
+            omgui_contracts::harness::ContextBlock::Note("Board data".into())],
         attachments: vec![omgui_contracts::harness::Attachment { path: std::env::temp_dir().join("private-image.png"), mime: Some("image/png".into()) }],
         ..Prompt::default() }).await.unwrap();
     let (path, sent) = requests.recv().await.unwrap();
     assert_eq!(path, "session/ses_1/prompt_async");
     assert_eq!((&sent["parts"][0]["text"], &sent["model"]), (&json!("hello"), &json!({"providerID":"p", "modelID":"m"})));
+    assert_eq!(sent["system"], "Session instructions\n\nTurn instructions");
+    assert_eq!(sent["parts"].as_array().unwrap().len(), 3);
+    assert_eq!((&sent["parts"][2]["text"], &sent["parts"][2]["synthetic"]), (&json!("Board data"), &json!(true)));
     let user = sent["messageID"].as_str().unwrap().to_owned();
     let mut echoed = sent["parts"][1].clone();
     assert!(echoed["url"].as_str().unwrap().starts_with("file:"));

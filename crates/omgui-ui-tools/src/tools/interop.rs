@@ -409,9 +409,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
     let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, policy, caller_access, |app, _, role| {
-        let mut prompt = format!("Act as the {role} sub-agent.\n\n{}", args.task.trim());
-        append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
-        Ok(prompt)
+        Ok((format!("Act as the {role} sub-agent.\n\n{}", args.task.trim()), super::jam::first_prompt(app, parent_id)))
     })?;
     if let Some(root) = super::jam::root_of(app, parent_id) {
         let label = super::jam::label_slug(args.role.as_deref().or(args.title.as_deref()).unwrap_or("agent"));
@@ -422,7 +420,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
 
 pub(super) fn start_run_node(
     app: &mut App, root: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings,
-    prompt: impl FnOnce(&mut App, &str) -> Result<String, &'static str>,
+    prompt: impl FnOnce(&mut App, &str) -> Result<(String, Option<String>), &'static str>,
 ) -> Result<(String, Task<Message>), &'static str> {
     if args.harness != "omp" || args.access.as_deref() != Some("read-only") { return Err("target_access_unsupported"); }
     if !policy.inject("omp") { return Err("target_disabled"); }
@@ -430,13 +428,6 @@ pub(super) fn start_run_node(
     let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
     let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, AccessLevel::ReadOnly, |app, id, _| prompt(app, id))?;
     Ok((id, task))
-}
-
-pub(super) fn append_jam_prompt(prompt: &mut String, board: Option<String>) {
-    if let Some(board) = board {
-        prompt.push_str("\n\n");
-        prompt.push_str(&board);
-    }
 }
 
 // Graphs can run before their root is opened. Leave normal session recovery to the lifecycle.
@@ -471,7 +462,7 @@ impl ParentJournal {
 fn start_job(
     app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate,
     policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel,
-    make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<String, &'static str>,
+    make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<(String, Option<String>), &'static str>,
 ) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Task<Message>), &'static str> {
     if !policy.target(&args.harness) { return Err("target_disabled"); }
     let adapter = app.services.harnesses.runnable(&args.harness).ok_or("target_unavailable")?;
@@ -497,8 +488,8 @@ fn start_job(
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
         ..Default::default()
     };
-    let text = make_prompt(app, &id, role)?;
-    let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
+    let (text, context) = make_prompt(app, &id, role)?;
+    let prompt = Prompt { text, context: context.into_iter().map(omgui_contracts::harness::ContextBlock::Note).collect(), by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
     attrs.push((attr::HARNESS, args.harness.as_str().into()));
@@ -851,9 +842,9 @@ pub fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
         if writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).is_err() { continue; }
         *state = Delivery::Acknowledged;
         if !pending.is_empty() { app.tools_mut().interop.pending.insert(parent.as_str().to_owned(), pending); }
-        let mut text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
-        jam::pings::append_notice(app, parent.as_str(), &mut text);
-        return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender);
+        let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
+        let context = jam::pings::notice_context(app, parent.as_str());
+        return sessions::send_notice(app, parent.clone(), Prompt { text, context, by: "delegate".into(), ..Default::default() }, sender);
     }
     Task::none()
 }

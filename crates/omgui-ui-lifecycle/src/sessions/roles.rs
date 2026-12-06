@@ -159,5 +159,7 @@ fn release_held(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 pub(super) fn before_send(app: &mut App, id: &SessionId, prompt: &mut Prompt) {
-    if let Some(role) = app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.note.take()) { prompt.text = format!("{}\n\n{}", omgui_contracts::session::role_note(&role), prompt.text) }
+    if let Some(role) = app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.note.take()) {
+        prompt.context.push(omgui_contracts::harness::ContextBlock::Note(omgui_contracts::session::role_note(&role)));
+    }
 }
