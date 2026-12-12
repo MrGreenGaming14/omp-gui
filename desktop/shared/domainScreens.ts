@@ -11,6 +11,7 @@ export interface CustomProvider {id: string; baseUrl: string; api: string; model
 export interface HarnessDefault {harness: string; name: string; configPath: string; model: string; effort: string; efforts: string[]}
 export interface ModelSettings {
   revision: string;
+  stamp: string;
   models: {selector: string; enabled: boolean}[];
   providers: {id: string; name: string; enabled: boolean}[];
   overrides: ModelOverride[];

@@ -21,9 +21,14 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean, revision: 
   const revision = useRef<string | null>(null);
   const setValue = useCallback((next: T) => {
     generation.current++;
-    revision.current = next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string' ? next.revision : null;
+    // Metadata can skip a poll, but only the captured file revision can authorize an edit.
+    if (stamp) {
+      revision.current = next && typeof next === 'object' && 'stamp' in next && typeof next.stamp === 'string' ? next.stamp : null;
+    } else {
+      revision.current = next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string' ? next.revision : null;
+    }
     setState({load, value: next});
-  }, [load]);
+  }, [load, stamp]);
   useEffect(() => {
     let active = true;
     let reading = false;

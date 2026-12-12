@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, utimes, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -68,6 +68,41 @@ test('catalog resolves roles and model overrides or new endpoints preserve provi
   assert.equal(provider.customProviders.find(row => row.id === 'test')?.baseUrl, 'https://example.com');
   assert.match(await readFile(path, 'utf8'), /apiKey: fixture-private-value/);
   assert.match(await readFile(path, 'utf8'), /auth: oauth/);
+});
+
+test('Remove provider requires the displayed files even when the polling stamp matches', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const other = await fixture(t);
+  const models = dir => join(dir, 'models.yml');
+  const provider = endpoint => `providers:\n  test:\n    baseUrl: https://${endpoint}.example.org\n    future: keep\n`;
+  const put = async (dir, endpoint) => {
+    await writeFile(models(dir), provider(endpoint));
+    for (const name of ['config.yml', 'models.yml']) await utimes(join(dir, name), 1700000000, 1700000000);
+  };
+  const read = async () => JSON.parse(await native.modelsSettings(data));
+  const remove = revision => native.modelsEdit(data, revision, JSON.stringify({kind: 'removeCustomProvider', id: 'test'}));
+  await put(agentDir, 'a');
+  const before = await read();
+  await put(agentDir, 'b');
+  assert.equal(await native.modelsSettingsStamp(data), before.stamp);
+  await assert.rejects(remove(before.revision), /Changed on disk/);
+  assert.equal(await readFile(models(agentDir), 'utf8'), provider('b'));
+
+  await put(agentDir, 'a');
+  await writeFile(join(data, 'config.toml'), await readFile(join(other.data, 'config.toml')));
+  for (const endpoint of ['a', 'b']) {
+    await put(other.agentDir, endpoint);
+    assert.equal(await native.modelsSettingsStamp(data), before.stamp);
+    await assert.rejects(remove(before.revision), /Changed on disk/);
+    assert.equal(await readFile(models(other.agentDir), 'utf8'), provider(endpoint));
+  }
+  const fresh = await read();
+  assert.equal(fresh.customProviders[0].baseUrl, 'https://b.example.org');
+  const [saved] = await Promise.all([remove(fresh.revision), assert.rejects(remove(before.revision), /Changed on disk/)]);
+  assert.deepEqual(JSON.parse(saved).customProviders, []);
+  assert.doesNotMatch(await readFile(models(other.agentDir), 'utf8'), /test/);
+  assert.equal(await readFile(models(agentDir), 'utf8'), provider('a'));
+  assert.equal((await read()).revision, JSON.parse(saved).revision);
 });
 
 test('editing a disabled project agent preserves its unknown front matter and rejects stale edits', unsupported, async t => {

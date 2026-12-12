@@ -636,7 +636,7 @@ if (process.versions.electron) {
           window.nextCatalog = Promise.withResolvers();
           window.nextSelection = Promise.withResolvers();
           window.revision = 'original';
-          const settings = model => ({revision:'same', providers:[], customProviders:[], models:[], overrides:[],
+          const settings = model => ({stamp:'same', revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[],
             harnesses:[{harness:'codex', name:'Codex', model, effort:'', efforts:[]}]});
           Object.assign(window.omgui, {
             async preferencesChooseProject() { return {label:'Same folder', token:window.folder}; },
@@ -684,7 +684,8 @@ if (process.versions.electron) {
               if (window.failRead) throw Error('settings unavailable');
               return snapshot;
             },
-            async modelsEdit(_, change) {
+            async modelsEdit(revision, change) {
+              if (revision !== 'file-revision') throw Error('Poll stamp used for an edit');
               window.savedModel = change;
               if (!window.modelSave) throw Error('Changed on disk');
               modelSave.started = true;

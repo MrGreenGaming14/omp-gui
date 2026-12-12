@@ -86,12 +86,21 @@ async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount>
     }).collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One read owns the documents it projects. Only this baseline can be consumed by its edit.
 pub struct SettingsLoad {
     pub settings: ModelSettings,
     pub known_models: Vec<String>,
     pub model_efforts: std::collections::BTreeMap<String, Vec<String>>,
     pub stamp: SettingsStamp,
+    config: OmpConfig,
+    models: ModelsYml,
+    available: Vec<rpc::ModelInfo>,
+}
+
+impl SettingsLoad {
+    pub fn files(&self) -> [&omgui_util::fs::Snapshot; 2] {
+        [self.config.snapshot(), self.models.snapshot()]
+    }
 }
 
 /// When omp's `config.yml` and `models.yml` last changed, as the editor tab watches its file.
@@ -108,21 +117,11 @@ impl SettingsStamp {
     }
 }
 
-struct Loaded {
-    config: OmpConfig,
-    models: ModelsYml,
-    settings: ModelSettings,
-    available: Vec<rpc::ModelInfo>,
-}
-
 struct Inner {
     parts: Parts,
     resolved: OnceCell<OmpFiles>,
     login_providers: Mutex<Vec<LoginProvider>>,
     logins: Mutex<HashMap<ProviderKey, UnboundedSender<LoginControl>>>,
-    loaded: tokio::sync::Mutex<Option<Loaded>>,
-    /// One settings read or write at a time, so a poll can't swap the baseline under a pending save.
-    settings_ops: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -141,8 +140,6 @@ impl Backend {
             resolved: OnceCell::new(),
             login_providers: Mutex::default(),
             logins: Mutex::default(),
-            loaded: tokio::sync::Mutex::new(None),
-            settings_ops: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -377,7 +374,6 @@ impl Backend {
     }
 
     pub async fn load_settings(&self) -> Result<SettingsLoad> {
-        let _ops = self.0.settings_ops.lock().await;
         let files = self.files().await?;
         let stamp = SettingsStamp::of(&files);
         let config = OmpConfig::load(&files.config())?;
@@ -388,21 +384,15 @@ impl Backend {
         let mut settings = settings::settings(&config, &models, &available, &self.provider_names().await).or_code(Errc::Parse)?;
         settings.harnesses = self.harness_models();
         let known_models = available.iter().map(rpc::ModelInfo::selector).collect();
-        *self.0.loaded.lock().await = Some(Loaded { config, models, settings: settings.clone(), available });
-        Ok(SettingsLoad { settings, known_models, model_efforts: model_efforts.unwrap_or_default(), stamp })
+        Ok(SettingsLoad { settings, known_models, model_efforts: model_efforts.unwrap_or_default(), stamp, config, models, available })
     }
 
     /// The current on-disk stamp, for detecting edits made outside the page.
     pub async fn settings_stamp(&self) -> Option<SettingsStamp> { self.files().await.ok().map(|files| SettingsStamp::of(&files)) }
 
-    pub async fn save_settings(&self, settings: ModelSettings) -> Result<(ModelSettings, SettingsStamp), Vec<ValidationError>> {
+    pub async fn save_settings(&self, loaded: SettingsLoad, settings: ModelSettings) -> Result<SettingsLoad, Vec<ValidationError>> {
         let err = |location: &str, message: String| vec![ValidationError { location: location.into(), message }];
-        let _ops = self.0.settings_ops.lock().await;
-        let mut slot = self.0.loaded.lock().await;
-        let Some(loaded) = slot.as_mut() else {
-            return Err(err("Model settings", "the settings were not loaded".into()));
-        };
-        let (mut config, mut models) = (loaded.config.clone(), loaded.models.clone());
+        let (mut config, mut models) = (loaded.config, loaded.models);
         let edited = settings::apply_settings(&mut config, &mut models, &loaded.settings, &settings)?;
         let (mut harness_edits, mut errors) = (Vec::new(), Vec::new());
         for after in &settings.harnesses {
@@ -433,17 +423,16 @@ impl Backend {
         for (harness, before, after) in harness_edits {
             write_harness_model(harness.as_ref(), before, after).map_err(|message| err(harness.name(), message))?;
         }
+        drop((config, models));
         let names = self.provider_names().await;
         // Read back the files just written, so the page shows omp's canonical values, not our draft.
         let files = self.files().await.map_err(|e| err("Model settings", e.to_string()))?;
         let stamp = SettingsStamp::of(&files);
         let config = OmpConfig::load(&files.config()).map_err(|e| err("config.yml", e.to_string()))?;
         let models = ModelsYml::load(&files.models()).map_err(|e| err("models.yml", e.to_string()))?;
-        let available = std::mem::take(&mut loaded.available);
-        let mut saved = settings::settings(&config, &models, &available, &names).map_err(|e| err("Model settings", e.to_string()))?;
+        let mut saved = settings::settings(&config, &models, &loaded.available, &names).map_err(|e| err("Model settings", e.to_string()))?;
         saved.harnesses = self.harness_models();
-        *loaded = Loaded { config, models, settings: saved.clone(), available };
-        Ok((saved, stamp))
+        Ok(SettingsLoad { settings: saved, stamp, config, models, ..loaded })
     }
 
     fn harness_models(&self) -> Vec<HarnessModel> {

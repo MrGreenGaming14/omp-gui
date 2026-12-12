@@ -51,6 +51,7 @@ impl OmpConfig {
         Ok((config.model_roles()?, config.snapshot))
     }
 
+    pub fn snapshot(&self) -> &Snapshot { &self.snapshot }
     pub fn text(&self) -> &str { self.doc.text() }
 
     pub fn save(&mut self) -> Result<()> {
