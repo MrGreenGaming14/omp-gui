@@ -181,7 +181,7 @@ function Settings({screen}: {screen: PollTarget}) {
     finally { setBusy(false); }
   };
   return <>
-    <ModelRoles revision={settings?.revision} />
+    <ModelRoles settings={settings} />
     <ResourceStatus error={resource.error} reload={resource.reload} loading={!settings} />
     {settings && <VStack gap={4}>
       <Feedback {...message} />

@@ -414,7 +414,22 @@ if (process.versions.electron) {
       tickModels(); until(() => remoteButton('Edit NEW') && remoteButton('Reload saved workflow'))`);
     assert.equal(await run(`$('#preview textarea').value`), 'still dirty');
     assert.equal(await run(`remoteButton('Save workflow').matches(':disabled, [aria-disabled=true]')`), true);
+    await run(`window.role = {error:'Invalid retry selector'}`);
     await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
+    await run(`window.roleForm = () => modelButton('Save model role').form;
+      until(() => roleForm().textContent.includes('Invalid retry selector'))`);
+    await run(`window.role = {candidates:[], fallbacks:['test/a']}; modelButton('Refresh').click();
+      until(() => roleForm().querySelectorAll('textarea')[1]?.value === 'test/a')`);
+    await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/draft'));
+      window.role = {error:'Invalid retry selector'}; window.modelStamp = 'undo'; tickModels(); settle()`);
+    assert.match(await run('roleForm().textContent'), /Invalid retry selector/, 'undo restores the diagnostic even at the original settings revision');
+    assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    assert.equal(await run(`roleForm().querySelector('textarea').value`), 'test/draft');
+    await run(`window.role = {candidates:[], fallbacks:['test/b']}; window.modelStamp = 'corrected'; tickModels();
+      until(() => !roleForm().querySelector('[role=alert]'))`);
+    await run(`modelButton('Save model role').click(); until(() => roleForm().textContent.includes('Changed on disk'))`);
+    assert.deepEqual(await run('role.fallbacks'), ['test/b'], 'correction cannot authorize the earlier draft');
+    await run(`modelButton('Refresh').click(); until(() => roleForm().querySelectorAll('textarea')[1]?.value === 'test/b')`);
     const hideReload = async () => {
       await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
       models.hide();
@@ -636,7 +651,8 @@ if (process.versions.electron) {
           window.nextCatalog = Promise.withResolvers();
           window.nextSelection = Promise.withResolvers();
           window.revision = 'original';
-          const settings = model => ({stamp:'same', revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[],
+          window.modelStamp = 'same';
+          const settings = model => ({stamp:modelStamp, revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[],
             harnesses:[{harness:'codex', name:'Codex', model, effort:'', efforts:[]}]});
           Object.assign(window.omgui, {
             async preferencesChooseProject() { return {label:'Same folder', token:window.folder}; },
@@ -675,7 +691,7 @@ if (process.versions.electron) {
             async modelsSettingsStamp() {
               modelReads.stamp++;
               if (window.failStamp) throw Error('stamp unavailable');
-              return 'same';
+              return modelStamp;
             },
             async modelsSettings() {
               modelReads.full++;

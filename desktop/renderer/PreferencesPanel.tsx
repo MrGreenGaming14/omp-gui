@@ -12,6 +12,7 @@ import {splitSelectors, useDomainResource} from './domainScreenControls';
 import {remoteFeed} from './remoteFeed';
 import {ThemeAppearance} from './ThemeAppearance';
 import {ToolsPanel} from './ToolsPanel';
+import type {ModelSettings} from '../shared/domainScreens';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
   type DocumentTab, type InteropLimits, type ModelRole, type PreferencesDocument, type PreferencesProject,
@@ -243,10 +244,11 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
 
 const emptySelectors: Selectors = {candidates: [], fallbacks: []};
 
-export function ModelRoles({revision}: {revision?: string} = {}) {
+export function ModelRoles({settings}: {settings?: ModelSettings}) {
   const [value, setValue] = useState<ModelRole[]>();
   const [error, setError] = useState<string>();
-  useEffect(() => rolesFeed.subscribe(setValue, setError), [revision]);
+  // Refresh can read a different role between two settings snapshots with identical revisions.
+  useEffect(() => rolesFeed.subscribe(setValue, setError), [settings]);
   const [role, setRole] = useState('default');
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<{before: Selectors; candidates: string; fallbacks: string}>();
