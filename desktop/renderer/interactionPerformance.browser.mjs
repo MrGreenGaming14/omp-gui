@@ -285,6 +285,20 @@ if (process.versions.electron) {
       until(() => $('#tile [role=status]')?.textContent === 'Model role saved.')`);
     assert.deepEqual(await run('role.candidates'), ['test/large']);
 
+    await run(`remoteButton('New role').click(); until(() => $('#tile input'))`);
+    await run(`edit(() => type('#tile input', 'FRESH')); edit(() => type('#tile textarea', 'test/stale'));
+      window.roleTarget = 'elsewhere'; remoteButton('Save model role').click(); until(() => $('#tile [role=alert]'))`);
+    assert.match(await run(`$('#tile [role=alert]').textContent`), /Wrong config target/);
+    assert.equal(await run(`$('#tile textarea').value`), 'test/stale');
+    const beforeRefresh = await run('roleReads');
+    await run(`remoteButton('Refresh').click(); settle()`);
+    assert.equal(await run(`$('#tile textarea').value`), '');
+    await run(`edit(() => type('#tile textarea', 'test/fresh'))`);
+    assert.equal(await run('roleReads'), beforeRefresh + 1);
+    assert.equal(await run(`remoteButton('Save model role').matches(':disabled,[aria-disabled=true]')`), false);
+    await run(`remoteButton('Save model role').click(); until(() => $('#tile select')?.value === 'FRESH')`);
+    assert.equal(await run(`$('#tile textarea').value`), 'test/fresh');
+
     await run(`workflows('first'); until(() => remoteButton('Edit RAW') && agentReads > 0)`);
     const editWithoutCatalog = async text => {
       await run(`until(() => $('#preview input[list]')?.list?.options.length === 2)`);
@@ -450,6 +464,12 @@ if (process.versions.electron) {
     await run(`edit(() => type(roleForm().querySelector('input'), 'NEW'));
       window.roleTarget = 'third'; window.modelStamp = 'moved-again'; tickModels(); settle()`);
     await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/new'))`);
+    assert.match(await run('roleForm().textContent'), /location changed/);
+    assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    await run(`modelButton('Refresh').click(); settle()`);
+    await run(`edit(() => type(roleForm().querySelector('input'), 'RENAMED'));
+      window.roleTarget = 'fourth'; window.modelStamp = 'after-refresh'; tickModels(); settle()`);
+    await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/renamed'))`);
     assert.match(await run('roleForm().textContent'), /location changed/);
     assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
     await run(`modelButton('Cancel new role').click(); modelsFor('first'); settle()`);
@@ -814,13 +834,16 @@ if (process.versions.electron) {
           async preferencesModelRoles() {
             window.roleReads++;
             const result = {target:window.roleTarget ?? 'first', roles:[{role:'default', ...window.role}]};
+            if (window.customRole) result.roles.push(window.customRole);
             if (window.slowRole && !slowRole.started) { slowRole.started = true; await slowRole.promise; }
             return result;
           },
-          async preferencesEditModelRole({target, before, after}) {
+          async preferencesEditModelRole({target, role, before, after}) {
             if (target !== (window.roleTarget ?? 'first')) throw Error('Wrong config target');
-            if (JSON.stringify(before) !== JSON.stringify(window.role)) throw Error('Changed on disk');
-            window.role = after;
+            const current = role === 'default' ? window.role : {candidates:[], fallbacks:[]};
+            if (JSON.stringify(before) !== JSON.stringify(current)) throw Error('Changed on disk');
+            if (role === 'default') window.role = after;
+            else window.customRole = {role, ...after};
           },
           async peersSnapshot() {
             if (++window.peerReads === 1) return window.initialPeers.promise;

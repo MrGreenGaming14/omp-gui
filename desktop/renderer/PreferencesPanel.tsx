@@ -244,6 +244,10 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
 
 const emptySelectors: Selectors = {candidates: [], fallbacks: []};
 
+function newRoleDraft(target: string) {
+  return {target, before: emptySelectors, candidates: '', fallbacks: ''};
+}
+
 export function ModelRoles({settings}: {settings?: ModelSettings}) {
   const [value, setValue] = useState<RoleInventory>();
   const [error, setError] = useState<string>();
@@ -270,12 +274,15 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
   const canSave = draft && before && !busy && !moved && /^[A-Za-z0-9_-]{1,64}$/.test(role)
     && (!creating || !!draft.candidates || !!draft.fallbacks);
 
+  function resetDraft(next?: typeof draft) {
+    setDraft(next);
+    setNotice(undefined);
+    setSaveError(undefined);
+  }
   function select(next: string, custom: boolean) {
     setRole(next);
     setCreating(custom);
-    setDraft(custom && value ? {target: value.target, before: emptySelectors, candidates: '', fallbacks: ''} : undefined);
-    setNotice(undefined);
-    setSaveError(undefined);
+    resetDraft(custom && value ? newRoleDraft(value.target) : undefined);
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -302,7 +309,10 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
     <Text type="supporting">Configure ordered model selectors and fallback chains in omp’s global config. An empty field removes that override.</Text>
     {!value || error ? <LoadState error={error} reload={rolesFeed.refresh} /> : <form className="preferences-fields" onSubmit={save}>
       <label>Role
-        {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => setRole(e.currentTarget.value)} />
+        {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => {
+          setRole(e.currentTarget.value);
+          if (!draft) setDraft(newRoleDraft(value.target));
+        }} />
           : <select value={role} disabled={busy} onChange={e => select(e.currentTarget.value, false)}>
             {!selected && <option value={role}>{role}</option>}
             {value.roles.map(item => <option key={item.role} value={item.role}>{item.role}{'error' in item && ' (invalid)'}</option>)}
@@ -321,7 +331,7 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
         <Button type="submit" variant="primary" label="Save model role" isDisabled={!canSave} />
         <Button type="button" variant="secondary" label={creating ? 'Cancel new role' : 'New role'} isDisabled={busy}
           onClick={() => select(creating ? 'default' : '', !creating)} />
-        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {select(role, creating); void rolesFeed.refresh();}} />
+        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {resetDraft(); void rolesFeed.refresh();}} />
       </Actions>
     </form>}
   </>;
