@@ -6,12 +6,12 @@ use std::path::Path;
 use napi::{Error, Result};
 use napi_derive::napi;
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
-use omgui_models::service::{Backend, SettingsLoad};
+use omgui_models::service::{Backend, SettingsDocuments, SettingsLoad};
 use omgui_settings::models::{
     agents::{self, AgentDefinition, AgentFile, AgentSource, ModelSpec, Overwrite},
     models_yml::APIS,
     selector::{Selector, THINKING_LEVELS},
-    settings::{CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OverrideField, OVERRIDE_FIELDS},
+    settings::{CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OverrideField, OVERRIDE_FIELDS, Section},
     workflows::{self, ManagedFields, RuleBlock, RoutingNote, Rules, Workflow, WorkflowSnapshot},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -73,8 +73,8 @@ async fn settings_stamp(backend: &Backend) -> Result<String> {
 }
 
 fn settings_json(load: SettingsLoad) -> Result<String> {
-    let revision = file_revision(load.files());
-    let stamp = digest(format!("{:?}", load.stamp));
+    let revision = file_revision(load.documents.files());
+    let stamp = digest(format!("{:?}", load.documents.stamp));
     let settings = load.settings;
     let models = settings.models.iter().map(|model| json!({"selector": model.selector, "enabled": model.enabled})).collect::<Vec<_>>();
     let providers = settings.providers.iter().map(|provider| json!({"id": provider.id, "name": provider.name, "enabled": provider.enabled})).collect::<Vec<_>>();
@@ -164,21 +164,30 @@ pub(crate) async fn models_settings(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let backend = models_backend(&lease).await?;
     let _edit = SETTINGS_EDIT.lock().await;
-    let load = backend.load_settings().await.map_err(|err| operation_error("Read model settings", err))?;
-    settings_json(load)
+    let files = backend.files().await.map_err(|err| operation_error("Read model settings", err))?;
+    let documents = SettingsDocuments::read(&files).map_err(|err| operation_error("Read model settings", err.message))?;
+    settings_json(backend.load_settings(documents, Section::All).await)
 }
 
 #[napi]
 pub(crate) async fn models_edit(data_dir: String, revision: String, input: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let backend = models_backend(&lease).await?;
-    let change = decode(&input)?;
+    let change: ModelChange = decode(&input)?;
     let _edit = SETTINGS_EDIT.lock().await;
     let files = backend.files().await.map_err(|err| operation_error("Locate omp settings", err))?;
     require_entry(&files.config(), false)?;
     require_entry(&files.models(), false)?;
-    let load = backend.load_settings().await.map_err(|err| operation_error("Read model settings", err))?;
-    if revision != file_revision(load.files()) { return Err(stale()); }
+    let documents = SettingsDocuments::read(&files).map_err(|err| operation_error("Read model settings", err.message))?;
+    if revision != file_revision(documents.files()) { return Err(stale()); }
+    let section = match change {
+        ModelChange::Model { .. } => Section::Models,
+        ModelChange::Provider { .. } => Section::Providers,
+        ModelChange::Override { .. } | ModelChange::RemoveOverride { .. } => Section::Overrides,
+        ModelChange::CustomProvider { .. } | ModelChange::RemoveCustomProvider { .. } => Section::CustomProviders,
+        ModelChange::Harness { .. } => Section::Harnesses,
+    };
+    let load = backend.load_settings(documents, section).await;
     let mut settings = load.settings.clone();
     apply_model_change(&mut settings, change)?;
     let saved = backend.save_settings(load, settings).await.map_err(|errors| Error::from_reason(errors.into_iter()

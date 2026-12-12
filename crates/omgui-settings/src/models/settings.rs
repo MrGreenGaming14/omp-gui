@@ -7,12 +7,11 @@ use super::config::{OmpConfig, ScopedEntry, ScopedList};
 use super::models_yml::{APIS, ApiKeySetting, ModelsYml};
 pub use super::models_yml::{AuthMode, is_env_var_name, is_provider_id};
 use super::rpc;
-use super::selector::{ModelRef, Selector};
+use super::selector::ModelRef;
 use super::yaml::{Yaml, ymap, ystr};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ModelSettings {
-    pub roles: Vec<RoleChain>,
     pub models: Vec<ModelToggle>,
     pub providers: Vec<ProviderToggle>,
     pub overrides: Vec<ModelOverride>,
@@ -30,8 +29,8 @@ pub struct HarnessModel {
     pub efforts: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoleChain { pub role: String, pub chain: Vec<String> }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section { All, Models, Providers, Overrides, CustomProviders, Harnesses }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelToggle { pub selector: String, pub enabled: bool }
@@ -88,20 +87,21 @@ fn pattern_matches(pattern: &str, provider: &str, id: &str) -> bool {
     pattern == selector || pattern == id || glob(&selector) || (!pattern.contains('/') && glob(id))
 }
 
-pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>) -> Result<ModelSettings> {
-    let roles = config.model_roles()?.into_iter().map(|a| -> Result<RoleChain> {
-        let mut chain = vec![a.candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")];
-        chain.extend(config.fallback_chain(&a.role)?.unwrap_or_default().iter().map(ToString::to_string));
-        Ok(RoleChain { role: a.role, chain })
-    });
-    Ok(ModelSettings {
-        roles: roles.collect::<Result<_>>()?,
-        models: model_toggles(config, available),
-        providers: provider_toggles(config, available, provider_names),
-        overrides: overrides(models),
-        custom_providers: custom_providers(models),
-        harnesses: Vec::new(),
-    })
+pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>, section: Section) -> ModelSettings {
+    let mut settings = ModelSettings::default();
+    if matches!(section, Section::All | Section::Models) {
+        settings.models = model_toggles(config, available);
+    }
+    if matches!(section, Section::All | Section::Providers) {
+        settings.providers = provider_toggles(config, available, provider_names);
+    }
+    if matches!(section, Section::All | Section::Overrides) {
+        settings.overrides = overrides(models);
+    }
+    if matches!(section, Section::All | Section::CustomProviders) {
+        settings.custom_providers = custom_providers(models);
+    }
+    settings
 }
 
 fn everywhere(entries: &[ScopedEntry]) -> Vec<&str> {
@@ -172,49 +172,11 @@ fn custom_providers(models: &ModelsYml) -> Vec<CustomProvider> {
 pub fn apply_settings(config: &mut OmpConfig, models: &mut ModelsYml, before: &ModelSettings, after: &ModelSettings) -> Result<Edited, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let e = &mut errors;
-    let config_edited = apply_roles(config, &before.roles, &after.roles, e)
-        | (before.models != after.models && tried(e, "Enabled models", apply_enabled_models(config, &after.models)))
+    let config_edited = (before.models != after.models && tried(e, "Enabled models", apply_enabled_models(config, &after.models)))
         | (before.providers != after.providers && tried(e, "Providers", apply_providers(config, &before.providers, &after.providers)));
     let models_edited = apply_custom_providers(models, &before.custom_providers, &after.custom_providers, e)
         | apply_overrides(models, &before.overrides, &after.overrides, e);
     if errors.is_empty() { Ok(Edited { config: config_edited, models: models_edited }) } else { Err(errors) }
-}
-
-fn parse_selectors(entries: &[String]) -> Result<Vec<Selector>> {
-    entries.iter().flat_map(|entry| entry.split(',')).filter(|s| !s.trim().is_empty()).map(Selector::parse).collect()
-}
-
-fn apply_roles(config: &mut OmpConfig, before: &[RoleChain], after: &[RoleChain], errors: &mut Vec<ValidationError>) -> bool {
-    let mut changed = false;
-    for old in before.iter().filter(|old| !after.iter().any(|new| new.role == old.role)) {
-        let at = format!("Model roles › {}", old.role);
-        changed |= tried(errors, &at, config.clear_model_role(&old.role));
-        changed |= tried(errors, &at, config.clear_fallback_chain(&old.role));
-    }
-    for new in after {
-        let old = before.iter().find(|old| old.role == new.role);
-        if old == Some(new) {
-            continue;
-        }
-        let at = format!("Model roles › {}", new.role);
-        let Some((primary, fallbacks)) = new.chain.split_first() else {
-            changed |= tried(errors, &at, config.clear_model_role(&new.role));
-            changed |= tried(errors, &at, config.clear_fallback_chain(&new.role));
-            continue;
-        };
-        if old.and_then(|old| old.chain.first()) != Some(primary) {
-            let set = parse_selectors(std::slice::from_ref(primary)).and_then(|c| config.set_model_role(&new.role, &c));
-            changed |= tried(errors, &at, set.map(|()| true));
-        }
-        if fallbacks != old.map_or(&[][..], |old| old.chain.get(1..).unwrap_or_default()) {
-            let edit = match fallbacks {
-                [] => config.clear_fallback_chain(&new.role),
-                _ => parse_selectors(fallbacks).and_then(|c| config.set_fallback_chain(&new.role, &c)).map(|()| true),
-            };
-            changed |= tried(errors, &at, edit);
-        }
-    }
-    changed
 }
 
 fn apply_enabled_models(config: &mut OmpConfig, toggles: &[ModelToggle]) -> Result<bool> {

@@ -10,7 +10,7 @@ import {promisify} from 'node:util';
 const native = createRequire(import.meta.url)('./omgui_app.node');
 const unsupported = {skip: process.platform === 'win32'};
 
-async function fixture(t) {
+async function fixture(t, {failDiscovery = false} = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'omgui-domain-screens-')));
   const data = join(dir, 'data');
   const omp = join(dir, 'omp');
@@ -27,6 +27,10 @@ async function fixture(t) {
 const {createInterface} = require('node:readline');
 const [first, second] = process.argv.slice(2);
 if (first === 'config' && second === 'path') { console.log(${JSON.stringify(agentDir)}); process.exit(0); }
+if (first === 'config' && second === 'list') {
+  console.log(require('node:fs').readFileSync(${JSON.stringify(join(dir, 'accepted.json'))}, 'utf8'));
+  process.exit(0);
+}
 if (first === 'models' && second === 'ls') { console.log('[]'); process.exit(0); }
 const emit = value => console.log(JSON.stringify(value));
 emit({type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576});
@@ -35,11 +39,13 @@ const answers = {
   negotiate_protocol: {protocolVersion: 2},
   get_available_models: {models: [model]},
   get_login_providers: {providers: [{id: 'test', name: 'Example Provider', available: true, authenticated: true}]},
-  get_model_picker: {rows: []},
+  get_model_picker: {rows: [{...model, thinking: ['low', 'high']}]},
   get_state: {sessionId: 'fixture', sessionFile: '/tmp/fixture.jsonl', model, isStreaming: false, dumpTools: []},
 };
+if (${failDiscovery}) delete answers.get_available_models;
 createInterface({input: process.stdin}).on('line', line => {
   const {id, type} = JSON.parse(line);
+  require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'requests'))}, type + '\\n');
   emit({type: 'response', id, command: type, success: Object.hasOwn(answers, type), data: answers[type]});
 });
 `, {mode: 0o755});
@@ -103,6 +109,67 @@ test('Remove provider requires the displayed files even when the polling stamp m
   assert.doesNotMatch(await readFile(models(other.agentDir), 'utf8'), /test/);
   assert.equal(await readFile(models(agentDir), 'utf8'), provider('a'));
   assert.equal((await read()).revision, JSON.parse(saved).revision);
+});
+
+test('Models checks documents before discovery and only loads available models once through readback', unsupported, async t => {
+  const {data, agentDir, dir} = await fixture(t);
+  const config = join(agentDir, 'config.yml');
+  const models = join(agentDir, 'models.yml');
+  const requests = join(dir, 'requests');
+  const roles = 'modelRoles:\n  default: test/small\n  smol: "@default"\nretry:\n  fallbackChains:\n    default: [test/other]\n';
+  const original = 'providers:\n  test:\n    baseUrl: https://example.org\n';
+  await writeFile(config, roles);
+  await writeFile(models, original);
+  const read = async () => JSON.parse(await native.modelsSettings(data));
+  const {revision} = await read();
+  assert.doesNotMatch(await readFile(requests, 'utf8'), /get_model_picker/);
+  await writeFile(requests, '');
+  const remove = () => native.modelsEdit(data, revision, JSON.stringify({kind: 'removeCustomProvider', id: 'test'}));
+  for (const selector of ['test/small', 'test/other']) {
+    await writeFile(config, roles.replace(selector, 'has space'));
+    await assert.rejects(remove(), /Read model settings: invalid value for selector: `has space`/);
+  }
+  await writeFile(config, roles + '# changed\n');
+  await assert.rejects(remove(), /Changed on disk/);
+  assert.equal(await readFile(models, 'utf8'), original);
+  assert.equal(await readFile(requests, 'utf8'), '');
+  await writeFile(config, roles);
+  const results = await Promise.allSettled([remove(), remove()]);
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /Changed on disk/);
+  const saved = JSON.parse(results.find(r => r.status === 'fulfilled').value);
+  assert.deepEqual(saved.customProviders, []);
+  assert.equal(await readFile(config, 'utf8'), roles);
+  assert.equal(await readFile(requests, 'utf8'), 'get_available_models\n');
+  assert.deepEqual(saved, await read());
+  await assert.rejects(native.modelsEdit(data, saved.revision, JSON.stringify({
+    kind: 'model', id: 'test/small', enabled: false,
+  })), /at least one model must stay enabled/);
+});
+
+test('Preferences edits roles and fallbacks even when Models discovery is unavailable', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t, {failDiscovery: true});
+  const path = join(agentDir, 'config.yml');
+  const before = {candidates: ['test/small'], fallbacks: ['test/other']};
+  const after = {candidates: ['test/large:low'], fallbacks: ['test/other', 'test/small']};
+  const read = async () => JSON.parse(await native.preferencesModelRoles(data)).find(row => row.role === 'default');
+  const edit = value => native.preferencesEditModelRole(data, JSON.stringify({role: 'default', before, after: value}));
+  await writeFile(path, 'modelRoles:\n  default: test/small\nretry:\n  fallbackChains:\n    default: [test/other]\n');
+  await writeFile(join(dir, 'accepted.json'), JSON.stringify({
+    modelRoles: {value: {default: 'test/large:low'}}, 'retry.fallbackChains': {value: {default: after.fallbacks}},
+  }));
+  assert.deepEqual(await read(), {role: 'default', ...before});
+  await assert.rejects(edit({...after, candidates: ['has space']}), /Validate model selector/);
+  await edit(after);
+  assert.deepEqual(await read(), {role: 'default', ...after});
+  const saved = await readFile(path, 'utf8');
+  const {revision, models} = JSON.parse(await native.modelsSettings(data));
+  assert.deepEqual(models, []);
+  const input = {kind: 'customProvider', value: {id: 'local', baseUrl: 'https://example.org', api: '', models: []}};
+  const receipt = JSON.parse(await native.modelsEdit(data, revision, JSON.stringify(input)));
+  assert.equal(receipt.customProviders[0].id, 'local');
+  assert.deepEqual(receipt.models, []);
+  assert.equal(await readFile(path, 'utf8'), saved);
+  assert.deepEqual(await read(), {role: 'default', ...after});
 });
 
 test('editing a disabled project agent preserves its unknown front matter and rejects stale edits', unsupported, async t => {
