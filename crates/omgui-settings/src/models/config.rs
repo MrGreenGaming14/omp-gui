@@ -117,13 +117,30 @@ impl OmpConfig {
         self.put(&["modelRoles", role], None)
     }
 
-    /// Retry policy can outlive a primary model assignment.
-    pub fn fallback_roles(&self) -> impl Iterator<Item = &str> {
-        self.doc.get(&["retry", "fallbackChains"]).and_then(Yaml::as_hash)
-            .into_iter().flatten().filter_map(|(key, value)| match value {
-                Yaml::Array(_) | Yaml::String(_) => key.as_str(),
-                _ => None,
-            })
+    /// Retry policy can outlive a primary assignment. Include broken rows for diagnostics.
+    pub fn role_names(&self) -> impl Iterator<Item = &str> {
+        [self.doc.get(&["modelRoles"]), self.doc.get(&["retry", "fallbackChains"])]
+            .into_iter().flatten().filter_map(Yaml::as_hash).flat_map(|map| map.keys().filter_map(Yaml::as_str))
+    }
+
+    pub fn editable_candidates(&self, role: &str) -> Result<Vec<Selector>> {
+        match self.doc.get(&["modelRoles", role]) {
+            None => Ok(Vec::new()),
+            Some(Yaml::String(value)) => value.split(',').map(Selector::parse).collect(),
+            Some(_) => Err(invalid("modelRoles", "expected a string of model selectors")),
+        }
+    }
+
+    /// The catalog checks recognized selectors; a replacement must account for every item.
+    pub fn editable_fallbacks(&self, role: &str) -> Result<Vec<Selector>> {
+        let items = match self.doc.get(&["retry", "fallbackChains", role]) {
+            None => return Ok(Vec::new()),
+            Some(Yaml::Array(items)) => items.as_slice(),
+            Some(single) => std::slice::from_ref(single),
+        };
+        items.iter().map(|item| {
+            Selector::parse(item.as_str().ok_or_else(|| invalid("retry.fallbackChains", "expected a model selector string"))?)
+        }).collect()
     }
 
     pub fn fallback_chain(&self, role: &str) -> Result<Option<Vec<Selector>>> {

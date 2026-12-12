@@ -15,7 +15,7 @@ import {ToolsPanel} from './ToolsPanel';
 import type {ModelSettings} from '../shared/domainScreens';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
-  type DocumentTab, type InteropLimits, type ModelRole, type PreferencesDocument, type PreferencesProject,
+  type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,
   type PreferencesSettings, type Selectors, type SettingEdit} from '../shared/preferences';
 import './preferences.css';
 
@@ -245,37 +245,47 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
 const emptySelectors: Selectors = {candidates: [], fallbacks: []};
 
 export function ModelRoles({settings}: {settings?: ModelSettings}) {
-  const [value, setValue] = useState<ModelRole[]>();
+  const [value, setValue] = useState<RoleInventory>();
   const [error, setError] = useState<string>();
-  // Refresh can read a different role between two settings snapshots with identical revisions.
-  useEffect(() => rolesFeed.subscribe(setValue, setError), [settings]);
+  useEffect(() => rolesFeed.subscribe(setValue, setError), []);
+  // A read shared on mount may predate a new settings snapshot, even at equal revisions.
+  const lastSettings = useRef(settings);
+  useEffect(() => {
+    if (settings !== lastSettings.current) {
+      lastSettings.current = settings;
+      void rolesFeed.refresh();
+    }
+  }, [settings]);
   const [role, setRole] = useState('default');
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<{before: Selectors; candidates: string; fallbacks: string}>();
+  const [draft, setDraft] = useState<{target: string; before: Selectors; candidates: string; fallbacks: string}>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [saveError, setSaveError] = useState<string>();
-  const selected = value?.find(item => item.role === role);
+  const selected = value?.roles.find(item => item.role === role);
+  const moved = draft && draft.target !== value?.target;
   const before = selected && 'error' in selected ? undefined
     : selected && !creating ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
-  const fields = draft ?? (before && {before, candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')});
+  const fields = draft ?? (value && before && {target: value.target, before, candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')});
+  const canSave = draft && before && !busy && !moved && /^[A-Za-z0-9_-]{1,64}$/.test(role)
+    && (!creating || !!draft.candidates || !!draft.fallbacks);
 
   function select(next: string, custom: boolean) {
     setRole(next);
     setCreating(custom);
-    setDraft(undefined);
+    setDraft(custom && value ? {target: value.target, before: emptySelectors, candidates: '', fallbacks: ''} : undefined);
     setNotice(undefined);
     setSaveError(undefined);
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !draft || !before) return;
+    if (!canSave) return;
     setBusy(true);
     setNotice(undefined);
     setSaveError(undefined);
     try {
       const after = {candidates: splitSelectors(draft.candidates), fallbacks: splitSelectors(draft.fallbacks)};
-      await window.omgui.preferencesEditModelRole({role, before: draft.before, after});
+      await window.omgui.preferencesEditModelRole({target: draft.target, role, before: draft.before, after});
       setValue(undefined);
       void rolesFeed.refresh();
       setNotice('Model role saved.');
@@ -295,10 +305,11 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
         {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => setRole(e.currentTarget.value)} />
           : <select value={role} disabled={busy} onChange={e => select(e.currentTarget.value, false)}>
             {!selected && <option value={role}>{role}</option>}
-            {value.map(item => <option key={item.role} value={item.role}>{item.role}{'error' in item && ' (invalid)'}</option>)}
+            {value.roles.map(item => <option key={item.role} value={item.role}>{item.role}{'error' in item && ' (invalid)'}</option>)}
           </select>}
       </label>
       {selected && 'error' in selected && <Notice error={selected.error} />}
+      {moved && <Notice error="The omp config location changed. Refresh before editing." />}
       {fields && <>
         <label>Model selectors<textarea value={fields.candidates} placeholder="provider/model:medium, @smol" disabled={busy}
           onChange={e => setDraft({...fields, candidates: e.currentTarget.value})} /></label>
@@ -307,10 +318,10 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
       </>}
       <Notice error={saveError} message={notice} />
       <Actions>
-        <Button type="submit" variant="primary" label="Save model role" isDisabled={busy || !draft || !before || !/^[A-Za-z0-9_-]{1,64}$/.test(role)} />
+        <Button type="submit" variant="primary" label="Save model role" isDisabled={!canSave} />
         <Button type="button" variant="secondary" label={creating ? 'Cancel new role' : 'New role'} isDisabled={busy}
           onClick={() => select(creating ? 'default' : '', !creating)} />
-        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {setDraft(undefined); void rolesFeed.refresh();}} />
+        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {select(role, creating); void rolesFeed.refresh();}} />
       </Actions>
     </form>}
   </>;

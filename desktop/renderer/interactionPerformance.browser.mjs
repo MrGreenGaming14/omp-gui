@@ -421,7 +421,17 @@ if (process.versions.electron) {
     await run(`window.role = {candidates:[], fallbacks:['test/a']}; modelButton('Refresh').click();
       until(() => roleForm().querySelectorAll('textarea')[1]?.value === 'test/a')`);
     await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/draft'));
-      window.role = {error:'Invalid retry selector'}; window.modelStamp = 'undo'; tickModels(); settle()`);
+      window.role = {error:'Invalid retry selector'}; window.modelStamp = 'single'; tickModels(); settle()`);
+    assert.match(await run('roleForm().textContent'), /Invalid retry selector/);
+    assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    await run(`window.role = {candidates:[], fallbacks:['test/a']}; window.modelStamp = 'valid'; tickModels();
+      until(() => !roleForm().querySelector('[role=alert]'))`);
+    await run(`window.slowRole = Promise.withResolvers(); modelsFor('first', 'omp', true); until(() => slowRole.started)`);
+    const beforeOverlap = await run('roleReads');
+    await run(`window.role = {error:'Invalid retry selector'}; window.modelStamp = 'undo'; tickModels(); settle()`);
+    await run(`slowRole.resolve(); window.slowRole = null; settle()`);
+    assert.equal(await run('roleReads'), beforeOverlap + 1, 'one settings read supersedes the held Configs inventory');
+    assert.match(await run(`$('#configs').textContent`), /Invalid retry selector/);
     assert.match(await run('roleForm().textContent'), /Invalid retry selector/, 'undo restores the diagnostic even at the original settings revision');
     assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
     assert.equal(await run(`roleForm().querySelector('textarea').value`), 'test/draft');
@@ -430,6 +440,19 @@ if (process.versions.electron) {
     await run(`modelButton('Save model role').click(); until(() => roleForm().textContent.includes('Changed on disk'))`);
     assert.deepEqual(await run('role.fallbacks'), ['test/b'], 'correction cannot authorize the earlier draft');
     await run(`modelButton('Refresh').click(); until(() => roleForm().querySelectorAll('textarea')[1]?.value === 'test/b')`);
+    await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/dirty'));
+      window.roleTarget = 'second'; window.modelStamp = 'switched'; tickModels(); settle()`);
+    assert.match(await run('roleForm().textContent'), /location changed/);
+    assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    assert.equal(await run(`roleForm().querySelector('textarea').value`), 'test/dirty');
+    await run(`modelButton('Refresh').click(); until(() => !roleForm().querySelector('[role=alert]'))`);
+    await run(`modelButton('New role').click(); settle()`);
+    await run(`edit(() => type(roleForm().querySelector('input'), 'NEW'));
+      window.roleTarget = 'third'; window.modelStamp = 'moved-again'; tickModels(); settle()`);
+    await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/new'))`);
+    assert.match(await run('roleForm().textContent'), /location changed/);
+    assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    await run(`modelButton('Cancel new role').click(); modelsFor('first'); settle()`);
     const hideReload = async () => {
       await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
       models.hide();
@@ -728,8 +751,10 @@ if (process.versions.electron) {
         window.disk = 'A';
         window.agentsFor = session => edit(() => preview.render(
           createPortal(<AgentDefinitionsScreen session={session}/>, child.document.body)));
-        window.modelsFor = (session, harness = 'omp') => edit(() => preview.render(
-          createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)));
+        window.modelsFor = (session, harness = 'omp', configs = false) => edit(() => preview.render(<>
+          {createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)}
+          {configs && <section id="configs"><ModelRoles/></section>}
+        </>));
         window.modelButton = label => [...child.document.querySelectorAll('button')].find(button => button.textContent.trim() === label);
         window.modelInput = () => modelButton('Save Codex defaults')?.form.querySelector('input');
         window.roleReads = 0;
@@ -788,9 +813,12 @@ if (process.versions.electron) {
           },
           async preferencesModelRoles() {
             window.roleReads++;
-            return [{role:'default', ...window.role}];
+            const result = {target:window.roleTarget ?? 'first', roles:[{role:'default', ...window.role}]};
+            if (window.slowRole && !slowRole.started) { slowRole.started = true; await slowRole.promise; }
+            return result;
           },
-          async preferencesEditModelRole({before, after}) {
+          async preferencesEditModelRole({target, before, after}) {
+            if (target !== (window.roleTarget ?? 'first')) throw Error('Wrong config target');
             if (JSON.stringify(before) !== JSON.stringify(window.role)) throw Error('Changed on disk');
             window.role = after;
           },
