@@ -796,7 +796,11 @@ pub(crate) async fn preferences_tools(data_dir: String) -> Result<String> {
 struct Selectors { candidates: Vec<String>, fallbacks: Vec<String> }
 
 #[derive(Serialize)]
-struct Role<'a> { role: &'a str, #[serde(flatten)] selectors: Selectors }
+#[serde(untagged)]
+enum Role<'a> {
+    Editable { role: &'a str, #[serde(flatten)] selectors: Selectors },
+    Invalid { role: &'a str, error: String },
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -818,10 +822,10 @@ async fn omp_config(launch: &OmpLaunch) -> Result<(PathBuf, OmpConfig)> {
     }).await
 }
 
-fn role_candidates(config: &OmpConfig, role: &str, candidates: Vec<Selector>) -> Result<Selectors> {
+fn role_candidates(config: &OmpConfig, role: &str, candidates: &[Selector]) -> Result<Selectors> {
     let fallbacks = config.fallback_chain(role).map_err(|e| operation_error("Read model fallback chain", e))?.unwrap_or_default();
-    let render = |selectors: Vec<Selector>| selectors.into_iter().map(|s| s.to_string()).collect();
-    Ok(Selectors { candidates: render(candidates), fallbacks: render(fallbacks) })
+    let render = |selectors: &[Selector]| selectors.iter().map(ToString::to_string).collect();
+    Ok(Selectors { candidates: render(candidates), fallbacks: render(&fallbacks) })
 }
 
 #[napi]
@@ -829,18 +833,21 @@ pub(crate) async fn preferences_model_roles(data_dir: String) -> Result<String> 
     let lease = Lease::acquire(data_dir).await?;
     let (_, config) = omp_config(&omp_launch(&lease)?).await?;
     let assigned = config.model_roles().map_err(|e| operation_error("Read model roles", e))?;
-    let mut remaining: BTreeSet<&str> = BUILTIN_ROLES.into_iter().collect();
-    remaining.extend(config.fallback_roles());
-    let mut roles = Vec::new();
+    let mut inventory = BTreeMap::<&str, &[Selector]>::new();
+    for role in BUILTIN_ROLES.into_iter().chain(config.fallback_roles()) {
+        inventory.insert(role, &[]);
+    }
     for assignment in &assigned {
-        remaining.remove(assignment.role.as_str());
-        roles.push(Role { role: &assignment.role, selectors: role_candidates(&config, &assignment.role, assignment.candidates.clone())? });
+        inventory.insert(&assignment.role, &assignment.candidates);
     }
-    for role in remaining {
-        roles.push(Role { role, selectors: role_candidates(&config, role, Vec::new())? });
-    }
-    roles.sort_unstable_by_key(|role| role.role);
-    encode(roles)
+    // A broken retry policy has no editable baseline, but only for its own role.
+    let roles = inventory.into_iter().map(|(role, candidates)| {
+        match role_candidates(&config, role, candidates) {
+            Ok(selectors) => Role::Editable { role, selectors },
+            Err(error) => Role::Invalid { role, error: error.reason },
+        }
+    });
+    encode(roles.collect::<Vec<_>>())
 }
 
 #[napi]
@@ -852,7 +859,8 @@ pub(crate) async fn preferences_edit_model_role(data_dir: String, input: String)
     let launch = omp_launch(&lease)?;
     let (path, mut config) = omp_config(&launch).await?;
     let current = config.model_role(&role).map_err(|e| operation_error("Read model role", e))?;
-    if role_candidates(&config, &role, current.map(|r| r.candidates).unwrap_or_default())? != before {
+    let candidates = current.map(|r| r.candidates).unwrap_or_default();
+    if role_candidates(&config, &role, &candidates)? != before {
         return Err(Error::from_reason("This model role changed on disk. Refresh it before editing."));
     }
     let parse = |selectors: &[String]| -> Result<Vec<Selector>> {

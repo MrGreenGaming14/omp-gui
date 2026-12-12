@@ -172,6 +172,34 @@ test('Preferences edits roles and fallbacks even when Models discovery is unavai
   assert.deepEqual(await read(), {role: 'default', ...after});
 });
 
+test('a malformed retry policy blocks only its own role and never supplies an empty Save baseline', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const config = join(agentDir, 'config.yml');
+  const read = async () => JSON.parse(await native.preferencesModelRoles(data));
+  const primary = 'modelRoles:\n  default: test/small\n';
+  await writeFile(config, primary);
+  const builtins = await read();
+  const policies = 'retry:\n  fallbackChains:\n    RESEARCH: ["has space"]\n    legacy.v1: "has space"\n    OTHER: [test/b, test/a]\n';
+  await writeFile(config, primary + policies);
+  const rows = await read();
+  assert.deepEqual(rows.filter(row => builtins.some(b => b.role === row.role)), builtins);
+  assert.deepEqual(rows.find(row => row.role === 'OTHER'), {role: 'OTHER', candidates: [], fallbacks: ['test/b', 'test/a']});
+  for (const role of ['RESEARCH', 'legacy.v1']) {
+    const row = rows.find(row => row.role === role);
+    assert.match(row.error, /Read model fallback chain: invalid value for selector: `has space`/);
+    assert.deepEqual(row, {role, error: row.error});
+  }
+  const after = {candidates: ['test/large'], fallbacks: []};
+  const edit = (role, candidates) => native.preferencesEditModelRole(data, JSON.stringify({role, before: {candidates, fallbacks: []}, after}));
+  await assert.rejects(edit('RESEARCH', []), /Read model fallback chain/);
+  assert.equal(await readFile(config, 'utf8'), primary + policies);
+  await writeFile(join(dir, 'accepted.json'), JSON.stringify({modelRoles: {value: {default: 'test/large'}}}));
+  await edit('default', ['test/small']);
+  assert.equal(await readFile(config, 'utf8'), primary.replace('test/small', 'test/large') + policies);
+  await writeFile(config, 'modelRoles: [');
+  await assert.rejects(read(), /Read omp config/);
+});
+
 test('Preferences retains the editable fallback after clearing a primary or deleting its workflow', unsupported, async t => {
   const {data, dir, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');

@@ -17,7 +17,7 @@ export interface PreferencesDocument {text: string; revision: string | null}
 export interface RuleEdit {key: DocumentKey; revision: string | null; text: string | null}
 export interface PreferencesProject {token: string; label: string}
 export interface Selectors {candidates: string[]; fallbacks: string[]}
-export interface ModelRole extends Selectors {role: string}
+export type ModelRole = ({role: string} & Selectors) | {role: string; error: string};
 export interface ModelRoleEdit {role: string; before: Selectors; after: Selectors}
 
 export type BusySendMode = 'queue' | 'steer';

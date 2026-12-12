@@ -254,8 +254,9 @@ export function ModelRoles({revision}: {revision?: string} = {}) {
   const [notice, setNotice] = useState<string>();
   const [saveError, setSaveError] = useState<string>();
   const selected = value?.find(item => item.role === role);
-  const before = selected && !creating ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
-  const fields = draft ?? {before, candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')};
+  const before = selected && 'error' in selected ? undefined
+    : selected && !creating ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
+  const fields = draft ?? (before && {before, candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')});
 
   function select(next: string, custom: boolean) {
     setRole(next);
@@ -266,7 +267,7 @@ export function ModelRoles({revision}: {revision?: string} = {}) {
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !draft) return;
+    if (busy || !draft || !before) return;
     setBusy(true);
     setNotice(undefined);
     setSaveError(undefined);
@@ -292,16 +293,19 @@ export function ModelRoles({revision}: {revision?: string} = {}) {
         {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => setRole(e.currentTarget.value)} />
           : <select value={role} disabled={busy} onChange={e => select(e.currentTarget.value, false)}>
             {!selected && <option value={role}>{role}</option>}
-            {value.map(item => <option key={item.role} value={item.role}>{item.role}</option>)}
+            {value.map(item => <option key={item.role} value={item.role}>{item.role}{'error' in item && ' (invalid)'}</option>)}
           </select>}
       </label>
-      <label>Model selectors<textarea value={fields.candidates} placeholder="provider/model:medium, @smol" disabled={busy}
-        onChange={e => setDraft({...fields, candidates: e.currentTarget.value})} /></label>
-      <label>Fallback chain<textarea value={fields.fallbacks} placeholder="provider/fallback, @default" disabled={busy}
-        onChange={e => setDraft({...fields, fallbacks: e.currentTarget.value})} /></label>
+      {selected && 'error' in selected && <Notice error={selected.error} />}
+      {fields && <>
+        <label>Model selectors<textarea value={fields.candidates} placeholder="provider/model:medium, @smol" disabled={busy}
+          onChange={e => setDraft({...fields, candidates: e.currentTarget.value})} /></label>
+        <label>Fallback chain<textarea value={fields.fallbacks} placeholder="provider/fallback, @default" disabled={busy}
+          onChange={e => setDraft({...fields, fallbacks: e.currentTarget.value})} /></label>
+      </>}
       <Notice error={saveError} message={notice} />
       <Actions>
-        <Button type="submit" variant="primary" label="Save model role" isDisabled={busy || !draft || !/^[A-Za-z0-9_-]{1,64}$/.test(role)} />
+        <Button type="submit" variant="primary" label="Save model role" isDisabled={busy || !draft || !before || !/^[A-Za-z0-9_-]{1,64}$/.test(role)} />
         <Button type="button" variant="secondary" label={creating ? 'Cancel new role' : 'New role'} isDisabled={busy}
           onClick={() => select(creating ? 'default' : '', !creating)} />
         <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {setDraft(undefined); void rolesFeed.refresh();}} />
