@@ -16,172 +16,56 @@ export interface KeymapEntry<Id extends string = string, Scope extends ShortcutS
   readonly global: boolean;
 }
 
+function alphanumericCode(key: string): string | undefined {
+  if (/^[a-z]$/.test(key)) return `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key)) return `Digit${key}`;
+  return undefined;
+}
+
+function shortcut<Scope extends ShortcutScope, Id extends string>(
+  scope: Scope, id: Id, label: string, key: string, modifiers: readonly KeyModifier[], global = true,
+): KeymapEntry<Id, Scope> {
+  const code = key === '/' ? 'Slash' : alphanumericCode(key) ?? key;
+  return {id, label, keys: {key, code, modifiers}, scope, global};
+}
+
+const directions = [
+  {side: 'left', key: 'ArrowLeft', focus: 'to the left'},
+  {side: 'right', key: 'ArrowRight', focus: 'to the right'},
+  {side: 'up', key: 'ArrowUp', focus: 'above'},
+  {side: 'down', key: 'ArrowDown', focus: 'below'},
+] as const;
+
+const paneShortcuts = [
+  ...directions.map(({side, key}) =>
+    shortcut('layout', `tile.split.${side}` as const, `Split focused pane ${side}`, key, ['primary'], false)),
+  ...directions.map(({side, key, focus}) =>
+    shortcut('layout', `tile.focus.${side}` as const, `Focus pane ${focus}`, key, ['ctrl', 'alt'])),
+];
+
 export const KEYMAP = [
-  // Workspace commands run through the workspace's action callback.
-  {
-    id: 'session.new',
-    label: 'New session',
-    keys: {key: 'n', code: 'KeyN', modifiers: ['primary']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'session.next',
-    label: 'Next session',
-    keys: {key: 'Tab', code: 'Tab', modifiers: ['ctrl']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'session.previous',
-    label: 'Previous session',
-    keys: {key: 'Tab', code: 'Tab', modifiers: ['ctrl', 'shift']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'session.first',
-    label: 'First visible session',
-    keys: {key: '1', code: 'Digit1', modifiers: ['primary']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'project.next',
-    label: 'First session in next project',
-    keys: {key: 'PageDown', code: 'PageDown', modifiers: ['primary']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'project.previous',
-    label: 'First session in previous project',
-    keys: {key: 'PageUp', code: 'PageUp', modifiers: ['primary']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'sidebar.search',
-    label: 'Search sessions',
-    keys: {key: 'f', code: 'KeyF', modifiers: ['primary', 'shift']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'keymap.show',
-    label: 'Keyboard shortcuts',
-    keys: {key: '/', code: 'Slash', modifiers: ['primary']},
-    scope: 'workspace',
-    global: true,
-  },
-  {
-    id: 'composer.focus',
-    label: 'Focus the composer',
-    keys: {key: 'l', code: 'KeyL', modifiers: ['primary']},
-    scope: 'workspace',
-    global: true,
-  },
-  // Layout commands (dispatched in TileWorkbench including detached windows)
-  {
-    id: 'palette.toggle',
-    label: 'Command palette',
-    keys: {key: 'k', code: 'KeyK', modifiers: ['primary']},
-    scope: 'layout',
-    global: false,
-  },
-  {
-    id: 'panel.catalog',
-    label: 'Open tile catalog',
-    keys: {key: 'p', code: 'KeyP', modifiers: ['primary', 'shift']},
-    scope: 'layout',
-    global: false,
-  },
-  {
-    id: 'panel.agents',
-    label: 'Open Live Agents',
-    keys: {key: 'a', code: 'KeyA', modifiers: ['alt']},
-    scope: 'layout',
-    global: true,
-  },
-  {
-    id: 'layout.lock.toggle',
-    label: 'Lock or unlock tile layout',
-    keys: {key: 'l', code: 'KeyL', modifiers: ['primary', 'shift']},
-    scope: 'layout',
-    global: true,
-  },
-  {
-    id: 'sidebar.toggle',
-    label: 'Hide or show sidebar',
-    keys: {key: 'b', code: 'KeyB', modifiers: ['primary']},
-    scope: 'layout',
-    global: true,
-  },
-  {
-    id: 'tile.split.left',
-    label: 'Split focused pane left',
-    keys: {key: 'ArrowLeft', code: 'ArrowLeft', modifiers: ['primary']},
-    scope: 'layout',
-    global: false,
-  },
-  {
-    id: 'tile.split.right',
-    label: 'Split focused pane right',
-    keys: {key: 'ArrowRight', code: 'ArrowRight', modifiers: ['primary']},
-    scope: 'layout',
-    global: false,
-  },
-  {
-    id: 'tile.split.up',
-    label: 'Split focused pane up',
-    keys: {key: 'ArrowUp', code: 'ArrowUp', modifiers: ['primary']},
-    scope: 'layout',
-    global: false,
-  },
-  {
-    id: 'tile.split.down',
-    label: 'Split focused pane down',
-    keys: {key: 'ArrowDown', code: 'ArrowDown', modifiers: ['primary']},
-    scope: 'layout',
-    global: false,
-  },
-  {
-    id: 'tile.focus.left',
-    label: 'Focus pane to the left',
-    keys: {key: 'ArrowLeft', code: 'ArrowLeft', modifiers: ['ctrl', 'alt']},
-    scope: 'layout',
-    global: true,
-  },
-  {
-    id: 'tile.focus.right',
-    label: 'Focus pane to the right',
-    keys: {key: 'ArrowRight', code: 'ArrowRight', modifiers: ['ctrl', 'alt']},
-    scope: 'layout',
-    global: true,
-  },
-  {
-    id: 'tile.focus.up',
-    label: 'Focus pane above',
-    keys: {key: 'ArrowUp', code: 'ArrowUp', modifiers: ['ctrl', 'alt']},
-    scope: 'layout',
-    global: true,
-  },
-  {
-    id: 'tile.focus.down',
-    label: 'Focus pane below',
-    keys: {key: 'ArrowDown', code: 'ArrowDown', modifiers: ['ctrl', 'alt']},
-    scope: 'layout',
-    global: true,
-  },
-  // Conversation commands are handled by the visible transcript, in its owner document.
-  {
-    id: 'conversation.find',
-    label: 'Find in conversation',
-    keys: {key: 'f', code: 'KeyF', modifiers: ['primary']},
-    scope: 'conversation',
-    global: true,
-  },
-] as const satisfies readonly KeymapEntry[];
+  shortcut('workspace', 'session.new', 'New session', 'n', ['primary']),
+  shortcut('workspace', 'session.next', 'Next session', 'Tab', ['ctrl']),
+  shortcut('workspace', 'session.previous', 'Previous session', 'Tab', ['ctrl', 'shift']),
+  shortcut('workspace', 'session.first', 'First visible session', '1', ['primary']),
+  shortcut('workspace', 'project.next', 'First session in next project', 'PageDown', ['primary']),
+  shortcut('workspace', 'project.previous', 'First session in previous project', 'PageUp', ['primary']),
+  shortcut('workspace', 'sidebar.search', 'Search sessions', 'f', ['primary', 'shift']),
+  shortcut('workspace', 'keymap.show', 'Keyboard shortcuts', '/', ['primary']),
+  shortcut('workspace', 'composer.focus', 'Focus the composer', 'l', ['primary']),
+  // TileWorkbench dispatches layout commands in both main and detached windows.
+  shortcut('layout', 'palette.toggle', 'Command palette', 'k', ['primary'], false),
+  shortcut('layout', 'panel.catalog', 'Open tile catalog', 'p', ['primary', 'shift'], false),
+  shortcut('layout', 'panel.agents', 'Open Live Agents', 'a', ['alt']),
+  shortcut('layout', 'layout.lock.toggle', 'Lock or unlock tile layout', 'l', ['primary', 'shift']),
+  shortcut('layout', 'sidebar.toggle', 'Hide or show sidebar', 'b', ['primary']),
+  ...paneShortcuts,
+  shortcut('conversation', 'conversation.find', 'Find in conversation', 'f', ['primary']),
+] as const;
+
+export function isPaneShortcut(id: string): id is (typeof paneShortcuts)[number]['id'] {
+  return paneShortcuts.some(entry => entry.id === id);
+}
 
 // Note: Tab / Shift+Tab focus traversal (focus.next / focus.previous) is handled natively by the browser.
 
@@ -247,19 +131,32 @@ const keyLabels: Record<string, readonly [other: string, mac: string]> = {
   Tab: ['Tab', '⇥'],
 };
 
+const CTRL = 1, ALT = 2, SHIFT = 4, META = 8;
+
+function chordModifiers(chord: KeyChord, mac: boolean): number {
+  let mask = 0;
+  for (const modifier of chord.modifiers) {
+    switch (modifier) {
+      case 'primary': mask |= mac ? META : CTRL; break;
+      case 'ctrl': mask |= CTRL; break;
+      case 'alt': mask |= ALT; break;
+      case 'shift': mask |= SHIFT; break;
+      case 'meta': mask |= META; break;
+    }
+  }
+  return mask;
+}
+
 /** Formats a shortcut chord for display in the current platform's notation. */
 export function formatShortcut(keys: KeyChord, platform = ''): string {
   const mac = isMacPlatform(platform);
-  const ctrl = keys.modifiers.includes('ctrl') || (!mac && keys.modifiers.includes('primary'));
-  const alt = keys.modifiers.includes('alt');
-  const shift = keys.modifiers.includes('shift');
-  const meta = keys.modifiers.includes('meta') || (mac && keys.modifiers.includes('primary'));
+  const modifiers = chordModifiers(keys, mac);
 
   let out = '';
-  if (ctrl) out += mac ? '⌃' : 'Ctrl+';
-  if (alt) out += mac ? '⌥' : 'Alt+';
-  if (shift) out += mac ? '⇧' : 'Shift+';
-  if (meta) out += mac ? '⌘' : 'Super+';
+  if (modifiers & CTRL) out += mac ? '⌃' : 'Ctrl+';
+  if (modifiers & ALT) out += mac ? '⌥' : 'Alt+';
+  if (modifiers & SHIFT) out += mac ? '⇧' : 'Shift+';
+  if (modifiers & META) out += mac ? '⌘' : 'Super+';
 
   const named = keyLabels[keys.key];
   if (named) return out + (mac ? named[1] : named[0]);
@@ -342,20 +239,13 @@ function isEditableOrTerminalTarget(target: ShortcutEvent['target']): boolean {
   return typeof element.closest === 'function' && Boolean(element.closest(editableOrTerminalSelector));
 }
 
-function matchesChord(event: ShortcutEvent, chord: KeyChord, mac: boolean): boolean {
-  const expectedCtrl = chord.modifiers.includes('ctrl') || (!mac && chord.modifiers.includes('primary'));
-  const expectedMeta = chord.modifiers.includes('meta') || (mac && chord.modifiers.includes('primary'));
-  const expectedAlt = chord.modifiers.includes('alt');
-  const expectedShift = chord.modifiers.includes('shift');
+function eventModifiers(event: ShortcutEvent): number {
+  return (event.ctrlKey ? CTRL : 0) | (event.altKey ? ALT : 0) |
+    (event.shiftKey ? SHIFT : 0) | (event.metaKey ? META : 0);
+}
 
-  if (
-    event.ctrlKey !== expectedCtrl ||
-    event.metaKey !== expectedMeta ||
-    event.altKey !== expectedAlt ||
-    event.shiftKey !== expectedShift
-  ) {
-    return false;
-  }
+function matchesChord(event: ShortcutEvent, modifiers: number, chord: KeyChord, mac: boolean): boolean {
+  if (modifiers !== chordModifiers(chord, mac)) return false;
   if (chord.code && event.code === chord.code) return true;
   if (chord.key.length === 1) return event.key.toLowerCase() === chord.key.toLowerCase();
   return event.key === chord.key;
@@ -367,9 +257,10 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
     return null;
   }
   const mac = isMacPlatform(options.platform ?? '');
+  const modifiers = eventModifiers(event);
   let restrictedTarget: boolean | undefined;
   for (const entry of KEYMAP) {
-    if (!matchesChord(event, entry.keys, mac)) continue;
+    if (!matchesChord(event, modifiers, entry.keys, mac)) continue;
     // The palette chord can close its own dialog, and the first-session chord works in the compact
     // Sessions picker, each only from a target whose nearest overlay is exactly that dialog.
     const exception = entry.id === 'palette.toggle' ? options.commandPalette
@@ -391,7 +282,7 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
 const namedKeys: Readonly<Record<string, readonly [key: string, code: string]>> = {
   enter: ['Enter', 'Enter'], tab: ['Tab', 'Tab'], space: [' ', 'Space'], escape: ['Escape', 'Escape'],
   backspace: ['Backspace', 'Backspace'], delete: ['Delete', 'Delete'],
-  up: ['ArrowUp', 'ArrowUp'], down: ['ArrowDown', 'ArrowDown'], left: ['ArrowLeft', 'ArrowLeft'], right: ['ArrowRight', 'ArrowRight'],
+  ...Object.fromEntries(directions.map(({side, key}) => [side, [key, key]])),
   home: ['Home', 'Home'], end: ['End', 'End'], pageup: ['PageUp', 'PageUp'], pagedown: ['PageDown', 'PageDown'],
   ...Object.fromEntries(Array.from({length: 12}, (_, i) => [`f${i + 1}`, [`F${i + 1}`, `F${i + 1}`]])),
 };
@@ -414,13 +305,8 @@ export function parseShortcut(text: string): KeyChord | null {
   if (named) return {key: named[0], code: named[1], modifiers};
   if ([...last].length !== 1) return null;
   const key = last.toLowerCase();
-  const code = /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : /^[0-9]$/.test(key) ? `Digit${key}` : undefined;
+  const code = alphanumericCode(key);
   return code ? {key, code, modifiers} : {key, modifiers};
-}
-
-function chordModifiers(chord: KeyChord, mac: boolean): string {
-  const resolved = chord.modifiers.map(modifier => modifier === 'primary' ? mac ? 'meta' : 'ctrl' : modifier);
-  return [...new Set(resolved)].sort().join('+');
 }
 
 /** Whether two chords press the same keys on this platform. */
@@ -446,8 +332,9 @@ export function matchCustomShortcut<T>(
 ): T | null {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return null;
   const mac = isMacPlatform(options.platform ?? '');
-  if (KEYMAP.some(entry => matchesChord(event, entry.keys, mac))) return null;
-  const binding = bindings.find(candidate => matchesChord(event, candidate.keys, mac));
+  const modifiers = eventModifiers(event);
+  if (KEYMAP.some(entry => matchesChord(event, modifiers, entry.keys, mac))) return null;
+  const binding = bindings.find(candidate => matchesChord(event, modifiers, candidate.keys, mac));
   if (!binding || options.dialogOpen) return null;
   const global = binding.keys.modifiers.some(modifier => modifier !== 'shift');
   if (!global && isEditableOrTerminalTarget(event.target)) return null;

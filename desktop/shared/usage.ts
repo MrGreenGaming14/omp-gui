@@ -1,4 +1,5 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
 
 export type UsageMode = 'history' | 'live';
 export const USAGE_REFRESH_MS = 300_000;
@@ -69,31 +70,20 @@ export interface UsageApi {
   sessionUsage(id: string): Promise<SessionUsage>;
 }
 
+const request = requestsFor<UsageApi>();
+
 export const usageRequests = {
-  usageReport: {
-    channel: 'omgui:usageReport',
-    parse(args) {
-      if (args.length !== 2 || (args[0] !== 'history' && args[0] !== 'live') || typeof args[1] !== 'boolean') {
-        throw new TypeError('Invalid usage request');
-      }
-      return [args[0], args[1]];
-    },
-  } satisfies Request<[UsageMode, boolean]>,
-  usageRedeemReset: {
-    channel: 'omgui:usageRedeemReset',
-    parse(args) {
-      const [target] = args;
-      if (args.length !== 1 || typeof target !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(target)) {
-        throw new TypeError('Invalid usage reset ticket');
-      }
-      return [target];
-    },
-  } satisfies Request<[string]>,
-  sessionUsage: {
-    channel: 'omgui:sessionUsage',
-    parse(args) {
-      if (args.length !== 1) throw new TypeError('Invalid session usage request');
-      return [parseSessionId(args[0])];
-    },
-  } satisfies Request<[string]>,
+  usageReport: request('usageReport', 2, ([mode, refresh]) => {
+    if ((mode !== 'history' && mode !== 'live') || typeof refresh !== 'boolean') {
+      throw new TypeError('Invalid usage request');
+    }
+    return [mode, refresh];
+  }),
+  usageRedeemReset: request('usageRedeemReset', 1, ([target]) => {
+    if (typeof target !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(target)) {
+      throw new TypeError('Invalid usage reset ticket');
+    }
+    return [target];
+  }),
+  sessionUsage: request('sessionUsage', 1, ([id]) => [parseSessionId(id)]),
 };

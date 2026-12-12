@@ -1,3 +1,4 @@
+import {hostPathError} from '../shared/tools';
 import type {
   Availability, Capability, PeerRow, PluginAction, PluginActionKind, PluginDetails, PluginHarness, PluginRow, ProviderStatus,
   RemoteHostRow, SandboxRun, ServerRow, ToolGroup, ToolRow,
@@ -71,12 +72,11 @@ export function hostSummary(host: RemoteHostRow): string {
   return `${flags.join(' · ')} · ${host.allowedPaths.length ? host.allowedPaths.join(', ') : 'no paths'}`;
 }
 
-/** Adds a path to a host's limits the way the app does: absolute or home-relative, and once. */
 export function addAllowedPath(paths: readonly string[], input: string): {paths: string[]} | {error: string} {
   const path = input.trim();
   if (!path) return {error: 'required'};
-  if (!path.startsWith('/') && !path.startsWith('~')) return {error: "path must start with '/' or '~'"};
-  if (paths.includes(path)) return {error: 'path is already allowed'};
+  const error = hostPathError(paths, path);
+  if (error) return {error};
   return {paths: [...paths, path]};
 }
 
@@ -130,17 +130,39 @@ export function hasComponent(details: PluginDetails | null | undefined, kind: st
   return details?.components?.some(component => component.kind === kind);
 }
 
-export function pluginVisible(row: PluginRow, filters: PluginFilters, query: string, details: PluginDetails | null | undefined): boolean {
+function pluginMatch(row: PluginRow, filters: PluginFilters, query: string, details?: PluginDetails): boolean | undefined {
   if (filters.state === 'installed' && (row.installed === 'no' || row.installed === 'configured')) return false;
   if (filters.state === 'configured' && row.installed !== 'configured') return false;
   if (filters.state === 'missing' && row.installed !== 'no') return false;
   if (filters.catalog !== null && row.catalog !== filters.catalog) return false;
   if (!hit(query, row.name, row.id, row.publisher, row.description, row.catalog)) return false;
-  return filters.component === null || hasComponent(row.details ?? details, filters.component) === true;
+  return filters.component === null || hasComponent(row.details ?? details, filters.component);
+}
+
+/** Only rows matching the rest of the search can be missing a component inspection. */
+export function shownPlugins(
+  harness: PluginHarness, installed: PluginRow[], available: PluginRow[], filters: PluginFilters, query: string,
+  details: Record<string, {value?: PluginDetails}>,
+) {
+  let uninspected = 0;
+  function matches(row: PluginRow) {
+    const inspected = filters.component && !row.details ? details[detailKey(harness, row)]?.value : undefined;
+    const match = pluginMatch(row, filters, query, inspected);
+    if (match === undefined) uninspected++;
+    return match;
+  }
+  const filtering = filtersRows(filters, query);
+  const rows = filtering ? installed.filter(matches) : installed;
+  const groups = groupCatalogs(filtering ? available.filter(matches) : available);
+  return {rows, groups, uninspected};
+}
+
+function filtersRows(filters: PluginFilters, query: string): boolean {
+  return Boolean(query.trim()) || filters.state !== 'any' || filters.catalog !== null || filters.component !== null;
 }
 
 export function narrowing(filters: PluginFilters, query: string): boolean {
-  return Boolean(query.trim()) || filters.harness !== null || filters.state !== 'any' || filters.catalog !== null || filters.component !== null;
+  return filters.harness !== null || filtersRows(filters, query);
 }
 
 export function installedLabel(row: PluginRow): string {

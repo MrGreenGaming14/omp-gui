@@ -16,6 +16,24 @@ test('exposes desktop privileges only to the expected top-level renderer documen
   }
 });
 
+test('ordinary renderer calls cannot invoke internal handshakes or source-only commands', () => {
+  const api = createOmguiBridge({invoke: async () => assert.fail(), sendSync: () => assert.fail()}, () => true);
+  for (const name of ['notesCloseReady', 'sessionChangesSnapshot', 'detachedGesture', 'toggleFastRefresh']) {
+    assert.equal(Object.hasOwn(api, name), false, name);
+  }
+});
+
+test('a detached gesture cannot authorize main-only operations, even when the popup would grant it', async () => {
+  const borrow = mock.fn(() => true);
+  const invoke = mock.fn(async () => {});
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => false, borrow);
+  await assert.rejects(api.deleteSession('local'), /user gesture/);
+  await assert.rejects(api.readSessionImage('local', 'image.png'), /user gesture/);
+  await assert.rejects(api.accountsSignOut({harness: 'omp', provider: 'anthropic'}, 'a'.repeat(32)), /user gesture/);
+  assert.equal(borrow.mock.callCount(), 0);
+  assert.equal(invoke.mock.callCount(), 0);
+});
+
 test('background mode and Quit require user activation and reject unexpected arguments', async () => {
   let active = false;
   const invoke = mock.fn(async () => {});
@@ -444,14 +462,17 @@ test('saving sandbox guest files requires a gesture and refuses disguised paths'
     dockerImage: '', dockerNetwork: false, sshHosts: [], firecrackerKernel: '',
     firecrackerRootfs: '', vmDisk: '/test/guest disk.raw', vmKernel: '',
   };
-  await assert.rejects(api.sandboxSave(settings), /requires a user gesture/);
+  const revision = 'a'.repeat(64);
+  await assert.rejects(api.sandboxSave(settings, revision), /requires a user gesture/);
   active = true;
   for (const disk of ['guest\nfile', 'guest\u202Efile', 'guest\0file']) {
-    await assert.rejects(api.sandboxSave({...settings, vmDisk: disk}), /QEMU disk path/);
+    await assert.rejects(api.sandboxSave({...settings, vmDisk: disk}, revision), /QEMU disk path/);
   }
+  await assert.rejects(api.sandboxSave(settings, revision.slice(1)), /sandbox revision/);
+  await assert.rejects(api.sandboxSave(settings, 'x'.repeat(64)), /sandbox revision/);
   assert.equal(invoke.mock.callCount(), 0);
-  await api.sandboxSave(settings);
-  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxSave', settings]]);
+  await api.sandboxSave(settings, revision);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxSave', settings, revision]]);
 });
 
 test('a failing detached gesture lookup rejects instead of reaching privileged IPC', async () => {

@@ -49,10 +49,12 @@ test('project overview, settings, folder change, create and session inclusion pe
   assert.equal(summaries[0].cwd, garden);
   assert.equal(summaries[0].sessions, 1);
 
+  const {revision} = JSON.parse(await native.projectOverview(data, 'Orchard'));
   const savedFolder = await native.setProjectFolder(data, 'Orchard', station);
   assert.equal(savedFolder, station);
 
   const updated = JSON.parse(await native.saveProjectSettings(data, 'Orchard', JSON.stringify({
+    revision,
     instructions: 'Updated instructions',
     pinned: [{path: 'README.md', note: 'Start here'}],
     digestModel: '@smol',
@@ -67,4 +69,13 @@ test('project overview, settings, folder change, create and session inclusion pe
   await native.setProjectSessionIncluded(data, 's', false);
   const afterToggle = JSON.parse(await native.projectOverview(data, 'Orchard'));
   assert.equal(afterToggle.sessions[0].excluded, true);
+  assert.equal(afterToggle.revision, updated.revision);
+  const save = revision => native.saveProjectSettings(data, 'Orchard', JSON.stringify({
+    revision, instructions: 'New instructions', pinned: [], digestModel: null,
+  }));
+  await assert.rejects(save(revision), /Project settings changed/);
+  assert.deepEqual(JSON.parse(await native.projectOverview(data, 'Orchard')), afterToggle);
+  const concurrent = await Promise.allSettled([save(updated.revision), save(updated.revision)]);
+  assert.equal(concurrent.filter(result => result.status === 'fulfilled').length, 1);
+  assert.match(concurrent.find(result => result.status === 'rejected').reason.message, /Project settings changed/);
 });

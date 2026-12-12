@@ -2,7 +2,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {attachTheme} from '../liveTheme';
-import type {Tile} from './model';
+import type {Tile} from '../../shared/layout';
 
 export interface DetachedWindow {
   readonly popup: Window;

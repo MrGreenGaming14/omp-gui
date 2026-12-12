@@ -79,8 +79,10 @@ impl Stream {
 
     // Consume exactly the patches covered by the app observer's journal event.
     // A gap, correction, status or structural change invalidates the entire batch.
-    pub fn advance(&mut self, through: u64) -> Result<Option<Delta>, ()> {
-        if through <= self.seq { return Ok(None); }
+    pub fn advance(&mut self, after: Option<u64>, through: u64) -> Result<Option<Delta>, ()> {
+        // A Chat snapshot can overtake all or part of a journal batch. Even
+        // a text-only suffix can't prove what changed before that snapshot.
+        if after != Some(self.seq) || through <= self.seq { return Err(()); }
         let mut text = String::new();
         while self.seq < through {
             let Some(Event::Patch(patch)) = self.subscription.try_recv() else { return Err(()); };

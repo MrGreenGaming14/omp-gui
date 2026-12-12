@@ -18,7 +18,7 @@ import {
   type SurfacesSnapshot,
 } from '../shared/surfaces';
 import {
-  activeSurface, browserNote, captureNote, followSurfaces, InputQueue, keyInput, kindLabel, LAUNCHER, linkAt, modifiers,
+  activeSurface, browserNote, captureNote, followSurfaces, InputQueue, kindLabel, LAUNCHER, linkAt, modifiers,
   mouseButton, nextZoom, placement, tabLabel, toSurface, wheelDelta,
 } from './surfacesModel';
 import './surfaces.css';
@@ -254,8 +254,6 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
   const [size, setSize] = useState<{width: number; height: number} | null>(null);
   const sizeRef = useRef(size);
   sizeRef.current = size;
-  const held = useRef<string[]>([]);
-  const dragging = useRef(0);
   const uri = entry.uri;
 
   // A queue belongs to this surface only while the tile shows it: hiding the tile or
@@ -265,11 +263,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
     error => setProblem(errorMessage(error)),
   ), [api, isVisible, sessionId, uri]);
 
-  useEffect(() => () => {
-    held.current = [];
-    dragging.current = 0;
-    queue.close();
-  }, [queue]);
+  useEffect(() => () => queue.close(), [queue]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -356,7 +350,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
   const onPointer = (event: React.PointerEvent<HTMLCanvasElement>, pressed: boolean | null) => {
     const button = mouseButton(event.button);
     if (pressed === null) {
-      const at = surfacePoint(event, dragging.current > 0);
+      const at = surfacePoint(event, queue.dragging);
       if (at) queue.push({kind: 'mouseMove', x: at.point.x, y: at.point.y});
       return;
     }
@@ -367,31 +361,16 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
     if (pressed) {
       event.currentTarget.focus();
       event.currentTarget.setPointerCapture(event.pointerId);
-      dragging.current += 1;
-    } else {
-      dragging.current = Math.max(0, dragging.current - 1);
     }
     queue.push({kind: 'mouseButton', x: at.point.x, y: at.point.y, button, pressed, modifiers: modifiers(event)});
   };
 
   const onKey = (event: React.KeyboardEvent<HTMLCanvasElement>, pressed: boolean) => {
-    const input = keyInput(event, pressed, held.current);
-    if (!input) return;
-    event.preventDefault();
-    queue.push(input);
+    if (queue.key(event, pressed)) event.preventDefault();
   };
 
   // Losing focus or the pointer ends the gesture on the surface, whose own release never
   // arrives when the pointer is captured elsewhere or let go outside the canvas.
-  const releaseAll = () => {
-    held.current = [];
-    dragging.current = 0;
-    queue.releaseHeld();
-  };
-  const releasePointer = () => {
-    dragging.current = 0;
-    queue.releaseHeld(['button']);
-  };
 
   return (
     <VStack className="surfaces-body" gap={1} padding={2} minHeight={0}>
@@ -402,12 +381,12 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
         onPointerDown={event => onPointer(event, true)}
         onPointerUp={event => onPointer(event, false)}
         onPointerMove={event => onPointer(event, null)}
-        onPointerCancel={releasePointer}
-        onLostPointerCapture={releasePointer}
+        onPointerCancel={() => queue.releaseHeld('mouseButton')}
+        onLostPointerCapture={() => queue.releaseHeld('mouseButton')}
         onContextMenu={event => event.preventDefault()}
         onKeyDown={event => onKey(event, true)}
         onKeyUp={event => onKey(event, false)}
-        onBlur={releaseAll} />
+        onBlur={() => queue.releaseHeld()} />
       <Text type="supporting" color="secondary" hasTabularNumbers>
         {kindLabel(entry.server, entry.mode)}{size ? ` · ${size.width}×${size.height}` : ' · Waiting for the first frame…'}
         {entry.shared ? ' · Shared with every session' : ''}

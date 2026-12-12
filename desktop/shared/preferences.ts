@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export const MAX_RULE_BYTES = 256 * 1024;
 export const CHAT_LINE_LENGTH_MIN = 20;
@@ -17,8 +17,9 @@ export interface PreferencesDocument {text: string; revision: string | null}
 export interface RuleEdit {key: DocumentKey; revision: string | null; text: string | null}
 export interface PreferencesProject {token: string; label: string}
 export interface Selectors {candidates: string[]; fallbacks: string[]}
-export interface ModelRole extends Selectors {role: string}
-export interface ModelRoleEdit {role: string; before: Selectors; after: Selectors}
+export type ModelRole = ({role: string} & Selectors) | {role: string; error: string};
+export interface RoleInventory {target: string; roles: ModelRole[]}
+export interface ModelRoleEdit {target: string; role: string; before: Selectors; after: Selectors}
 
 export type BusySendMode = 'queue' | 'steer';
 
@@ -82,7 +83,7 @@ export interface PreferencesApi {
   preferencesDocuments(project: string | null, tab: DocumentTab): Promise<DocumentRow[]>;
   preferencesReadDocument(project: string | null, key: DocumentKey): Promise<PreferencesDocument>;
   preferencesEditRule(project: string | null, edit: RuleEdit): Promise<PreferencesDocument | null>;
-  preferencesModelRoles(): Promise<ModelRole[]>;
+  preferencesModelRoles(): Promise<RoleInventory>;
   preferencesEditModelRole(edit: ModelRoleEdit): Promise<void>;
   preferencesTools(): Promise<ConfiguredTools>;
   preferencesSettings(): Promise<PreferencesSettings>;
@@ -91,12 +92,7 @@ export interface PreferencesApi {
 
 const utf8 = new TextEncoder();
 
-function request<Args extends unknown[]>(name: keyof PreferencesApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
-  return {channel: `omgui:${name}`, parse(args) {
-    if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
-    return parse(args);
-  }};
-}
+const request = requestsFor<PreferencesApi>();
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid preferences argument');
@@ -168,8 +164,9 @@ function selectors(value: unknown): Selectors {
 }
 
 function modelRoleEdit(value: unknown): ModelRoleEdit {
-  const {role, before, after} = record(value);
-  return {role: identifier(role), before: selectors(before), after: selectors(after)};
+  const {target, role, before, after} = record(value);
+  if (typeof target !== 'string' || target.length !== 64 || /[^\da-f]/.test(target)) throw new TypeError('Invalid model role target');
+  return {target, role: identifier(role), before: selectors(before), after: selectors(after)};
 }
 
 function glowColor(value: unknown): value is string {

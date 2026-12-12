@@ -11,7 +11,7 @@ use omgui_trust::{GrantStore, Resource};
 use serde::{Deserialize, Serialize};
 
 use crate::notes::{require_project, valid_project};
-use crate::preferences::edit_sidebar_project;
+use crate::preferences::{digest, edit_sidebar_project};
 use crate::runtime::Lease;
 use crate::{operation_error, validate_session_id};
 
@@ -114,6 +114,7 @@ struct ProjectSessionDto {
 struct ProjectOverviewDto {
     name: String,
     cwd: Option<String>,
+    revision: String,
     instructions: String,
     pinned: Vec<PinnedFile>,
     digest_model: Option<String>,
@@ -123,6 +124,7 @@ struct ProjectOverviewDto {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectSettingsEditDto {
+    revision: String,
     instructions: String,
     pinned: Vec<PinnedFile>,
     digest_model: Option<String>,
@@ -168,10 +170,17 @@ fn map_project_session(row: SessionRow) -> ProjectSessionDto {
     }
 }
 
+// Only bind the fields this editor replaces. Folder, Notes and Jam have independent writers.
+fn settings_revision(settings: &ProjectSettings) -> String {
+    let fields = (&settings.instructions, &settings.pinned, &settings.digest_model);
+    digest(&serde_json::to_string(&fields).expect("project settings contain only strings and lists"))
+}
+
 fn map_project_overview(overview: ProjectOverview) -> ProjectOverviewDto {
     ProjectOverviewDto {
         name: overview.name,
         cwd: overview.cwd,
+        revision: settings_revision(&overview.settings),
         instructions: overview.settings.instructions,
         pinned: overview.settings.pinned,
         digest_model: overview.settings.digest_model,
@@ -383,6 +392,9 @@ async fn save_project_settings(data_dir: String, project: String, input_json: St
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
         require_project(lease, &store, &project)?;
         let current = store.load(&project).map_err(|error| operation_error("Load project settings", error))?;
+        if settings_revision(&current) != edit.revision {
+            return Err(Error::from_reason("Project settings changed. Refresh and review them before saving."));
+        }
         let updated = apply_project_settings_edit(current, edit);
         let library = match lease.app() {
             Some(app) => Arc::clone(app.library()),
@@ -439,6 +451,7 @@ mod tests {
             let folder = tempfile::tempdir_in(dir).unwrap();
             let saved = set_project_folder(dir.into(), project.into(), folder.path().to_str().unwrap().into()).await.unwrap();
             let edit = json!({
+                "revision": history["revision"],
                 "instructions": "Run the parser tests.\n",
                 "pinned": [{"path": " src/lib.rs ", "note": " Entry point "}, {"path": "src/lib.rs"}],
                 "digestModel": " @smol "
@@ -591,6 +604,7 @@ mod tests {
             jam: jam.clone(),
         };
         let edit = ProjectSettingsEditDto {
+            revision: settings_revision(&current),
             instructions: "New rules\n  ".into(),
             pinned: vec![
                 PinnedFile { path: " ".into(), note: Some("ignored".into()) },

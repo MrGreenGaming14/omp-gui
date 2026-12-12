@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import {peersRequests} from '../shared/peers';
 import {registerPeers, tailscaleLoginUrl, type PeersNative} from './peers';
 

@@ -1,21 +1,30 @@
-import {useCallback, useId, useState} from 'react';
+import {useCallback, useId, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {ModelRoles} from './PreferencesPanel';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
+import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type PollTarget, type SessionTarget} from './domainScreenControls';
 import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/domainScreens';
 
 const loadCatalog = () => window.omgui.modelsCatalog();
 const loadSettings = () => window.omgui.modelsSettings();
 const settingsStamp = () => window.omgui.modelsSettingsStamp();
 
-function Catalog(target: SessionTarget & {visible: boolean}) {
-  const resource = useDomainResource(loadCatalog, true, undefined, target.visible);
-  const readCurrent = useCallback(() => target.session && target.harness === 'omp'
-    ? window.omgui.sessionControls(target.session, target.harness, false) : Promise.resolve(null), [target.session, target.harness]);
-  const active = useDomainResource(readCurrent, target.session !== null && target.harness === 'omp');
+function CurrentSelection({session, screen, error, notice}: {
+  session: string; screen: PollTarget; error?: string; notice?: string;
+}) {
+  const read = useCallback(() => window.omgui.sessionControls(session, 'omp', false), [session]);
+  const active = useDomainResource(read, screen);
+  return <>
+    {active.value && <Text type="supporting">Current selection: {active.value.role ? `@${active.value.role}` : active.value.model ?? 'omp default'}</Text>}
+    <Feedback error={error ?? active.error} notice={notice} />
+  </>;
+}
+
+function Catalog(target: SessionTarget & {screen: PollTarget}) {
+  const resource = useDomainResource(loadCatalog, target.screen);
+  const session = target.harness === 'omp' ? target.session : null;
   const apply = useApplyModel(target);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
@@ -29,8 +38,8 @@ function Catalog(target: SessionTarget & {visible: boolean}) {
       <Button label="Refresh catalog" variant="ghost" size="sm" onClick={resource.reload} />
     </VStack>
     {!apply.enabled && <Text type="supporting">Select an omp session or choose omp for a new session to use a model from this catalog.</Text>}
-    {active.value && <Text type="supporting">Current selection: {active.value.role ? `@${active.value.role}` : active.value.model ?? 'omp default'}</Text>}
-    <Feedback error={apply.error ?? active.error} notice={apply.notice} />
+    {session ? <CurrentSelection key={session} session={session} screen={target.screen} error={apply.error} notice={apply.notice} />
+      : <Feedback error={apply.error} notice={apply.notice} />}
     <ResourceStatus error={resource.error} reload={resource.reload} loading={!resource.value} />
     {resource.value && (models.length || roles.length ? <ul className="preferences-list" aria-label="Available models and roles">
       {roles.map(role => <li key={`@${role.role}`}>
@@ -153,8 +162,8 @@ function HarnessForm({item, busy, change, revision}: {item: HarnessDefault; busy
   </form>;
 }
 
-function Settings({visible}: {visible: boolean}) {
-  const resource = useDomainResource(loadSettings, true, settingsStamp, visible);
+function Settings({screen}: {screen: PollTarget}) {
+  const resource = useDomainResource(loadSettings, screen, settingsStamp);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{error?: string; notice?: string}>({});
   const settings = resource.value;
@@ -172,7 +181,7 @@ function Settings({visible}: {visible: boolean}) {
     finally { setBusy(false); }
   };
   return <>
-    <ModelRoles revision={settings?.revision} />
+    <ModelRoles settings={settings} />
     <ResourceStatus error={resource.error} reload={resource.reload} loading={!settings} />
     {settings && <VStack gap={4}>
       <Feedback {...message} />
@@ -194,16 +203,17 @@ function Settings({visible}: {visible: boolean}) {
   </>;
 }
 
-export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached, visible}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean; visible: boolean}) {
+export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean}) {
+  const screen = useRef<HTMLElement>(null);
   const [page, setPage] = useState<'Catalog' | 'Model settings' | 'Accounts'>('Catalog');
-  return <Screen title="Models">
+  return <Screen title="Models" ref={screen}>
     <VStack className="preferences-actions" gap={2} role="group" aria-label="Models sections">
       <Button label="Catalog" variant={page === 'Catalog' ? 'secondary' : 'ghost'} aria-pressed={page === 'Catalog'} onClick={() => setPage('Catalog')} size="sm" />
       <Button label="Model settings" variant={page === 'Model settings' ? 'secondary' : 'ghost'} aria-pressed={page === 'Model settings'} onClick={() => setPage('Model settings')} size="sm" />
       <Button label="Accounts…" variant={page === 'Accounts' ? 'secondary' : 'ghost'} aria-pressed={isDetached ? page === 'Accounts' : undefined}
         size="sm" onClick={() => isDetached ? setPage('Accounts') : onOpenAccounts()} />
     </VStack>
-    {page === 'Catalog' ? <Catalog {...{session, harness, project, visible}} /> : page === 'Model settings' ? <Settings visible={visible} />
+    {page === 'Catalog' ? <Catalog {...{session, harness, project, screen}} /> : page === 'Model settings' ? <Settings screen={screen} />
       : <AccountsPanel />}
   </Screen>;
 }

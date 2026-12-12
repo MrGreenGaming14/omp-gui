@@ -3,13 +3,14 @@ import type {
   SaveDialogOptions, SaveDialogReturnValue, WebFrameMain,
 } from 'electron';
 import {
+  importedPolicyViolation,
+  isShellStep,
   parsePreparedButton,
   parseProfileCreateResult,
   parseProfileExportResult,
   parseProfileImportResult,
   parseProfilesSnapshot,
   profilesRequests,
-  type ButtonAction,
   type PreparedButton,
 } from '../shared/profiles';
 import type {DesktopHandle} from './feature-host';
@@ -71,13 +72,9 @@ interface ButtonPlan {
   /** The renderer URL at prepare time; a navigation invalidates the plan. */
   url: string;
   created: number;
-  origin: PreparedButton['origin'];
-  /** The native compiler's exact action list, retained as the host's authority. */
-  actions: readonly ButtonAction[];
-  /** The trusted working folder the native compiler retained for shell steps. */
-  shellCwd: string | null;
-  /** Shell action index to the exact command the native compiler retained. */
-  shells: ReadonlyMap<number, string>;
+  /** Retain the compiler's exact plan. Shell indexes refer to this list, not a
+   * filtered or renderer-supplied list; the native side owns the working folder. */
+  prepared: PreparedButton;
   /** Shell action indexes already run or reserved for a point-of-use approval. */
   used: Set<number>;
 }
@@ -85,28 +82,6 @@ interface ButtonPlan {
 /** A controller the host uses to attach real once-per-window cleanup hooks. */
 export interface ProfilesController {
   watchWindow(window: BrowserWindow): void;
-}
-
-const IMPORTED_ALLOWED_COMMAND = 'tab.diff';
-
-/** Mirrors the Rust runtime's imported command policy for a retained action. */
-function importedPolicyViolation(action: ButtonAction): string | null {
-  switch (action.kind) {
-    case 'command':
-      return action.value === IMPORTED_ALLOWED_COMMAND
-        ? null
-        : `Command \`${action.value}\` is not allowed for imported profiles.`;
-    case 'open':
-      return action.value === 'diff'
-        ? null
-        : `Command \`tab.${action.value}\` is not allowed for imported profiles.`;
-    case 'theme':
-      return `Command \`theme.${action.value}\` is not allowed for imported profiles.`;
-    case 'profile':
-      return `Command \`profile.${action.value}\` is not allowed for imported profiles.`;
-    default:
-      return null;
-  }
 }
 
 export function registerProfiles(
@@ -174,6 +149,15 @@ export function registerProfiles(
       release(planId);
       throw new Error('The button run no longer belongs to this window.');
     }
+    if (lease.prepared.origin === 'imported') {
+      for (const action of lease.prepared.actions) {
+        const violation = importedPolicyViolation(action);
+        if (violation) {
+          release(planId);
+          throw new Error(violation);
+        }
+      }
+    }
     return lease;
   }
 
@@ -212,9 +196,7 @@ export function registerProfiles(
     const prepared = parsePreparedButton(
       JSON.parse(await native.profilesPrepareButton(dataDir, slug, id, JSON.stringify(context))),
     );
-    const shells = new Map(prepared.actions.flatMap((action, index) =>
-      action.kind === 'shell' && action.value.trim() ? [[index, action.value] as const] : []));
-    if (shells.size > 0 && prepared.shellCwd === null) {
+    if (prepared.shellCwd === null && prepared.actions.some(isShellStep)) {
       release(prepared.id);
       throw new Error('The button run did not provide a safe shell folder.');
     }
@@ -232,49 +214,21 @@ export function registerProfiles(
       frame,
       url,
       created: now(),
-      origin: prepared.origin,
-      actions: prepared.actions,
-      shellCwd: prepared.shellCwd,
-      shells,
+      prepared,
       used: new Set(),
     });
     return prepared;
   });
 
-  handle(profilesRequests.profilesConfirmButton, async (window, planId) => {
-    const lease = leases.get(planId);
-    if (!lease || lease.windowId !== window.webContents.id) throw new Error('Unknown button run');
-    if (!windowReady(window, lease.frame) || lease.frame.url !== lease.url) {
-      release(planId);
-      throw new Error('The button run no longer belongs to this window.');
-    }
-    if (now() - lease.created >= ttlMs) {
-      release(planId);
-      throw new Error('The button run expired. Run the button again.');
-    }
-    if (lease.origin === 'imported') {
-      for (const action of lease.actions) {
-        const violation = importedPolicyViolation(action);
-        if (violation) {
-          release(planId);
-          throw new Error(violation);
-        }
-      }
-    }
-    return {
-      id: planId,
-      origin: lease.origin,
-      actions: [...lease.actions],
-      shellCwd: lease.shellCwd,
-    };
-  });
+  handle(profilesRequests.profilesConfirmButton, async (window, planId) =>
+    leaseFor(window, planId).prepared);
 
   handle(profilesRequests.profilesRunButtonShell, async (window, planId, index) => {
     const lease = leaseFor(window, planId);
-    const command = lease.shells.get(index);
-    if (command === undefined) throw new Error('That step is not a shell command in this button run.');
+    const action = lease.prepared.actions[index];
+    if (!action || !isShellStep(action)) throw new Error('That step is not a shell command in this button run.');
     if (lease.used.has(index)) throw new Error('That shell step already ran or is waiting for approval.');
-    const shown = shownShellCommand(command);
+    const shown = shownShellCommand(action.value);
     if (shown === null) {
       release(planId);
       throw new Error('That shell step is too long to confirm. Shorten the command or move it into a script file.');
@@ -289,7 +243,7 @@ export function registerProfiles(
       cancelId: 1,
       noLink: true,
       message: 'Run this shell command?',
-      detail: `${shown}\n\nWorking folder: ${lease.shellCwd ?? ''}\n\nThis runs outside Oh My GUI.`,
+      detail: `${shown}\n\nWorking folder: ${lease.prepared.shellCwd ?? ''}\n\nThis runs outside Oh My GUI.`,
     };
     let response: number;
     try {

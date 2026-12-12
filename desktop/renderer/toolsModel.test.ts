@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import type {PeerRow, PluginDetails, PluginRow, ProviderStatus, RemoteHostRow, ServerRow, ToolRow} from '../shared/tools';
 import {
   addAllowedPath, actionFor, availabilityLabel, choosesScope, groupCatalogs, hasComponent, hostSummary, installedLabel,
-  parseSshHosts, peerMatrix, pluginVisible, sandboxEmptyText, serverStatus, serverToolState, shownServers, NO_FILTERS,
+  detailKey, parseSshHosts, peerMatrix, shownPlugins, sandboxEmptyText, serverStatus, serverToolState, shownServers, NO_FILTERS,
 } from './toolsModel';
 
 function tool(name: string, enabled = true): ToolRow {
@@ -51,10 +51,12 @@ test('an error server shows its message and only a running server is ok', () => 
   assert.equal(availabilityLabel(undefined), 'Checking…');
 });
 
-test('allowed paths must be absolute or home relative and appear once', () => {
-  assert.deepEqual(addAllowedPath(['/srv'], ' ~/project '), {paths: ['/srv', '~/project']});
+test('allowed paths must be absolute, have no parent segments and appear once', () => {
+  assert.deepEqual(addAllowedPath(['/srv'], ' /work/..cache '), {paths: ['/srv', '/work/..cache']});
   assert.deepEqual(addAllowedPath(['/srv'], '/srv'), {error: 'path is already allowed'});
-  assert.deepEqual(addAllowedPath([], 'srv'), {error: "path must start with '/' or '~'"});
+  for (const path of ['srv', '~/project', '/srv/..', '/srv/../other']) {
+    assert.deepEqual(addAllowedPath([], path), {error: 'Use an absolute path without “..” segments.'});
+  }
   assert.deepEqual(addAllowedPath([], '  '), {error: 'required'});
 });
 
@@ -86,29 +88,45 @@ test('plugin filters use row metadata, inspected components and the shared searc
     name: 'Formatter', publisher: 'Acme', description: 'Formats code', catalog: 'main', installed: 'enabled', details: inspected,
   });
   const missing = row('linter', {name: 'Linter', catalog: 'main', installed: 'no'});
-  assert.equal(pluginVisible(plugin, NO_FILTERS, '', undefined), true);
-  assert.equal(pluginVisible(plugin, {...NO_FILTERS, state: 'missing'}, '', undefined), false);
-  assert.equal(pluginVisible(missing, {...NO_FILTERS, state: 'installed'}, '', undefined), false);
-  assert.equal(pluginVisible(plugin, {...NO_FILTERS, catalog: 'other'}, '', undefined), false);
-  assert.equal(pluginVisible(plugin, {...NO_FILTERS, component: 'skill'}, '', undefined), true);
-  assert.equal(pluginVisible(plugin, {...NO_FILTERS, component: 'lsp'}, '', undefined), false);
+  const search = (filters = NO_FILTERS, query = '') => shownPlugins('omp', [plugin], [missing], filters, query, {});
+  assert.deepEqual(search().rows, [plugin]);
+  assert.deepEqual(search({...NO_FILTERS, state: 'missing'}).rows, []);
+  assert.deepEqual(search({...NO_FILTERS, state: 'installed'}).groups, []);
+  assert.deepEqual(search({...NO_FILTERS, catalog: 'other'}).rows, []);
+  assert.deepEqual(search({...NO_FILTERS, component: 'skill'}).rows, [plugin]);
+  assert.deepEqual(search({...NO_FILTERS, component: 'lsp'}).rows, []);
+  assert.deepEqual(search(NO_FILTERS, 'acme').rows, [plugin]);
+  assert.deepEqual(search(NO_FILTERS, 'unrelated').rows, []);
   // A row read from an unfiltered listing answers the component filter from details loaded later.
   const uninspected = {...plugin, details: null};
-  assert.equal(pluginVisible(uninspected, {...NO_FILTERS, component: 'skill'}, '', inspected), true);
-  assert.equal(pluginVisible(uninspected, {...NO_FILTERS, component: 'skill'}, '', undefined), false);
-  assert.equal(pluginVisible(plugin, NO_FILTERS, 'acme', undefined), true);
-  assert.equal(pluginVisible(plugin, NO_FILTERS, 'unrelated', undefined), false);
+  const skills = {...NO_FILTERS, component: 'skill'};
+  const read = {[detailKey('omp', plugin)]: {value: inspected}};
+  assert.deepEqual(shownPlugins('omp', [uninspected], [], skills, '', read).rows, [uninspected]);
+  assert.deepEqual(shownPlugins('omp', [uninspected], [], skills, '', {}).rows, []);
   assert.equal(hasComponent(undefined, 'skill'), undefined);
   assert.equal(hasComponent(details([extension('skill')]), 'skill'), true);
   assert.equal(installedLabel({...plugin, installed: 'disabled'}), 'installed, disabled');
 });
 
+test('component totals only count uninspected matches and distinguish scopes before paging', () => {
+  const local = row('tools', {scope: 'project'});
+  const global = row('tools', {scope: 'user'});
+  const inspected = {[detailKey('omp', local)]: {value: details([extension('skill')])}};
+  const skills = {...NO_FILTERS, component: 'skill'};
+  const other = row('other');
+  const rule = row('tools-rules', {details: details([extension('rule')])});
+  const result = shownPlugins('omp', [global, other], [local, rule, other], skills, 'tools', inspected);
+  assert.deepEqual(result, {rows: [], groups: [{name: 'Other', rows: [local]}], uninspected: 1});
+  assert.deepEqual(shownPlugins('claude', [local], [], skills, '', inspected), {rows: [], groups: [], uninspected: 1});
+});
+
 test('a configured OpenCode package is discoverable without claiming it was loaded', () => {
   const configured = row('@sample/plugin@1.0.0', {installed: 'configured', scope: 'project', catalog: 'npm'});
   assert.match(installedLabel(configured), /load not verified/);
-  assert.equal(pluginVisible(configured, {...NO_FILTERS, state: 'configured'}, '@sample/plugin', undefined), true);
-  assert.equal(pluginVisible(configured, {...NO_FILTERS, state: 'installed'}, '', undefined), false);
-  assert.equal(pluginVisible(configured, {...NO_FILTERS, state: 'missing'}, '', undefined), false);
+  assert.deepEqual(shownPlugins('opencode', [configured], [], {...NO_FILTERS, state: 'configured'}, '@sample/plugin', {}).rows, [configured]);
+  for (const state of ['installed', 'missing'] as const) {
+    assert.deepEqual(shownPlugins('opencode', [configured], [], {...NO_FILTERS, state}, '', {}).rows, []);
+  }
 });
 
 test('actions pick the scope their harness supports before anything is previewed', () => {

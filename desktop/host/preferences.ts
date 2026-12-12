@@ -1,7 +1,7 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {randomUUID} from 'node:crypto';
 import {realpath} from 'node:fs/promises';
-import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type ModelRole,
+import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type RoleInventory,
   type PreferencesDocument, type PreferencesProject, type PreferencesSettings} from '../shared/preferences';
 import type {DesktopHandle} from './feature-host';
 
@@ -73,7 +73,7 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
     }
     return nativeJson<PreferencesDocument>(await native.preferencesEditRule(dataDir, projectPath(window, project), JSON.stringify(edit)));
   });
-  handle(requests.preferencesModelRoles, async () => nativeJson<ModelRole[]>(await native.preferencesModelRoles(dataDir)));
+  handle(requests.preferencesModelRoles, async () => nativeJson<RoleInventory>(await native.preferencesModelRoles(dataDir)));
   handle(requests.preferencesEditModelRole, (_window, change) => native.preferencesEditModelRole(dataDir, JSON.stringify(change)));
   handle(requests.preferencesTools, async () => nativeJson<ConfiguredTools>(await native.preferencesTools(dataDir)));
   handle(requests.preferencesSettings, async () => nativeJson<PreferencesSettings>(await native.preferencesSettings(dataDir)));

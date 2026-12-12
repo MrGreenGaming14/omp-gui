@@ -1,4 +1,4 @@
-import {setTimeout as delay} from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import type {SessionChanges} from '../shared/api';
 import {parseSessionChanges, type SessionChangesMessage} from '../shared/ipc';
 
@@ -34,13 +34,18 @@ export function startSessionChanges(
           await emit(null);
         }
         try {
-          await delay(1_000, undefined, {ref: false, signal: stop.signal});
+          await timers.setTimeout(1_000, undefined, {ref: false, signal: stop.signal});
         } catch (error) {
           if (!stop.signal.aborted) throw error;
         }
         continue;
       }
       if (stop.signal.aborted) return;
+      // A fresh watch has no earlier cursor, even if the service reports no edits.
+      // Always wake subscribers waiting for startup or recovery.
+      if (cursor === null && !changes.resync) {
+        changes = {cursor: changes.cursor, resync: true, changed: [], removed: changes.removed};
+      }
       cursor = changes.cursor;
       unavailable = false;
       if (changes.resync || changes.changed.length || changes.removed.length) await emit(changes);

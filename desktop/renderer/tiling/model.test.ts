@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {ProfileLayout} from '../../shared/profiles';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, electronLayoutToProfileLayout, isBuiltinTile,
-  isLayoutEdit, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout, profileLayoutForSave, profileLayoutToElectronLayout,
-  profileTabToTile, reducer, TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
-} from './model';
+  BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
+  type LayoutState, type Pane, type Split, type Tile, type Tree,
+} from '../../shared/layout';
+import {TILE_CATALOG} from './catalog';
+import {adjacentPaneInDirection, reducer, updateLayout, type LayoutAction} from './model';
+import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, profileTabToTile} from './profileLayout';
 
 function pane(tree: Tree): Pane {
   assert.ok(tree.type === 'pane');
@@ -289,17 +291,13 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.deepEqual(BUILTIN_TILES, TILE_CATALOG.map(entry => entry.id));
+  assert.equal(new Set(BUILTIN_TILES).size, BUILTIN_TILES.length);
   for (const requiredId of ['agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'sandbox', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
     assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
   }
-  const ids = new Set<string>();
-  for (const entry of TILE_CATALOG) {
-    assert.ok(!ids.has(entry.id), `duplicate catalog id: ${entry.id}`);
-    ids.add(entry.id);
-    assert.ok(isBuiltinTile(entry.id), entry.id);
-    assert.ok(typeof entry.title === 'string' && entry.title.trim().length > 0, `missing title for ${entry.id}`);
-    assert.ok(typeof entry.icon === 'string' && entry.icon.trim().length > 0, `missing icon for ${entry.id}`);
+  for (const id of BUILTIN_TILES) {
+    assert.ok(TILE_CATALOG[id].title.trim(), `missing title for ${id}`);
+    assert.ok(TILE_CATALOG[id].icon.trim(), `missing icon for ${id}`);
   }
   assert.equal(LEGACY_TILE_IDS['screen.decisions'], 'decisions');
   for (const [alias, target] of Object.entries(LEGACY_TILE_IDS)) {
@@ -724,23 +722,46 @@ test('the Electron layout converts back to profile tabs, hidden anchors and no d
   });
 });
 
-test('leaving an untouched profile stores no layout, while an edited one does', () => {
-  const state = defaultLayout();
-  assert.equal(profileLayoutForSave(state, false), undefined);
-  assert.equal(profileLayoutForSave(undefined, true), undefined);
-  assert.deepEqual(profileLayoutForSave(state, true), electronLayoutToProfileLayout(state));
+test('revealing a docked tile never overwrites unsupported profile tabs or detached windows', () => {
+  const layout = profileLayoutToElectronLayout({
+    main: {tabs: ['chat', 'future.view', 'notes'], active: 0},
+    hidden: [], windows: [{tab: 'files', width: 900, height: 700}],
+  });
+  assert.equal(profileLayoutForSave(undefined), undefined);
+  const revealed = updateLayout({layout, dirty: false}, {type: 'open', pane: layout.focus, tile: 'notes'});
+  assert.equal(pane(revealed.layout.root).active, 'notes');
+  assert.equal(profileLayoutForSave(revealed), undefined);
+  const locked = updateLayout(revealed, {type: 'lock'});
+  const focused = updateLayout(locked, {type: 'open', tile: 'files'});
+  assert.equal(pane(focused.layout.root).active, 'files');
+  assert.equal(profileLayoutForSave(focused), undefined);
+  assert.equal(updateLayout(focused, {type: 'open', tile: 'terminal'}), focused);
 });
 
-test('only structural layout actions count as a profile layout change', () => {
-  const viewActions: LayoutAction[] = [
-    {type: 'focus', pane: 'chat'}, {type: 'maximize', pane: 'chat'}, {type: 'lock'},
-    {type: 'select', pane: 'chat', tile: 'files'},
-  ];
-  const editActions: LayoutAction[] = [
-    {type: 'open', pane: 'chat', tile: 'files'}, {type: 'close', tile: 'files'},
-    {type: 'resize', split: 'workspace', ratio: 0.5}, {type: 'hide', pane: 'chat'},
-    {type: 'restore', pane: 'files'}, {type: 'reset'},
-  ];
-  for (const action of viewActions) assert.equal(isLayoutEdit(action), false, action.type);
-  for (const action of editActions) assert.equal(isLayoutEdit(action), true, action.type);
+test('only structural changes are saved, and navigation after an edit keeps the edit', () => {
+  const layout = reducer(defaultLayout(), {type: 'open', tile: 'notes'});
+  const dropped = updateLayout({layout, dirty: false}, {
+    type: 'move', pane: 'chat', tile: 'chat', zone: 'center', before: 'notes',
+  });
+  assert.equal(pane(split(dropped.layout.root).second).active, 'chat');
+  assert.equal(profileLayoutForSave(dropped), undefined);
+  const maximized = updateLayout(dropped, {type: 'maximize', pane: 'chat'});
+  const revealed = updateLayout(maximized, {type: 'open', pane: 'chat', tile: 'sidebar'});
+  assert.equal(revealed.layout.focus, 'sidebar');
+  assert.equal(revealed.layout.maximized, null);
+  assert.equal(profileLayoutForSave(revealed), undefined);
+  const added = updateLayout(revealed, {type: 'open', tile: 'files'});
+  const selected = updateLayout(added, {type: 'select', pane: 'chat', tile: 'notes'});
+  assert.deepEqual(profileLayoutForSave(selected)?.main, {
+    split: 'row', ratio: split(layout.root).ratio,
+    a: {tabs: ['sidebar', 'files'], active: 1}, b: {tabs: ['chat', 'notes'], active: 1},
+  });
+});
+
+test('opening a hidden stack is a structural change and obeys the layout lock', () => {
+  const layout = reducer(defaultLayout(), {type: 'hide', pane: 'sidebar'});
+  const locked = updateLayout({layout, dirty: false}, {type: 'lock'});
+  assert.equal(updateLayout(locked, {type: 'open', tile: 'sidebar'}), locked);
+  const restored = updateLayout({layout, dirty: false}, {type: 'open', tile: 'sidebar'});
+  assert.deepEqual(profileLayoutForSave(restored), electronLayoutToProfileLayout(defaultLayout()));
 });

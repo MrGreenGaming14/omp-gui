@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import type {ProfileButton} from '../shared/profiles';
 import {registerProfiles, shownShellCommand, type ButtonPlanOptions, type ProfileDialogs, type ProfilesNative} from './profiles';
 
@@ -499,6 +499,22 @@ test('imported confirmation denies disallowed commands and releases the plan', a
     assert.deepEqual(profilesFinishButton.mock.calls[0].arguments, ['/data', 'plan-1']);
     await assert.rejects(call('profilesConfirmButton', 'plan-1'), /Unknown button run/);
   }
+});
+
+test('a shell request cannot bypass a denied imported plan by skipping confirmation', async () => {
+  const showMessageBox = mock.fn(async () => ({response: 0, checkboxChecked: false}));
+  const profilesRunButtonShell = mock.fn(async () => null);
+  const {call} = setup({
+    profilesPrepareButton: async () => prepared([
+      {kind: 'shell', value: 'echo hi'}, {kind: 'command', value: 'session.new'},
+    ], '/tmp/work', 'imported'),
+    profilesRunButtonShell,
+  }, {showMessageBox});
+  await call('profilesPrepareButton', 'work', 'run', context);
+  await assert.rejects(call('profilesRunButtonShell', 'plan-1', 0), /not allowed for imported/);
+  assert.equal(showMessageBox.mock.callCount(), 0);
+  assert.equal(profilesRunButtonShell.mock.callCount(), 0);
+  await assert.rejects(call('profilesConfirmButton', 'plan-1'), /Unknown button run/);
 });
 
 test('imported confirmation allows the Diff command and denies after expiry or navigation', async () => {

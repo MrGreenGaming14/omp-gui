@@ -1,3 +1,4 @@
+import {requestsFor} from './request';
 // One face per distinct resolved style, indexed by interaction mask:
 // selected=1, hover=2, pressed=4, focus=8, disabled=16 (alone or selected).
 export interface ThemeRecipe {
@@ -31,9 +32,8 @@ export interface ThemeApi {
   themeEdit(edit: ThemeEdit): Promise<void>;
 }
 
-function parseEdit(args: readonly unknown[]): [ThemeEdit] {
-  const action = args[0];
-  if (args.length !== 1 || !action || typeof action !== 'object' || Array.isArray(action)) throw new TypeError('Expected one theme edit');
+function parseEdit([action]: readonly unknown[]): [ThemeEdit] {
+  if (!action || typeof action !== 'object' || Array.isArray(action)) throw new TypeError('Expected one theme edit');
   const e = action as Record<string, unknown>;
   const id = typeof e.id === 'string' && e.id.length <= 128 && /^[a-z0-9-]+$/.test(e.id) ? e.id : null;
   const name = typeof e.name === 'string' && e.name.trim().length > 0 && e.name.length <= 256 && !e.name.includes('\0') ? e.name : null;
@@ -53,12 +53,15 @@ function parseEdit(args: readonly unknown[]): [ThemeEdit] {
   }
   throw new TypeError('Invalid theme edit');
 }
+
+const request = requestsFor<ThemeApi>();
+
 export const themeRequests = {
-  themeRead: {channel: 'omgui:themeRead', parse(args: readonly unknown[]): [boolean, string?] {
+  themeRead: {channel: 'omgui:themeRead' as const, parse(args: readonly unknown[]): [boolean, string?] {
     const [dark, revision] = args;
     if (args.length < 1 || args.length > 2 || typeof dark !== 'boolean' ||
       !(revision === undefined || (typeof revision === 'string' && revision.length <= 256))) throw new TypeError('Invalid theme read');
     return revision === undefined ? [dark] : [dark, revision];
   }},
-  themeEdit: {channel: 'omgui:themeEdit', parse: parseEdit},
+  themeEdit: request('themeEdit', 1, parseEdit),
 };

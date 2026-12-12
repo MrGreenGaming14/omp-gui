@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import {externalLink, registerSurfaces, type SurfacesNative} from './surfaces';
 
 type Handler = (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>;

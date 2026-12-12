@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {AccountLoginState, AccountProviderEntry} from '../shared/accounts';
+import {setImmediate as settle} from 'node:timers/promises';
+import type {AccountCredential, AccountLoginState, AccountProviderEntry, AccountsApi} from '../shared/accounts';
 import {
-  applyCredentialsResult, applyLoginUpdate, applySignOutResult, beginRemoveCredential,
-  beginSignOut, createAccountsState, groupProviders, markLoginCancelled, providerKeyId,
-  providerPresentation, reconcileProviders, removalActionLabel, signInActionLabel, startLoginState,
+  AccountsStore, groupProviders, providerKeyId, providerPresentation, removalActionLabel, signInActionLabel,
 } from './accountsModel';
 
 const ompAnthropic: AccountProviderEntry = {
@@ -61,73 +60,191 @@ test('groups providers in harness order and computes status and action labels', 
   assert.equal(removalActionLabel(apiKeyEntry), null);
 });
 
-test('login updates track phase, cancellation, and optimistic signed-in status', () => {
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return {promise, resolve};
+}
+
+function accounts(overrides: Partial<AccountsApi>) {
+  const unexpected = async (): Promise<never> => assert.fail('Unexpected account operation');
+  return new AccountsStore({
+    accountsList: async () => [claudeEntry],
+    accountsLogin: unexpected,
+    accountsLoginUpdates: unexpected,
+    accountsLoginCancel: unexpected,
+    accountsLoginInput: unexpected,
+    accountsLoginCopyUrl: unexpected,
+    accountsLoginOpenUrl: unexpected,
+    accountsCredentials: unexpected,
+    accountsSignOut: unexpected,
+    ...overrides,
+  });
+}
+
+test('login updates track phase, cancellation, and optimistic signed-in status', async () => {
   const key = ompAnthropic.key;
   const id = providerKeyId(key);
   const signedOut: AccountProviderEntry = {...ompAnthropic, auth: {kind: 'login', signedIn: false, account: null}};
-  let state = createAccountsState([signedOut]);
-  assert.equal(signInActionLabel(signedOut, undefined), 'Sign in');
-
-  state = startLoginState(state, key, loginBase);
-  assert.equal(signInActionLabel(signedOut, state.logins[id]), null);
-
-  state = applyLoginUpdate(state, key, {...loginBase, seq: 2, phase: 'browser', displayUrl: 'https://auth.example'});
-  assert.equal(state.logins[id].phase, 'browser');
+  const nextLogin = {...loginBase, sessionId: 'fedcba9876543210fedcba9876543210'};
+  const browser = deferred<AccountLoginState>();
+  const late = deferred<AccountLoginState>();
+  const success = deferred<AccountLoginState>();
+  const reload = deferred<AccountProviderEntry[]>();
+  const cancelled: string[] = [];
+  const sessions = [loginBase, nextLogin];
+  let reads = 0;
+  const store = accounts({
+    accountsList: async () => reads++ === 0 ? [signedOut] : reload.promise,
+    accountsLogin: async () => sessions.shift()!,
+    accountsLoginUpdates: (session, seq) => session === nextLogin.sessionId
+      ? success.promise : seq === 1 ? browser.promise : late.promise,
+    accountsLoginCancel: async session => { cancelled.push(session); },
+  });
+  const flow = () => store.getState().flows[id];
+  const leave = store.subscribe(() => {});
+  await settle();
+  assert.equal(signInActionLabel(signedOut, flow()), 'Sign in');
+  await store.start(signedOut, 'login');
+  assert.equal(signInActionLabel(signedOut, flow()), null);
+  browser.resolve({...loginBase, seq: 2, phase: 'browser', displayUrl: 'https://auth.example'});
+  await settle();
+  assert.equal(flow()?.phase, 'browser');
 
   // Local cancellation ignores late non-cancelled updates for the same session.
-  state = markLoginCancelled(state, key);
-  assert.equal(signInActionLabel(signedOut, state.logins[id]), 'Sign in');
-  state = applyLoginUpdate(state, key, {...loginBase, seq: 3, phase: 'succeeded', account: 'Alice'});
-  assert.equal(state.logins[id].phase, 'cancelled');
+  store.close(id, flow()!);
+  assert.deepEqual(cancelled, [loginBase.sessionId]);
+  assert.equal(signInActionLabel(signedOut, flow()), 'Sign in');
+  late.resolve({...loginBase, seq: 3, phase: 'succeeded', account: 'Alice'});
+  await settle();
+  assert.equal(flow()?.phase, 'cancelled');
+  assert.deepEqual(store.getState().providers, [signedOut]);
 
   // A new login session succeeding updates the provider row optimistically.
-  const nextLogin: AccountLoginState = {...loginBase, sessionId: 'fedcba9876543210fedcba9876543210', seq: 1};
-  state = startLoginState(state, key, nextLogin);
-  state = applyLoginUpdate(state, key, {...nextLogin, seq: 2, phase: 'succeeded', account: 'Alice'});
-  assert.equal(signInActionLabel(state.providers[0], state.logins[id]), 'Sign in again');
-  assert.deepEqual(state.providers[0].auth, {kind: 'login', signedIn: true, account: 'Alice'});
+  await store.start(signedOut, 'login');
+  success.resolve({...nextLogin, seq: 2, phase: 'succeeded', account: 'Alice'});
+  await settle();
+  const {providers} = store.getState();
+  assert.equal(signInActionLabel(providers[0], flow()), 'Sign in again');
+  assert.deepEqual(providers[0].auth, {kind: 'login', signedIn: true, account: 'Alice'});
+  assert.equal(reads, 2);
+  reload.resolve(providers);
+  leave();
 });
 
-test('replacing provider identity invalidates pending sign-out confirmation and ignores stale replies', () => {
+test('replacing provider identity invalidates pending sign-out confirmation and ignores stale replies', async () => {
   const key = claudeEntry.key;
   const id = providerKeyId(key);
-  let state = createAccountsState([claudeEntry]);
-
-  const started = beginSignOut(state, key)!;
-  state = started.state;
-  state = applyCredentialsResult(state, key, started.request, {
-    ok: true,
-    credentials: [{ticket: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', label: 'Alice', detail: 'CLI', active: true}],
+  let entry = claudeEntry;
+  const removal = deferred<{remainingSource: string | null}>();
+  const removed: string[] = [];
+  const tickets = ['a'.repeat(32), 'b'.repeat(32)];
+  let index = 0;
+  const store = accounts({
+    accountsList: async () => [entry],
+    accountsCredentials: async () => [{ticket: tickets[index++], label: entry.name, detail: 'CLI', active: true}],
+    accountsSignOut: (_, ticket) => {
+      removed.push(ticket);
+      return removal.promise;
+    },
   });
-  assert.equal(state.signOuts[id]?.phase, 'confirm');
+  const leave = store.subscribe(() => {});
+  const flow = () => store.getState().flows[id];
+  await settle();
+  await store.start(entry, 'signOut');
+  const first = flow()!;
+  assert.equal(first.phase, 'confirm');
 
   // Identity unchanged -> confirmation stays open.
-  state = reconcileProviders(state, [claudeEntry]);
-  assert.equal(state.signOuts[id]?.phase, 'confirm');
+  await store.refresh();
+  assert.equal(flow()?.phase, 'confirm');
 
   // Identity changed -> confirmation is invalidated.
-  state = reconcileProviders(state, [{...claudeEntry, auth: {kind: 'login', signedIn: true, account: 'Bob'}}]);
-  assert.equal(state.signOuts[id], undefined);
-  assert.equal(beginRemoveCredential(state, key, started.request, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), null);
+  entry = {...claudeEntry, auth: {kind: 'login', signedIn: true, account: 'Bob'}};
+  await store.refresh();
+  assert.equal(flow(), undefined);
+  await store.remove(key, first, tickets[0]);
+  assert.deepEqual(removed, []);
 
   // Residual auth warning survives provider reload while removing.
-  const second = beginSignOut(state, key)!;
-  state = second.state;
-  state = applyCredentialsResult(state, key, second.request, {
-    ok: true,
-    credentials: [{ticket: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', label: 'Bob', detail: 'CLI', active: true}],
-  });
-  state = beginRemoveCredential(state, key, second.request, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')!;
-  state = reconcileProviders(state, [{...claudeEntry, auth: {kind: 'login', signedIn: false, account: null}}]);
-  assert.equal(state.signOuts[id]?.phase, 'removing');
+  await store.start(entry, 'signOut');
+  const second = flow()!;
+  await store.remove(key, second, tickets[0]);
+  assert.deepEqual(removed, []);
+  const done = store.remove(key, second, tickets[1]);
+  entry = {...claudeEntry, auth: {kind: 'login', signedIn: false, account: null}};
+  await store.refresh();
+  assert.equal(flow()?.phase, 'removing');
 
   // Stale request result is ignored; matching request completes with warning.
-  state = applySignOutResult(state, key, started.request, {ok: true, remainingSource: null});
-  assert.equal(state.signOuts[id]?.phase, 'removing');
-  state = applySignOutResult(state, key, second.request, {ok: true, remainingSource: 'ANTHROPIC_API_KEY'});
-  assert.deepEqual(state.signOuts[id], {
+  await store.remove(key, first, tickets[0]);
+  await store.remove(key, second, tickets[1]);
+  assert.deepEqual(removed, [tickets[1]]);
+  assert.equal(flow()?.phase, 'removing');
+  removal.resolve({remainingSource: 'ANTHROPIC_API_KEY'});
+  await done;
+  assert.deepEqual(flow(), {
     phase: 'done',
     message: 'Sign in removed; still signed in through ANTHROPIC_API_KEY',
     tone: 'warn',
   });
+  leave();
+});
+
+test('two views share a login, pause on last close and resume from the latest sequence', async () => {
+  const replies = [deferred<AccountLoginState>(), deferred<AccountLoginState>(), deferred<AccountLoginState>()];
+  const sequences: (number | null)[] = [];
+  let logins = 0;
+  const store = accounts({
+    accountsLogin: async () => { logins++; return loginBase; },
+    accountsLoginUpdates: (_, seq) => {
+      const reply = replies[sequences.length];
+      sequences.push(seq);
+      return reply.promise;
+    },
+  });
+  const settings = store.subscribe(() => {});
+  const models = store.subscribe(() => {});
+  await settle();
+  await Promise.all([store.start(claudeEntry, 'login'), store.start(claudeEntry, 'login'), store.start(claudeEntry, 'signOut')]);
+  assert.equal(logins, 1);
+  assert.deepEqual(sequences, [1]);
+  settings();
+  replies[0].resolve({...loginBase, phase: 'browser', seq: 3});
+  await settle();
+  assert.deepEqual(sequences, [1, 3]);
+  models();
+  replies[1].resolve({...loginBase, seq: 2});
+  await settle();
+  assert.deepEqual(sequences, [1, 3]);
+  const close = store.subscribe(() => {});
+  await settle();
+  assert.deepEqual(sequences, [1, 3, 3]);
+  const id = providerKeyId(claudeEntry.key);
+  assert.equal(store.getState().flows[id]?.phase, 'browser');
+  replies[2].resolve({...loginBase, seq: 4, phase: 'failed', error: 'Offline'});
+  await settle();
+  assert.equal(signInActionLabel(claudeEntry, store.getState().flows[id]), 'Retry');
+  close();
+});
+
+test('discarding a credential review ignores late reads and invalidates remaining tickets on last close', async () => {
+  const first = deferred<AccountCredential[]>();
+  const credential = {ticket: 'a'.repeat(32), label: 'Alice', detail: 'CLI', active: true};
+  let reads = 0;
+  const store = accounts({accountsCredentials: async () => reads++ === 0 ? first.promise : [credential]});
+  const id = providerKeyId(claudeEntry.key);
+  const leave = store.subscribe(() => {});
+  await settle();
+  const reading = store.start(claudeEntry, 'signOut');
+  store.close(id, store.getState().flows[id]!);
+  const retry = store.start(claudeEntry, 'signOut');
+  assert.equal(reads, 1);
+  first.resolve([]);
+  await reading;
+  await retry;
+  assert.equal(reads, 2);
+  assert.deepEqual(store.getState().flows[id], {phase: 'confirm', credentials: [credential]});
+  leave();
+  assert.equal(store.getState().flows[id], undefined);
 });

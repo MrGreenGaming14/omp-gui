@@ -16,7 +16,7 @@ export function registerProjectTools(handle: DesktopHandle, native: ProjectTools
   handle(requests.readProjectFile, async (_, session, segments) => readProjectFile(native, await root(session), segments));
   handle(requests.searchProjectFiles, async (_, session, query) => {
     const folder = await native.sessionProjectRoot(dataDir, session, true).catch(() => null);
-    return folder === null ? {status: 'unavailable'} : searchProjectFiles(native, folder, query);
+    return folder === null ? {status: 'unavailable'} as const : searchProjectFiles(native, folder, query);
   });
   handle(requests.projectDiff, async (_, session) => readProjectDiff(await root(session), native));
   handle(requests.terminalStart, async (window, session, id) => terminals.start(window.webContents.id, session, id,

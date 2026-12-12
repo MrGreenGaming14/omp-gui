@@ -34,13 +34,44 @@ test('structured agent edits use a folder grant rather than a path, and reject a
     const change = JSON.parse(input);
     assert.deepEqual(change.draft.model, ['@smol', 'test/model']);
     assert.equal(change.draft.body, 'Check sources.');
-    return JSON.stringify({listing: {agents: [{...change.draft, ...agent, scope: 'project', enabled: true}], problems: []}, selected: agent.id});
+    return JSON.stringify({listing: {agents: [{...agent, name: draft.name, scope: 'project', enabled: true}], problems: []}, selected: agent.id, draft});
   }});
   const edit = {kind: 'save', base: agent, template: null, replace: null, draft} as const;
   await assert.rejects(api.agentDefinitionEdit({session: null, projectToken: '/arbitrary/path'}, edit), /Invalid/);
   await assert.rejects(api.agentDefinitionEdit({session: null, projectToken: '12345678-1234-1234-1234-123456789abd'}, edit), /Choose the project folder/);
   const saved = await api.agentDefinitionEdit({session: null, projectToken: '12345678-1234-1234-1234-123456789abc'}, edit);
   assert.equal(saved?.listing.agents[0]?.scope, 'project');
+  assert.deepEqual(saved?.draft, draft);
+});
+
+test('routing follows the protected session folder, not an editor grant or its disabled namesake', async () => {
+  const api = fixture({
+    sessionProjectRoot: async (_, session, protect) => {
+      assert.equal(protect, true);
+      if (session === 'unknown') throw Error('No registered folder');
+      return '/session-project';
+    },
+    agentDefinitions: async (_, folder) => {
+      assert.equal(folder, '/authorized-project');
+      return JSON.stringify({agents: [{...agent, name: draft.name, scope: 'project', enabled: false}], problems: []});
+    },
+    agentDefinitionDraft: async (_, folder, ref) => {
+      assert.equal(folder, '/authorized-project');
+      assert.deepEqual(JSON.parse(ref), agent);
+      return JSON.stringify(draft);
+    },
+    workflowAgents: async (_, folder) => JSON.stringify({agents: folder ? [{name: 'scout', enabled: true}] : [], stamp: revision}),
+  });
+  const target = {session: null, projectToken: '12345678-1234-1234-1234-123456789abc'};
+  const editor = await api.agentDefinitions(target);
+  assert.deepEqual(await api.agentDefinitionDraft(target, agent), draft);
+  await assert.rejects(api.agentDefinitionDraft(target, {...agent, id: '/arbitrary/path'}), /Invalid/);
+  await assert.rejects(api.agentDefinitionDraft({...target, projectToken: '12345678-1234-1234-1234-123456789abd'}, agent), /Choose the project folder/);
+  assert.equal(editor.agents[0].enabled, false);
+  assert.deepEqual((await api.workflowAgents('active', null))?.agents, [{name: 'scout', enabled: true}]);
+  assert.deepEqual((await api.workflowAgents('unknown', revision))?.agents, []);
+  await assert.rejects(api.workflowAgents('/arbitrary/path', null), /Invalid session/);
+  await assert.rejects(api.workflowAgents('active', 'forged'), /Invalid/);
 });
 
 test('canceling a destructive action leaves the stored definition or workflow alone', async () => {
@@ -60,6 +91,7 @@ test('managed routing is sent along with the saved-file revision and malformed r
     return JSON.stringify({revision: 'c'.repeat(64), workflows: [JSON.parse(input).workflow]});
   }});
   const edit = {kind: 'save', previousRole: null, workflow} as const;
+  await assert.rejects(api.workflowDefinitions('forged'), /Invalid/);
   await assert.rejects(api.workflowEdit('d'.repeat(64), edit), /Changed on disk/);
   const malformed = {...workflow, rules: {...workflow.rules, allowed: 'scout'}} as unknown as Workflow;
   await assert.rejects(api.workflowEdit(revision, {...edit, workflow: malformed}), /Invalid/);

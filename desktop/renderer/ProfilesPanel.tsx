@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -11,12 +11,11 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayout} from '../shared/profiles';
 import {copyProfileName} from './profilesModel';
-import {profilesStore, useProfiles} from './profilesStore';
-import type {Tile} from './tiling/model';
+import {profilesStore, useProfileEditor} from './profilesStore';
+import type {Tile} from '../shared/layout';
 import './profiles.css';
 
 interface ProfilesPanelProps {
-  shown: boolean;
   /** Makes `slug` active and applies its layout and appearance. */
   switchProfile: (slug: string) => Promise<void>;
   applyLayout: (layout: ProfileLayout) => void;
@@ -27,33 +26,12 @@ interface ProfilesPanelProps {
 }
 
 /** List, switch, copy, rename, delete, import and export profiles. */
-export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
-  const {snapshot, error: loadError, loading} = useProfiles();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
+export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
+  const {snapshot, error, loading, busy, notice, mutate} = useProfileEditor();
   const [newName, setNewName] = useState('');
   const [renaming, setRenaming] = useState<{slug: string; draft: string}>();
   const [deleting, setDeleting] = useState<string>();
   const [imported, setImported] = useState<string>();
-
-  useEffect(() => {
-    if (shown) void profilesStore().refresh();
-  }, [shown]);
-
-  const mutate = async (work: () => Promise<string | undefined>) => {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      setNotice(await work());
-    } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const nameOf = (slug: string) => snapshot?.profiles.find(row => row.slug === slug)?.name ?? slug;
 
@@ -136,8 +114,8 @@ export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout,
         </HStack>
       </HStack>
 
-      {(error || loadError) && <Banner status="error" container="section" role="alert" collapsible={false}
-        title="Profile action failed" description={error ?? loadError} />}
+      {error && <Banner status="error" container="section" role="alert" collapsible={false}
+        title="Profile action failed" description={error} />}
       {snapshot?.activeError && <Banner status="warning" container="section" role="alert" collapsible={false}
         title={`Can't load profile ${snapshot.activeSlug}`} description={snapshot.activeError} />}
       {snapshot && snapshot.notices.length > 0 && <Banner status="warning" container="section" role="status" collapsible={false}

@@ -1,4 +1,5 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
+import {exactRecord as hasExactKeys, fitsUtf8, record, utf8Text} from './validation';
 
 export type ProfilePlace = 'topbar' | 'composer' | 'tile';
 export type ProfileOrigin = 'local' | 'imported';
@@ -108,6 +109,24 @@ export type ButtonAction =
   | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
   | {kind: 'set'; key: string; value: string};
 
+/** Imported buttons may only invoke the Diff command. Check the exact retained
+ * action, not the renderer destination (which can have other aliases). */
+export function importedPolicyViolation(action: ButtonAction): string | null {
+  let command: string;
+  switch (action.kind) {
+    case 'command': command = action.value; break;
+    case 'open': command = `tab.${action.value}`; break;
+    case 'theme': command = `theme.${action.value}`; break;
+    case 'profile': command = `profile.${action.value}`; break;
+    default: return null;
+  }
+  return command === 'tab.diff' ? null : `Command \`${command}\` is not allowed for imported profiles.`;
+}
+
+export function isShellStep(action: ButtonAction): boolean {
+  return action.kind === 'shell' && !!action.value.trim();
+}
+
 /** The read-only values a Rhai button may inspect. Everything here is untrusted for authorization. */
 export interface ProfileButtonContext {
   session: string | null;
@@ -173,44 +192,7 @@ const BUTTON_ACTION_KINDS: Readonly<Record<string, true>> = {
   command: true, prompt: true, insert: true, shell: true, open: true, close: true,
   focus: true, theme: true, profile: true, notify: true, copy: true,
 };
-const utf8 = new TextEncoder();
-
-function fitsUtf8(value: string, maxBytes: number): boolean {
-  return value.length <= maxBytes && (value.length <= maxBytes / 3 ||
-    !/[^\x00-\x7f]/.test(value) || utf8.encode(value).length <= maxBytes);
-}
-
-function request<Args extends unknown[]>(
-  method: keyof ProfilesApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
-
-function record(value: unknown, message: string): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError(message);
-  }
-  return value as Record<string, unknown>;
-}
-
-function hasExactKeys(value: unknown, keys: readonly string[], message: string): Record<string, unknown> {
-  const obj = record(value, message);
-  const proto: unknown = Object.getPrototypeOf(obj);
-  if ((proto !== Object.prototype && proto !== null) ||
-      Reflect.ownKeys(obj).length !== keys.length ||
-      !keys.every(key => Object.hasOwn(obj, key))) {
-    throw new TypeError(message);
-  }
-  return obj;
-}
+const request = requestsFor<ProfilesApi>();
 
 export function isValidControlId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_CONTROL_ID &&
@@ -297,7 +279,7 @@ function parseTabList(value: unknown): string[] {
 
 function parseLayoutTile(value: unknown, depth: number, counter: {count: number}): ProfileLayoutTile {
   if (depth >= MAX_LAYOUT_DEPTH) throw new TypeError('Layout is too deeply nested');
-  const obj = record(value, 'Invalid layout node');
+  const obj = record(value, 'layout node');
   if (Object.hasOwn(obj, 'split')) {
     const {split, ratio, a, b} = hasExactKeys(obj, ['split', 'ratio', 'a', 'b'], 'Invalid layout split');
     return {
@@ -376,10 +358,7 @@ function parseButton(value: unknown, stored: boolean): ProfileButton {
   if (typeof raw.iconOnly !== 'boolean') throw new TypeError('Invalid button iconOnly flag');
   if (!Array.isArray(raw.steps) || raw.steps.length > MAX_STEPS) throw new TypeError('Invalid button steps');
   const steps = stored
-    ? raw.steps.map(item => {
-      if (typeof item !== 'string' || !fitsUtf8(item, MAX_STEP_BYTES)) throw new TypeError('Invalid button step');
-      return item;
-    })
+    ? raw.steps.map(item => parseStoredText(item, MAX_STEP_BYTES, 'button step'))
     : raw.steps.map(item => {
       const step = parseSingleLineText(item, MAX_STEP_BYTES, 'button step').trim();
       if (!step) throw new TypeError('Button steps must not be empty');
@@ -387,11 +366,8 @@ function parseButton(value: unknown, stored: boolean): ProfileButton {
     });
   let script: string | null = null;
   if (raw.script !== null) {
-    if (typeof raw.script !== 'string' || raw.script.includes('\0') || /[\uD800-\uDFFF]/u.test(raw.script) ||
-        !fitsUtf8(raw.script, MAX_SCRIPT_BYTES)) {
-      throw new TypeError('Invalid button script');
-    }
-    script = raw.script.trim() ? raw.script : null;
+    const text = utf8Text(raw.script, MAX_SCRIPT_BYTES, 'button script');
+    script = text.trim() ? text : null;
   }
   const file = parseOptionalSingleLine(raw.file, MAX_TOOLTIP_BYTES, 'button script file');
   const modes = Number(steps.length > 0) + Number(script !== null) + Number(file !== null);
@@ -402,14 +378,7 @@ function parseButton(value: unknown, stored: boolean): ProfileButton {
 }
 
 function parseCreateProfileInput(value: unknown): CreateProfileInput {
-  const obj = record(value, 'Invalid create profile input');
-  const proto: unknown = Object.getPrototypeOf(obj);
-  const keys = Reflect.ownKeys(obj);
-  if ((proto !== Object.prototype && proto !== null) ||
-      !Object.hasOwn(obj, 'name') || !Object.hasOwn(obj, 'sourceSlug') || !Object.hasOwn(obj, 'chatFirstPreview') ||
-      keys.some(k => k !== 'name' && k !== 'sourceSlug' && k !== 'chatFirstPreview' && k !== 'layout')) {
-    throw new TypeError('Invalid create profile input');
-  }
+  const obj = hasExactKeys(value, ['name', 'sourceSlug', 'chatFirstPreview'], 'Invalid create profile input', 'layout');
   if (typeof obj.chatFirstPreview !== 'boolean') throw new TypeError('Invalid chat-first preview flag');
   const result: CreateProfileInput = {
     name: parseProfileName(obj.name),
@@ -431,7 +400,7 @@ function parseSaveButtonInput(value: unknown): SaveButtonInput {
 }
 
 function parseBarEditInput(value: unknown): BarEditInput {
-  const obj = record(value, 'Invalid bar edit');
+  const obj = record(value, 'bar edit');
   if (obj.kind === 'remove') {
     const {id} = hasExactKeys(obj, ['kind', 'id'], 'Invalid bar removal');
     return {kind: 'remove', id: parseControlId(id, 'bar')};
@@ -519,13 +488,6 @@ export function parseProfileImportResult(raw: unknown): ProfileImportResult {
   };
 }
 
-function parseContextLine(value: unknown, maxBytes: number, label: string): string {
-  if (typeof value !== 'string' || /[\p{Cc}\uD800-\uDFFF]/u.test(value) || !fitsUtf8(value, maxBytes)) {
-    throw new TypeError(`Invalid ${label}`);
-  }
-  return value;
-}
-
 export function parseProfileButtonContext(value: unknown): ProfileButtonContext {
   const obj = hasExactKeys(
     value,
@@ -535,54 +497,43 @@ export function parseProfileButtonContext(value: unknown): ProfileButtonContext 
   if (obj.busy !== true && obj.busy !== false) throw new TypeError('Invalid button context');
   const session = obj.session === null
     ? null
-    : parseContextLine(obj.session, MAX_CONTEXT_SESSION_BYTES, 'button context session');
+    : parseSingleLineText(obj.session, MAX_CONTEXT_SESSION_BYTES, 'button context session');
   const project = obj.project === null
     ? null
-    : parseContextLine(obj.project, MAX_CONTEXT_TEXT_BYTES, 'button context project');
-  const theme = parseContextLine(obj.theme, MAX_CONTEXT_TEXT_BYTES, 'button context theme');
+    : parseSingleLineText(obj.project, MAX_CONTEXT_TEXT_BYTES, 'button context project');
+  const theme = parseSingleLineText(obj.theme, MAX_CONTEXT_TEXT_BYTES, 'button context theme');
   if (!Array.isArray(obj.tiles) || obj.tiles.length > MAX_CONTEXT_TILES) {
     throw new TypeError('Invalid button context tiles');
   }
-  const tiles = obj.tiles.map(tile => parseContextLine(tile, MAX_CONTEXT_TEXT_BYTES, 'button context tile'));
-  if (typeof obj.draft !== 'string' || obj.draft.includes('\0') || /[\uD800-\uDFFF]/u.test(obj.draft) ||
-      !fitsUtf8(obj.draft, MAX_DRAFT_BYTES)) {
-    throw new TypeError('Invalid button context draft');
-  }
+  const tiles = obj.tiles.map(tile => parseSingleLineText(tile, MAX_CONTEXT_TEXT_BYTES, 'button context tile'));
+  const draft = utf8Text(obj.draft, MAX_DRAFT_BYTES, 'button context draft');
   return {
     session,
     busy: obj.busy,
     project,
-    cwd: parseContextLine(obj.cwd, MAX_PLAN_PATH_BYTES, 'button context folder'),
+    cwd: parseSingleLineText(obj.cwd, MAX_PLAN_PATH_BYTES, 'button context folder'),
     profile: parseProfileSlug(obj.profile),
     theme,
     tiles,
-    draft: obj.draft,
+    draft,
   };
 }
 
-function parseActionString(value: unknown, label: string): string {
-  if (typeof value !== 'string' || value.includes('\0') || /[\uD800-\uDFFF]/u.test(value) ||
-      !fitsUtf8(value, MAX_ACTION_BYTES)) {
-    throw new TypeError(`Invalid ${label}`);
-  }
-  return value;
-}
-
 function parseButtonAction(value: unknown, index: number): ButtonAction {
-  const kind = record(value, 'Invalid button action').kind;
+  const kind = record(value, 'button action').kind;
   if (kind === 'set') {
     const {key, value: text} = hasExactKeys(value, ['kind', 'key', 'value'], 'Invalid button action');
     return {
       kind: 'set',
-      key: parseActionString(key, `button action ${index}`),
-      value: parseActionString(text, `button action ${index}`),
+      key: utf8Text(key, MAX_ACTION_BYTES, `button action ${index}`),
+      value: utf8Text(text, MAX_ACTION_BYTES, `button action ${index}`),
     };
   }
   if (typeof kind !== 'string' || !Object.hasOwn(BUTTON_ACTION_KINDS, kind)) throw new TypeError('Invalid button action');
   const {value: text} = hasExactKeys(value, ['kind', 'value'], 'Invalid button action');
   return {
     kind: kind as Exclude<ButtonAction['kind'], 'set'>,
-    value: parseActionString(text, `button action ${index}`),
+    value: utf8Text(text, MAX_ACTION_BYTES, `button action ${index}`),
   };
 }
 
@@ -595,7 +546,7 @@ export function parsePreparedButton(raw: unknown): PreparedButton {
   const shellCwd = obj.shellCwd === null
     ? null
     : (() => {
-      const cwd = parseContextLine(obj.shellCwd, MAX_PLAN_PATH_BYTES, 'button shell folder');
+      const cwd = parseSingleLineText(obj.shellCwd, MAX_PLAN_PATH_BYTES, 'button shell folder');
       if (!cwd) throw new TypeError('Invalid button shell folder');
       return cwd;
     })();

@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -9,13 +9,11 @@ import {assertTerminalCommand} from '../shared/projectTerminal';
 import {parseNativeId, REMOTE_SHELL_POLL_MS, REMOTE_SHELL_STATE_MS, type RemoteHostKey, type RemoteShellOverview, type RemoteShellRead,
 } from '../shared/remoteShell';
 import {TerminalOutput} from './TerminalPanel';
+import {remoteFeed} from './remoteFeed';
+import {errorMessage} from './sessionActivityModel';
 
 /** Older output is dropped locally too; the shell keeps its own bounded scrollback. */
 const SCROLLBACK = 256 * 1024;
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 function append(previous: string, next: string): string {
   const value = previous + next;
@@ -23,91 +21,47 @@ function append(previous: string, next: string): string {
 }
 
 /** A remote shell is a login shell on a configured host; this tile never starts a local process. */
-export function RemoteShellPanel({shown}: {shown: boolean}) {
+export function RemoteShellPanel() {
   const [overview, setOverview] = useState<RemoteShellOverview>();
   const [shellId, setShellId] = useState<string>();
   const [host, setHost] = useState('');
-  const [state, setState] = useState<RemoteShellRead>();
-  const [output, setOutput] = useState('');
-  const [command, setCommand] = useState('');
+  const [read, setRead] = useState<RemoteShellRead & {id: string}>();
+  const [commands, setCommands] = useState<Record<string, {text: string}>>({});
+  const command = shellId ? commands[shellId] : undefined;
+  const [overviewError, setOverviewError] = useState<string>();
+  const [outputError, setOutputError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [actionError, setError] = useState<string>();
+  const error = actionError ?? overviewError ?? outputError;
   const [notice, setNotice] = useState<string>();
-  const cursor = useRef(0);
-  const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  const [shells] = useState(() => remoteFeed(() => window.omgui.remoteShellState(), REMOTE_SHELL_STATE_MS));
 
-  const refresh = useCallback(async () => {
-    try {
-      const next = await window.omgui.remoteShellState();
-      if (alive.current) setOverview(next);
-      return next;
-    } catch (cause) {
-      if (alive.current) setError(errorMessage(cause));
-    }
-  }, []);
+  useEffect(() => shells.subscribe(next => {
+    setOverview(next);
+    setHost(current => current || next.hosts[0] || '');
+    // Reattach to a shell that outlived a renderer reload or a detached tile.
+    setShellId(current => next.shells.some(row => row.id === current) ? current
+      : (next.shells.find(row => row.state === 'running') ?? next.shells[0])?.id);
+  }, setOverviewError), [shells]);
 
+  const cursor = useRef({id: '', offset: 0});
   useEffect(() => {
-    if (!shown) return;
-    let cancelled = false;
-    let timer: number | undefined;
-    const tick = async () => {
-      try {
-        const next = await window.omgui.remoteShellState();
-        if (!cancelled) {
-          setOverview(next);
-          setHost(current => current || next.hosts[0] || '');
-        }
-      } catch (cause) {
-        if (!cancelled) setError(errorMessage(cause));
-      }
-      if (!cancelled) timer = window.setTimeout(tick, REMOTE_SHELL_STATE_MS);
-    };
-    void tick();
-    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [shown]);
-
-  // Reattach to a shell that outlived a renderer reload or a detached tile.
-  useEffect(() => {
-    if (!overview || shellId) return;
-    const running = overview.shells.find(row => row.state === 'running') ?? overview.shells[0];
-    if (running) setShellId(running.id);
-  }, [overview, shellId]);
-
-  useEffect(() => {
-    if (!shellId) {
-      setOutput('');
-      setState(undefined);
-      cursor.current = 0;
-      return;
-    }
-    setOutput('');
-    setState(undefined);
-    cursor.current = 0;
+    setOutputError(undefined);
+    if (!shellId) return;
+    return remoteFeed(() => window.omgui.remoteShellRead(shellId,
+      cursor.current.id === shellId ? cursor.current.offset : 0), REMOTE_SHELL_POLL_MS)
+      .subscribe(next => {
+        cursor.current = {id: shellId, offset: next.cursor};
+        setRead(previous => {
+          if (previous?.id !== shellId || next.truncated) return {...next, id: shellId};
+          if (!next.output && next.state === previous.state && next.message === previous.message) return previous;
+          return {...next, id: shellId, output: append(previous.output, next.output), truncated: previous.truncated};
+        });
+      }, setOutputError);
   }, [shellId]);
 
-  useEffect(() => {
-    if (!shown || !shellId) return;
-    let cancelled = false;
-    let timer: number | undefined;
-    const tick = async () => {
-      try {
-        const next = await window.omgui.remoteShellRead(shellId, cursor.current);
-        if (!cancelled) {
-          cursor.current = next.cursor;
-          setState(next);
-          if (next.output) setOutput(previous => append(previous, next.output));
-        }
-      } catch (cause) {
-        if (!cancelled) setError(errorMessage(cause));
-      }
-      if (!cancelled) timer = window.setTimeout(tick, REMOTE_SHELL_POLL_MS);
-    };
-    void tick();
-    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [shown, shellId]);
-
   const selected = overview?.shells.find(row => row.id === shellId);
+  const state = read?.id === shellId ? read : undefined;
   const status = state?.state ?? selected?.state;
   const statusMessage = state?.message ?? selected?.message;
   const running = status === 'running';
@@ -118,52 +72,40 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
     setNotice(undefined);
     try {
       await work();
-      if (alive.current && success) setNotice(success);
-    } catch (cause) {
-      if (alive.current) setError(errorMessage(cause));
-    } finally {
-      if (alive.current) setBusy(false);
-    }
-  };
-
-  const open = async () => {
-    if (!host) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      const id = await window.omgui.remoteShellOpen(host);
-      if (!alive.current) return;
-      setShellId(parseNativeId(id));
-      await refresh();
-    } catch (cause) {
-      if (alive.current) setError(errorMessage(cause));
-    } finally {
-      if (alive.current) setBusy(false);
-    }
-  };
-
-  const submit = async () => {
-    if (!shellId || !running || busy || !command.trim()) return;
-    try {
-      assertTerminalCommand(command);
+      setNotice(success);
     } catch (cause) {
       setError(errorMessage(cause));
-      return;
+    } finally {
+      setBusy(false);
     }
-    const text = command;
+  };
+
+  const open = () => run(async () => {
+    const opened = parseNativeId(await window.omgui.remoteShellOpen(host));
+    setShellId(current => current === shellId ? opened : current);
+    void shells.refresh();
+  });
+
+  const submit = async () => {
+    if (!shellId || !running || busy || !command?.text.trim()) return;
     setError(undefined);
     try {
-      await window.omgui.remoteShellSubmit(shellId, text);
-      if (alive.current) setCommand(current => current === text ? '' : current);
+      assertTerminalCommand(command.text);
+      await window.omgui.remoteShellSubmit(shellId, command.text);
+      setCommands(current => {
+        if (current[shellId] !== command) return current;
+        const next = {...current};
+        delete next[shellId];
+        return next;
+      });
     } catch (cause) {
-      if (alive.current) setError(errorMessage(cause));
+      setError(`${selected?.host ?? host}: ${errorMessage(cause)}`);
     }
   };
 
   const answer = (prompt: RemoteHostKey, trust: boolean) => void run(async () => {
     await window.omgui.remoteShellAnswerHostKey(prompt.id, trust);
-    await refresh();
+    void shells.refresh();
   }, trust ? 'Host key trusted' : 'Host key rejected');
 
   return <VStack as="section" aria-label="Remote shell" width="100%" height="100%" minHeight={0} padding={3} gap={2}
@@ -216,8 +158,13 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
             const id = shellId;
             void run(async () => {
               await window.omgui.remoteShellClose(id);
-              setShellId(undefined);
-              await refresh();
+              setShellId(current => current === id ? undefined : current);
+              setCommands(current => {
+                const next = {...current};
+                delete next[id];
+                return next;
+              });
+              void shells.refresh();
             }, 'Shell closed');
           }} />}
         </HStack>}
@@ -233,13 +180,16 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
           </HStack>
           {statusMessage && <Text type="supporting" color="secondary">{statusMessage}</Text>}
           {state?.truncated && <Text type="supporting" color="secondary">Older remote output was omitted.</Text>}
-          <TerminalOutput text={output} label="Remote shell output" />
+          <TerminalOutput text={state?.output ?? ''} label="Remote shell output" />
           <form onSubmit={event => { event.preventDefault(); void submit(); }}>
             <VStack gap={2} align="start">
-              <TextArea label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command}
+              <TextArea label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command?.text ?? ''}
                 enterKeyHint="go" hasAutoCorrect={false} hasSpellCheck={false} autoCapitalize="none"
-                isDisabled={!running || busy} onChange={value => { setCommand(value); setError(undefined); }} />
-              <Button type="submit" label="Run command" size="sm" isDisabled={!running || busy || !command.trim()}
+                isDisabled={!running || busy} onChange={text => {
+                  setCommands(current => ({...current, [shellId]: {text}}));
+                  setError(undefined);
+                }} />
+              <Button type="submit" label="Run command" size="sm" isDisabled={!running || busy || !command?.text.trim()}
                 isLoading={busy} />
             </VStack>
           </form>

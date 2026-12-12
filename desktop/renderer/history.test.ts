@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, showSession, type HistoryState } from './history';
+import { createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState } from './history';
+import { sessionDestination } from './sessionNavigation';
 import type { SessionRow } from '../shared/api';
 
 const row: SessionRow = {
@@ -37,7 +38,7 @@ test('history, Sessions and navigation hide both project and unfiled delegated c
   assert.deepEqual(hidden.recent, []);
   assert.deepEqual(rows.filter(row => showSession(row, new Set([unfiled.id]), false)).map(sessionTitle),
     ['Inspect soil', parent.title]);
-  assert.equal(previousVisibleSession(sessionSections(hidden, false, new Map(), parent.id), parent.id), undefined);
+  assert.equal(sessionDestination(sessionSections(hidden, false, new Map(), parent.id), parent.id, 'session.previous'), undefined);
   const shown = groupSessions(rows, [], null, true);
   assert.deepEqual(shown.projects.get('Garden'), [child, parent]);
   assert.deepEqual(shown.recent, [unfiled]);
@@ -51,8 +52,8 @@ test('previous session wraps from the first pin to recents in displayed order', 
   const orchard = {...row, id: 'orchard'};
   const groups = groupSessions([station, orchard], [], new Set([orchard.id]));
   const expanded = new Map();
-  assert.equal(previousVisibleSession(sessionSections(groups, false, expanded, orchard.id), orchard.id), station.id);
-  assert.equal(previousVisibleSession(sessionSections(groups, false, expanded, station.id), station.id), orchard.id);
+  assert.equal(sessionDestination(sessionSections(groups, false, expanded, orchard.id), orchard.id, 'session.previous'), station.id);
+  assert.equal(sessionDestination(sessionSections(groups, false, expanded, station.id), station.id, 'session.previous'), orchard.id);
 });
 
 test('previous session skips collapsed projects but includes their matches during search', () => {
@@ -64,17 +65,17 @@ test('previous session skips collapsed projects but includes their matches durin
   const pins = new Set([pin.id]);
   const expanded = new Map([['A', true], ['B', false]]);
   const visible = sessionSections(groupSessions(rows, [], pins), false, expanded, recent.id);
-  assert.equal(previousVisibleSession(visible, recent.id), shown.id);
-  assert.equal(previousVisibleSession(visible, shown.id), pin.id);
+  assert.equal(sessionDestination(visible, recent.id, 'session.previous'), shown.id);
+  assert.equal(sessionDestination(visible, shown.id, 'session.previous'), pin.id);
 
   const filtered = sessionSections(groupSessions(rows, ['orchard'], pins), true, expanded, pin.id);
-  assert.equal(previousVisibleSession(filtered, pin.id), hidden.id);
-  assert.equal(previousVisibleSession(filtered, recent.id), hidden.id);
+  assert.equal(sessionDestination(filtered, pin.id, 'session.previous'), hidden.id);
+  assert.equal(sessionDestination(filtered, recent.id, 'session.previous'), hidden.id);
 
   const oneMatch = sessionSections(groupSessions(rows, ['station'], pins), true, expanded, recent.id);
-  assert.equal(previousVisibleSession(oneMatch, recent.id), undefined);
+  assert.equal(sessionDestination(oneMatch, recent.id, 'session.previous'), undefined);
   const noMatches = sessionSections(groupSessions(rows, ['no match'], pins), true, expanded, recent.id);
-  assert.equal(previousVisibleSession(noMatches, recent.id), undefined);
+  assert.equal(sessionDestination(noMatches, recent.id, 'session.previous'), undefined);
 });
 
 test('changes during a history read coalesce into one trailing read', async t => {

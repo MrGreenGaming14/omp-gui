@@ -1,6 +1,6 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {
-  toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type HostPrompt, type ImportResult, type ImportScan,
+  toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type HostLimitsResult, type HostPrompt, type ImportResult, type ImportScan,
   type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxRunDetail, type SandboxSettings,
   type SandboxSnapshot, type ToolsSnapshot,
 } from '../shared/tools';
@@ -29,7 +29,7 @@ export interface ToolsNative {
   toolsPluginCancel(dataDir: string, id: number): Promise<void>;
   toolsPluginRun(dataDir: string, id: number): Promise<string>;
   sandboxSnapshot(dataDir: string, recheck: boolean): Promise<string>;
-  sandboxSave(dataDir: string, settings: string): Promise<string | null>;
+  sandboxSave(dataDir: string, settings: string, revision: string): Promise<void>;
   sandboxRunDetail(dataDir: string, run: number): Promise<string>;
   sandboxRunApply(dataDir: string, run: number): Promise<void>;
 }
@@ -205,9 +205,10 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   handle(requests.toolsAddHost, async (_window, form) => json<FormResult>(await native.toolsAddHost(dataDir, JSON.stringify(form))));
   handle(requests.toolsImportSshHosts, async () => json<string | null>(await native.toolsImportSshHosts(dataDir)));
   handle(requests.toolsRemoveHost, (_window, alias) => native.toolsRemoveHost(dataDir, alias));
-  handle(requests.toolsSaveLimits, async (window, alias, limits) => {
-    if (limitsNeedReview(limits) && !await confirm(window, limitsConfirmation(alias, limits))) return null;
-    return (await native.toolsSaveLimits(dataDir, alias, JSON.stringify(limits))) ?? null;
+  handle(requests.toolsSaveLimits, async (window, alias, limits): Promise<HostLimitsResult> => {
+    if (limitsNeedReview(limits) && !await confirm(window, limitsConfirmation(alias, limits))) return {status: 'canceled'};
+    const notice = await native.toolsSaveLimits(dataDir, alias, JSON.stringify(limits));
+    return {status: 'saved', notice: notice ?? null};
   });
   handle(requests.toolsAudit, async (_window, alias) => json<AuditRow[]>(await native.toolsAudit(dataDir, alias)));
   handle(requests.toolsHostPrompts, async () => json<HostPrompt[]>(await native.toolsHostPrompts(dataDir)));
@@ -254,10 +255,10 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   });
   handle(requests.toolsOpenAgyMarketplace, () => openExternal(AGY_MARKETPLACE));
   handle(requests.sandboxSnapshot, async (_window, recheck) => json<SandboxSnapshot>(await native.sandboxSnapshot(dataDir, recheck)));
-  handle(requests.sandboxSave, async (window, settings) => {
-    if (!await confirm(window, sandboxConfirmation(settings))) return null;
-    const saved = await native.sandboxSave(dataDir, JSON.stringify(settings));
-    return saved === null || saved === undefined ? null : json<SandboxSnapshot>(saved);
+  handle(requests.sandboxSave, async (window, settings, revision) => {
+    if (!await confirm(window, sandboxConfirmation(settings))) return false;
+    await native.sandboxSave(dataDir, JSON.stringify(settings), revision);
+    return true;
   });
   handle(requests.sandboxRunDetail, async (_window, run) => json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run)));
   handle(requests.sandboxRunApply, async (window, run) => {

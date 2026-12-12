@@ -56,6 +56,7 @@ const sessionActivityOnly = process.argv.includes('--session-activity-only');
 const usageOnly = process.argv.includes('--usage-only');
 const notesCloseOnly = process.argv.includes('--notes-close-only');
 const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
+const hostLimitsOnly = process.argv.includes('--host-limits-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const chatOnly = process.argv.includes('--chat-only');
@@ -198,6 +199,16 @@ async function launch() {
     if (layoutTemplatesOnly) {
       return await childRun('Desktop layout templates smoke', electron,
         ['--disable-background-networking', script, '--layout-templates-only'], electronEnv, 20_000);
+    }
+    if (hostLimitsOnly) {
+      await mkdir(appData(env));
+      await writeFile(join(appData(env), 'config.toml'), 'version = 1\n[remote_hosts.build]\nhost = "build.invalid"\n');
+      // Only OpenSSH's offline configuration lookup is needed; no connection is made.
+      await symlink('/usr/bin/ssh', join(env.PATH, 'ssh'));
+      await childRun('Desktop remote host limits smoke', electron,
+        ['--disable-background-networking', script, '--host-limits-only'], electronEnv, 20_000, {processGroup: true});
+      console.log('Desktop remote host limits smoke passed');
+      return;
     }
     if (processManagerOnly) {
       await childRun('Desktop Process Manager smoke', electron,
@@ -415,6 +426,17 @@ esac
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
+    if (feedbackOnly) {
+      const native = require('./native/omgui_app.node');
+      const data = appData(env);
+      await native.profilesSaveBar(data, JSON.stringify({kind: 'add', id: 'delivery', place: 'topbar'}));
+      await native.profilesSaveButton(data, JSON.stringify({
+        previousId: null, bars: ['delivery'],
+        button: {id: 'follow', label: 'Follow up', icon: null, tooltip: null, keys: null, iconOnly: false,
+          steps: [`prompt: ${station.prompt}`, 'sidebar.pin', 'sidebar.pin', 'insert: Sent'], script: null, file: null},
+      }));
+      await native.shutdown(data);
+    }
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
@@ -1222,19 +1244,33 @@ function resetReplayGeometry({nav, paneRect, visible}, customized) {
   return panes;
 }
 
-async function exerciseLayoutTemplates(window) {
+async function readyWorkbench(window) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
   window.setContentSize(1280, 800);
   window.focus();
   contents.focus();
+  // Chromium can report the resized DOM before the native title bar's hit regions settle.
+  await expectPage(contents, 'a focused workbench with the Chat toolbar inside the content area', ({visible, tabFor}) => {
+    const tab = tabFor('chat');
+    if (!document.hasFocus() || innerWidth !== 1280 || innerHeight !== 800 || !visible(tab)) return false;
+    const overlay = navigator.windowControlsOverlay;
+    return !overlay?.visible || tab.closest('.tile-bar').getBoundingClientRect().right <= overlay.getTitlebarAreaRect().right;
+  });
+  await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  return contents;
+}
+
+async function exerciseLayoutTemplates(window) {
+  const contents = await readyWorkbench(window);
   const arrange = async (pane, action) => {
     await clickButton(contents, 'Arrange layout', {pane});
     await clickButton(contents, action, 'menu');
   };
   const development = () => expectPage(contents, 'Files beside Chat above Terminal at the original proportions',
     ({paneIds, paneRect}) => {
+      if (document.querySelector('dialog[aria-label="Layout templates"]')) return false;
       const files = paneRect('files'), chat = paneRect('chat'), terminal = paneRect('terminal');
       return paneIds().length === 3 && files && chat && terminal && files.right <= chat.left &&
         terminal.left === chat.left && chat.bottom <= terminal.top && Math.abs(files.width / innerWidth - .25) < .01 &&
@@ -1250,10 +1286,20 @@ async function exerciseLayoutTemplates(window) {
     const previews = document.querySelectorAll('dialog[open][aria-label="Layout templates"] [role="img"][aria-label]');
     return previews.length === 3 && [...previews].every(visible);
   });
-  await screenshot(contents, 'templates');
+  if (process.env.OMGUI_SCREENSHOT) {
+    await evaluate(contents, async () => {
+      const dialog = document.querySelector('dialog[open][aria-label="Layout templates"]');
+      await Promise.all(dialog.getAnimations({subtree: true}).map(animation => animation.finished));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await screenshot(contents, 'templates');
+  }
   mouseClick(contents, await template('Development'));
   const width = await development();
-  await screenshot(contents, 'development');
+  if (process.env.OMGUI_SCREENSHOT) {
+    await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    await screenshot(contents, 'development');
+  }
   await resizeBetween(contents, 'files', 'chat', {x: 80, y: 0});
   await expectPage(contents, 'a resized Files pane', ({paneRect}, width) => paneRect('files').width > width + 50, width);
   await arrange('terminal', 'Replace tile');
@@ -1269,6 +1315,8 @@ async function exerciseLayoutTemplates(window) {
   await development();
 
   await clickTab(contents, 'chat');
+  await expectPage(contents, 'keyboard focus on Chat after applying the template', ({tabFor}) =>
+    document.activeElement === tabFor('chat'));
   pressKey(contents, 'K', ['control']);
   await chooseFromPicker(contents, 'commandPalette', 'layout templates', 'Layout templates');
   mouseClick(contents, await template('Code review'));
@@ -1295,12 +1343,7 @@ async function exerciseLayoutTemplates(window) {
 }
 
 async function exerciseWorkbenchReset(window, phase) {
-  const contents = window.webContents;
-  await once(contents, 'did-finish-load');
-  assert.equal(contents.getURL(), renderer.href);
-  window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
+  const contents = await readyWorkbench(window);
   const checkpoint = join(process.env.OMGUI_SMOKE_ROOT, 'workbench-reset-smoke.json');
   const geometry = (description, customized) => expectPage(contents, description, resetReplayGeometry, customized);
   const defaults = () => geometry('the default Sidebar and Chat panes', false);
@@ -1895,6 +1938,15 @@ async function exerciseFeedback(window) {
   await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
     !transcript.querySelector('.queued-bubble') && composer.value.includes('Compare the weekdays') &&
     composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images') && composer.value.includes('Keep this note too'));
+  await clickButton(contents, 'Follow up');
+  await expectPage(contents, 'the button prompt waiting for delivery', ({transcript}, prompt) =>
+    transcript.querySelector('.queued-bubble')?.innerText.includes(prompt), station.prompt);
+  await chooseByKeyboard(contents, 'Cancel queued message', 'transcript');
+  await expectPage(contents, 'withdrawal stopped the button and preserved the edited draft', ({composer, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && composer.value.includes('Keep this note too') &&
+    !composer.value.includes('Sent') && document.body.innerText.includes('The queued message was withdrawn.'));
+  await screenshot(contents, 'button-withdrawn');
+  await clickButton(contents, 'Dismiss notification');
   mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
   pressKey(contents, 'A', ['control']);
   await typeMessage(contents, orchard.prompt);
@@ -1939,6 +1991,10 @@ async function exerciseFeedback(window) {
   const turns = (await protocolFrames()).filter(frame => frame.method === 'turn/start');
   assert.deepEqual(turns.map(frame => frame.params.input[0].text), [feedbackTurn, orchard.prompt],
     'Recovery must not silently replay an uncertain send or the lost follow-up');
+  await clickButton(contents, 'Follow up');
+  await expectPage(contents, 'a new run advances after dispatch and both pin toggles', ({composer, nav, button}, title) =>
+    composer.value === 'Sent' && !!button(title, nav.querySelector('section[aria-label="Recents"]')), station.prompt);
+  await screenshot(contents, 'button-dispatched');
 }
 
 async function exerciseBackground(window, BrowserWindow, notices, complete) {
@@ -2268,6 +2324,66 @@ async function exercise(window, BrowserWindow, consent) {
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
+async function exerciseHostLimits(window, dialog) {
+  const contents = await readyWorkbench(window);
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Tools', 'menu');
+  mouseClick(contents, await expectPage(contents, 'Remote hosts', ({point}) =>
+    point(document.querySelector('[role="radio"][data-value="hosts"]'))));
+  await clickButton(contents, 'Limits');
+  mouseClick(contents, await expectPage(contents, 'an allowed path input', ({point}) =>
+    point(document.querySelector('input[aria-label="Allowed path"]'))));
+  await expectPage(contents, 'keyboard focus on the allowed path', () =>
+    document.activeElement?.matches('input[aria-label="Allowed path"]'));
+  await contents.insertText('/srv/app');
+  await clickButton(contents, 'Add path');
+  await expectPage(contents, 'the pending path', ({button}) => Boolean(button('Remove /srv/app')));
+
+  const config = join(appData(), 'config.toml');
+  const before = await readFile(config, 'utf8');
+  const original = dialog.showMessageBox;
+  let approve = false;
+  dialog.showMessageBox = async (_parent, options) => {
+    assert.equal(options.title, 'Save host limits?');
+    assert.match(options.detail, /Allowed paths: \/srv\/app$/);
+    return {response: options.buttons.indexOf(approve ? 'Save limits' : 'Cancel'), checkboxChecked: false};
+  };
+  try {
+    await clickButton(contents, 'Save limits');
+    await expectPage(contents, 'cancellation retains the draft', ({button}) =>
+      document.body.innerText.includes('Limits were not changed.') && Boolean(button('Remove /srv/app')));
+    assert.equal(await readFile(config, 'utf8'), before);
+    approve = true;
+    await clickButton(contents, 'Save limits');
+    await expectPage(contents, 'a successful save without a warning', ({button}) =>
+      !button('Save limits') && document.body.innerText.includes('asks first · /srv/app') &&
+      [...document.querySelectorAll('[role="status"]')].some(node => node.innerText === 'Saved build.'));
+    assert.match(await readFile(config, 'utf8'), /\/srv\/app/);
+    await screenshot(contents, 'host-limits');
+  } finally {
+    dialog.showMessageBox = original;
+  }
+
+  // Removing access needs no confirmation. A failed lookup after saving is a warning, not a refusal.
+  await rm(join(process.env.OMGUI_SMOKE_ROOT, 'bin', 'ssh'));
+  await clickButton(contents, 'Limits');
+  await clickButton(contents, 'Remove /srv/app');
+  await clickButton(contents, 'Save limits');
+  await expectPage(contents, 'the committed edit and SSH warning', ({button}) =>
+    !button('Save limits') && document.body.innerText.includes('Saved build. Some Remote hosts') &&
+    document.body.innerText.includes('asks first · no paths'));
+  assert.doesNotMatch(await readFile(config, 'utf8'), /\/srv\/app/);
+
+  // An invalid external edit must leave both the file and the open draft intact.
+  await clickButton(contents, 'Limits');
+  const invalid = 'version = [';
+  await writeFile(config, invalid);
+  await clickButton(contents, 'Save limits');
+  await expectPage(contents, 'a failed save with the editor still open', ({button}) =>
+    Boolean(button('Save limits') && document.querySelector('.tools-form + [role="alert"], .tools-card [role="alert"]')));
+  assert.equal(await readFile(config, 'utf8'), invalid);
+}
+
 async function exerciseSettingsScroll(window) {
   const {webContents: contents} = window;
   await once(contents, 'did-finish-load');
@@ -2504,8 +2620,9 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || processManagerOnly || sessionSummaryOnly || sessionActivityOnly || composerOnly || chatOnly ||
-      approvalScopeOnly || pluginsOnly || settingsScrollOnly || themeFallbackOnly ? undefined : interceptSessionConsent(dialog);
+      hostLimitsOnly || sandboxProvidersOnly || processManagerOnly || sessionSummaryOnly || sessionActivityOnly ||
+      composerOnly || chatOnly || approvalScopeOnly || pluginsOnly || settingsScrollOnly || themeFallbackOnly
+      ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (chatOnly) {
@@ -2531,6 +2648,7 @@ function runInElectron() {
       }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (layoutTemplatesOnly) return exerciseLayoutTemplates(window);
+      if (hostLimitsOnly) return exerciseHostLimits(window, dialog);
       if (processManagerOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');

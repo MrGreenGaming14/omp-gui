@@ -53,6 +53,7 @@ impl ModelsYml {
         Ok(Self { doc, snapshot })
     }
 
+    pub fn snapshot(&self) -> &Snapshot { &self.snapshot }
     pub fn text(&self) -> &str { self.doc.text() }
     pub fn save(&mut self) -> Result<()> { self.snapshot.save_checked(self.doc.text().as_bytes()) }
     pub async fn validate(&self, validator: &dyn SettingsValidator) -> Result<()> { validator.check_models(self.doc.text()).await }

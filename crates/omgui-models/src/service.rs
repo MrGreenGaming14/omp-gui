@@ -12,10 +12,10 @@ use omgui_settings::models::login::{Auth, Credential, OmpProviderAccount, Provid
 use omgui_settings::models::models_yml::ModelsYml;
 use omgui_settings::models::rpc::{self, LoginProvider, OmpRpc};
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, Selector};
-use omgui_settings::models::settings::{self, HarnessModel, ModelSettings, ValidationError};
+use omgui_settings::models::settings::{self, HarnessModel, ModelSettings, Section, ValidationError};
 use omgui_settings::models::workflows::{Workflow, WorkflowFiles, WorkflowSnapshot};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, OrCode, Result, fail};
+use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::workload::{Owner, track_tokio};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -86,12 +86,36 @@ async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount>
     }).collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// An edit loads only its own section; the returned view uses the same discovery.
 pub struct SettingsLoad {
     pub settings: ModelSettings,
-    pub known_models: Vec<String>,
-    pub model_efforts: std::collections::BTreeMap<String, Vec<String>>,
+    pub documents: SettingsDocuments,
+    available: Vec<rpc::ModelInfo>,
+}
+
+pub struct SettingsDocuments {
     pub stamp: SettingsStamp,
+    config: OmpConfig,
+    models: ModelsYml,
+}
+
+impl SettingsDocuments {
+    pub fn read(files: &OmpFiles) -> Result<Self, ValidationError> {
+        let err = |location: &str, error: Error| ValidationError { location: location.into(), message: error.to_string() };
+        let stamp = SettingsStamp::of(files);
+        let config = OmpConfig::load(&files.config()).map_err(|e| err("config.yml", e))?;
+        let models = ModelsYml::load(&files.models()).map_err(|e| err("models.yml", e))?;
+        // Preserve selector diagnostics before checking the revision. Preferences owns edits to roles.
+        let role_error = |e| err("Model settings", e);
+        for assignment in config.model_roles().map_err(role_error)? {
+            config.fallback_chain(&assignment.role).map_err(role_error)?;
+        }
+        Ok(Self { stamp, config, models })
+    }
+
+    pub fn files(&self) -> [&omgui_util::fs::Snapshot; 2] {
+        [self.config.snapshot(), self.models.snapshot()]
+    }
 }
 
 /// When omp's `config.yml` and `models.yml` last changed, as the editor tab watches its file.
@@ -108,21 +132,11 @@ impl SettingsStamp {
     }
 }
 
-struct Loaded {
-    config: OmpConfig,
-    models: ModelsYml,
-    settings: ModelSettings,
-    available: Vec<rpc::ModelInfo>,
-}
-
 struct Inner {
     parts: Parts,
     resolved: OnceCell<OmpFiles>,
     login_providers: Mutex<Vec<LoginProvider>>,
     logins: Mutex<HashMap<ProviderKey, UnboundedSender<LoginControl>>>,
-    loaded: tokio::sync::Mutex<Option<Loaded>>,
-    /// One settings read or write at a time, so a poll can't swap the baseline under a pending save.
-    settings_ops: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -141,8 +155,6 @@ impl Backend {
             resolved: OnceCell::new(),
             login_providers: Mutex::default(),
             logins: Mutex::default(),
-            loaded: tokio::sync::Mutex::new(None),
-            settings_ops: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -376,33 +388,22 @@ impl Backend {
         catalog(&available, &config, &self.provider_names().await)
     }
 
-    pub async fn load_settings(&self) -> Result<SettingsLoad> {
-        let _ops = self.0.settings_ops.lock().await;
-        let files = self.files().await?;
-        let stamp = SettingsStamp::of(&files);
-        let config = OmpConfig::load(&files.config())?;
-        let models = ModelsYml::load(&files.models())?;
-        let rpc = &self.0.parts.rpc;
-        let (available, model_efforts) = tokio::join!(rpc.get_available_models(), rpc.model_efforts());
-        let available = available.unwrap_or_default();
-        let mut settings = settings::settings(&config, &models, &available, &self.provider_names().await).or_code(Errc::Parse)?;
-        settings.harnesses = self.harness_models();
-        let known_models = available.iter().map(rpc::ModelInfo::selector).collect();
-        *self.0.loaded.lock().await = Some(Loaded { config, models, settings: settings.clone(), available });
-        Ok(SettingsLoad { settings, known_models, model_efforts: model_efforts.unwrap_or_default(), stamp })
+    pub async fn load_settings(&self, documents: SettingsDocuments, section: Section) -> SettingsLoad {
+        let available = self.0.parts.rpc.get_available_models().await.unwrap_or_default();
+        let names = if matches!(section, Section::All | Section::Providers) { self.provider_names().await } else { HashMap::new() };
+        let mut settings = settings::settings(&documents.config, &documents.models, &available, &names, section);
+        if matches!(section, Section::All | Section::Harnesses) {
+            settings.harnesses = self.harness_models();
+        }
+        SettingsLoad { settings, documents, available }
     }
 
     /// The current on-disk stamp, for detecting edits made outside the page.
     pub async fn settings_stamp(&self) -> Option<SettingsStamp> { self.files().await.ok().map(|files| SettingsStamp::of(&files)) }
 
-    pub async fn save_settings(&self, settings: ModelSettings) -> Result<(ModelSettings, SettingsStamp), Vec<ValidationError>> {
+    pub async fn save_settings(&self, loaded: SettingsLoad, settings: ModelSettings) -> Result<SettingsLoad, Vec<ValidationError>> {
         let err = |location: &str, message: String| vec![ValidationError { location: location.into(), message }];
-        let _ops = self.0.settings_ops.lock().await;
-        let mut slot = self.0.loaded.lock().await;
-        let Some(loaded) = slot.as_mut() else {
-            return Err(err("Model settings", "the settings were not loaded".into()));
-        };
-        let (mut config, mut models) = (loaded.config.clone(), loaded.models.clone());
+        let SettingsDocuments { mut config, mut models, .. } = loaded.documents;
         let edited = settings::apply_settings(&mut config, &mut models, &loaded.settings, &settings)?;
         let (mut harness_edits, mut errors) = (Vec::new(), Vec::new());
         for after in &settings.harnesses {
@@ -433,17 +434,14 @@ impl Backend {
         for (harness, before, after) in harness_edits {
             write_harness_model(harness.as_ref(), before, after).map_err(|message| err(harness.name(), message))?;
         }
+        drop((config, models));
         let names = self.provider_names().await;
         // Read back the files just written, so the page shows omp's canonical values, not our draft.
         let files = self.files().await.map_err(|e| err("Model settings", e.to_string()))?;
-        let stamp = SettingsStamp::of(&files);
-        let config = OmpConfig::load(&files.config()).map_err(|e| err("config.yml", e.to_string()))?;
-        let models = ModelsYml::load(&files.models()).map_err(|e| err("models.yml", e.to_string()))?;
-        let available = std::mem::take(&mut loaded.available);
-        let mut saved = settings::settings(&config, &models, &available, &names).map_err(|e| err("Model settings", e.to_string()))?;
+        let documents = SettingsDocuments::read(&files).map_err(|e| vec![e])?;
+        let mut saved = settings::settings(&documents.config, &documents.models, &loaded.available, &names, Section::All);
         saved.harnesses = self.harness_models();
-        *loaded = Loaded { config, models, settings: saved.clone(), available };
-        Ok((saved, stamp))
+        Ok(SettingsLoad { settings: saved, documents, ..loaded })
     }
 
     fn harness_models(&self) -> Vec<HarnessModel> {

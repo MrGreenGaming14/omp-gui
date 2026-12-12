@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import type {DesktopHandle} from './feature-host';
 import {registerProjects, type ProjectsNative} from './projects';
 

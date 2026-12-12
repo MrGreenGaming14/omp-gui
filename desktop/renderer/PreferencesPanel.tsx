@@ -8,24 +8,24 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {AgentDefinitionsScreen} from './AgentDefinitionsScreen';
 import {publishGlowSettings} from './composerGlowSettings';
+import {splitSelectors, useDomainResource} from './domainScreenControls';
+import {remoteFeed} from './remoteFeed';
 import {ThemeAppearance} from './ThemeAppearance';
 import {ToolsPanel} from './ToolsPanel';
+import type {ModelSettings} from '../shared/domainScreens';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
-  type DocumentTab, type InteropLimits, type ModelRole, type PreferencesDocument, type PreferencesProject,
+  type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,
   type PreferencesSettings, type Selectors, type SettingEdit} from '../shared/preferences';
 import './preferences.css';
 
 const utf8 = new TextEncoder();
-let preferencesRevision = 0;
+const settingsFeed = remoteFeed(() => window.omgui.preferencesSettings(), 'focus');
+const rolesFeed = remoteFeed(() => window.omgui.preferencesModelRoles());
 let chosenProject: PreferencesProject | null = null;
 
-const busyMessageModeChanged = 'omgui-busy-message-mode-changed';
-const preferencesChanged = 'omgui-preferences-changed';
-
 function applyPreferences(settings: PreferencesSettings) {
-  const {reduceMotion, chatLineLength, chatTextSize, busyMessageMode} = settings;
-  preferencesRevision++;
+  const {reduceMotion, chatLineLength, chatTextSize} = settings;
   const root = document.documentElement;
   if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
   else root.dataset.omguiReduceMotion = String(reduceMotion);
@@ -34,51 +34,16 @@ function applyPreferences(settings: PreferencesSettings) {
   if (chatTextSize === CHAT_TEXT_SIZE_DEFAULT) root.style.removeProperty('--omgui-chat-text-scale');
   else root.style.setProperty('--omgui-chat-text-scale', String(chatTextSize / 100));
   publishGlowSettings(settings.composerGlow, settings.reduceMotion);
-  window.dispatchEvent(new CustomEvent(busyMessageModeChanged, {detail: busyMessageMode}));
-  window.dispatchEvent(new CustomEvent(preferencesChanged, {detail: settings}));
 }
 
 export function useDesktopPreferences() {
   const [busyMessageMode, setBusyMessageMode] = useState<BusySendMode>('queue');
-  useEffect(() => {
-    let active = true;
-    const refresh = () => {
-      const revision = ++preferencesRevision;
-      void window.omgui.preferencesSettings().then(settings => {
-        if (active && revision === preferencesRevision) applyPreferences(settings);
-      }, () => {
-        // A failed read leaves preferences unchanged. The Settings panel shows the error.
-      });
-    };
-    const changeMode = (event: Event) => setBusyMessageMode((event as CustomEvent<BusySendMode>).detail);
-    window.addEventListener(busyMessageModeChanged, changeMode);
-    refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      active = false;
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener(busyMessageModeChanged, changeMode);
-    };
-  }, []);
+  // A failed read leaves preferences unchanged. The Settings panel shows the error.
+  useEffect(() => settingsFeed.subscribe(settings => {
+    applyPreferences(settings);
+    setBusyMessageMode(settings.busyMessageMode);
+  }), []);
   return busyMessageMode;
-}
-
-function useResource<T>(load: () => Promise<T>) {
-  const [value, setValue] = useState<T>();
-  const [error, setError] = useState<string>();
-  const [attempt, setAttempt] = useState(0);
-  const reload = useCallback(() => setAttempt(n => n + 1), []);
-  useEffect(() => {
-    let active = true;
-    setError(undefined);
-    void load().then(data => {
-      if (active) setValue(data);
-    }, cause => {
-      if (active) setError(String(cause));
-    });
-    return () => { active = false; };
-  }, [attempt, load]);
-  return {value, setValue, error, reload};
 }
 
 function LoadState({error, reload}: {error?: string; reload: () => void}) {
@@ -131,13 +96,15 @@ function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
 }) {
   // DOM textareas normalize newlines. Compare like with like; native preserves CRLF on disk.
   const original = document.text.replace(/\r\n?/g, '\n');
-  const [text, setText] = useState(original);
+  const [draft, setDraft] = useState<PreferencesDocument>();
+  const text = draft?.text ?? original;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const dirty = text !== original;
+  const dirty = draft !== undefined;
   const tooLarge = text.length > MAX_RULE_BYTES || utf8.encode(text).length > MAX_RULE_BYTES;
-  const canSave = !busy && !tooLarge && dirty && (document.revision !== null || !!text.trim());
+  const revision = draft ? draft.revision : document.revision;
+  const canSave = !busy && !tooLarge && dirty && (revision !== null || !!text.trim());
 
   async function edit(next: string | null) {
     if (busy) return;
@@ -145,10 +112,10 @@ function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
     setError(undefined);
     setNotice(undefined);
     try {
-      const saved = await window.omgui.preferencesEditRule(project, {key: documentKey, revision: document.revision, text: next});
+      const saved = await window.omgui.preferencesEditRule(project, {key: documentKey, revision, text: next});
       if (saved) {
         onSaved(saved);
-        setText(saved.text.replace(/\r\n?/g, '\n'));
+        setDraft(undefined);
         setNotice(next === null ? 'Rule deleted.' : 'Rule saved.');
       }
     } catch (cause) {
@@ -162,13 +129,16 @@ function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
     <Text type="supporting" className="preferences-path">{path}</Text>
     <label>Rule Markdown
       <textarea autoFocus spellCheck={false} className="preferences-code" value={text} disabled={busy}
-        onChange={event => setText(event.currentTarget.value)} />
+        onChange={event => {
+          const text = event.currentTarget.value;
+          setDraft(text === original ? undefined : {revision, text});
+        }} />
     </label>
     <Notice error={tooLarge ? 'Rule text must be at most 256 KiB.' : error} message={notice} />
     <Actions>
       <Button type="submit" variant="primary" label="Save rule" isDisabled={!canSave} />
       {document.revision && <Button type="button" variant="secondary" label="Delete rule" isDisabled={busy || dirty} onClick={() => void edit(null)} />}
-      {dirty && <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy} onClick={() => setText(original)} />}
+      {dirty && <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy} onClick={() => setDraft(undefined)} />}
       <Button type="button" variant="ghost" label="Back to rules" isDisabled={busy || dirty} onClick={onBack} />
     </Actions>
   </form>;
@@ -179,7 +149,7 @@ function OpenDocument({selection, project, onChanged, onBack}: {
 }) {
   const {key, path} = selection;
   const fetch = useCallback(() => window.omgui.preferencesReadDocument(project, key), [project, key]);
-  const {value, setValue, error, reload} = useResource(fetch);
+  const {value, setValue, error, reload} = useDomainResource(fetch);
   const editable = key.kind === 'rules' || key.kind === 'instructions';
   return <>
     <Heading level={3}>{key.name}</Heading>
@@ -227,7 +197,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
   const [selection, setSelection] = useState<DocumentRow>();
   const [creating, setCreating] = useState(false);
   const fetch = useCallback(() => window.omgui.preferencesDocuments(project?.token ?? null, tab), [project, tab]);
-  const {value, setValue, error, reload} = useResource(fetch);
+  const {value, error, reload} = useDomainResource(fetch);
   async function chooseProject() {
     setPicking(true);
     setPickError(undefined);
@@ -235,7 +205,6 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
       const next = await window.omgui.preferencesChooseProject();
       if (next) {
         chosenProject = next;
-        setValue(undefined);
         setProject(next);
       }
     } catch (cause) {
@@ -255,7 +224,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
     {listing && <>
       <Actions>
         {project && <Button variant="ghost" size="sm" label="Show global files only" isDisabled={picking}
-          onClick={() => {chosenProject = null; setValue(undefined); setProject(null);}} />}
+          onClick={() => {chosenProject = null; setProject(null);}} />}
         <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />
         {tab === 'rules' && <Button variant="secondary" size="sm" label="New rule" isDisabled={picking} onClick={() => setCreating(true)} />}
         <Button variant="ghost" size="sm" label="Refresh" isDisabled={picking} onClick={reload} />
@@ -275,45 +244,57 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
 
 const emptySelectors: Selectors = {candidates: [], fallbacks: []};
 
-export function ModelRoles({revision}: {revision?: string} = {}) {
-  const fetch = useCallback(() => window.omgui.preferencesModelRoles(), []);
-  const {value, setValue, error, reload} = useResource(fetch);
+function newRoleDraft(target: string) {
+  return {target, before: emptySelectors, candidates: '', fallbacks: ''};
+}
+
+export function ModelRoles({settings}: {settings?: ModelSettings}) {
+  const [value, setValue] = useState<RoleInventory>();
+  const [error, setError] = useState<string>();
+  useEffect(() => rolesFeed.subscribe(setValue, setError), []);
+  // A read shared on mount may predate a new settings snapshot, even at equal revisions.
+  const lastSettings = useRef(settings);
+  useEffect(() => {
+    if (settings !== lastSettings.current) {
+      lastSettings.current = settings;
+      void rolesFeed.refresh();
+    }
+  }, [settings]);
   const [role, setRole] = useState('default');
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<{candidates: string; fallbacks: string}>();
+  const [draft, setDraft] = useState<{target: string; before: Selectors; candidates: string; fallbacks: string}>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [saveError, setSaveError] = useState<string>();
-  const selected: ModelRole | undefined = value?.find(item => item.role === role);
-  const before = selected ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
-  const fields = draft ?? {candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')};
-  const loadedRevision = useRef(revision);
-  useEffect(() => {
-    if (!draft && loadedRevision.current !== revision) {
-      loadedRevision.current = revision;
-      reload();
-    }
-  }, [draft, revision, reload]);
+  const selected = value?.roles.find(item => item.role === role);
+  const moved = draft && draft.target !== value?.target;
+  const before = selected && 'error' in selected ? undefined
+    : selected && !creating ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
+  const fields = draft ?? (value && before && {target: value.target, before, candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')});
+  const canSave = draft && before && !busy && !moved && /^[A-Za-z0-9_-]{1,64}$/.test(role)
+    && (!creating || !!draft.candidates || !!draft.fallbacks);
 
-  function select(next: string, custom: boolean) {
-    setRole(next);
-    setCreating(custom);
-    setDraft(undefined);
+  function resetDraft(next?: typeof draft) {
+    setDraft(next);
     setNotice(undefined);
     setSaveError(undefined);
   }
+  function select(next: string, custom: boolean) {
+    setRole(next);
+    setCreating(custom);
+    resetDraft(custom && value ? newRoleDraft(value.target) : undefined);
+  }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !draft) return;
-    const parse = (text: string) => text.split(/[\n,]/).map(part => part.trim()).filter(Boolean);
+    if (!canSave) return;
     setBusy(true);
     setNotice(undefined);
     setSaveError(undefined);
     try {
-      const after = {candidates: parse(fields.candidates), fallbacks: parse(fields.fallbacks)};
-      await window.omgui.preferencesEditModelRole({role, before, after});
-      setValue(current => [...(current ?? []).filter(item => item.role !== role), {role, ...after}]
-        .sort((a, b) => a.role.localeCompare(b.role)));
+      const after = {candidates: splitSelectors(draft.candidates), fallbacks: splitSelectors(draft.fallbacks)};
+      await window.omgui.preferencesEditModelRole({target: draft.target, role, before: draft.before, after});
+      setValue(undefined);
+      void rolesFeed.refresh();
       setNotice('Model role saved.');
       setDraft(undefined);
       setCreating(false);
@@ -326,24 +307,31 @@ export function ModelRoles({revision}: {revision?: string} = {}) {
   return <>
     <Heading level={2}>Model roles</Heading>
     <Text type="supporting">Configure ordered model selectors and fallback chains in omp’s global config. An empty field removes that override.</Text>
-    {!value || error ? <LoadState error={error} reload={reload} /> : <form className="preferences-fields" onSubmit={save}>
+    {!value || error ? <LoadState error={error} reload={rolesFeed.refresh} /> : <form className="preferences-fields" onSubmit={save}>
       <label>Role
-        {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => setRole(e.currentTarget.value)} />
+        {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => {
+          setRole(e.currentTarget.value);
+          if (!draft) setDraft(newRoleDraft(value.target));
+        }} />
           : <select value={role} disabled={busy} onChange={e => select(e.currentTarget.value, false)}>
             {!selected && <option value={role}>{role}</option>}
-            {value.map(item => <option key={item.role} value={item.role}>{item.role}</option>)}
+            {value.roles.map(item => <option key={item.role} value={item.role}>{item.role}{'error' in item && ' (invalid)'}</option>)}
           </select>}
       </label>
-      <label>Model selectors<textarea value={fields.candidates} placeholder="provider/model:medium, @smol" disabled={busy}
-        onChange={e => setDraft({...fields, candidates: e.currentTarget.value})} /></label>
-      <label>Fallback chain<textarea value={fields.fallbacks} placeholder="provider/fallback, @default" disabled={busy}
-        onChange={e => setDraft({...fields, fallbacks: e.currentTarget.value})} /></label>
+      {selected && 'error' in selected && <Notice error={selected.error} />}
+      {moved && <Notice error="The omp config location changed. Refresh before editing." />}
+      {fields && <>
+        <label>Model selectors<textarea value={fields.candidates} placeholder="provider/model:medium, @smol" disabled={busy}
+          onChange={e => setDraft({...fields, candidates: e.currentTarget.value})} /></label>
+        <label>Fallback chain<textarea value={fields.fallbacks} placeholder="provider/fallback, @default" disabled={busy}
+          onChange={e => setDraft({...fields, fallbacks: e.currentTarget.value})} /></label>
+      </>}
       <Notice error={saveError} message={notice} />
       <Actions>
-        <Button type="submit" variant="primary" label="Save model role" isDisabled={busy || !draft || !/^[A-Za-z0-9_-]{1,64}$/.test(role)} />
+        <Button type="submit" variant="primary" label="Save model role" isDisabled={!canSave} />
         <Button type="button" variant="secondary" label={creating ? 'Cancel new role' : 'New role'} isDisabled={busy}
           onClick={() => select(creating ? 'default' : '', !creating)} />
-        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {setDraft(undefined); reload();}} />
+        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {resetDraft(); void rolesFeed.refresh();}} />
       </Actions>
     </form>}
   </>;
@@ -365,28 +353,21 @@ export type SettingsLeaveGuard = (proceed: () => void) => void;
 type SaveOptions = {field?: string; saved?: string; onSaved?: () => void};
 
 function useSettingsEditor() {
-  const fetch = useCallback(() => window.omgui.preferencesSettings(), []);
-  const {value, setValue, error, reload} = useResource(fetch);
+  const [value, setValue] = useState<PreferencesSettings>();
+  const [error, setError] = useState<string>();
+  useEffect(() => settingsFeed.subscribe(setValue, setError), []);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{field?: string; notice?: string; error?: string}>({});
-
-  useEffect(() => {
-    const sync = (event: Event) => {
-      setValue((event as CustomEvent<PreferencesSettings>).detail);
-    };
-    window.addEventListener(preferencesChanged, sync);
-    return () => window.removeEventListener(preferencesChanged, sync);
-  }, [setValue]);
 
   async function save(edit: SettingEdit, {field, saved = 'Setting saved.', onSaved}: SaveOptions = {}) {
     if (busy) return;
     setBusy(true);
     setFeedback({field});
     try {
+      const started = settingsFeed.version;
       const next = await window.omgui.preferencesEditSetting(edit);
       if (next) {
-        setValue(next);
-        applyPreferences(next);
+        void settingsFeed.commit(started, next);
         setFeedback({field, notice: saved});
         if (edit.kind === 'defaultHarness') window.dispatchEvent(new Event('omgui-default-harness-changed'));
         onSaved?.();
@@ -398,7 +379,7 @@ function useSettingsEditor() {
     }
   }
 
-  return {value, error, reload, busy, notice: feedback.notice, saveError: feedback.error, field: feedback.field, save};
+  return {value, error, reload: settingsFeed.refresh, busy, notice: feedback.notice, saveError: feedback.error, field: feedback.field, save};
 }
 
 const reduceMotionNames = {system: 'Follow system', true: 'Always reduce', false: 'Don’t reduce'} as const;

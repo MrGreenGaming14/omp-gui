@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import type {BrowserWindow} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import type {VoiceStatus} from '../shared/voice';
 import type {DesktopHandle} from './feature-host';
 import {registerVoice, type VoiceNative} from './voice';

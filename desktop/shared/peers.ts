@@ -1,5 +1,8 @@
-import {parseSessionId, parseTranscript, request} from './ipc';
+import {parseTranscript} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
 import type {Transcript} from './api';
+import {flag, int, isInt, type Json, record, text} from './validation';
 
 /** How often a visible Peers tile refetches the node state. */
 export const PEERS_REFRESH_MS = 2_000;
@@ -137,30 +140,12 @@ export interface PeersApi {
   peersForkRemoteSession(peer: string, session: string): Promise<{sessionId: string; snapshot: PeersSnapshot}>;
 }
 
-type Json = Record<string, unknown>;
-
-function record(value: unknown, label: string): Json {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`Invalid ${label}`);
-  return value as Json;
-}
-
-function text(value: unknown, label: string, max = MAX_TEXT): string {
-  if (typeof value !== 'string' || value.length > max) throw new TypeError(`Invalid ${label}`);
-  return value;
-}
-
 function optionalText(value: unknown, label: string): string | null {
   return value === null || value === undefined ? null : text(value, label);
 }
 
-function flag(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') throw new TypeError(`Invalid ${label}`);
-  return value;
-}
-
 function count(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new TypeError(`Invalid ${label}`);
-  return value;
+  return int(value, 0, Number.MAX_SAFE_INTEGER, label);
 }
 
 function oneOf<T extends string>(value: unknown, options: readonly T[], label: string): T {
@@ -366,7 +351,7 @@ export function parseGrantRequest(value: unknown): GrantRequest {
   const keys = Object.keys(grant).sort().join();
   if (keys !== 'futureSessions,peer,permission,reshare,resource,sshConfirmed,ttlHours') throw new TypeError('Invalid grant');
   const ttlHours = grant.ttlHours;
-  if (typeof ttlHours !== 'number' || !Number.isInteger(ttlHours) || ttlHours < 1 || ttlHours > MAX_GRANT_HOURS) {
+  if (!isInt(ttlHours, 1, MAX_GRANT_HOURS)) {
     throw new TypeError('A grant lasts between 1 and 87600 hours');
   }
   return {
@@ -387,6 +372,8 @@ function grantId(value: unknown): string {
 }
 
 const none = (): [] => [];
+
+const request = requestsFor<PeersApi>();
 
 export const peersRequests = {
   peersSnapshot: request('peersSnapshot', 0, none),

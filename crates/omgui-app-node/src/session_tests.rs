@@ -126,6 +126,8 @@ async fn turn_ids_cannot_be_used_as_job_handles_or_malformed_branch_points() {
         assert_eq!(activity["jobs"], json!([]));
         assert!(session_job_stop(dir.into(), id.clone(), turn.to_string()).await.unwrap_err().reason.contains("Job not found"));
         assert!(session_agent_transcript(dir.into(), id.clone(), turn.to_string()).await.unwrap_err().reason.contains("Subagent job not found"));
+        assert!(session_agent_transcript_preview(dir.into(), id.clone(), turn.to_string()).await.unwrap_err().reason.contains("Subagent job not found"));
+        assert_eq!(session_agent_transcript_preview(dir.into(), id.clone(), format!("0{turn}")).await.unwrap_err().status, Status::InvalidArg);
         assert!(session_agent_detach(dir.into(), id.clone(), turn.to_string()).await.unwrap_err().reason.contains("Subagent not found"));
         let bad = format!("0{turn}");
         assert_eq!(session_tree_fork(dir.into(), id.clone(), bad.clone()).await.unwrap_err().status, Status::InvalidArg);
@@ -139,6 +141,45 @@ async fn turn_ids_cannot_be_used_as_job_handles_or_malformed_branch_points() {
         let usage = response(session_usage::session_usage(dir.into(), id).await);
         assert_eq!(usage["tokens"], json!({"value": 14.0, "partial": false}));
         assert_eq!(usage["cost"], json!({"value": null, "partial": true}));
+    }).await;
+}
+
+#[tokio::test]
+async fn subagent_transcripts_follow_delegated_sessions_and_recorded_references() {
+    with_workspace(async |dir| {
+        let missing = session_agent_transcript_preview(dir.into(), "local".into(), "1".into()).await.unwrap_err();
+        assert!(missing.reason.contains("Session local doesn't exist"), "{}", missing.reason);
+        let app = desktop(dir).await;
+        let id = launch(dir).await;
+        let child = launch(dir).await;
+        app.send(&child, Prompt { text: "old\none\ntwo\r\nthree\nfour\nfive".into(), ..Prompt::default() }).await.unwrap();
+        let writer = app.library().live(&id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let job = |attrs: &[(&'static str, &str)]| {
+            let attrs = [(attr::KIND, "subagent")].into_iter().chain(attrs.iter().copied());
+            DomWriter::new(&*writer).insert(root, ElementKind::Job, attrs.collect::<Vec<_>>(), "").unwrap().0.to_string()
+        };
+        let delegated = job(&[(attr::DELEGATED_ACCESS, "ask"), (attr::SESSION, &child)]);
+        let reference = job(&[(attr::SESSION, &child)]);
+        let elsewhere = job(&[(attr::SESSION, "/nowhere/agent.jsonl")]);
+        let unshared = job(&[(attr::DELEGATED_ACCESS, "ask")]);
+        let unknown = job(&[]);
+
+        let preview = async |node: &str| session_agent_transcript_preview(dir.into(), id.clone(), node.into()).await;
+        let tail = response(preview(&delegated).await);
+        assert_eq!(tail, json!([{"id":"3", "role":"user", "text":"two\nthree\nfour\nfive"}, {"id":"4", "role":"assistant", "text":"ok"}]));
+        assert_eq!(response(preview(&reference).await), tail);
+        let full = response(session_agent_transcript(dir.into(), id.clone(), reference.clone()).await);
+        assert_eq!(full["transcript"]["messages"][0]["text"], "old\none\ntwo\r\nthree\nfour\nfive");
+        assert_eq!(full["transcript"]["working"], false);
+        for (node, reason) in [
+            (elsewhere, "isn't on this machine"),
+            (unshared, "Delegated subagent session is unavailable"),
+            (unknown, "No transcript is available"),
+        ] {
+            let error = preview(&node).await.unwrap_err();
+            assert!(error.reason.contains(reason), "{}", error.reason);
+        }
     }).await;
 }
 

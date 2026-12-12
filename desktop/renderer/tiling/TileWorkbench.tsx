@@ -6,20 +6,20 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {parseUserTileInstance, type UnavailableUserTile, type UserTileDef, type UserTileInstance} from '../../shared/api';
+import type {UnavailableUserTile, UserTileDef} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {formatShortcut, KEYMAP, matchShortcut, type LayoutShortcutId, type WorkspaceShortcutId} from '../keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, isLayoutEdit, MAX_LAYOUT_TILES,
-  MAX_RATIO, MIN_RATIO, reducer, TILE_CATALOG,
-} from './model';
-import type {BuiltinTile, LayoutAction, LayoutState, Pane, PaneDirection, Split, Tile, TileIcon, Tree} from './model';
+  BUILTIN_TILES, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
+  type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
+} from '../../shared/layout';
+import {TILE_CATALOG, type TileIcon} from './catalog';
+import {adjacentPaneInDirection, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
+import {useLayout} from './useLayout';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
-const titles = Object.fromEntries(TILE_CATALOG.map(entry => [entry.id, entry.title])) as Record<BuiltinTile, string>;
-const icons = Object.fromEntries(TILE_CATALOG.map(entry => [entry.id, entry.icon])) as Record<BuiltinTile, TileIcon>;
 const paneMinPixels = 50;
 
 type Dispatch = (action: LayoutAction) => void;
@@ -50,68 +50,6 @@ function panesIn(tree: Tree, result: Pane[] = []): Pane[] {
     panesIn(tree.second, result);
   }
   return result;
-}
-
-function useLayout() {
-  const [layout, setLayout] = useState<LayoutState>();
-  const sent = useRef<LayoutState>(undefined);
-  const replaced = useRef(false);
-  const dirty = useRef(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      let loaded: LayoutState;
-      try {
-        loaded = decodeLayout(await window.omgui.loadLayout());
-      } catch {
-        loaded = defaultLayout();
-      }
-      // A profile layout applied before the saved layout arrived wins.
-      if (!cancelled && !replaced.current) {
-        sent.current = loaded;
-        dirty.current = false;
-        setLayout(loaded);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!layout || layout === sent.current) return;
-    sent.current = layout;
-    // Queue the IPC at commit; the host serializes disk writes and drains
-    // them on quit. Waiting here would leave pending work in the renderer.
-    void window.omgui.saveLayout(layout).catch(error => {
-      if (sent.current === layout) console.warn('Could not save the pane layout.', error);
-    });
-  }, [layout]);
-
-  const dispatch = useCallback<Dispatch>(action => {
-    setLayout(current => {
-      if (!current) return current;
-      const next = reducer(current, action);
-      if (next !== current && isLayoutEdit(action)) dirty.current = true;
-      return next;
-    });
-  }, []);
-  const restoreTile = useCallback((tile: Tile) => {
-    setLayout(current => {
-      if (!current) return current;
-      const pane = panesIn(current.root).find(candidate => candidate.tabs.includes(tile));
-      if (pane) return reducer(current, {type: 'select', pane: pane.id, tile});
-      const next = reducer(current, {type: 'open', pane: current.focus, tile});
-      if (next !== current) dirty.current = true;
-      return next;
-    });
-  }, []);
-  const replaceLayout = useCallback((next: LayoutState) => {
-    replaced.current = true;
-    dirty.current = false;
-    setLayout(next);
-  }, []);
-  const isLayoutDirty = useCallback(() => dirty.current, []);
-  return {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty};
 }
 
 function Glyph({name}: {name: GlyphName}) {
@@ -526,13 +464,16 @@ export interface TileWorkbenchCommands {
   resetLayout(): void;
   runLayoutCommand(command: LayoutShortcutId): void;
   applyLayout(next: LayoutState): void;
-  getLayout(): LayoutState | undefined;
-  /** Whether the user changed the layout since it was loaded or a profile applied one. */
-  isLayoutDirty(): boolean;
+  readonly snapshot: LayoutSnapshot | undefined;
 }
 
+/** What a built-in tile sees: whether a pane or window shows it, every visible tile, and its own window. */
+export type TileView = {shown: boolean; visible: ReadonlySet<Tile>; detached: boolean};
+/** One renderer per built-in tile; the Blank placeholder belongs to the workbench. */
+export type TileRenderers = {readonly [T in Exclude<BuiltinTile, 'blank'>]: (view: TileView) => ReactNode};
+
 type WorkbenchProps = {
-  renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
+  tiles: TileRenderers;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
   unavailable: readonly UnavailableUserTile[];
@@ -551,42 +492,34 @@ type WorkbenchProps = {
   commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
 
-const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, renderTile}: {
-  tile: BuiltinTile; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; renderTile: WorkbenchProps['renderTile'];
+/** Applies the tile's catalog lifecycle while it is hidden. */
+const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, tiles}: {
+  tile: Exclude<BuiltinTile, 'blank'>; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; tiles: TileRenderers;
 }) {
   const lastVisible = useRef<ReactNode>(null);
-  // These tiles already stop their work when shown is false, or have effects
-  // that reset local state on reconnect (e.g. the session tree's collapsed rows).
-  const ownVisibility = tile === 'session' || tile === 'session-activity' || tile === 'agents' || tile === 'jobs' ||
-    tile === 'btw' || tile === 'harnesses' || tile === 'process-manager' || tile === 'terminal';
-  // Restarting Notes' effect reloads over an unsaved note; Sidebar's effect
-  // can steal focus again. Freeze their props instead of restarting effects.
-  const keepEffects = ownVisibility || tile === 'notes' || tile === 'sidebar';
-  // Tell Chat and the standalone control tiles to relinquish shared portal slots.
-  const sharedSlots = tile === 'chat' || tile === 'composer' || tile === 'decisions';
-  const content = shown || ownVisibility || sharedSlots ? renderTile(tile, visible, detached) : lastVisible.current;
+  const {lifecycle} = TILE_CATALOG[tile];
+  const content = shown || lifecycle === 'own' || lifecycle === 'slots' ? tiles[tile]({shown, visible, detached}) : lastVisible.current;
   useLayoutEffect(() => {
     if (shown) lastVisible.current = content;
   }, [shown, content]);
-  // Terminal intentionally unmounts on hide: its cleanup stops the shell.
-  // Other conditional tiles (Jam, Files, Diff, Usage) keep their last tree.
-  return keepEffects ? content : <Activity mode={shown ? 'visible' : 'hidden'}>{content}</Activity>;
+  return lifecycle === 'own' || lifecycle === 'retain' ? content : <Activity mode={shown ? 'visible' : 'hidden'}>{content}</Activity>;
 }, (previous, next) => !previous.shown && !next.shown ||
   previous.shown === next.shown && previous.visible === next.visible &&
-  previous.detached === next.detached && previous.renderTile === next.renderTile);
+  previous.detached === next.detached && previous.tiles === next.tiles);
 
-export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
+export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, composerActions,
   openTemplates, commandsRef}: WorkbenchProps) {
-  const {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty} = useLayout();
+  const {snapshot, dispatch, replaceLayout} = useLayout();
+  const layout = snapshot?.layout;
   const workbench = useRef<HTMLElement>(null);
   const startupFocus = useRef<LayoutState | 'settled'>(undefined);
   const [picker, setPicker] = useState<PickerRequest>();
   const pickerDialog = useRef<HTMLDialogElement>(null);
   const restoreDetached = useCallback((tile: Tile) => {
     setPicker(current => current?.source === tile ? undefined : current);
-    restoreTile(tile);
-  }, [restoreTile]);
+    dispatch({type: 'open', tile});
+  }, [dispatch]);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreDetached);
   // Stable portal containers follow tiles between panes and detached windows.
   const [mounts] = useState(() => new Map<Tile, HTMLElement>());
@@ -633,12 +566,12 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   const definitionsById = useMemo(() => new Map(definitions.map(definition => [definition.id, definition])), [definitions]);
   const unavailableById = useMemo(() => new Map(unavailable.map(tile => [tile.id, tile])), [unavailable]);
   const titleFor = useCallback((tile: Tile) => {
-    if (isBuiltinTile(tile)) return titles[tile];
+    if (isBuiltinTile(tile)) return TILE_CATALOG[tile].title;
     const id = instanceIds.get(tile)!;
     return definitionsById.get(id)?.title ?? unavailableById.get(id)?.title ?? id;
   }, [definitionsById, instanceIds, unavailableById]);
   const choiceFor = useCallback((tile: Tile): TileChoice => {
-    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? icons[tile] : 'script', value: tile};
+    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script', value: tile};
   }, [titleFor]);
   const maximized = allPanes.find(pane => pane.id === layout?.maximized);
   const visible = useMemo(() => {
@@ -782,8 +715,8 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     if (!revealSidebarRequest || revealSidebarRequest === lastRevealSidebar.current) return;
     lastRevealSidebar.current = revealSidebarRequest;
     if (windows.has('sidebar')) showWindow('sidebar');
-    else restoreTile('sidebar');
-  }, [revealSidebarRequest, restoreTile, showWindow, windows]);
+    else dispatch({type: 'open', tile: 'sidebar'});
+  }, [revealSidebarRequest, dispatch, showWindow, windows]);
 
   const runWorkspaceAction = useCallback((command: WorkspaceShortcutId, source?: Tile) => {
     // Session navigation can update a detached view in place. Main-window
@@ -801,7 +734,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     if (command === 'panel.agents') {
       if (windows.has('agents')) showWindow('agents');
       else if (layout && !compact) {
-        restoreTile('agents');
+        dispatch({type: 'open', tile: 'agents'});
         requestAnimationFrame(() => document.getElementById(tabId('agents'))?.focus());
       }
       return;
@@ -822,7 +755,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
           refocusTab();
         }
       } else {
-        restoreTile('sidebar');
+        dispatch({type: 'open', tile: 'sidebar'});
       }
       return;
     }
@@ -840,7 +773,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         refocusTab();
       }
     }
-  }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, resetFrom, restoreTile, showWindow, toggleLock, windows]);
+  }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, resetFrom, showWindow, toggleLock, windows]);
 
   useEffect(() => {
     function register(owner: Window, location: PickerLocation) {
@@ -899,7 +832,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       },
       openTile(tile) {
         if (windows.has(tile)) showWindow(tile);
-        else restoreTile(tile);
+        else dispatch({type: 'open', tile});
       },
       closeTile(tile) {
         if (locked || !canClose) return;
@@ -944,13 +877,10 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         setDetachError(undefined);
         replaceLayout(next);
       },
-      getLayout() {
-        return layout;
-      },
-      isLayoutDirty,
+      snapshot,
     };
     return () => { commandsRef.current = null; };
-  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, isLayoutDirty, layout, locked, redock, replaceLayout, resetFrom, restoreTile, showWindow, windows]);
+  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, layout, locked, redock, replaceLayout, resetFrom, showWindow, snapshot, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 
@@ -980,7 +910,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     dispatch({type: 'close', tile});
     if ((tile === 'files' || tile === 'terminal' || tile === 'diff') && placed.has('chat')
       && allPanes.some(pane => pane.active === tile)) {
-      restoreTile('chat');
+      dispatch({type: 'open', tile: 'chat'});
       requestAnimationFrame(() => workbench.current?.querySelector<HTMLTextAreaElement>(messageSelector)?.focus());
       return;
     }
@@ -1087,7 +1017,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
                 data-tile={tile} aria-controls={panelId(tile)} tabIndex={pane.active === tile ? 0 : -1}
                 draggable={!locked} onDragStart={event => startDrag(event, pane.id, tile)} onDragEnd={finishDrag}
                 onClick={() => dispatch({type: 'select', pane: pane.id, tile})} onKeyDown={event => selectWithKey(event, pane, index)}>
-                <Glyph name={isBuiltinTile(tile) ? icons[tile] : 'script'} />
+                <Glyph name={isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script'} />
                 <span className="tile-tab-title" title={titleFor(tile)}>{titleFor(tile)}</span>
               </button>
               {!locked && <IconButton label={`Close ${titleFor(tile)}`} icon="close" disabled={!canClose} onClick={() => closeTile(tile)} />}
@@ -1176,7 +1106,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     }
 
     const commands = request.kind === 'commands';
-    function addPlacedTile(tile: Tile, owner: Pane, isHidden: boolean) {
+    function addPlacedTile(tile: Tile, isHidden: boolean) {
       if (tile === 'blank' && request.kind === 'catalog') return;
       const detached = windows.has(tile);
       if (!detached && (compact && tile !== 'chat' || isHidden && locked)) return;
@@ -1185,14 +1115,14 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         if (detached) {
           showWindow(tile);
         } else {
-          dispatch(isHidden ? {type: 'open', pane: focusedPane.id, tile} : {type: 'select', pane: owner.id, tile});
+          dispatch({type: 'open', tile});
           window.focus();
           refocusTab();
         }
       }});
     }
-    for (const owner of allPanes) for (const tile of owner.tabs) addPlacedTile(tile, owner, false);
-    for (const owner of hidden) for (const tile of owner.tabs) addPlacedTile(tile, owner, true);
+    for (const owner of allPanes) for (const tile of owner.tabs) addPlacedTile(tile, false);
+    for (const owner of hidden) for (const tile of owner.tabs) addPlacedTile(tile, true);
     if (!locked && !compact && canAdd) for (const choice of available) {
       actions.push({id: choice.key, label: commands ? `Open ${choice.label} tile` : choice.label, description: 'Add tile', run: () => {
         if (!allPanes.includes(pane)) dispatch({type: 'restore', pane: pane.id});
@@ -1237,7 +1167,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       tile === 'blank' ? <VStack className="tile-placeholder" align="center" justify="center" gap={2}>
         {locked ? <Text>Unlock the layout to add a tile.</Text>
           : <Button label="Choose a tile" onClick={() => setPicker({kind: 'catalog'})} />}
-      </VStack> : <BuiltinTileContent tile={tile} shown={visible.has(tile)} visible={visible} detached={windows.has(tile)} renderTile={renderTile} />,
+      </VStack> : <BuiltinTileContent tile={tile} shown={visible.has(tile)} visible={visible} detached={windows.has(tile)} tiles={tiles} />,
       mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}
   </section>;

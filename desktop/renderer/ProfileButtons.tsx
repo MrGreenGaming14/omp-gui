@@ -6,9 +6,8 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import type {ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} from '../shared/profiles';
-import {
-  analyzePreparedButton, executeMappedActions, type PreparedButtonAnalysis, type RendererActionHost,
-} from './buttonActions';
+import {analyzePreparedButton, executeMappedActions, type RendererActionHost} from './buttonActions';
+import {profileError} from './profilesStore';
 
 // Profile icon names (Lucide files) that have an Astryx glyph; other buttons show their label.
 const BUTTON_ICONS: Readonly<Record<string, IconName>> = {
@@ -22,8 +21,8 @@ export function buttonIcon(button: Pick<ProfileButton, 'icon'>): IconName | unde
   return button.icon && Object.hasOwn(BUTTON_ICONS, button.icon) ? BUTTON_ICONS[button.icon] : undefined;
 }
 
-type RunnableAnalysis = Extract<PreparedButtonAnalysis, {runnable: true}>;
-type Pending = {button: ProfileButton; prepared: PreparedButton; analysis: RunnableAnalysis};
+type ButtonRun = {id: string; cancel?: () => void};
+type Pending = {button: ProfileButton; prepared: PreparedButton; answer(approved: boolean): void};
 type ShellAction = {kind: 'shell'; value: string};
 
 function describeAction(action: ButtonAction): string {
@@ -53,98 +52,72 @@ export function useButtonRunner(
   context: () => ProfileButtonContext,
 ) {
   const toast = useToast();
-  const running = useRef<string | undefined>(undefined);
+  const running = useRef<ButtonRun | undefined>(undefined);
   const [pending, setPending] = useState<Pending>();
-  const pendingRef = useRef<Pending | undefined>(undefined);
-  pendingRef.current = pending;
-
-  const finish = useCallback((planId: string) => {
-    void window.omgui.profilesFinishButton(planId).catch(() => {});
-  }, []);
 
   useEffect(() => () => {
-    if (pendingRef.current) finish(pendingRef.current.prepared.id);
-  }, [finish]);
+    running.current?.cancel?.();
+    running.current = undefined;
+  }, []);
 
-  const execute = useCallback(async ({button, prepared, analysis}: Pending) => {
-    let plan = prepared;
+  const run = useCallback(async (button: ProfileButton) => {
+    if (!slug) {
+      toast({body: 'No active profile to run this button from.', type: 'error'});
+      return;
+    }
+    // One run at a time: sequential navigation and prompts share one destination.
+    if (running.current) {
+      toast({body: running.current.id === button.id
+        ? `Button “${button.label}” is already running.`
+        : 'Wait for the running button to finish.'});
+      return;
+    }
+
+    const runState: ButtonRun = {id: button.id};
+    running.current = runState;
+    let plan: PreparedButton | undefined;
     try {
+      const controls = host();
+      const prepared = await window.omgui.profilesPrepareButton(slug, button.id, context());
+      plan = prepared;
+      if (running.current !== runState) return;
+      const analysis = analyzePreparedButton(prepared);
+      if (!analysis.runnable) {
+        toast({body: `Button “${button.label}” can't run here. ${analysis.reason}`, type: 'error'});
+        return;
+      }
+      if (analysis.needsConfirmation) {
+        const approved = await new Promise<boolean>(answer => {
+          runState.cancel = () => answer(false);
+          setPending({button, prepared, answer});
+        });
+        if (running.current !== runState) return;
+        setPending(undefined);
+        if (!approved) return;
+      }
       let actions = analysis.actions;
       if (prepared.origin === 'imported') {
         // The main process checks the plan's window, TTL, and imported command policy
         // immediately before any imported effect runs.
         plan = await window.omgui.profilesConfirmButton(prepared.id);
+        if (running.current !== runState) return;
         const confirmed = analyzePreparedButton(plan);
         if (!confirmed.runnable) throw new Error(confirmed.reason);
         actions = confirmed.actions;
       }
+      const planId = plan.id;
       await executeMappedActions(actions, {
-        ...host(),
+        ...controls,
         notify: text => toast({body: text}),
-        runShell: index => window.omgui.profilesRunButtonShell(plan.id, index),
+        runShell: index => window.omgui.profilesRunButtonShell(planId, index),
       });
     } catch (error) {
-      const reason = error instanceof Error && error.message ? error.message : String(error);
-      toast({body: `Button “${button.label}”: ${reason}`, type: 'error'});
+      toast({body: `Button “${button.label}”: ${profileError(error)}`, type: 'error'});
     } finally {
-      finish(plan.id);
-      running.current = undefined;
+      if (plan) void window.omgui.profilesFinishButton(plan.id).catch(() => {});
+      if (running.current === runState) running.current = undefined;
     }
-  }, [finish, host, toast]);
-
-  const run = useCallback((button: ProfileButton) => {
-    void (async () => {
-      if (!slug) {
-        toast({body: 'No active profile to run this button from.', type: 'error'});
-        return;
-      }
-      // One run at a time: sequential navigation and prompts share one destination.
-      if (running.current !== undefined) {
-        toast({body: running.current === button.id
-          ? `Button “${button.label}” is already running.`
-          : 'Wait for the running button to finish.'});
-        return;
-      }
-      running.current = button.id;
-      let prepared: PreparedButton;
-      try {
-        prepared = await window.omgui.profilesPrepareButton(slug, button.id, context());
-      } catch (error) {
-        running.current = undefined;
-        const reason = error instanceof Error && error.message ? error.message : String(error);
-        toast({body: `Button “${button.label}”: ${reason}`, type: 'error'});
-        return;
-      }
-      const analysis = analyzePreparedButton(prepared);
-      if (!analysis.runnable) {
-        finish(prepared.id);
-        running.current = undefined;
-        toast({body: `Button “${button.label}” can't run here. ${analysis.reason}`, type: 'error'});
-        return;
-      }
-      if (analysis.needsConfirmation) {
-        setPending({button, prepared, analysis});
-        return;
-      }
-      await execute({button, prepared, analysis});
-    })();
-  }, [context, execute, finish, slug, toast]);
-
-  const cancel = useCallback(() => {
-    const current = pendingRef.current;
-    if (!current) return;
-    pendingRef.current = undefined;
-    setPending(undefined);
-    finish(current.prepared.id);
-    running.current = undefined;
-  }, [finish]);
-
-  const confirm = useCallback(() => {
-    const current = pendingRef.current;
-    pendingRef.current = undefined;
-    setPending(undefined);
-    if (current) void execute(current);
-  }, [execute]);
+  }, [context, host, slug, toast]);
 
   const shellActions = pending?.prepared.actions.filter(
     (action): action is ShellAction => action.kind === 'shell',
@@ -156,12 +129,12 @@ export function useButtonRunner(
       aria-label={imported ? 'Run imported button' : 'Run shell command'}
       isOpen
       width="min(90vw, 30rem)"
-      onOpenChange={open => { if (!open) cancel(); }}
+      onOpenChange={open => { if (!open) pending.answer(false); }}
     >
       <VStack gap={3}>
         <DialogHeader
           title={imported ? 'Run imported button?' : 'Run shell command?'}
-          onOpenChange={open => { if (!open) cancel(); }}
+          onOpenChange={open => { if (!open) pending.answer(false); }}
         />
         <Text as="p">
           {imported
@@ -187,8 +160,8 @@ export function useButtonRunner(
           </VStack>
         )}
         <HStack gap={2} hAlign="end">
-          <Button label="Cancel" size="sm" variant="ghost" onClick={cancel} />
-          <Button label="Run once" size="sm" variant="primary" onClick={confirm} />
+          <Button label="Cancel" size="sm" variant="ghost" onClick={() => pending.answer(false)} />
+          <Button label="Run once" size="sm" variant="primary" onClick={() => pending.answer(true)} />
         </HStack>
       </VStack>
     </Dialog>

@@ -241,6 +241,10 @@ test('rejects malformed workload snapshots and stop tickets', () => {
     {...baseSnapshot, groups: [{...baseSnapshot.groups[0], state: 'killed'}]},
     {...baseSnapshot, groups: [{...baseSnapshot.groups[0], owner: {kind: 'pid', pid: 42}}]},
     {...baseSnapshot, groups: [{...baseSnapshot.groups[0], canStop: 'yes'}]},
+    {...baseSnapshot, groups: Array(257).fill(baseSnapshot.groups[0])},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], stateDetail: '\uD800'}]},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], label: 'x'.repeat(4097)}]},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, memoryFullAvg10Pct: -0.5}},
   ]) {
     assert.throws(() => parseWorkloadSnapshot(JSON.stringify(invalid)));
   }

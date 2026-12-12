@@ -1,9 +1,9 @@
-import {request} from './ipc';
+import {requestsFor} from './request';
 import {assertTerminalCommand} from './projectTerminal';
+import {isInt, type Json, record, text} from './validation';
 
 export const REMOTE_SHELL_POLL_MS = 200;
 export const REMOTE_SHELL_STATE_MS = 2_000;
-const MAX_TEXT = 4_096;
 const MAX_OUTPUT = 256 * 1024;
 const MAX_ROWS = 256;
 
@@ -44,18 +44,6 @@ export interface RemoteShellApi {
   remoteShellAnswerHostKey(prompt: string, trust: boolean): Promise<void>;
 }
 
-type Json = Record<string, unknown>;
-
-function record(value: unknown, label: string): Json {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`Invalid ${label}`);
-  return value as Json;
-}
-
-function text(value: unknown, label: string, max = MAX_TEXT): string {
-  if (typeof value !== 'string' || value.length > max) throw new TypeError(`Invalid ${label}`);
-  return value;
-}
-
 function list(value: unknown, label: string): unknown[] {
   if (!Array.isArray(value) || value.length > MAX_ROWS) throw new TypeError(`Invalid ${label}`);
   return value;
@@ -93,7 +81,7 @@ export function parseRemoteShellOverview(json: string): RemoteShellOverview {
     }),
     hostKeys: list(value.hostKeys, 'host keys').map(row => {
       const key = record(row, 'host key');
-      if (typeof key.port !== 'number' || !Number.isInteger(key.port) || key.port < 0 || key.port > 65_535 || typeof key.changed !== 'boolean') {
+      if (!isInt(key.port, 0, 65_535) || typeof key.changed !== 'boolean') {
         throw new TypeError('Invalid host key');
       }
       return {
@@ -106,17 +94,19 @@ export function parseRemoteShellOverview(json: string): RemoteShellOverview {
 
 export function parseRemoteShellRead(json: string): RemoteShellRead {
   const value = record(JSON.parse(json), 'remote shell output');
-  if (typeof value.cursor !== 'number' || !Number.isSafeInteger(value.cursor) || value.cursor < 0 || typeof value.truncated !== 'boolean') {
+  if (!isInt(value.cursor, 0, Number.MAX_SAFE_INTEGER) || typeof value.truncated !== 'boolean') {
     throw new TypeError('Invalid remote shell output');
   }
   return {...shellStatus(value), output: text(value.output, 'remote shell output', MAX_OUTPUT), cursor: value.cursor, truncated: value.truncated};
 }
 
+const request = requestsFor<RemoteShellApi>();
+
 export const remoteShellRequests = {
   remoteShellState: request('remoteShellState', 0, (): [] => []),
   remoteShellOpen: request('remoteShellOpen', 1, ([host]): [string] => [parseHostName(host)]),
   remoteShellRead: request('remoteShellRead', 2, ([id, cursor]): [string, number] => {
-    if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0) throw new TypeError('Invalid remote shell cursor');
+    if (!isInt(cursor, 0, Number.MAX_SAFE_INTEGER)) throw new TypeError('Invalid remote shell cursor');
     return [parseNativeId(id), cursor];
   }),
   remoteShellSubmit: request('remoteShellSubmit', 2, ([id, command]): [string, string] => {

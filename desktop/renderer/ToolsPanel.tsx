@@ -8,15 +8,15 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
   PLUGIN_HARNESSES, TOOLS_REFRESH_MS,
-  type AuditRow, type Capability, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
+  type AuditRow, type Capability, type FormResult, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
   type PluginAction, type PluginActionKind, type PluginDetails, type PluginHarness, type PluginListing, type PluginOutcome,
   type PluginPreview, type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxRunDetail, type SandboxSettings,
-  type SandboxSnapshot, type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
+  type SandboxSnapshot, type ServerAction, type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
 } from '../shared/tools';
 import {
   CATALOG_PAGE, COLLAPSE_AT, COMPONENT_KINDS, NO_FILTERS, NO_OMP_MARKETPLACES, PREVIEW, addAllowedPath, actionFor,
-  availabilityLabel, availabilityTone, choosesScope, detailKey, groupCatalogs, hasComponent, hit, hostSummary, hostTarget,
-  installedLabel, narrowing, peerMatrix, pluginFacts, pluginVisible, sandboxEmptyText, sandboxRunSummary, serverStatus,
+  availabilityLabel, availabilityTone, choosesScope, detailKey, hit, hostSummary, hostTarget,
+  installedLabel, narrowing, peerMatrix, pluginFacts, shownPlugins, sandboxEmptyText, sandboxRunSummary, serverStatus,
   shownGroups, shownServers, utc, type PluginFilters, type StateFilter, type Tone, type ToolsSection,
 } from './toolsModel';
 import './tools.css';
@@ -59,6 +59,69 @@ function ProviderDetails({details}: {details: ProviderStatus[]}) {
   </li>)}</ul>;
 }
 
+// A write can outlive its form or project selection. Refresh the current Tools and Configs
+// views, never the project captured by the button that started the write.
+type RefreshBatch = Map<string, Promise<[ToolsSnapshot, HostPrompt[]]>>;
+const toolsViews = new Set<(batch: RefreshBatch) => Promise<void>>();
+
+// A focus or visibility change supersedes the pending poll.
+function watchTools(load: (quiet: boolean) => Promise<void>, initial = true) {
+  let timer: number | undefined;
+  let generation = 0;
+  async function refresh(quiet: boolean) {
+    const current = ++generation;
+    window.clearTimeout(timer);
+    if (document.hidden) return;
+    await load(quiet);
+    if (current === generation && !document.hidden) schedule();
+  }
+  const schedule = () => { timer = window.setTimeout(() => void refresh(true), TOOLS_REFRESH_MS); };
+  const reload = () => void refresh(false);
+  window.addEventListener('focus', reload);
+  document.addEventListener('visibilitychange', reload);
+  if (initial) reload();
+  else schedule();
+  return () => {
+    generation++;
+    window.clearTimeout(timer);
+    window.removeEventListener('focus', reload);
+    document.removeEventListener('visibilitychange', reload);
+  };
+}
+
+function useToolChange() {
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+
+  async function run(operation: () => Promise<void>) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      // Start IPC in the input event. A declined review or invalid form keeps its draft.
+      await operation();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  function change(commit: () => Promise<void | 'unchanged'>) {
+    return run(async () => {
+      if (await commit() === 'unchanged' || !toolsViews.size) return;
+      // Never reuse a read started before this write, even if it is still in flight.
+      const batch: RefreshBatch = new Map();
+      await Promise.all(Array.from(toolsViews, refresh => refresh(batch)));
+    });
+  }
+  return {busy, error, notice, setError, setNotice, run, change};
+}
+
 /** One tool with its per-project switch; toggling records the choice in the app config. */
 function ToolRows({tools, onToggle, busy}: {tools: ToolRow[]; onToggle: (tools: ToolId[], enabled: boolean) => void; busy: boolean}) {
   const [all, setAll] = useState(false);
@@ -99,8 +162,8 @@ function ServerTools({server, onToggle, busy}: {server: ServerRow; onToggle: (to
  */
 let sandboxState: Load<SandboxSnapshot> = {};
 let sandboxPending: Promise<void> | undefined;
-let sandboxRevision = 0;
 const sandboxListeners = new Set<() => void>();
+let stopSandbox: () => void;
 
 function publishSandbox(next: Load<SandboxSnapshot>) {
   sandboxState = next;
@@ -109,58 +172,39 @@ function publishSandbox(next: Load<SandboxSnapshot>) {
 
 function subscribeSandbox(notify: () => void) {
   sandboxListeners.add(notify);
-  return () => { sandboxListeners.delete(notify); };
+  if (sandboxListeners.size === 1) {
+    // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
+    stopSandbox = watchTools(() => fetchSandbox('poll').catch(() => {}), false);
+  }
+  return () => {
+    sandboxListeners.delete(notify);
+    if (!sandboxListeners.size) stopSandbox();
+  };
 }
 
-function fetchSandbox(recheck: boolean): Promise<void> {
-  if (sandboxPending) return recheck ? sandboxPending.catch(() => undefined).then(() => fetchSandbox(true)) : sandboxPending;
-  const revision = sandboxRevision;
-  const pending = window.omgui.sandboxSnapshot(recheck).then(value => {
-    if (revision === sandboxRevision) publishSandbox({value});
-  }, cause => {
-    if (revision === sandboxRevision) publishSandbox({...sandboxState, error: String(cause)});
+function fetchSandbox(mode: 'poll' | 'reload' | 'recheck'): Promise<void> {
+  if (sandboxPending) {
+    if (mode === 'poll') return sandboxPending;
+    return sandboxPending.catch(() => undefined).then(() => fetchSandbox(mode));
+  }
+  sandboxPending = window.omgui.sandboxSnapshot(mode === 'recheck').then(value => publishSandbox({value}), cause => {
+    publishSandbox({...sandboxState, error: String(cause)});
     throw cause;
-  }).finally(() => {
-    if (sandboxPending === pending) sandboxPending = undefined;
-  });
-  sandboxPending = pending;
-  return pending;
+  }).finally(() => { sandboxPending = undefined; });
+  return sandboxPending;
 }
 
-async function saveSandbox(settings: SandboxSettings): Promise<boolean> {
-  const value = await window.omgui.sandboxSave(settings);
-  if (!value) return false;
-  // A poll that began before this save may still resolve with the previous settings.
-  sandboxRevision++;
-  publishSandbox({value});
-  return true;
-}
-
-function useSandbox(shown: boolean, detached: boolean): Load<SandboxSnapshot> {
+function useSandbox(detached: boolean): Load<SandboxSnapshot> {
   const snapshot = useSyncExternalStore(subscribeSandbox, () => sandboxState);
   const first = useRef(true);
   useEffect(() => {
-    if (!shown) return;
     const initial = first.current;
     first.current = false;
     // A tile that opens with a snapshot already in the store shows it without another probe;
     // showing or detaching the tile later reloads it, and concurrent mounts share one request.
     if (initial && (sandboxState.value || sandboxState.error)) return;
-    void fetchSandbox(false).catch(() => {});
-  }, [shown, detached]);
-  useEffect(() => {
-    if (!shown) return;
-    // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
-    const reload = () => { if (!document.hidden) void fetchSandbox(false).catch(() => {}); };
-    const timer = window.setInterval(reload, TOOLS_REFRESH_MS);
-    window.addEventListener('focus', reload);
-    document.addEventListener('visibilitychange', reload);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', reload);
-      document.removeEventListener('visibilitychange', reload);
-    };
-  }, [shown, detached]);
+    void fetchSandbox('poll').catch(() => {});
+  }, [detached]);
   return snapshot;
 }
 
@@ -194,23 +238,21 @@ const GUEST_FIELDS = [
 ] as const;
 
 /** Saved sandbox settings and the providers this machine can actually run. */
-export function SandboxPanel({shown = true, detached = false}: {shown?: boolean; detached?: boolean}) {
-  const snapshot = useSandbox(shown, detached);
-  const [draft, setDraft] = useState<SandboxSettings | undefined>(() => sandboxState.value?.settings);
-  const [dirty, setDirty] = useState(false);
+export function SandboxPanel({detached = false}: {detached?: boolean}) {
+  const snapshot = useSandbox(detached);
+  const [edit, setEdit] = useState<Pick<SandboxSnapshot, 'settings' | 'revision'>>();
+  const proposal = edit ?? snapshot.value;
+  const draft = proposal?.settings;
   const [host, setHost] = useState('');
   const [pathError, setPathError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const [error, setError] = useState<string>();
+  const {busy, notice, error, setNotice, setError, run} = useToolChange();
   const [selected, setSelected] = useState<number>();
   const [detail, setDetail] = useState<Load<SandboxRunDetail>>({});
   const [applying, setApplying] = useState(false);
 
-  useEffect(() => {
-    if (dirty || !snapshot.value) return;
-    setDraft(snapshot.value.settings);
-  }, [snapshot.value, dirty]);
+  function update(fields: Partial<SandboxSettings>) {
+    if (proposal) setEdit({revision: proposal.revision, settings: {...proposal.settings, ...fields}});
+  }
 
   const selectedState = snapshot.value?.runs.find(run => run.run === selected)?.state;
   // A run pruned from the native board has no result left to show.
@@ -245,7 +287,7 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
       } else {
         setNotice('The sandbox patch was not applied.');
       }
-      await fetchSandbox(false);
+      await fetchSandbox('reload');
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -253,38 +295,27 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     }
   }
 
-  async function check() {
-    if (busy) return;
-    setBusy(true);
-    setNotice(undefined);
-    setError(undefined);
-    try {
-      await fetchSandbox(true);
+  function check() {
+    void run(async () => {
+      await fetchSandbox('recheck');
       setNotice('Sandbox status checked.');
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function save() {
-    if (busy || !draft) return;
-    setBusy(true);
-    setNotice(undefined);
-    setError(undefined);
-    try {
-      if (await saveSandbox({...draft, dockerImage: draft.dockerImage.trim()})) {
-        setDirty(false);
-        setNotice('Sandbox settings saved.');
-      } else {
+  function save() {
+    if (!proposal) return;
+    const {settings, revision} = proposal;
+    void run(async () => {
+      if (!await window.omgui.sandboxSave({...settings, dockerImage: settings.dockerImage.trim()}, revision)) {
         setNotice('Sandbox settings were not saved.');
+        return;
       }
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+      setNotice('Sandbox settings saved.');
+      // A poll that began before this save may still resolve with the previous settings.
+      // Recheck after it finishes, keeping the reviewed draft until a fresh read succeeds.
+      await fetchSandbox('recheck');
+      setEdit(undefined);
+    });
   }
 
   function addHost() {
@@ -295,14 +326,13 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     }
     if (draft.sshHosts.includes(alias)) return setPathError('That host is already listed');
     setPathError(undefined);
-    setDraft({...draft, sshHosts: [...draft.sshHosts, alias]});
-    setDirty(true);
+    update({sshHosts: [...draft.sshHosts, alias]});
     setHost('');
   }
 
   if (!draft) return <Card title="Sandbox">{snapshot.error ? <Alert>{snapshot.error}</Alert> : <Note>Checking which sandboxes this machine can run…</Note>}</Card>;
   return <Card title="Sandbox" actions={<>
-    <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={() => void check()} />
+    <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={check} />
   </>}>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     <Text type="supporting" color="secondary">Local, top-level omp sessions in Full access can choose a ready provider with sandbox_task. Start or reconnect the session after changing these settings. Provider checks do not boot guests or mount a checkout.</Text>
@@ -332,26 +362,26 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     </Stack>}
     <form className="tools-form" onSubmit={event => {
       event.preventDefault();
-      void save();
+      save();
     }}>
       <label>Docker image
         <input value={draft.dockerImage} maxLength={255} autoComplete="off" disabled={busy}
           placeholder={snapshot.value?.defaultImage ?? 'image'}
-          onChange={event => {setDirty(true); setDraft({...draft, dockerImage: event.currentTarget.value});}} />
+          onChange={event => update({dockerImage: event.currentTarget.value})} />
       </label>
       <Switch label="Give the container network access" value={draft.dockerNetwork} isDisabled={busy}
-        onChange={dockerNetwork => {setDirty(true); setDraft({...draft, dockerNetwork});}} />
+        onChange={dockerNetwork => update({dockerNetwork})} />
       <Note>Docker needs a local Linux daemon, a compatible image already on the machine, and the sandbox stub.</Note>
       <Text as="span" type="inherit" color="inherit" className="tools-field-label">Virtual machines</Text>
       <Note>Use trusted guest files and absolute paths. The Linux guest must run the sandbox stub on its first serial port. Firecracker requires KVM; desktop virtual machines run without network access.</Note>
       {GUEST_FIELDS.map(([key, label]) => <TextInput key={key} htmlName={key} label={label} width="100%"
         value={draft[key]} isDisabled={busy} autoComplete="off"
-        onChange={value => {setDirty(true); setDraft(current => current && {...current, [key]: value});}} />)}
+        onChange={value => update({[key]: value})} />)}
       <Text as="span" type="inherit" color="inherit" className="tools-field-label">Saved SSH hosts</Text>
       <Note>These aliases are saved in your configuration. Desktop sessions cannot run sandbox workers over SSH.</Note>
       {draft.sshHosts.length === 0 ? <Note>No SSH hosts saved for sandbox runs.</Note> : <ul className="tools-chips">{draft.sshHosts.map(alias =>
         <li key={alias}><Text as="span" type="inherit" color="inherit">{alias}</Text><Button size="sm" variant="ghost" label={`Remove ${alias}`} isDisabled={busy}
-          onClick={() => {setDirty(true); setDraft({...draft, sshHosts: draft.sshHosts.filter(item => item !== alias)});}} /></li>)}</ul>}
+          onClick={() => update({sshHosts: draft.sshHosts.filter(item => item !== alias)})} /></li>)}</ul>}
       <Stack direction="horizontal" className="tools-inline">
         <input aria-label="SSH host alias" value={host} maxLength={255} autoComplete="off" disabled={busy} placeholder="build"
           onChange={event => setHost(event.currentTarget.value)}
@@ -365,8 +395,10 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
       {pathError && <Alert>{pathError}</Alert>}
       <Stack direction="horizontal" className="tools-actions">
         <Button type="submit" variant="primary" label="Save sandbox settings" isDisabled={busy} />
-        <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy}
-          onClick={() => {setDirty(false); setDraft(snapshot.value?.settings);}} />
+        <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy} onClick={() => void run(async () => {
+          setEdit(undefined);
+          await fetchSandbox('reload');
+        })} />
       </Stack>
       {notice && <p role="status">{notice}</p>}
       {error && <Alert>{error}</Alert>}
@@ -374,9 +406,8 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
   </Card>;
 }
 
-function BuiltinSection({groups, query, onToggle, busy, visible, detached}: {
-  groups: ToolsSnapshot['groups']; query: string; onToggle: (tools: ToolId[], enabled: boolean) => void; busy: boolean;
-  visible: boolean; detached: boolean;
+function BuiltinSection({groups, query, onToggle, busy, detached}: {
+  groups: ToolsSnapshot['groups']; query: string; onToggle: (tools: ToolId[], enabled: boolean) => void; busy: boolean; detached: boolean;
 }) {
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const shown = shownGroups(groups, query);
@@ -388,44 +419,45 @@ function BuiltinSection({groups, query, onToggle, busy, visible, detached}: {
         onClick={() => setClosed(current => ({...current, [group.key]: !current[group.key]}))} />
       {!closed[group.key] && <ToolRows tools={group.tools} onToggle={onToggle} busy={busy} />}
     </Card>)}
-    <SandboxPanel shown={visible} detached={detached} />
+    <SandboxPanel detached={detached} />
   </Stack>;
 }
 
-function AddServer({onClose, onAdded}: {onClose: () => void; onAdded: () => void}) {
-  const [form, setForm] = useState<ServerForm>({name: '', http: false, command: '', url: ''});
+function useAddForm<T extends HostForm | ServerForm>(
+  initial: T, add: (form: T) => Promise<FormResult | null>, success: (form: T) => string, onAdded?: () => void,
+) {
+  const [form, setForm] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
+  const {busy, error, notice, setNotice, change} = useToolChange();
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      const result = await window.omgui.toolsAddServer(form);
+    void change(async () => {
+      setErrors({});
+      const result = await add(form);
       if (result === null) {
         setNotice('Server not added.');
-        return;
+        return 'unchanged';
       }
       if (result.errors) {
         setErrors(result.errors);
-        return;
+        return 'unchanged';
       }
-      setErrors({});
-      setNotice(result.notice ?? 'Server added.');
-      onAdded();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+      setNotice(result.notice ?? success(form));
+      onAdded?.();
+    });
   }
 
-  const field = (key: keyof ServerForm, value: string) => setForm(current => ({...current, [key]: value}));
+  function field<K extends keyof T>(key: K, value: T[K]) {
+    setForm(current => ({...current, [key]: value}));
+  }
+  return {form, field, errors, busy, error, notice, submit};
+}
+
+function AddServer({onClose}: {onClose: () => void}) {
+  const {form, field, errors, busy, error, notice, submit} = useAddForm<ServerForm>(
+    {name: '', http: false, command: '', url: ''}, window.omgui.toolsAddServer, () => 'Server added.', onClose,
+  );
   return <Card title="Add MCP server" actions={<Button size="sm" variant="ghost" label="Close" isDisabled={busy} onClick={onClose} />}>
     <form className="tools-form" onSubmit={submit}>
       <label>Name
@@ -433,7 +465,7 @@ function AddServer({onClose, onAdded}: {onClose: () => void; onAdded: () => void
           onChange={event => field('name', event.currentTarget.value)} />
         {errors.name && <Alert>{errors.name}</Alert>}
       </label>
-      <SegmentedControl value={form.http ? 'http' : 'stdio'} onChange={value => setForm(current => ({...current, http: value === 'http'}))}
+      <SegmentedControl value={form.http ? 'http' : 'stdio'} onChange={value => field('http', value === 'http')}
         label="Server transport" size="sm" isDisabled={busy}>
         <SegmentedControlItem value="stdio" label="stdio" />
         <SegmentedControlItem value="http" label="HTTP" />
@@ -458,12 +490,11 @@ function AddServer({onClose, onAdded}: {onClose: () => void; onAdded: () => void
   </Card>;
 }
 
-function ImportPanel({project, onClose, onImported}: {project: string; onClose: () => void; onImported: () => void}) {
+function ImportPanel({project, onClose}: {project: string; onClose: () => void}) {
   const [scan, setScan] = useState<Load<ImportScan>>({});
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [results, setResults] = useState<Record<number, ImportResult>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const {busy, error, change} = useToolChange();
 
   useEffect(() => {
     let active = true;
@@ -477,21 +508,15 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
     return () => { active = false; };
   }, [project]);
 
-  async function submit() {
-    if (busy || !scan.value || picked.size === 0) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const rows = await window.omgui.toolsImportSubmit(scan.value.scan, [...picked]);
+  function submit() {
+    const source = scan.value;
+    if (!source || picked.size === 0) return;
+    void change(async () => {
+      const rows = await window.omgui.toolsImportSubmit(source.scan, [...picked]);
       const next: Record<number, ImportResult> = {};
       for (const row of rows) next[row.index] = row;
       setResults(next);
-      onImported();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   function outcome(entry: ImportRow): ReactNode {
@@ -522,7 +547,7 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
       {scan.value.errors.map(note => <Text key={note} type="supporting" className={toneClass('warn')}>{note}</Text>)}
       <Text type="supporting" color="secondary">Imported servers start disabled. Open MCP servers and press Start on one to confirm before its local program runs.</Text>
       <Stack direction="horizontal" className="tools-actions">
-        <Button variant="primary" label="Import selected" isDisabled={busy || picked.size === 0} onClick={() => void submit()} />
+        <Button variant="primary" label="Import selected" isDisabled={busy || picked.size === 0} onClick={submit} />
         <Button variant="ghost" label="Cancel" isDisabled={busy} onClick={onClose} />
       </Stack>
     </>}
@@ -532,7 +557,7 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
 
 function ServerCard({server, busy, onToggle, onAction}: {
   server: ServerRow; busy: boolean;
-  onToggle: (tools: ToolId[], enabled: boolean) => void; onAction: (name: string, action: 'start' | 'stop' | 'restart' | 'remove') => void;
+  onToggle: (tools: ToolId[], enabled: boolean) => void; onAction: (name: string, action: ServerAction) => void;
 }) {
   const status = serverStatus(server);
   const state = server.tools.every(tool => tool.enabled) ? 'on' : server.tools.some(tool => tool.enabled) ? 'mixed' : 'off';
@@ -557,10 +582,10 @@ function ServerCard({server, busy, onToggle, onAction}: {
   </Card>;
 }
 
-function ServersSection({servers, serversError, project, query, busy, onToggle, onAction, onAdded}: {
+function ServersSection({servers, serversError, project, query, busy, onToggle, onAction}: {
   servers: ServerRow[]; serversError: string | null; project: string; query: string; busy: boolean;
   onToggle: (tools: ToolId[], enabled: boolean) => void;
-  onAction: (name: string, action: 'start' | 'stop' | 'restart' | 'remove') => void; onAdded: () => void;
+  onAction: (name: string, action: ServerAction) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -571,8 +596,8 @@ function ServersSection({servers, serversError, project, query, busy, onToggle, 
       <Button size="sm" variant="secondary" label="Import" onClick={() => {setAdding(false); setImporting(true);}} />
     </Stack>
     {serversError && <Alert>{serversError}</Alert>}
-    {adding && <AddServer onClose={() => setAdding(false)} onAdded={() => {onAdded(); setAdding(false);}} />}
-    {importing && <ImportPanel project={project} onClose={() => setImporting(false)} onImported={onAdded} />}
+    {adding && <AddServer onClose={() => setAdding(false)} />}
+    {importing && <ImportPanel project={project} onClose={() => setImporting(false)} />}
     {shown.length === 0 && !serversError ? <Note>{query.trim() ? 'No server matches the filter' : 'No MCP servers'}</Note>
       : <Stack className="tools-grid" style={{display: 'grid'}}>{shown.map(({server}) => <ServerCard key={server.name} server={server}
         busy={busy} onToggle={onToggle} onAction={onAction} />)}</Stack>}
@@ -581,50 +606,26 @@ function ServersSection({servers, serversError, project, query, busy, onToggle, 
 
 interface HostDraft extends HostLimits {input: string}
 
-function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: string; busy: boolean; onChanged: () => void}) {
+function HostCard({host, query, busy}: {host: RemoteHostRow; query: string; busy: boolean}) {
   const [limits, setLimits] = useState<HostDraft>();
   const [audit, setAudit] = useState<Load<AuditRow[]>>();
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
-  const [working, setWorking] = useState(false);
+  const {busy: working, error, notice, setError, setNotice, change} = useToolChange();
 
   if (!hit(query, host.alias, host.host, host.user)) return null;
 
-  async function save() {
-    if (!limits || working) return;
-    setWorking(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
+  function save() {
+    if (!limits) return;
+    void change(async () => {
       const next = await window.omgui.toolsSaveLimits(host.alias, {
         readOnly: limits.readOnly, commands: limits.commands, autoApprove: limits.autoApprove, allowedPaths: limits.allowedPaths,
       });
-      if (next === null) {
+      if (next.status === 'canceled') {
         setNotice('Limits were not changed.');
-        return;
+        return 'unchanged';
       }
-      setNotice(next ?? `Saved ${host.alias}.`);
+      setNotice(next.notice ? `Saved ${host.alias}. ${next.notice}` : `Saved ${host.alias}.`);
       setLimits(undefined);
-      onChanged();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function remove() {
-    if (working) return;
-    setWorking(true);
-    setError(undefined);
-    try {
-      await window.omgui.toolsRemoveHost(host.alias);
-      onChanged();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   async function loadAudit() {
@@ -644,7 +645,7 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
     <Button size="sm" variant="secondary" label="Limits" isDisabled={busy || working}
       onClick={() => setLimits(limits ? undefined : {readOnly: host.readOnly, commands: host.commands, autoApprove: host.autoApprove, allowedPaths: host.allowedPaths, input: ''})} />
     <Button size="sm" variant="ghost" label="Audit log" isDisabled={busy || working} onClick={() => void loadAudit()} />
-    <Button size="sm" variant="ghost" label="Remove" isDisabled={busy || working} onClick={() => void remove()} />
+    <Button size="sm" variant="ghost" label="Remove" isDisabled={busy || working} onClick={() => void change(() => window.omgui.toolsRemoveHost(host.alias))} />
   </>}>
     <Text type="supporting" color="secondary" className="tools-mono">{hostTarget(host)}</Text>
     <Text type="supporting" color="secondary">{hostSummary(host)}</Text>
@@ -664,7 +665,7 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
       </ul>}
       <Stack direction="horizontal" className="tools-inline">
         <input aria-label="Allowed path" value={limits.input} maxLength={1024} autoComplete="off" disabled={working}
-          placeholder="/srv/app or ~/project"
+          placeholder="/srv/app"
           onChange={event => setLimits({...limits, input: event.currentTarget.value})} />
         <Button type="button" size="sm" variant="secondary" label="Add path" isDisabled={working || !limits.input.trim()}
           onClick={() => {
@@ -696,33 +697,10 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
   </Card>;
 }
 
-function AddHost({onClose, onAdded}: {onClose: () => void; onAdded: () => void}) {
-  const [form, setForm] = useState<HostForm>({alias: '', hostname: '', user: '', port: ''});
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      const result = await window.omgui.toolsAddHost(form);
-      if (result.errors) return setErrors(result.errors);
-      setErrors({});
-      setNotice(result.notice ?? `Added ${form.alias.trim()}.`);
-      onAdded();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const field = (key: keyof HostForm, value: string) => setForm(current => ({...current, [key]: value}));
+function AddHost({onClose}: {onClose: () => void}) {
+  const {form, field, errors, busy, error, notice, submit} = useAddForm<HostForm>(
+    {alias: '', hostname: '', user: '', port: ''}, window.omgui.toolsAddHost, form => `Added ${form.alias.trim()}.`,
+  );
   return <Card title="Add remote host" actions={<Button size="sm" variant="ghost" label="Close" isDisabled={busy} onClick={onClose} />}>
     <form className="tools-form" onSubmit={submit}>
       <label>Alias
@@ -756,60 +734,38 @@ function AddHost({onClose, onAdded}: {onClose: () => void; onAdded: () => void})
   </Card>;
 }
 
-function HostsSection({hosts, query, busy, onChanged}: {hosts: RemoteHostRow[]; query: string; busy: boolean; onChanged: () => void}) {
+function HostsSection({hosts, query, busy}: {hosts: RemoteHostRow[]; query: string; busy: boolean}) {
   const [adding, setAdding] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const [error, setError] = useState<string>();
-  const [working, setWorking] = useState(false);
+  const {busy: working, error, notice, setNotice, change} = useToolChange();
 
-  async function importHosts() {
-    if (working) return;
-    setWorking(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
+  function importHosts() {
+    void change(async () => {
       const next = await window.omgui.toolsImportSshHosts();
       setNotice(next ?? 'No new hosts in ~/.ssh/config.');
-      onChanged();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   const shown = hosts.filter(host => hit(query, host.alias, host.host, host.user));
   return <>
     <Stack direction="horizontal" className="tools-toolbar">
-      <Button size="sm" variant="secondary" label="Import from ssh config" isDisabled={working} onClick={() => void importHosts()} />
+      <Button size="sm" variant="secondary" label="Import from ssh config" isDisabled={working} onClick={importHosts} />
       <Button size="sm" variant="secondary" label="Add host" onClick={() => setAdding(!adding)} />
     </Stack>
-    {adding && <AddHost onClose={() => setAdding(false)} onAdded={onChanged} />}
+    {adding && <AddHost onClose={() => setAdding(false)} />}
     {notice && <p role="status">{notice}</p>}
     {error && <Alert>{error}</Alert>}
     {shown.length === 0 ? <Note>{query.trim() ? 'No remote host matches the filter' : 'No remote hosts'}</Note>
       : <Stack className="tools-grid" style={{display: 'grid'}}>{hosts.map(host => <HostCard key={host.alias} host={host} query={query}
-        busy={busy || working} onChanged={onChanged} />)}</Stack>}
+        busy={busy || working} />)}</Stack>}
   </>;
 }
 
-function HostPrompts({prompts, busy, onAnswered}: {prompts: HostPrompt[]; busy: boolean; onAnswered: () => void}) {
-  const [working, setWorking] = useState<number>();
-  const [error, setError] = useState<string>();
+function HostPrompts({prompts, busy}: {prompts: HostPrompt[]; busy: boolean}) {
+  const {busy: working, error, change} = useToolChange();
 
-  async function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
-    if (working !== undefined) return;
-    setWorking(prompt.id);
-    setError(undefined);
-    try {
-      // The host confirms a trust change itself; declining leaves the question waiting.
-      await window.omgui.toolsAnswerHostPrompt(prompt.id, value);
-      onAnswered();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(undefined);
-    }
+  // The host confirms a trust change itself; declining leaves the question waiting.
+  function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
+    void change(() => window.omgui.toolsAnswerHostPrompt(prompt.id, value));
   }
 
   return <>
@@ -820,10 +776,10 @@ function HostPrompts({prompts, busy, onAnswered}: {prompts: HostPrompt[]; busy: 
     <Stack className="tools-grid" style={{display: 'grid'}}>{prompts.map(prompt => <Card key={prompt.id} title={prompt.title}>
       <Text type="supporting" color="secondary" className="tools-code">{prompt.body}</Text>
       <Stack direction="horizontal" className="tools-actions">
-        <Button size="sm" variant="primary" label="Trust key" isDisabled={busy || working !== undefined}
-          onClick={() => void answer(prompt, 'Trust')} />
-        <Button size="sm" variant="ghost" label="Reject" isDisabled={busy || working !== undefined}
-          onClick={() => void answer(prompt, 'Reject')} />
+        <Button size="sm" variant="primary" label="Trust key" isDisabled={busy || working}
+          onClick={() => answer(prompt, 'Trust')} />
+        <Button size="sm" variant="ghost" label="Reject" isDisabled={busy || working}
+          onClick={() => answer(prompt, 'Reject')} />
       </Stack>
     </Card>)}</Stack>
   </>;
@@ -857,13 +813,23 @@ function PeersSection({snapshot, query}: {snapshot: ToolsSnapshot; query: string
   </Card>;
 }
 
-interface HarnessSlot {
-  installed?: PluginListing;
-  installedError?: string;
-  catalogs?: PluginListing;
-  catalogsError?: string;
-  loadingInstalled?: boolean;
-  loadingCatalogs?: boolean;
+/** A reply can only update the entry that requested it. Refresh keeps the last good
+ * listing on failure, but clearing inspections retires even in-flight detail reads. */
+function usePluginReads<T>() {
+  const [entries, setEntries] = useState<Record<string, Load<T> & {pending?: Promise<T>}>>({});
+  async function read(key: string, pending: Promise<T>) {
+    setEntries(current => ({...current, [key]: {value: current[key]?.value, pending}}));
+    let result: Load<T>;
+    try {
+      result = {value: await pending};
+    } catch (cause) {
+      result = {error: String(cause)};
+    }
+    setEntries(current => current[key]?.pending === pending
+      ? {...current, [key]: {value: current[key].value, ...result}}
+      : current);
+  }
+  return {entries, read, clear: () => setEntries({})};
 }
 
 interface ActionState {
@@ -914,28 +880,8 @@ function PluginDetailsView({harness, row, details, onAction, busy}: {
   </Stack>;
 }
 
-function PluginRowView({harness, row, filters, query, details, open, onToggle, onAction, busy}: {
-  harness: PluginHarness; row: PluginRow; filters: PluginFilters; query: string;
-  details: Record<string, Load<PluginDetails>>; open: string | null;
-  onToggle: (key: string) => void; onAction: (harness: PluginHarness, row: PluginRow, capability: Capability) => void; busy: boolean;
-}) {
-  const key = detailKey(harness, row);
-  const expanded = open === key;
-  const found = details[key];
-  if (!pluginVisible(row, filters, query, found?.value)) return null;
-  return <li className="tools-plugin">
-    <button type="button" className="tools-plugin-row" aria-expanded={expanded} onClick={() => onToggle(key)}>
-      <strong>{row.name}</strong>
-      {harness !== 'opencode' && <code>{row.id}</code>}
-      <Text as="span" type="inherit" color="inherit" className="tools-row-copy">{pluginFacts(row)}</Text>
-      <Text as="span" type="inherit" color="inherit" aria-hidden="true">{expanded ? '▴' : '▾'}</Text>
-    </button>
-    {expanded && <PluginDetailsView harness={harness} row={row} details={found} onAction={onAction} busy={busy} />}
-  </li>;
-}
-
 function PluginActionCard({state, harnessLabel, hasProject, onConfirm, onCancel, onDone, onScope, onSource, onPreview, onCloseError}: {
-  state: ActionState; harnessLabel: (id: string) => string;
+  state: ActionState; harnessLabel: (id: PluginHarness) => string;
   onConfirm: (id: number) => void; onCancel: () => void; onDone: () => void;
   hasProject: boolean; onScope: (scope: 'project' | 'user') => void; onSource: (source: string) => void;
   onPreview: () => void; onCloseError: () => void;
@@ -1003,13 +949,13 @@ function PluginActionCard({state, harnessLabel, hasProject, onConfirm, onCancel,
 }
 
 function PluginsSection({project, query}: {project: string; query: string}) {
-  const [slots, setSlots] = useState<Partial<Record<PluginHarness, HarnessSlot>>>({});
-  const slotsRef = useRef(slots);
-  slotsRef.current = slots;
+  const installed = usePluginReads<PluginListing>();
+  const catalogs = usePluginReads<PluginListing>();
+  const details = usePluginReads<PluginDetails>();
+  const requested = useRef(new Set<PluginHarness>());
   const [filters, setFilters] = useState<PluginFilters>(NO_FILTERS);
   const [shownCatalogs, setShownCatalogs] = useState<Record<string, number>>({});
   const [openDetail, setOpenDetail] = useState<string | null>(null);
-  const [details, setDetails] = useState<Record<string, Load<PluginDetails>>>({});
   const [action, setAction] = useState<ActionState>({});
   const [marketplace, setMarketplace] = useState<{harness: PluginHarness; source: string} | null>(null);
 
@@ -1017,34 +963,26 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   const activePreview = useRef<number | undefined>(undefined);
   const actionBusy = Boolean(marketplace || action.pending || action.preview || action.planning || action.running);
 
-  const loadInstalled = useCallback(async (id: PluginHarness, current: number) => {
-    setSlots(previous => ({...previous, [id]: {...previous[id], loadingInstalled: true, installedError: undefined}}));
-    try {
-      const listing = await window.omgui.toolsPlugins(id, project, false);
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], installed: listing, loadingInstalled: false, installedError: undefined}}));
-    } catch (cause) {
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], installed: undefined, loadingInstalled: false, installedError: String(cause)}}));
-    }
-  }, [project]);
+  function loadCatalogs(id: PluginHarness) {
+    requested.current.add(id);
+    void catalogs.read(id, window.omgui.toolsPlugins(id, project, true));
+  }
 
-  const loadCatalogs = useCallback(async (id: PluginHarness, current: number) => {
-    setSlots(previous => ({...previous, [id]: {...previous[id], loadingCatalogs: true, catalogsError: undefined}}));
-    try {
-      const listing = await window.omgui.toolsPlugins(id, project, true);
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], catalogs: listing, loadingCatalogs: false, catalogsError: undefined}}));
-    } catch (cause) {
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], catalogs: undefined, loadingCatalogs: false, catalogsError: String(cause)}}));
+  function refreshPlugins(harnesses: readonly PluginHarness[]) {
+    details.clear();
+    setOpenDetail(null);
+    for (const id of harnesses) {
+      void installed.read(id, window.omgui.toolsPlugins(id, project, false));
+      if (requested.current.has(id)) loadCatalogs(id);
     }
-  }, [project]);
+  }
 
   useEffect(() => {
-    const current = ++generation.current;
-    setSlots(Object.fromEntries(PLUGIN_HARNESSES.map(id => [id, {loadingInstalled: true}])) as Record<PluginHarness, HarnessSlot>);
-    for (const id of PLUGIN_HARNESSES) void loadInstalled(id, current);
+    // Showing the tile again must not start a remote catalog download.
+    requested.current.clear();
+    catalogs.clear();
+    refreshPlugins(PLUGIN_HARNESSES);
+    setAction({});
     return () => {
       generation.current++;
       if (activePreview.current !== undefined) {
@@ -1052,41 +990,31 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         activePreview.current = undefined;
       }
     };
-  }, [loadInstalled]);
+  }, [project]);
 
-  const label = useCallback((id: string) => (PLUGIN_HARNESSES.includes(id as PluginHarness)
-    ? slotsRef.current[id as PluginHarness]?.installed?.label ?? slotsRef.current[id as PluginHarness]?.catalogs?.label ?? HARNESS_LABELS[id as PluginHarness]
-    : id), []);
-
-  function refreshPlugins() {
-    const current = ++generation.current;
-    setDetails({});
-    setOpenDetail(null);
-    for (const id of PLUGIN_HARNESSES) {
-      void loadInstalled(id, current);
-      if (slotsRef.current[id]?.catalogs || slotsRef.current[id]?.loadingCatalogs || slotsRef.current[id]?.catalogsError) {
-        void loadCatalogs(id, current);
-      }
-    }
+  function label(id: PluginHarness) {
+    return installed.entries[id]?.value?.label ?? catalogs.entries[id]?.value?.label ?? HARNESS_LABELS[id] ?? id;
   }
 
-  async function toggleDetails(harness: PluginHarness, row: PluginRow) {
+  function pluginRow(harness: PluginHarness, row: PluginRow, loading: boolean) {
     const key = detailKey(harness, row);
-    if (openDetail === key) {
-      setOpenDetail(null);
-      return;
+    const expanded = openDetail === key;
+    const found = details.entries[key];
+    function toggle() {
+      setOpenDetail(expanded ? null : key);
+      if (!expanded && !row.details && !found) {
+        void details.read(key, window.omgui.toolsPluginDetails(harness, project, row.id, row.scope));
+      }
     }
-    setOpenDetail(key);
-    if (row.details || details[key]?.value || details[key]?.error) return;
-    const current = generation.current;
-    try {
-      const found = await window.omgui.toolsPluginDetails(harness, project, row.id, row.scope);
-      if (generation.current !== current) return;
-      setDetails(current => ({...current, [key]: {value: found}}));
-    } catch (cause) {
-      if (generation.current !== current) return;
-      setDetails(current => ({...current, [key]: {error: String(cause)}}));
-    }
+    return <li key={key} className="tools-plugin">
+      <button type="button" className="tools-plugin-row" aria-expanded={expanded} onClick={toggle}>
+        <strong>{row.name}</strong>
+        {harness !== 'opencode' && <code>{row.id}</code>}
+        <Text as="span" type="inherit" color="inherit" className="tools-row-copy">{pluginFacts(row)}</Text>
+        <Text as="span" type="inherit" color="inherit" aria-hidden="true">{expanded ? '▴' : '▾'}</Text>
+      </button>
+      {expanded && <PluginDetailsView harness={harness} row={row} details={found} onAction={act} busy={actionBusy || loading} />}
+    </li>;
   }
 
   async function preview(planned: PluginAction) {
@@ -1131,14 +1059,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         return;
       }
       setAction({outcome});
-      const refresh = ++generation.current;
-      for (const harness of PLUGIN_HARNESSES) {
-        const slot = slotsRef.current[harness];
-        if (harness === outcome.harness || slot?.loadingInstalled) void loadInstalled(harness, refresh);
-        if (slot?.loadingCatalogs || (harness === outcome.harness && slot?.catalogs)) void loadCatalogs(harness, refresh);
-      }
-      setDetails({});
-      setOpenDetail(null);
+      refreshPlugins([outcome.harness]);
     } catch (cause) {
       if (generation.current !== current) return;
       activePreview.current = undefined;
@@ -1157,46 +1078,27 @@ function PluginsSection({project, query}: {project: string; query: string}) {
 
   const catalogNames = useMemo(() => {
     const names = new Set<string>();
-    for (const slot of Object.values(slots)) {
-      for (const listing of [slot?.installed, slot?.catalogs]) {
-        for (const row of listing?.rows ?? []) if (row.catalog) names.add(row.catalog);
+    for (const id of PLUGIN_HARNESSES) {
+      for (const listing of [installed.entries[id], catalogs.entries[id]]) {
+        for (const row of listing?.value?.rows ?? []) if (row.catalog) names.add(row.catalog);
       }
     }
     return [...names].sort();
-  }, [slots]);
+  }, [installed.entries, catalogs.entries]);
 
   const filterNarrowing = narrowing(filters, query);
-  const activeHarness = (id: PluginHarness) => filters.harness === null || filters.harness === id;
-  const visible = (id: PluginHarness, row: PluginRow) => pluginVisible(row, filters, query, details[detailKey(id, row)]?.value);
-  const showCatalog = (id: PluginHarness, catalog: string) => filterNarrowing || shownCatalogs[`${id}:${catalog}`] !== undefined;
-  const catalogLimit = (id: PluginHarness, catalog: string) => shownCatalogs[`${id}:${catalog}`] ?? 0;
+  const results = useMemo(() => PLUGIN_HARNESSES
+    .filter(id => !filters.harness || filters.harness === id)
+    .map(id => ({
+      id,
+      ...shownPlugins(id, installed.entries[id]?.value?.rows ?? [], catalogs.entries[id]?.value?.rows ?? [], filters, query, details.entries),
+    })), [installed.entries, catalogs.entries, details.entries, filters, query]);
+  const uninspected = results.reduce((sum, result) => sum + result.uninspected, 0);
+  const catalogsMissing = filterNarrowing ? results
+    .filter(({id}) => id !== 'antigravity' && id !== 'opencode' && !catalogs.entries[id]?.value && !catalogs.entries[id]?.pending)
+    .map(({id}) => HARNESS_LABELS[id]) : [];
 
-  function missingCatalogs(): string[] {
-    return PLUGIN_HARNESSES.filter(id => activeHarness(id) && id !== 'antigravity' && id !== 'opencode'
-      && !slotsRef.current[id]?.catalogs && !slotsRef.current[id]?.loadingCatalogs)
-      .map(id => HARNESS_LABELS[id]);
-  }
-
-  function uninspectedCount(): number {
-    const kind = filters.component;
-    if (!kind) return 0;
-    let count = 0;
-    for (const id of PLUGIN_HARNESSES) {
-      if (!activeHarness(id)) continue;
-      const candidates = [...(slots[id]?.installed?.rows ?? []), ...(slots[id]?.catalogs?.rows ?? [])];
-      for (const row of candidates) {
-        if (!pluginVisible(row, {...filters, component: null}, query, details[detailKey(id, row)]?.value)) continue;
-        if (hasComponent(row.details ?? details[detailKey(id, row)]?.value, kind) === undefined) count++;
-      }
-    }
-    return count;
-  }
-
-  const catalogsMissing = filterNarrowing ? missingCatalogs() : [];
-  const uninspected = filters.component && filterNarrowing ? uninspectedCount() : 0;
-
-  const capabilityRows = (id: PluginHarness): ReactNode => {
-    const capabilities = slots[id]?.installed?.capabilities ?? slots[id]?.catalogs?.capabilities ?? [];
+  const capabilityRows = (id: PluginHarness, capabilities: Capability[]): ReactNode => {
     return capabilities.map(capability => {
       if (capability.mode === 'native' && capability.kind === 'addMarketplace' && id === 'omp') {
         return <Button key={capability.kind} size="sm" variant="secondary" label="Add marketplace"
@@ -1204,7 +1106,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
       }
       if (capability.mode === 'native' && capability.kind === 'install' && id === 'opencode') {
         return <Button key={capability.kind} size="sm" variant="secondary" label="Install by exact source"
-          isDisabled={actionBusy || Boolean(slots[id]?.loadingInstalled)}
+          isDisabled={actionBusy || Boolean(installed.entries[id]?.pending)}
           onClick={() => setAction({pending: {harness: id, kind: 'install', scope: null, target: ''}})} />;
       }
       if (capability.mode === 'native') {
@@ -1216,22 +1118,21 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     });
   };
 
-  const cards = PLUGIN_HARNESSES.filter(activeHarness).map(id => {
-    const slot = slots[id] ?? {};
-    const catalogs = slot.catalogs;
-    const groups = catalogs ? groupCatalogs(catalogs.rows) : [];
-    return <Card key={id} title={label(id)} count={slot.installed?.rows.length || undefined}>
-      {slot.installed?.cwd && <Text type="supporting" color="secondary" className="tools-mono">{slot.installed.cwd}</Text>}
-      {slot.loadingInstalled && !slot.installed && <Note>Reading plugins…</Note>}
-      {slot.installedError && <Alert>{slot.installedError}</Alert>}
-      {slot.installed && <>
+  const cards = results.map(({id, rows, groups}) => {
+    const local = installed.entries[id];
+    const available = catalogs.entries[id];
+    const listing = local?.value;
+    const catalog = available?.value;
+    return <Card key={id} title={label(id)} count={listing?.rows.length}>
+      {listing?.cwd && <Text type="supporting" color="secondary" className="tools-mono">{listing.cwd}</Text>}
+      {local?.pending && !listing && <Note>Reading plugins…</Note>}
+      {local?.error && <Alert>{local.error}</Alert>}
+      {listing && <>
         <Heading level={4}>{id === 'opencode' ? 'Configured' : 'Installed'}</Heading>
-        {!slot.loadingInstalled && slot.installed.rows.length === 0 && slot.installed.notices.length === 0
+        {!local.pending && listing.rows.length === 0 && listing.notices.length === 0
           && <Note>{id === 'opencode' ? 'No plugins configured' : 'No plugins installed'}</Note>}
-        <ul className="tools-list">{slot.installed.rows.map(row => <PluginRowView key={`${row.id}:${row.scope ?? ''}`}
-          harness={id} row={row} filters={filters} query={query} details={details} open={openDetail}
-          onToggle={key => void toggleDetails(id, row)} onAction={act} busy={actionBusy || Boolean(slot.loadingInstalled)} />)}</ul>
-        {slot.installed.notices.map(note => <Note key={note}>{note}</Note>)}
+        <ul className="tools-list">{rows.map(row => pluginRow(id, row, Boolean(local.pending)))}</ul>
+        {listing.notices.map(note => <Note key={note}>{note}</Note>)}
       </>}
       {id === 'antigravity' ? <>
         <Heading level={4}>Available</Heading>
@@ -1246,39 +1147,37 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         <Note>OpenCode does not provide a browsable catalog here. Use an exact source you trust.</Note>
       </> : <>
         <Heading level={4}>Available</Heading>
-        {slot.loadingCatalogs && <Note>Reading catalogs…</Note>}
-        {slot.catalogsError && <Alert>{slot.catalogsError}</Alert>}
-        {!slot.catalogs && !slot.loadingCatalogs && <>
+        {available?.pending && <Note>Reading catalogs…</Note>}
+        {available?.error && <Alert>{available.error}</Alert>}
+        {!catalog && !available?.pending && <>
           <Note>Catalogs load on request.</Note>
-          <Button size="sm" variant="secondary" label="Show catalogs" onClick={() => void loadCatalogs(id, generation.current)} />
+          <Button size="sm" variant="secondary" label="Show catalogs" onClick={() => loadCatalogs(id)} />
         </>}
         {groups.map(group => {
-          const matched = filterNarrowing ? group.rows.filter(row => visible(id, row)).length : group.rows.length;
-          if (filterNarrowing && matched === 0) return null;
-          const open = showCatalog(id, group.name);
-          const limit = Math.min(catalogLimit(id, group.name) || CATALOG_PAGE, matched);
-          const rows = filterNarrowing ? group.rows.filter(row => visible(id, row)).slice(0, limit) : group.rows.slice(0, limit);
+          const key = `${id}:${group.name}`;
+          const matched = group.rows.length;
+          const open = filterNarrowing || shownCatalogs[key] !== undefined;
+          const limit = shownCatalogs[key] ?? CATALOG_PAGE;
           return <Stack key={group.name} className="tools-catalog" style={{display: 'grid'}}>
             <Button size="sm" variant="ghost" label={`${open ? '▾' : '▸'} ${group.name} · ${matched} ${matched === 1 ? 'plugin' : 'plugins'}`}
               onClick={() => setShownCatalogs(current => {
-                const key = `${id}:${group.name}`;
                 const next = {...current};
                 if (open) delete next[key]; else next[key] = CATALOG_PAGE;
                 return next;
               })} />
             {open && <>
-              <ul className="tools-list">{rows.map(row => <PluginRowView key={`${row.id}:${row.scope ?? ''}`}
-                harness={id} row={row} filters={filters} query={query} details={details} open={openDetail}
-                onToggle={key => void toggleDetails(id, row)} onAction={act} busy={actionBusy || Boolean(slot.loadingCatalogs)} />)}</ul>
+              <ul className="tools-list">
+                {(matched > limit ? group.rows.slice(0, limit) : group.rows).map(row => pluginRow(id, row, Boolean(available?.pending)))}
+              </ul>
               {matched > limit && <Button size="sm" variant="ghost" label={`Show ${Math.min(CATALOG_PAGE, matched - limit)} more (${matched - limit} left)`}
-                onClick={() => setShownCatalogs(current => ({...current, [`${id}:${group.name}`]: limit + CATALOG_PAGE}))} />}
+                onClick={() => setShownCatalogs(current => ({...current, [key]: limit + CATALOG_PAGE}))} />}
             </>}
           </Stack>;
         })}
-        {catalogs && groups.length === 0 && catalogs.notices.length === 0 && <Note>No plugins available</Note>}
-        {catalogs?.notices.map(note => <Note key={note}>{note}</Note>)}
+        {catalog && catalog.rows.length === 0 && catalog.notices.length === 0 && <Note>No plugins available</Note>}
+        {catalog?.notices.map(note => <Note key={note}>{note}</Note>)}
       </>}
-      <Stack direction="horizontal" className="tools-actions">{capabilityRows(id)}</Stack>
+      <Stack direction="horizontal" className="tools-actions">{capabilityRows(id, listing?.capabilities ?? catalog?.capabilities ?? [])}</Stack>
       {marketplace?.harness === id && <form className="tools-form" onSubmit={event => {
         event.preventDefault();
         const source = marketplace.source.trim();
@@ -1298,7 +1197,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
           <Button type="button" size="sm" variant="ghost" label="Cancel" onClick={() => setMarketplace(null)} />
         </Stack>
       </form>}
-      {slots[id]?.catalogs?.notices.includes(NO_OMP_MARKETPLACES) && id === 'omp'
+      {catalog?.notices.includes(NO_OMP_MARKETPLACES) && id === 'omp'
         && <Note>omp has no central plugin store. Add a marketplace you trust to browse its plugins.</Note>}
     </Card>;
   });
@@ -1314,7 +1213,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   ];
   return <>
     <Stack direction="horizontal" className="tools-toolbar">
-      <Button size="sm" variant="secondary" label="Refresh plugins" isDisabled={actionBusy} onClick={refreshPlugins} />
+      <Button size="sm" variant="secondary" label="Refresh plugins" isDisabled={actionBusy} onClick={() => refreshPlugins(PLUGIN_HARNESSES)} />
       <label>Harness
         <select value={filters.harness ?? ''} onChange={event => changeFilter('harness', (event.currentTarget.value || null) as PluginHarness | null)}>
           {allHarnesses.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
@@ -1350,21 +1249,26 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   </>;
 }
 
-export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; detached?: boolean}) {
+export function ToolsPanel({detached = false}: {detached?: boolean}) {
   const [project, setProject] = useState('');
   const [harness, setHarness] = useState<PluginHarness>('omp');
   const [section, setSection] = useState<ToolsSection>('builtin');
   const [query, setQuery] = useState('');
   const [snapshot, setSnapshot] = useState<Load<ToolsSnapshot>>({});
   const [prompts, setPrompts] = useState<HostPrompt[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const {busy, error, change} = useToolChange();
   const request = useRef(0);
 
-  const load = useCallback(async (quiet: boolean) => {
+  const load = useCallback(async (quiet: boolean, batch?: RefreshBatch) => {
     const current = ++request.current;
     try {
-      const [next, waiting] = await Promise.all([window.omgui.toolsSnapshot(project, harness), window.omgui.toolsHostPrompts()]);
+      const key = `${harness}:${project}`;
+      let read = batch?.get(key);
+      if (!read) {
+        read = Promise.all([window.omgui.toolsSnapshot(project, harness), window.omgui.toolsHostPrompts()]);
+        batch?.set(key, read);
+      }
+      const [next, waiting] = await read;
       if (current === request.current) {
         setSnapshot({value: next});
         setPrompts(waiting);
@@ -1380,67 +1284,20 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     setSnapshot({});
   }, [load]);
 
-  // The tile reloads when it is shown and polls while its tab or detached window is visible.
+  // The workbench restarts this effect each time it shows the tile; it polls while the tab or detached window is visible.
   useEffect(() => {
-    if (!shown) return;
-    let disposed = false;
-    let timer: number | undefined;
-
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (disposed || document.hidden) return;
-      timer = window.setTimeout(() => {
-        if (disposed || document.hidden) return;
-        void load(true).finally(() => {
-          if (!disposed) schedule();
-        });
-      }, TOOLS_REFRESH_MS);
-    };
-
-    const reload = () => {
-      if (disposed || document.hidden) return;
-      window.clearTimeout(timer);
-      void load(false).finally(() => {
-        if (!disposed) schedule();
-      });
-    };
-
-    reload();
-    window.addEventListener('focus', reload);
-    document.addEventListener('visibilitychange', reload);
+    const refresh = (batch: RefreshBatch) => load(true, batch);
+    toolsViews.add(refresh);
+    const stop = watchTools(load);
     return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-      window.removeEventListener('focus', reload);
-      document.removeEventListener('visibilitychange', reload);
+      stop();
+      toolsViews.delete(refresh);
+      request.current++;
     };
-  }, [shown, detached, load]);
+  }, [detached, load]);
 
-  async function work(task: () => Promise<unknown>) {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      await task();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function toggle(tools: ToolId[], enabled: boolean) {
-    await work(async () => {
-      await window.omgui.toolsSetEnabled(project, tools, enabled);
-      await load(true);
-    });
-  }
-
-  async function serverAction(name: string, action: 'start' | 'stop' | 'restart' | 'remove') {
-    await work(async () => {
-      await window.omgui.toolsServerAction(name, action);
-      await load(true);
-    });
+  function toggle(tools: ToolId[], enabled: boolean) {
+    void change(() => window.omgui.toolsSetEnabled(project, tools, enabled));
   }
 
   if (!snapshot.value) return <>
@@ -1448,7 +1305,7 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     <Text type="supporting">Built in tools, MCP servers and remote hosts the harness may call. Credentials and command arguments aren&apos;t shown here.</Text>
     {snapshot.error ? <Alert>{snapshot.error}</Alert> : <p role="status">Loading…</p>}
     {snapshot.error && <Button size="sm" label="Retry" onClick={() => void load(false)} />}
-    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
+    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} />}
   </>;
 
   const value = snapshot.value;
@@ -1477,14 +1334,13 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     </Stack>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     {error && <Alert>{error}</Alert>}
-    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
-    {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} visible={shown} detached={detached}
-      onToggle={(tools, enabled) => void toggle(tools, enabled)} busy={busy} />}
+    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} />}
+    {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} detached={detached}
+      onToggle={toggle} busy={busy} />}
     {section === 'servers' && <ServersSection servers={value.servers} serversError={value.serversError} project={project} query={query}
-      busy={busy} onToggle={(tools, enabled) => void toggle(tools, enabled)} onAction={(name, action) => void serverAction(name, action)}
-      onAdded={() => void load(true)} />}
+      busy={busy} onToggle={toggle} onAction={(name, action) => void change(() => window.omgui.toolsServerAction(name, action))} />}
     {section === 'plugins' && <PluginsSection key={project} project={project} query={query} />}
-    {section === 'hosts' && <HostsSection hosts={value.hosts} query={query} busy={busy} onChanged={() => void load(true)} />}
+    {section === 'hosts' && <HostsSection hosts={value.hosts} query={query} busy={busy} />}
     {section === 'peers' && <PeersSection snapshot={value} query={query} />}
   </Stack>;
 }

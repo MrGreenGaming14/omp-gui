@@ -1,4 +1,5 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
 
 export type SessionExportFormat = 'native' | 'xml';
 export type SessionExportExtension = 'jsonl' | 'json' | 'xml';
@@ -16,19 +17,7 @@ export interface SessionsApi {
   exportSession(id: string, format: SessionExportFormat): Promise<SessionExportResult | null>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof SessionsApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<SessionsApi>();
 
 export function parseSessionExportFormat(value: unknown): SessionExportFormat {
   if (value !== 'native' && value !== 'xml') {

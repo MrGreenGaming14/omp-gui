@@ -147,16 +147,16 @@ impl Feed {
         Some((dom, token))
     }
 
-    fn journal(&self, session: String, seq: u64) {
+    fn journal(&self, session: &str, after: Option<u64>, seq: u64) {
         let mut selected = self.streams.locked();
         if let Some(index) = selected.iter().position(|s| s.session == session) {
-            match selected[index].advance(seq) {
+            match selected[index].advance(after, seq) {
                 Ok(Some(delta)) => return self.publish([Change::Delta(delta)]),
                 Ok(None) => return,
                 Err(()) => { selected.remove(index); }
             }
         }
-        self.publish([Change::Touched(session)]);
+        self.publish([Change::Touched(session.to_owned())]);
     }
 
     fn binding_changed(&self, session: String) {
@@ -284,6 +284,8 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
     let mut scanning = true;
     let mut fingerprints = None;
     let mut app = None;
+    // Observation cursors belong to the live bindings, not to Chat reads.
+    let mut observed = HashMap::new();
     let mut attaching = true;
     loop {
         tokio::select! {
@@ -292,16 +294,18 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
                 app = receiver.ok();
             }
             event = next_event(&mut app) => match event {
-                Ok(AppEvent::Journal { session, seq }) => feed.journal(session, seq),
-                Ok(AppEvent::Bound { session } | AppEvent::Unbound { session } | AppEvent::Closed { session }) =>
-                    feed.binding_changed(session),
-                Ok(AppEvent::Problem { .. }) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    feed.streams.locked().clear();
-                    feed.publish([Change::Resync]);
+                Ok(AppEvent::Journal { session, seq }) => {
+                    feed.journal(&session, observed.get(&session).copied(), seq);
+                    observed.insert(session, seq);
                 }
-                Err(broadcast::error::RecvError::Closed) => {
-                    app = None;
+                Ok(AppEvent::Bound { session } | AppEvent::Unbound { session } | AppEvent::Closed { session }) => {
+                    observed.remove(&session);
+                    feed.binding_changed(session);
+                }
+                Ok(AppEvent::Problem { .. }) => {}
+                Err(error) => {
+                    if error == broadcast::error::RecvError::Closed { app = None; }
+                    observed.clear();
                     feed.streams.locked().clear();
                     feed.publish([Change::Resync]);
                 }
@@ -369,23 +373,26 @@ mod tests {
         let token = start();
         let first = read(&feed, None).await;
         let cursor = first["cursor"].as_str();
+        let before = writer.seq();
         let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], "").unwrap();
         w.append(message, "  ").unwrap();
-        feed.journal("s".into(), writer.seq());
+        feed.journal("s", Some(before), writer.seq());
         assert_eq!(read(&feed, cursor).await["cursor"], first["cursor"]);
+        let before = writer.seq();
         w.append(message, "café").unwrap();
         let through = writer.seq();
         w.append(message, " is open").unwrap();
-        feed.journal("s".into(), through);
-        feed.journal("s".into(), writer.seq());
+        feed.journal("s", Some(before), through);
+        feed.journal("s", Some(through), writer.seq());
         let batch = read(&feed, cursor).await;
         assert_eq!(batch["changed"], json!(["s"]));
         assert_eq!(batch["deltas"], json!([
             {"session":"s","stream":token,"from":0,"to":1,"id":message.to_string(),"role":"assistant","text":"  café"},
             {"session":"s","stream":token,"from":1,"to":2,"id":message.to_string(),"role":"assistant","text":" is open"}
         ]));
+        let before = writer.seq();
         w.set_text(message, "corrected").unwrap();
-        feed.journal("s".into(), writer.seq());
+        feed.journal("s", Some(before), writer.seq());
         let corrected = read(&feed, cursor).await;
         assert_eq!(corrected["changed"], json!(["s"]));
         assert!(corrected.get("deltas").is_none(), "a correction supersedes earlier appends");
@@ -393,26 +400,50 @@ mod tests {
         let thought = w.insert(turn, ElementKind::Message,
             [(attr::ROLE, "assistant"), (attr::KIND, "thinking"), (attr::STATUS, "streaming")], "existing").unwrap();
         let next = start();
+        let before = writer.seq();
         w.append(thought, " thought").unwrap();
-        feed.journal("s".into(), writer.seq());
+        feed.journal("s", Some(before), writer.seq());
         let batch = read(&feed, corrected["cursor"].as_str()).await;
         assert_eq!(batch["deltas"], json!([
             {"session":"s","stream":next,"from":0,"to":1,"id":thought.to_string(),"role":"reasoning","text":" thought"}
         ]));
         let private = w.ext(turn, "omp", "debug", "private").unwrap();
         start();
+        let before = writer.seq();
         w.append(private, " hidden").unwrap();
-        feed.journal("s".into(), writer.seq());
+        feed.journal("s", Some(before), writer.seq());
         let hidden = read(&feed, batch["cursor"].as_str()).await;
         assert_eq!(hidden["changed"], json!(["s"]));
         assert!(hidden.get("deltas").is_none());
 
         start();
+        let before = writer.seq();
         for _ in 0..300 { w.append(thought, "x").unwrap(); }
-        feed.journal("s".into(), writer.seq());
+        feed.journal("s", Some(before), writer.seq());
         let lagged = read(&feed, hidden["cursor"].as_str()).await;
         assert_eq!(lagged["changed"], json!(["s"]));
         assert!(lagged.get("deltas").is_none(), "never emit partial text from an overrun subscription");
+
+        // The observer batches a correction and a later append. Chat took
+        // its snapshot between them; the append alone would be misleading.
+        let before = writer.seq();
+        w.set_text(thought, "revised").unwrap();
+        start();
+        w.append(thought, " again").unwrap();
+        feed.journal("s", Some(before), writer.seq());
+        let revised = read(&feed, lagged["cursor"].as_str()).await;
+        assert_eq!(revised["changed"], json!(["s"]));
+        assert!(revised.get("deltas").is_none());
+
+        // Chat reads the finished turn before the application observer runs.
+        // The background session list must still learn about the completion.
+        let before = writer.seq();
+        w.set(turn, attr::STATUS, TurnStatus::Done).unwrap();
+        start();
+        feed.journal("s", Some(before), writer.seq());
+        let finished = read(&feed, revised["cursor"].as_str()).await;
+        assert_eq!(finished["changed"], json!(["s"]));
+        assert!(finished.get("deltas").is_none());
     }
 
     #[tokio::test]
@@ -429,21 +460,22 @@ mod tests {
                 (attr::ID, Attr::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
             ], "").unwrap();
             let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
-            let (_, token) = feed.subscribe(&app, id, true).unwrap();
+            let (snapshot, token) = feed.subscribe(&app, id, true).unwrap();
             let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], id).unwrap();
-            (writer, message, token)
+            (writer, message, token, snapshot.seq())
         };
-        let (parent, _, parent_token) = start("parent");
-        let (child, message, child_token) = start("child");
+        let (parent, _, parent_token, parent_seq) = start("parent");
+        let (child, message, child_token, child_seq) = start("child");
         let first = read(&feed, None).await;
-        feed.journal("parent".into(), parent.seq());
-        feed.journal("child".into(), child.seq());
+        feed.journal("parent", Some(parent_seq), parent.seq());
+        feed.journal("child", Some(child_seq), child.seq());
         let both = read(&feed, first["cursor"].as_str()).await;
         assert_eq!(both["deltas"][0]["stream"], parent_token);
         assert_eq!(both["deltas"][1]["stream"], child_token);
         feed.binding_changed("parent".into());
+        let before = child.seq();
         DomWriter::new(&*child).at(2).append(message, " still working").unwrap();
-        feed.journal("child".into(), child.seq());
+        feed.journal("child", Some(before), child.seq());
         let after = read(&feed, both["cursor"].as_str()).await;
         assert_eq!(after["deltas"][0]["text"], " still working");
     }

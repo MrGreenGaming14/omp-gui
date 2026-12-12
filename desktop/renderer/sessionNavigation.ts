@@ -1,34 +1,34 @@
 import type {SessionSections} from './history';
+import type {WorkspaceShortcutId} from './keymap';
 
-function visibleSessionIds({pinned, projects, recent}: SessionSections): string[] {
-  const ids: string[] = [];
-  for (const row of pinned) ids.push(row.id);
-  for (const {open, rows} of projects) {
-    if (!open) continue;
-    for (const row of rows) ids.push(row.id);
-  }
-  for (const row of recent) ids.push(row.id);
-  return ids;
+export type NavigationCommand = Extract<WorkspaceShortcutId, `session.${string}` | `project.${string}`>;
+
+function* visibleSessions({pinned, projects, recent}: SessionSections) {
+  yield* pinned;
+  for (const {open, rows} of projects) if (open) yield* rows;
+  yield* recent;
 }
 
-/** Returns the next visible sidebar session ID, wrapping from the end to the start. */
-export function nextVisibleSession(sections: SessionSections, selection: string | null): string | undefined {
-  const ids = visibleSessionIds(sections);
-  if (!ids.length) return undefined;
-  const index = selection === null ? -1 : ids.indexOf(selection);
-  const next = index >= 0 ? ids[(index + 1) % ids.length] : ids[0];
-  return next !== selection ? next : undefined;
-}
-
-/** Returns the first visible sidebar session ID, or undefined when there is none or it is already selected. */
-export function firstVisibleSession({pinned, projects, recent}: SessionSections, selection: string | null): string | undefined {
-  let first = pinned[0]?.id;
-  for (const {open, rows} of projects) {
-    if (first !== undefined) break;
-    if (open) first = rows[0]?.id;
+/** Follow sidebar order without flattening the full history for every step. */
+export function sessionDestination(
+  sections: SessionSections, selection: string | null, command: NavigationCommand, project?: string | null,
+): string | null | undefined {
+  if (command === 'session.new') return null;
+  if (command === 'project.next' || command === 'project.previous') {
+    return stepProjectSession(sections, selection, command === 'project.next', project);
   }
-  first ??= recent[0]?.id;
-  return first !== selection ? first : undefined;
+  let first: string | undefined;
+  let last: string | undefined;
+  for (const {id} of visibleSessions(sections)) {
+    first ??= id;
+    if (command === 'session.first') break;
+    if (command === 'session.next' && last === selection) return id;
+    if (command === 'session.previous' && id === selection && last !== undefined) return last;
+    last = id;
+  }
+  // Wrap from the first/last row or when the current session is hidden.
+  const target = command === 'session.previous' ? last : first;
+  return target !== selection ? target : undefined;
 }
 
 /** Returns the first session ID of the next or previous non-empty sidebar project group. */
@@ -36,10 +36,11 @@ export function stepProjectSession(
   {projects}: SessionSections,
   selection: string | null,
   forward: boolean,
+  project?: string | null,
 ): string | undefined {
   const count = projects.length;
   if (!count) return undefined;
-  const current = projects.findIndex(entry => entry.active);
+  const current = projects.findIndex(entry => project === undefined ? entry.active : entry.project === project);
   const step = forward ? 1 : -1;
   const start = current >= 0 ? current : forward ? -1 : 0;
   for (let offset = 1; offset <= count; offset++) {

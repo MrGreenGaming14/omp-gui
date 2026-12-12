@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {SurfaceEntry, SurfaceInput, SurfacesSnapshot} from '../shared/surfaces';
 import {
-  activeSurface, browserNote, captureNote, followSurfaces, InputQueue, keyInput, LAUNCHER, linkAt, nextZoom, placement, tabLabel,
+  activeSurface, browserNote, captureNote, followSurfaces, InputQueue, LAUNCHER, linkAt, nextZoom, placement, tabLabel,
   toSurface, wheelDelta,
 } from './surfacesModel';
 
@@ -62,20 +62,24 @@ test('wheel movement scales to surface pixels in the DOM direction', () => {
   assert.equal(wheelDelta({deltaX: 0, deltaY: 1e9, deltaMode: 0}, 1, 500).dy, 100_000);
 });
 
-test('printable keys type text; other keys press and release only what was pressed', () => {
-  const held: string[] = [];
-  assert.deepEqual(keyInput(key('a', 'KeyA'), true, held), {kind: 'text', text: 'a'});
-  assert.equal(keyInput(key('a', 'KeyA'), false, held), null, 'a typed character sends no release');
-  assert.deepEqual(keyInput(key('a', 'KeyA', {ctrlKey: true}), true, held),
-    {kind: 'key', key: 'a', code: 'KeyA', pressed: true, modifiers: {shift: false, ctrl: true, alt: false, meta: false}});
-  assert.deepEqual(held, ['KeyA']);
-  assert.equal(keyInput(key('a', 'KeyA'), false, held)?.kind, 'key');
-  assert.deepEqual(held, []);
-  assert.deepEqual(keyInput(key('Enter', 'Enter'), true, held),
-    {kind: 'key', key: 'Enter', code: 'Enter', pressed: true, modifiers: {shift: false, ctrl: false, alt: false, meta: false}});
-  assert.deepEqual(keyInput(key(' ', 'Space'), true, held), {kind: 'text', text: ' '});
-  assert.equal(keyInput(key('Dead', 'Quote'), true, held), null);
-  assert.equal(keyInput(key('Escape', 'Escape'), false, held), null, 'a release without its press is dropped');
+test('printable keys type text; other keys press and release only what was pressed', async () => {
+  const sent: SurfaceInput[] = [];
+  const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
+  assert.equal(queue.key(key('a', 'KeyA'), true), true);
+  assert.equal(queue.key(key('a', 'KeyA'), false), false, 'a typed character sends no release');
+  assert.equal(queue.key(key('a', 'KeyA', {ctrlKey: true}), true), true);
+  assert.equal(queue.key(key('a', 'KeyA'), false), true);
+  assert.equal(queue.key(key('a', 'KeyA'), false), false, 'the matching press is no longer held');
+  assert.equal(queue.key(key('Enter', 'Enter'), true), true);
+  assert.equal(queue.key(key(' ', 'Space'), true), true);
+  assert.equal(queue.key(key('Dead', 'Quote'), true), false);
+  assert.equal(queue.key(key('Escape', 'Escape'), false), false, 'a release without its press is dropped');
+  await settled();
+  assert.deepEqual(sent, [
+    {kind: 'text', text: 'a'},
+    {kind: 'key', key: 'a', code: 'KeyA', pressed: true, modifiers: {...noModifiers, ctrl: true}},
+    keyRelease('a', 'KeyA'), keyPress('Enter', 'Enter'), {kind: 'text', text: ' '},
+  ]);
 });
 
 test('queued input is sent in order, one at a time, with pointer moves collapsed', async () => {
@@ -173,7 +177,10 @@ test('losing pointer capture releases only the button, where the pointer last wa
   queue.push(buttonPress(1, 2));
   queue.push({kind: 'mouseMove', x: 30, y: 40});
   await settled();
-  queue.releaseHeld(['button']);
+  assert.equal(queue.dragging, true);
+  queue.releaseHeld('mouseButton');
+  assert.equal(queue.dragging, false);
+  assert.equal(queue.push(buttonRelease(50, 60)), false, 'a late pointerup has no matching press');
   await settled();
   assert.deepEqual(sent.at(-1), buttonRelease(30, 40));
   queue.releaseHeld();
@@ -234,6 +241,33 @@ test('closing keeps a release queued behind a delivered press', async () => {
   open();
   await settled();
   assert.deepEqual(sent, [keyPress('Tab', 'Tab'), keyRelease('Tab', 'Tab')]);
+});
+
+test('closing owes one release per delivered press, even when the same button is pressed again', async () => {
+  for (const releasedAgain of [false, true]) {
+    const sent: SurfaceInput[] = [];
+    const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
+    queue.push(buttonPress(1, 2));
+    queue.push(buttonRelease(3, 4));
+    queue.push(buttonPress(5, 6));
+    if (releasedAgain) queue.push(buttonRelease(7, 8));
+    queue.close();
+    await settled();
+    assert.deepEqual(sent, [buttonPress(1, 2), buttonRelease(3, 4)]);
+    assert.equal(queue.dragging, false);
+  }
+});
+
+test('key repeats reach the surface but blur owes one release and consumes no late keyup', async () => {
+  const sent: SurfaceInput[] = [];
+  const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
+  const enter = key('Enter', 'Enter');
+  queue.key(enter, true);
+  queue.key(enter, true);
+  queue.releaseHeld();
+  assert.equal(queue.key(enter, false), false);
+  await settled();
+  assert.deepEqual(sent, [keyPress('Enter', 'Enter'), keyPress('Enter', 'Enter'), keyRelease('Enter', 'Enter')]);
 });
 
 test('a closing surface releases through its own queue, never the surface shown next', async () => {

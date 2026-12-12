@@ -1,4 +1,4 @@
-import type {SessionChanges} from '../shared/api';
+import {sessionStateIds, type SessionChanges} from '../shared/api';
 
 type Notice = {title: string; body: string};
 type DecisionNotice = Notice & {session: string; id: string};
@@ -24,8 +24,7 @@ export function decisionNotices(native: DecisionNoticesNative, dataDir: string,
     let ids: readonly string[] | null = null;
     if (!resync) {
       for (const session of changes.removed) waiting.delete(session);
-      const textOnly = changes.deltas && new Set(changes.deltas.map(delta => delta.session));
-      ids = textOnly ? changes.changed.filter(session => !textOnly.has(session)) : changes.changed;
+      ids = sessionStateIds(changes);
       if (!ids.length) return;
     }
     const wasBackground = isBackground();

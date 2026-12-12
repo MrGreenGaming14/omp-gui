@@ -1,5 +1,5 @@
 import type {SessionStartResult} from '../shared/api';
-import {parseSessionId} from '../shared/ipc';
+import {parseSessionId} from '../shared/sessionId';
 import type {SessionLaunchChoices} from '../shared/sessionControls';
 
 export interface SessionStartNative {

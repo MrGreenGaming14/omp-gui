@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { requests, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL } from '../shared/ipc';
+import {bridgeRequests, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL} from '../shared/ipc';
 import type { OmguiApi } from '../shared/api';
 import { createFastRefreshBridge, createNotesCloseBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
 
@@ -11,7 +11,7 @@ const authorized = source
   : shouldExposeOmguiBridge(process.isMainFrame, window.location.href, process.argv);
 if (authorized) {
   const hasUserActivation = () => navigator.userActivation.isActive;
-  const detachedGesture = requests.detachedGesture;
+  const detachedGesture = bridgeRequests.detachedGesture;
   const bridge = createOmguiBridge(
     ipcRenderer,
     hasUserActivation,

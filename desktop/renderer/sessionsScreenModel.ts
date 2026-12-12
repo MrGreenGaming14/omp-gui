@@ -3,21 +3,22 @@ import {sessionTitle} from './history';
 
 const NON_EXPORTABLE_HARNESSES = new Set(['acp', 'omp2']);
 
-export function filterSessions(
-  rows: readonly SessionRow[],
-  query: string,
-  pins: ReadonlySet<string> | null,
-): SessionRow[] {
-  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  const matching = terms.length === 0
-    ? rows.slice()
-    : rows.filter(row => {
-      const haystack = `${sessionTitle(row)} ${row.project ?? ''} ${row.harness ?? ''} ${row.id}`.toLocaleLowerCase();
-      return terms.every(term => haystack.includes(term));
-    });
-  if (!pins?.size) return matching;
-  return matching.sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)));
+export function historyFilter<T>(key: (row: T) => string, searchable: (row: T) => string) {
+  return (rows: readonly T[], query: string, pins: ReadonlySet<string> | null): T[] => {
+    const terms = query.toLocaleLowerCase().match(/\S+/g);
+    const matching = terms ? rows.filter(row => {
+      const text = searchable(row).toLocaleLowerCase();
+      return terms.every(term => text.includes(term));
+    }) : rows.slice();
+    if (pins?.size) matching.sort((a, b) => Number(pins.has(key(b))) - Number(pins.has(key(a))));
+    return matching;
+  };
 }
+
+export const filterSessions = historyFilter<SessionRow>(
+  row => row.id,
+  row => `${sessionTitle(row)} ${row.project ?? ''} ${row.harness ?? ''} ${row.id}`,
+);
 
 export function sessionStatusLabel(row: SessionRow, isPinned: boolean): string | null {
   if (row.waiting) return 'Needs you';

@@ -26,6 +26,17 @@ test('rule edits reject oversized UTF-8 text and invalid delete revisions', () =
   assert.deepEqual(requests.preferencesEditRule.parse([project, deletion]), [project, deletion]);
 });
 
+test('role edits require the opaque config target and cannot supply a path instead', () => {
+  const selectors = {candidates: [], fallbacks: ['test/a']};
+  const edit = {role: 'RESEARCH', before: selectors, after: {...selectors, fallbacks: ['test/b']}};
+  const parse = requests.preferencesEditModelRole.parse;
+  for (const target of [undefined, 'config.yml', '0'.repeat(63), 'x'.repeat(64)]) {
+    assert.throws(() => parse([{...edit, target}]), /model role target/);
+  }
+  const bound = {...edit, target: 'a'.repeat(64)};
+  assert.deepEqual(parse([{...bound, path: 'other.yml'}]), [bound]);
+});
+
 test('settings IPC accepts discrete field edits only and validates numeric ranges', () => {
   for (const value of [20, 240, 241, 480]) {
     const edit = {kind: 'chatLineLength', value};

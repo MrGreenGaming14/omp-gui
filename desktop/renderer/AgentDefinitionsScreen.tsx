@@ -1,19 +1,17 @@
-import {useCallback, useId, useState} from 'react';
+import {useCallback, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {AgentChange, AgentDefinition, AgentDraft, AgentRef} from '../shared/domainScreens';
+import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
 import type {PreferencesProject} from '../shared/preferences';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useDomainResource} from './domainScreenControls';
+import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors, useDomainResource, type PollTarget} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const loadCatalog = () => window.omgui.modelsCatalog();
 const reference = ({id, revision}: AgentRef): AgentRef => ({id, revision});
-function selection(agent?: AgentDefinition, copy = false) {
-  if (!agent) return {base: null, template: null, draft: blank};
-  const {name, description, model, thinking, tools, spawns, body} = agent;
-  return {base: copy ? null : reference(agent), template: copy ? reference(agent) : null,
-    draft: {name: copy ? `${name.slice(0, 59)}-copy` : name, description, model, thinking, tools, spawns, body}};
+function selection(agent?: AgentRef, draft: AgentDraft = blank, copy = false) {
+  return {base: copy ? null : agent ?? null, template: copy ? agent ?? null : null,
+    draft: copy ? {...draft, name: `${draft.name.slice(0, 59)}-copy`} : draft};
 }
 
 function Checks({legend, choices, values, onChange}: {legend: string; choices: string[]; values: string[]; onChange: (values: string[]) => void}) {
@@ -26,7 +24,8 @@ function Checks({legend, choices, values, onChange}: {legend: string; choices: s
   </fieldset>;
 }
 
-export function AgentDefinitionsScreen({session, embedded, visible = true}: {session: string | null; embedded?: boolean; visible?: boolean}) {
+export function AgentDefinitionsScreen({session, embedded}: {session: string | null; embedded?: boolean}) {
+  const actions = useRef<HTMLElement>(null);
   const [project, setProject] = useState<PreferencesProject | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string>();
@@ -42,7 +41,7 @@ export function AgentDefinitionsScreen({session, embedded, visible = true}: {ses
   }
   return <Screen title="Agent Definitions" embedded={embedded}>
     <Text type="supporting">Edit structured omp agent definitions for new sessions. Running sessions keep the definitions they already loaded.</Text>
-    <VStack className="preferences-actions" gap={2}>
+    <VStack ref={actions} className="preferences-actions" gap={2}>
       <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />
       {(project || session && scope === 'session') && <Button label="Show user agents only" size="sm" variant="ghost" isDisabled={picking}
         onClick={() => {setProject(null); setScope('user');}} />}
@@ -51,34 +50,53 @@ export function AgentDefinitionsScreen({session, embedded, visible = true}: {ses
     </VStack>
     {project && <Text as="p" type="supporting">{project.label}</Text>}
     <Feedback error={error} />
-    <Definitions key={project?.token ?? (scope === 'session' ? session ?? 'user' : 'user')}
-      session={project || scope === 'user' ? null : session} projectToken={project?.token ?? null} visible={visible} />
+    <Definitions key={project ? `folder:${project.token}` : scope === 'session' && session ? `session:${session}` : 'user'}
+      actions={actions} session={project || scope === 'user' ? null : session} projectToken={project?.token ?? null} />
   </Screen>;
 }
 
-function Definitions({session, projectToken, visible}: {session: string | null; projectToken: string | null; visible: boolean}) {
+function Definitions({actions, session, projectToken}: {actions: PollTarget; session: string | null; projectToken: string | null}) {
   const target = {session, projectToken};
-  const load = useCallback(() => window.omgui.agentDefinitions({session, projectToken}), [session, projectToken]);
+  // The list already follows the mounted document. Wake deferred discovery on its first visible read.
+  const [deferred] = useState(() => new Set<() => void>());
+  const load = useCallback(() => {
+    const request = window.omgui.agentDefinitions({session, projectToken});
+    if (deferred.size) {
+      for (const read of deferred) read();
+      deferred.clear();
+    }
+    return request;
+  }, [session, projectToken, deferred]);
   const tools = useCallback(() => window.omgui.agentDefinitionChoices({session, projectToken}), [session, projectToken]);
-  const listing = useDomainResource(load, true, undefined, visible);
-  const choices = useDomainResource(tools);
-  const catalog = useDomainResource(loadCatalog);
-  const modelsId = useId();
+  const listing = useDomainResource(load, actions);
+  const choices = useDomainResource(tools, actions, deferred);
+  const catalog = useDomainResource(loadCatalog, actions, deferred);
   const [editor, setEditor] = useState(() => selection());
   const [modelText, setModelText] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{error?: string; notice?: string}>({});
   const agents = listing.value?.agents ?? [];
-  const current = agents.find(agent => agent.id === editor.base?.id);
+  const source = editor.base ?? editor.template;
+  const selected = agents.find(agent => agent.id === source?.id);
+  const current = editor.base && selected;
   const draft = editor.draft;
-  const conflict = editor.base !== null && current?.revision !== editor.base.revision;
+  const conflict = source !== null && selected?.revision !== source.revision;
   const clash = agents.find(agent => agent.id !== editor.base?.id && agent.name === draft.name.trim());
   const update = (changes: Partial<AgentDraft>) => setEditor({...editor, draft: {...draft, ...changes}});
-  function choose(agent?: AgentDefinition, copy = false) {
-    const next = selection(agent, copy);
+  function show(next: typeof editor) {
     setEditor(next);
     setModelText(next.draft.model.join(', '));
     setFeedback({});
+  }
+  async function choose(agent?: AgentRef, copy = false) {
+    if (busy) return;
+    if (!agent) return show(selection());
+    const ref = reference(agent);
+    setBusy(true);
+    try {
+      show(selection(ref, await window.omgui.agentDefinitionDraft(target, ref), copy));
+    } catch (cause) { setFeedback({error: String(cause)}); }
+    finally { setBusy(false); }
   }
   async function save(change: AgentChange) {
     if (busy) return;
@@ -88,7 +106,8 @@ function Definitions({session, projectToken, visible}: {session: string | null; 
       const saved = await window.omgui.agentDefinitionEdit(target, change);
       if (!saved) return;
       listing.setValue(saved.listing);
-      choose(saved.listing.agents.find(agent => agent.id === saved.selected));
+      const row = saved.listing.agents.find(agent => agent.id === saved.selected);
+      show(row && saved.draft ? selection(reference(row), saved.draft) : selection());
       setFeedback({notice: change.kind === 'delete' ? 'Agent deleted.' : change.kind === 'enabled'
         ? change.enabled ? 'Agent enabled.' : 'Agent disabled.' : 'Agent definition saved.'});
     } catch (cause) { setFeedback({error: String(cause)}); }
@@ -112,7 +131,7 @@ function Definitions({session, projectToken, visible}: {session: string | null; 
       </li>)}</ul>
       <Heading level={3}>{current ? `Edit ${current.name}` : 'New agent'}</Heading>
       <Feedback error={feedback.error ?? (conflict ? 'This definition changed on disk. Reload it before saving.' : undefined)} notice={feedback.notice} />
-      {conflict && <Button label="Reload definition" size="sm" onClick={() => choose(current)} />}
+      {conflict && <Button label="Reload definition" size="sm" isDisabled={busy} onClick={() => void choose(selected, !!editor.template)} />}
       <form className="preferences-fields" onSubmit={event => {
         event.preventDefault();
         if (conflict || !choices.value) return;
@@ -126,11 +145,7 @@ function Definitions({session, projectToken, visible}: {session: string | null; 
           </select></label>}
           <label>Name<input value={draft.name} required maxLength={64} onChange={event => update({name: event.currentTarget.value})} /></label>
           <label>Description<input value={draft.description} required onChange={event => update({description: event.currentTarget.value})} /></label>
-          <label>Model selectors<input value={modelText} list={modelsId} placeholder="omp default" onChange={event => setModelText(event.currentTarget.value)} /></label>
-          <datalist id={modelsId}>
-            {catalog.value?.roles.map(role => <option value={`@${role.role}`} key={`@${role.role}`} />)}
-            {catalog.value?.models.map(model => <option value={model.selector} key={model.selector} />)}
-          </datalist>
+          <ModelSelectors catalog={catalog.value} value={modelText} placeholder="omp default" onChange={setModelText} />
           <label>Thinking level<select value={draft.thinking} onChange={event => update({thinking: event.currentTarget.value})}>
             <option value="">Default</option>
             {draft.thinking && !choices.value?.thinking.includes(draft.thinking) && <option>{draft.thinking}</option>}

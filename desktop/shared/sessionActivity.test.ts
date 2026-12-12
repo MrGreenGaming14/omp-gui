@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {
   SESSION_ACTIVITY_MAX_QUESTION_LENGTH,
   parseAgentTranscriptPayload,
+  parseAgentTranscriptPreview,
   parseBtwRecord,
   parseBtwSnapshot,
   parseHarnessesOverview,
@@ -171,6 +172,19 @@ test('parseAgentTranscriptPayload validates embedded transcript payloads', () =>
   assert.equal(parsed.title, 'reviewer');
   assert.equal(parsed.transcript.messages[0]?.text, 'Done');
   assert.throws(() => parseAgentTranscriptPayload(JSON.stringify({title: 'x'})));
+});
+
+test('parseAgentTranscriptPreview keeps tool disclosures and rejects malformed rows', () => {
+  const activity = {kind: 'command', label: 'Ran npm test', status: 'done', durationMs: 4,
+    preview: {kind: 'command', input: 'npm test', output: 'ok'}} as const;
+  assert.deepEqual(parseAgentTranscriptPreview(JSON.stringify([
+    {id: '1', role: 'assistant', text: 'one\n\nthree'}, {id: '2', role: 'tool', text: '', activity},
+  ])), [{id: '1', role: 'assistant', text: 'one\n\nthree'}, {id: '2', role: 'tool', text: '', activity}]);
+  assert.throws(() => parseAgentTranscriptPreview(JSON.stringify({messages: []})), /Invalid transcript messages/);
+  assert.throws(() => parseAgentTranscriptPreview(JSON.stringify([{id: 1, role: 'user', text: ''}])), /index 0/);
+  assert.throws(() => parseAgentTranscriptPreview(JSON.stringify([
+    {id: '1', role: 'tool', text: '', activity: {...activity, kind: 'shell'}},
+  ])), /Invalid transcript activity/);
 });
 
 test('parseSessionTreeSnapshot and parseRewindResult enforce strict contracts', () => {

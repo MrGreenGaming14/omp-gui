@@ -26,7 +26,7 @@ test('refresh publishes loading, the snapshot, and a read error', async () => {
   let notifications = 0;
   const unsubscribe = store.subscribe(() => { notifications++; });
 
-  assert.deepEqual(store.getState(), {loading: false});
+  assert.equal(store.getState().loading, false);
   const refresh = store.refresh();
   assert.equal(store.getState().loading, true);
   pending.resolve(snapshot('work'));
@@ -66,4 +66,32 @@ test('a failed refresh surfaces the message and later reads recover', async () =
   await store.refresh();
   assert.equal(store.getState().error, undefined);
   assert.equal(store.getState().snapshot?.activeSlug, 'work');
+});
+
+test('a template owns the profile through creation and switch, even after its view leaves', async () => {
+  const switching = deferred<ProfilesSnapshot>();
+  const store = createProfilesStore(async () => snapshot('original'));
+  const leave = store.subscribe(() => {});
+  const create = store.edit(async () => {
+    store.set(snapshot('original'));
+    await store.refresh();
+    store.set(await switching.promise);
+  });
+  leave();
+  await store.refresh();
+  assert.equal(store.getState().busy, true);
+  const saveButton = () => store.edit(async () => store.set(snapshot('wrong')), 'original');
+  await assert.rejects(saveButton(), /in progress/);
+  switching.resolve(snapshot('created'));
+  await create;
+  await assert.rejects(saveButton(), /active profile changed/);
+  assert.equal(store.getState().snapshot?.activeSlug, 'created');
+});
+
+test('a failed edit releases the profile immediately for another action', async () => {
+  const store = createProfilesStore(async () => snapshot('original'));
+  await assert.rejects(store.edit(async () => { throw new Error('Save failed'); }), /Save failed/);
+  await store.edit(async () => store.set(snapshot('retry')));
+  assert.equal(store.getState().snapshot?.activeSlug, 'retry');
+  assert.equal(store.getState().busy, false);
 });

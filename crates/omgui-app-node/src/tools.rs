@@ -961,12 +961,12 @@ pub(crate) async fn tools_remove_host(data_dir: String, alias: String) -> Result
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Limits { read_only: bool, commands: bool, auto_approve: bool, allowed_paths: Vec<String> }
 
+// ConfigStore validates absolute paths and rejects `..` before saving the host edit.
 fn check_paths(paths: &[String]) -> std::result::Result<(), &'static str> {
     if paths.len() > MAX_PATHS { return Err("Too many allowed paths"); }
     let mut seen = BTreeSet::new();
     for path in paths {
         if !text(path, 1024) || path.trim() != path { return Err("Invalid allowed path"); }
-        if !(path.starts_with('/') || path.starts_with('~')) { return Err("path must start with '/' or '~'"); }
         if !seen.insert(path) { return Err("path is already allowed"); }
     }
     Ok(())

@@ -1,29 +1,28 @@
-import type {
-  AccountAuth, AccountCredential, AccountLoginState, AccountProviderEntry, AccountProviderKey,
+import {
+  ACCOUNTS_POLL_WAIT_MS, type AccountCredential, type AccountLoginState, type AccountProviderEntry, type AccountsApi,
+  type AccountProviderKey,
 } from '../shared/accounts';
+import {errorMessage} from './sessionActivityModel';
 
-export type AccountTone = 'ok' | 'warn' | 'danger' | 'muted';
+export type AccountFlow =
+  | {phase: 'opening'}
+  | AccountLoginState
+  | {phase: 'failed'; error: string}
+  | {phase: 'reading'}
+  | {phase: 'confirm'; credentials: AccountCredential[]}
+  | {phase: 'removing'}
+  | {phase: 'done'; message: string; tone: 'ok' | 'warn' | 'danger' | 'muted'};
 
-export type AccountSignOutState =
-  | {phase: 'reading'; request: number}
-  | {phase: 'confirm'; request: number; credentials: AccountCredential[]}
-  | {phase: 'removing'; request: number}
-  | {phase: 'done'; message: string; tone: AccountTone};
-
-export interface AccountsState {
+interface AccountsState {
   providers: AccountProviderEntry[];
-  logins: Record<string, AccountLoginState>;
-  signOuts: Record<string, AccountSignOutState>;
-  nextRequest: number;
+  flows: Record<string, AccountFlow | undefined>;
+  loading: 'initial' | 'refresh' | null;
+  error?: string;
 }
 
 export interface AccountProviderGroup {
   harnessName: string;
   entries: AccountProviderEntry[];
-}
-
-export function createAccountsState(providers: AccountProviderEntry[] = []): AccountsState {
-  return {providers, logins: {}, signOuts: {}, nextRequest: 0};
 }
 
 export function providerKeyId(key: AccountProviderKey): string {
@@ -39,25 +38,23 @@ export function removalActionLabel(entry: AccountProviderEntry): string | null {
   }
 }
 
-export function isLoginRunning(login: AccountLoginState | undefined): boolean {
-  return login !== undefined && (login.phase === 'starting' || login.phase === 'browser');
-}
-
-export function isSignOutOpen(signOut: AccountSignOutState | undefined): boolean {
-  return signOut !== undefined && signOut.phase !== 'done';
+export function reviewingSignOut(flow?: AccountFlow): boolean {
+  return flow?.phase === 'reading' || flow?.phase === 'confirm' || flow?.phase === 'removing';
 }
 
 export function signInActionLabel(
   entry: AccountProviderEntry,
-  login: AccountLoginState | undefined,
+  flow?: AccountFlow,
 ): string | null {
   if (entry.auth.kind !== 'login') return null;
-  const idle = !login || login.phase === 'cancelled';
-  if (login?.phase === 'failed') return 'Retry';
-  if (login?.phase === 'succeeded') return 'Sign in again';
-  if (entry.auth.signedIn && idle) return 'Sign in again';
-  if (idle) return 'Sign in';
-  return null;
+  switch (flow?.phase) {
+    case 'opening':
+    case 'starting':
+    case 'browser': return null;
+    case 'failed': return 'Retry';
+    case 'succeeded': return 'Sign in again';
+    default: return entry.auth.signedIn ? 'Sign in again' : 'Sign in';
+  }
 }
 
 export function providerPresentation(entry: AccountProviderEntry): {
@@ -105,186 +102,170 @@ export function groupProviders(entries: readonly AccountProviderEntry[]): Accoun
   return groups;
 }
 
-function sameAuth(a: AccountAuth, b: AccountAuth): boolean {
-  if (a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case 'login':
-      return b.kind === 'login' && a.signedIn === b.signedIn && a.account === b.account;
-    case 'apiKey':
-      return b.kind === 'apiKey' && a.configuredVia === b.configuredVia && a.instructions === b.instructions;
-    case 'unavailable':
-      return b.kind === 'unavailable' && a.reason === b.reason;
-  }
-}
+/** Settings and detached Models use the same native login and single-use tickets.
+ * A reply belongs only to the exact flow that requested it, even after cancel and retry. */
+export class AccountsStore {
+  private state: AccountsState = {providers: [], flows: {}, loading: 'initial'};
+  private listeners = new Set<() => void>();
+  private polling = new Set<string>();
+  private credentialReads = new Map<string, Promise<AccountCredential[]>>();
+  private request = 0;
 
-export function reconcileProviders(
-  state: AccountsState,
-  nextProviders: AccountProviderEntry[],
-): AccountsState {
-  const nextById = new Map(nextProviders.map(entry => [providerKeyId(entry.key), entry]));
-  const oldById = new Map(state.providers.map(entry => [providerKeyId(entry.key), entry]));
+  constructor(readonly api: AccountsApi) {}
 
-  const logins: Record<string, AccountLoginState> = {};
-  for (const [id, login] of Object.entries(state.logins)) {
-    if (nextById.has(id)) logins[id] = login;
-  }
+  getState = () => this.state;
 
-  const signOuts: Record<string, AccountSignOutState> = {};
-  for (const [id, flow] of Object.entries(state.signOuts)) {
-    if (flow.phase === 'removing') {
-      signOuts[id] = flow;
-      continue;
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify);
+    if (this.listeners.size === 1) {
+      void this.refresh(true);
+      for (const [id, flow] of Object.entries(this.state.flows)) {
+        if (flow?.phase === 'starting' || flow?.phase === 'browser') void this.watch(id, flow);
+      }
+    } else if (!this.state.loading) {
+      void this.refresh();
     }
-    if (flow.phase === 'done') {
-      if (nextById.has(id)) signOuts[id] = flow;
-      continue;
-    }
-    const oldEntry = oldById.get(id);
-    const nextEntry = nextById.get(id);
-    if (oldEntry && nextEntry && sameAuth(oldEntry.auth, nextEntry.auth) &&
-        oldEntry.removal === nextEntry.removal && removalActionLabel(nextEntry) !== null) {
-      signOuts[id] = flow;
-    }
-  }
-
-  return {...state, providers: nextProviders, logins, signOuts};
-}
-
-export function startLoginState(
-  state: AccountsState,
-  key: AccountProviderKey,
-  login: AccountLoginState,
-): AccountsState {
-  const id = providerKeyId(key);
-  const signOuts = {...state.signOuts};
-  delete signOuts[id];
-  return {...state, logins: {...state.logins, [id]: login}, signOuts};
-}
-
-export function applyLoginUpdate(
-  state: AccountsState,
-  key: AccountProviderKey,
-  next: AccountLoginState,
-): AccountsState {
-  const id = providerKeyId(key);
-  const existing = state.logins[id];
-  if (existing && existing.sessionId === next.sessionId) {
-    if (next.seq < existing.seq) return state;
-    if (existing.phase === 'cancelled' && next.phase !== 'cancelled') return state;
-  }
-  const logins = {...state.logins, [id]: next};
-  if (next.phase !== 'succeeded') {
-    return {...state, logins};
-  }
-  const providers = state.providers.map(entry => (
-    providerKeyId(entry.key) === id && entry.auth.kind === 'login'
-      ? {...entry, auth: {kind: 'login' as const, signedIn: true, account: next.account}}
-      : entry
-  ));
-  return {...state, providers, logins};
-}
-
-export function markLoginCancelled(state: AccountsState, key: AccountProviderKey): AccountsState {
-  const id = providerKeyId(key);
-  const existing = state.logins[id];
-  if (!isLoginRunning(existing)) return state;
-  return {
-    ...state,
-    logins: {
-      ...state.logins,
-      [id]: {...existing, phase: 'cancelled', prompt: null},
-    },
+    return () => {
+      this.listeners.delete(notify);
+      if (this.listeners.size) return;
+      this.request++;
+      // Pending native operations outlive their views. Unconfirmed tickets do not.
+      const flows = Object.fromEntries(Object.entries(this.state.flows).filter(([, flow]) =>
+        flow?.phase === 'opening' || flow?.phase === 'starting' || flow?.phase === 'browser' || flow?.phase === 'removing'));
+      this.state = {providers: [], flows, loading: 'initial'};
+    };
   };
-}
 
-export function beginSignOut(
-  state: AccountsState,
-  key: AccountProviderKey,
-  explicitRequest?: number,
-): {state: AccountsState; request: number} | null {
-  const id = providerKeyId(key);
-  const entry = state.providers.find(item => providerKeyId(item.key) === id);
-  if (!entry || removalActionLabel(entry) === null ||
-      isLoginRunning(state.logins[id]) || isSignOutOpen(state.signOuts[id])) {
-    return null;
+  private publish(next: AccountsState) {
+    this.state = next;
+    for (const notify of this.listeners) notify();
   }
-  const request = explicitRequest ?? state.nextRequest + 1;
-  const logins = {...state.logins};
-  delete logins[id];
-  return {
-    request,
-    state: {
-      ...state,
-      nextRequest: Math.max(state.nextRequest, request),
-      logins,
-      signOuts: {...state.signOuts, [id]: {phase: 'reading', request}},
-    },
-  };
-}
 
-export function applyCredentialsResult(
-  state: AccountsState,
-  key: AccountProviderKey,
-  request: number,
-  result: {ok: true; credentials: AccountCredential[]} | {ok: false; error: string},
-): AccountsState {
-  const id = providerKeyId(key);
-  const current = state.signOuts[id];
-  if (!current || current.phase !== 'reading' || current.request !== request) return state;
-  const nextFlow: AccountSignOutState = !result.ok
-    ? {phase: 'done', message: `Can't read the stored sign ins: ${result.error}`, tone: 'danger'}
-    : result.credentials.length === 0
-      ? {phase: 'done', message: 'No stored sign in to remove', tone: 'muted'}
-      : {phase: 'confirm', request, credentials: result.credentials};
-  return {...state, signOuts: {...state.signOuts, [id]: nextFlow}};
-}
-
-export function beginRemoveCredential(
-  state: AccountsState,
-  key: AccountProviderKey,
-  request: number,
-  ticket: string,
-): AccountsState | null {
-  const id = providerKeyId(key);
-  const current = state.signOuts[id];
-  if (!current || current.phase !== 'confirm' || current.request !== request ||
-      !current.credentials.some(credential => credential.ticket === ticket)) {
-    return null;
+  private setFlow(id: string, flow?: AccountFlow) {
+    const flows = {...this.state.flows};
+    if (flow) flows[id] = flow;
+    else delete flows[id];
+    this.publish({...this.state, flows});
   }
-  return {...state, signOuts: {...state.signOuts, [id]: {phase: 'removing', request}}};
-}
 
-export function applySignOutResult(
-  state: AccountsState,
-  key: AccountProviderKey,
-  request: number,
-  result: {ok: true; remainingSource: string | null} | {ok: false; error: string},
-): AccountsState {
-  const id = providerKeyId(key);
-  const current = state.signOuts[id];
-  if (!current || current.phase !== 'removing' || current.request !== request) return state;
-  const nextFlow: AccountSignOutState = !result.ok
-    ? {phase: 'done', message: `Sign out failed: ${result.error}`, tone: 'danger'}
-    : result.remainingSource === null
-      ? {phase: 'done', message: 'Sign in removed', tone: 'ok'}
-      : {phase: 'done', message: `Sign in removed; still signed in through ${result.remainingSource}`, tone: 'warn'};
-  return {...state, signOuts: {...state.signOuts, [id]: nextFlow}};
-}
+  async refresh(initial = false) {
+    const request = ++this.request;
+    this.publish({...this.state, loading: initial ? 'initial' : 'refresh'});
+    try {
+      const providers = await this.api.accountsList();
+      if (request !== this.request) return;
+      const flows = {...this.state.flows};
+      for (const [id, flow] of Object.entries(flows)) {
+        if (flow?.phase === 'removing') continue;
+        const next = providers.find(entry => providerKeyId(entry.key) === id);
+        if (!next) delete flows[id];
+        else if (flow?.phase === 'reading' || flow?.phase === 'confirm') {
+          const old = this.state.providers.find(entry => providerKeyId(entry.key) === id);
+          if (old?.auth.kind !== 'login' || next.auth.kind !== 'login' || !removalActionLabel(next) ||
+              old.auth.account !== next.auth.account || old.removal !== next.removal) delete flows[id];
+        }
+      }
+      this.publish({providers, flows, loading: null});
+    } catch (error) {
+      if (request === this.request) this.publish({...this.state, loading: null, error: errorMessage(error)});
+    }
+  }
 
-export function cancelSignOut(state: AccountsState, key: AccountProviderKey): AccountsState {
-  const id = providerKeyId(key);
-  const current = state.signOuts[id];
-  if (!current || (current.phase !== 'reading' && current.phase !== 'confirm')) return state;
-  const signOuts = {...state.signOuts};
-  delete signOuts[id];
-  return {...state, signOuts};
-}
+  async start(entry: AccountProviderEntry, action: 'login' | 'signOut') {
+    const id = providerKeyId(entry.key);
+    const flow = this.state.flows[id];
+    if (!this.state.providers.includes(entry) || !signInActionLabel(entry, flow) || reviewingSignOut(flow)) return;
+    if (action === 'signOut' && !removalActionLabel(entry)) return;
 
-export function dismissProviderFlow(state: AccountsState, key: AccountProviderKey): AccountsState {
-  const id = providerKeyId(key);
-  const logins = {...state.logins};
-  const signOuts = {...state.signOuts};
-  if (logins[id] && !isLoginRunning(logins[id])) delete logins[id];
-  if (signOuts[id] && !isSignOutOpen(signOuts[id])) delete signOuts[id];
-  return {...state, logins, signOuts};
+    const pending = {phase: action === 'login' ? 'opening' : 'reading'} as const;
+    this.setFlow(id, pending);
+    try {
+      if (action === 'login') {
+        const login = await this.api.accountsLogin(entry.key);
+        if (this.state.flows[id] !== pending) return;
+        this.acceptLogin(id, login);
+        if (login.phase === 'starting' || login.phase === 'browser') void this.watch(id, login);
+      } else {
+        // A native read revokes earlier tickets when it finishes. Don't let a
+        // cancelled review finish after the replacement and revoke its choices.
+        const previous = this.credentialReads.get(id);
+        if (previous) {
+          await previous.catch(() => {});
+          if (this.state.flows[id] !== pending) return;
+        }
+        const read = this.api.accountsCredentials(entry.key);
+        this.credentialReads.set(id, read);
+        const credentials = await read.finally(() => this.credentialReads.delete(id));
+        if (this.state.flows[id] !== pending) return;
+        this.setFlow(id, credentials.length ? {phase: 'confirm', credentials}
+          : {phase: 'done', message: 'No stored sign in to remove', tone: 'muted'});
+      }
+    } catch (error) {
+      if (this.state.flows[id] !== pending) return;
+      this.setFlow(id, action === 'login' ? {phase: 'failed', error: errorMessage(error)}
+        : {phase: 'done', message: `Can't read the stored sign ins: ${errorMessage(error)}`, tone: 'danger'});
+    }
+  }
+
+  private acceptLogin(id: string, login: AccountLoginState) {
+    if (login.phase !== 'succeeded' || !this.listeners.size) {
+      this.setFlow(id, login);
+      return;
+    }
+    const providers = this.state.providers.map(entry =>
+      providerKeyId(entry.key) === id && entry.auth.kind === 'login'
+        ? {...entry, auth: {kind: 'login' as const, signedIn: true, account: login.account}}
+        : entry);
+    this.publish({...this.state, providers, flows: {...this.state.flows, [id]: login}});
+    void this.refresh();
+  }
+
+  private async watch(id: string, login: AccountLoginState) {
+    const {sessionId} = login;
+    if (this.polling.has(sessionId)) return;
+    this.polling.add(sessionId);
+    try {
+      while (this.listeners.size && this.state.flows[id] === login) {
+        const next = await this.api.accountsLoginUpdates(sessionId, login.seq, ACCOUNTS_POLL_WAIT_MS);
+        if (this.state.flows[id] !== login) return;
+        if (!next || next.sessionId !== sessionId) throw new Error('This sign-in session is no longer available.');
+        if (next.seq < login.seq) continue;
+        if (next.seq === login.seq && (next.phase === 'starting' || next.phase === 'browser')) continue;
+        this.acceptLogin(id, next);
+        if (next.phase !== 'starting' && next.phase !== 'browser') return;
+        login = next;
+      }
+    } catch (error) {
+      if (this.state.flows[id] === login) this.setFlow(id, {phase: 'failed', error: errorMessage(error)});
+    } finally {
+      this.polling.delete(sessionId);
+    }
+  }
+
+  close(id: string, flow: AccountFlow) {
+    if (this.state.flows[id] !== flow || flow.phase === 'removing' || flow.phase === 'opening') return;
+    if (flow.phase === 'starting' || flow.phase === 'browser') {
+      this.setFlow(id, {...flow, phase: 'cancelled', prompt: null});
+      void this.api.accountsLoginCancel(flow.sessionId).catch(() => {});
+    } else {
+      this.setFlow(id);
+    }
+  }
+
+  async remove(key: AccountProviderKey, review: AccountFlow, ticket: string) {
+    const id = providerKeyId(key);
+    if (this.state.flows[id] !== review || review.phase !== 'confirm' ||
+        !review.credentials.some(credential => credential.ticket === ticket)) return;
+    const pending = {phase: 'removing'} as const;
+    this.setFlow(id, pending);
+    try {
+      const {remainingSource} = await this.api.accountsSignOut(key, ticket);
+      this.setFlow(id, remainingSource === null
+        ? {phase: 'done', message: 'Sign in removed', tone: 'ok'}
+        : {phase: 'done', message: `Sign in removed; still signed in through ${remainingSource}`, tone: 'warn'});
+    } catch (error) {
+      this.setFlow(id, {phase: 'done', message: `Sign out failed: ${errorMessage(error)}`, tone: 'danger'});
+    }
+    if (this.listeners.size) void this.refresh();
+  }
 }

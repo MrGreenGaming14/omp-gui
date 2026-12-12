@@ -1,4 +1,6 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
+import {hexToken, nullableString} from './validation';
 
 const phases = ['connecting', 'listening', 'working', 'speaking', 'muted', 'error', 'stopping', 'ended'] as const;
 export type VoicePhase = typeof phases[number];
@@ -31,28 +33,17 @@ export interface VoiceApi {
   voiceStop(session: string, token: string): Promise<VoiceStatus | null>;
 }
 
-function request<Args extends unknown[]>(method: keyof VoiceApi, count: number,
-  parse: (args: readonly unknown[]) => Args): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== count) throw new TypeError(`${method} expects ${count} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<VoiceApi>();
 
 function scope([session, token]: readonly unknown[]): [session: string, token: string] {
-  if (typeof token !== 'string' || token.length !== 32 || /[^0-9a-f]/.test(token)) {
-    throw new TypeError('Invalid live voice token');
-  }
-  return [parseSessionId(session), token];
+  const id = hexToken(token, 'live voice token');
+  return [parseSessionId(session), id];
 }
 
 export const voiceRequests = {
-  voiceAvailable: request<[string]>('voiceAvailable', 1, ([session]) => [parseSessionId(session)]),
+  voiceAvailable: request('voiceAvailable', 1, ([session]) => [parseSessionId(session)]),
   voiceStart: {
-    channel: 'omgui:voiceStart',
+    channel: 'omgui:voiceStart' as const,
     parse(args: readonly unknown[]): [string, string, string?] {
       if (args.length === 2) return scope(args);
       const offer = args[2];
@@ -63,7 +54,7 @@ export const voiceRequests = {
     },
   },
   voiceStatus: request('voiceStatus', 2, scope),
-  voiceMute: request<[string, string, boolean]>('voiceMute', 3, args => {
+  voiceMute: request('voiceMute', 3, args => {
     const muted = args[2];
     if (typeof muted !== 'boolean') throw new TypeError('Invalid live voice mute state');
     return [...scope(args), muted];
@@ -76,9 +67,9 @@ function isStatus(value: unknown): value is VoiceStatus {
   const {phase, voice, muted, mutePending, input, output, started, turns, error} = value as Record<string, unknown>;
   const answer = (value as Record<string, unknown>).sdpAnswer;
   if (answer !== undefined && (typeof answer !== 'string' || !answer || answer.length > 65536)) return false;
-  return phases.some(item => item === phase) && (voice === null || typeof voice === 'string') &&
+  return phases.some(item => item === phase) && nullableString(voice) &&
     typeof muted === 'boolean' && typeof mutePending === 'boolean' && isLevel(input) && isLevel(output) &&
-    typeof started === 'boolean' && (error === null || typeof error === 'string') && Array.isArray(turns) && turns.every(isTurn);
+    typeof started === 'boolean' && nullableString(error) && Array.isArray(turns) && turns.every(isTurn);
 }
 
 function isLevel(level: unknown): level is number {

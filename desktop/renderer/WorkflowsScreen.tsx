@@ -1,19 +1,60 @@
-import {useCallback, useId, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ManagedRules, Workflow, WorkflowChange} from '../shared/domainScreens';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
+import {Feedback, ModelSelectors, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
 
-const loadWorkflows = () => window.omgui.workflowDefinitions();
+const loadWorkflows = (_isCurrent: () => boolean, revision: string | null) => window.omgui.workflowDefinitions(revision);
 const loadCatalog = () => window.omgui.modelsCatalog();
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
+type RoutingReader = (isCurrent: () => boolean) => Promise<Map<string, boolean> | undefined> | undefined;
+function routingReader(session: string | null, pending: Set<string | null>): RoutingReader {
+  // Only reuse this session's projection after native validation, and never
+  // extend its lifetime on a hit. The next regular poll reads the files again.
+  let recent: {stamp: string; enabled: Map<string, boolean>; until: number} | undefined;
+  let expiry: number | undefined;
+  async function read(isCurrent: () => boolean) {
+    const now = performance.now();
+    const previous = recent && now < recent.until ? recent : undefined;
+    const listing = await window.omgui.workflowAgents(session, previous?.stamp ?? null);
+    if (!isCurrent()) return;
+    if (!listing) return previous?.enabled;
+    const enabled = new Map<string, boolean>();
+    for (const agent of listing.agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
+    recent = listing.stamp ? {stamp: listing.stamp, enabled, until: now + POLL_MS} : undefined;
+    // A form left on raw Markdown stops polling; release even the compact map.
+    window.clearTimeout(expiry);
+    if (recent) expiry = window.setTimeout(() => { recent = undefined; }, POLL_MS);
+    return enabled;
+  }
+  return (isCurrent: () => boolean) => {
+    if (pending.has(session)) return;
+    pending.add(session);
+    return read(isCurrent).finally(() => pending.delete(session));
+  };
+}
+
 type Access = 'allow' | 'disallow' | '';
-function ManagedFields({rules, agents, update}: {rules: ManagedRules; agents: Map<string, boolean>; update: (value: ManagedRules) => void}) {
-  // Rules still need to show names that have since been removed from the agent directory.
-  const names = new Set([...agents.keys(), ...rules.allowed, ...rules.disallowed]);
+function ManagedFields({rules, loadAgents, update}: {
+  rules: ManagedRules;
+  loadAgents: RoutingReader;
+  update: (value: ManagedRules) => void;
+}) {
+  const routing = useRef<HTMLFieldSetElement>(null);
+  const {value: agents, error, reload} = useDomainResource(loadAgents, routing);
+  const rows = useMemo(() => {
+    // Keep listing order, then any names still referenced by the draft.
+    const access = new Map<string, Access>();
+    if (agents) for (const name of agents.keys()) access.set(name, '');
+    for (const name of rules.allowed) access.set(name, 'allow');
+    for (const name of rules.disallowed) if (access.get(name) !== 'allow') access.set(name, 'disallow');
+    const notes = new Map<string, string>();
+    for (const {agent, note} of rules.routing) if (!notes.has(agent)) notes.set(agent, note);
+    return Array.from(access, ([agent, value]) => ({agent, access: value, note: notes.get(agent) ?? ''}));
+  }, [agents, rules.allowed, rules.disallowed, rules.routing]);
   function setAccess(agent: string, access: Access) {
     const allowed = rules.allowed.filter(name => name !== agent);
     const disallowed = rules.disallowed.filter(name => name !== agent);
@@ -27,16 +68,15 @@ function ManagedFields({rules, agents, update}: {rules: ManagedRules; agents: Ma
     update({...rules, steps});
   }
   return <>
+    <ResourceStatus error={error} reload={reload} loading={!agents} />
     <label>Name<input value={rules.name} required onChange={event => update({...rules, name: event.currentTarget.value})} /></label>
     <label>Description<input value={rules.description} onChange={event => update({...rules, description: event.currentTarget.value})} /></label>
-    <fieldset>
+    <fieldset ref={routing}>
       <legend>Agent routing</legend>
-      {!names.size && <Text type="supporting">No agent definitions to route to.</Text>}
-      <VStack gap={2}>{[...names].map(agent => {
-        const access: Access = rules.allowed.includes(agent) ? 'allow' : rules.disallowed.includes(agent) ? 'disallow' : '';
-        const note = rules.routing.find(row => row.agent === agent)?.note ?? '';
-        return <VStack gap={1} key={agent}>
-          <label>{agent}{!agents.get(agent) && ' (disabled or unavailable)'}
+      {!rows.length && <Text type="supporting">No agent definitions to route to.</Text>}
+      <VStack gap={2}>{rows.map(({agent, access, note}) =>
+        <VStack gap={1} key={agent}>
+          <label>{agent}{!agents?.get(agent) && ' (disabled or unavailable)'}
             <select value={access} onChange={event => {
               const next = event.currentTarget.value;
               if (next === 'allow' || next === 'disallow' || next === '') setAccess(agent, next);
@@ -49,8 +89,8 @@ function ManagedFields({rules, agents, update}: {rules: ManagedRules; agents: Ma
             if (value.trim()) routing.push({agent, note: value});
             update({...rules, routing});
           }} /></label>}
-        </VStack>;
-      })}</VStack>
+        </VStack>
+      )}</VStack>
     </fieldset>
     <fieldset>
       <legend>Steps</legend>
@@ -88,13 +128,13 @@ function copyWorkflow(workflow: Workflow): Workflow {
   }
 }
 
-export function WorkflowsScreen(target: SessionTarget & {visible: boolean}) {
-  const {session, visible} = target;
-  const definitions = useDomainResource(loadWorkflows, true, undefined, visible);
-  const loadAgents = useCallback(() => window.omgui.agentDefinitions({session, projectToken: null}), [session]);
-  const agentDefinitions = useDomainResource(loadAgents, true, undefined, visible);
+export function WorkflowsScreen(target: SessionTarget) {
+  const screen = useRef<HTMLElement>(null);
+  const definitions = useDomainResource(loadWorkflows, screen);
   const catalog = useDomainResource(loadCatalog);
-  const selectorsId = useId();
+  const {session} = target;
+  const [pendingAgents] = useState(() => new Set<string | null>());
+  const loadAgents = useMemo(() => routingReader(session, pendingAgents), [session, pendingAgents]);
   const apply = useApplyModel(target);
   const [editor, setEditor] = useState<{revision: string; previousRole: string | null; draft: Workflow; models: string}>();
   const [busy, setBusy] = useState(false);
@@ -105,10 +145,6 @@ export function WorkflowsScreen(target: SessionTarget & {visible: boolean}) {
   const draft = editor?.draft ?? emptyWorkflow;
   const modelText = editor?.models ?? '';
   const conflict = data?.revision !== revision;
-  const routingAgents = new Map<string, boolean>();
-  for (const agent of agentDefinitions.value?.agents ?? []) {
-    routingAgents.set(agent.name, !!routingAgents.get(agent.name) || agent.enabled);
-  }
   function choose(workflow?: Workflow, copy = false, baseline = data?.revision) {
     const next = workflow && copy ? copyWorkflow(workflow) : workflow ?? emptyWorkflow;
     setFeedback({});
@@ -136,7 +172,7 @@ export function WorkflowsScreen(target: SessionTarget & {visible: boolean}) {
     } catch (cause) { setFeedback({error: String(cause)}); }
     finally { setBusy(false); }
   }
-  return <Screen title="Workflows">
+  return <Screen title="Workflows" ref={screen}>
     <Text type="supporting">Route omp model roles to agents and persist their instructions in RULES.md. Choose Use role to apply a role to the current or next omp session.</Text>
     <ResourceStatus loading={!data} error={definitions.error} reload={definitions.reload} />
     {data && <>
@@ -165,15 +201,10 @@ export function WorkflowsScreen(target: SessionTarget & {visible: boolean}) {
           <label>Role<input value={draft.role} maxLength={128} readOnly={draft.rules.kind === 'external'}
             placeholder={previousRole ? '' : 'Generated from the workflow name if blank'} onChange={event => update({...draft, role: event.currentTarget.value})} /></label>
           {draft.rules.kind === 'external' && <Text type="supporting">This workflow was edited outside Oh My GUI and cannot be renamed here.</Text>}
-          <label>Model selectors<input value={modelText} list={selectorsId} placeholder="provider/model, @default" onChange={event => update(draft, event.currentTarget.value)} /></label>
-          <datalist id={selectorsId}>
-            {catalog.value?.roles.map(role => <option value={`@${role.role}`} key={`@${role.role}`} />)}
-            {catalog.value?.models.map(model => <option value={model.selector} key={model.selector} />)}
-          </datalist>
-          {draft.rules.kind === 'managed' ? <>
-            <ResourceStatus error={agentDefinitions.error} reload={agentDefinitions.reload} loading={!agentDefinitions.value} />
-            <ManagedFields rules={draft.rules} agents={routingAgents} update={rules => update({...draft, rules})} />
-          </> : draft.rules.kind === 'none' ? <Text type="supporting">No RULES.md section for this role.</Text>
+          <ModelSelectors catalog={catalog.value} value={modelText} placeholder="provider/model, @default" onChange={value => update(draft, value)} />
+          {draft.rules.kind === 'managed' ?
+            <ManagedFields rules={draft.rules} loadAgents={loadAgents} update={rules => update({...draft, rules})} />
+            : draft.rules.kind === 'none' ? <Text type="supporting">No RULES.md section for this role.</Text>
             : <label>Rules Markdown<textarea rows={8} value={draft.rules.text} onChange={event => {
               if (draft.rules.kind === 'external' || draft.rules.kind === 'handWritten') update({...draft, rules: {...draft.rules, text: event.currentTarget.value}});
             }} /></label>}

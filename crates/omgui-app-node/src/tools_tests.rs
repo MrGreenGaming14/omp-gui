@@ -128,9 +128,34 @@ fn new_hosts_start_read_only_and_reject_bad_fields() {
 }
 
 #[test]
-fn allowed_paths_are_absolute_or_home_relative_and_unique() {
-    assert!(check_paths(&["/srv".into(), "~/work".into()]).is_ok());
-    assert_eq!(check_paths(&["srv".into()]), Err("path must start with '/' or '~'"));
+fn remote_host_edits_only_persist_absolute_paths_without_parent_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (alias, mut host) = host_entry(&host_form("build", "build.internal", "", ""), &BTreeMap::new()).unwrap();
+    host.allowed_paths = vec!["/srv".into()];
+    check_paths(&host.allowed_paths).unwrap();
+    crate::preferences::edit_app_config(dir.path(), |config| {
+        config.remote_hosts.insert(alias.clone(), host);
+    }).unwrap();
+    for path in ["srv", "~/work", "/srv/../foo"] {
+        let paths = vec![path.to_owned()];
+        check_paths(&paths).unwrap();
+        let error = crate::preferences::edit_app_config(dir.path(), |config| {
+            config.remote_hosts.get_mut(&alias).unwrap().allowed_paths = paths;
+        }).unwrap_err();
+        assert!(error.reason.contains("remote_hosts.build.allowed_paths"), "{error}");
+        assert_eq!(load_config(dir.path()).unwrap().remote_hosts[&alias].allowed_paths, ["/srv"]);
+    }
+}
+
+#[test]
+fn allowed_path_requests_are_bounded_clean_and_unique() {
+    let paths: Vec<_> = (0..=MAX_PATHS).map(|i| format!("/srv/{i}")).collect();
+    assert!(check_paths(&paths[..MAX_PATHS]).is_ok());
+    assert!(check_paths(&paths).is_err());
+    assert!(check_paths(&["/".repeat(1025)]).is_err());
+    for path in ["", " /srv", "/srv ", "/srv\nwork"] {
+        assert!(check_paths(&[path.into()]).is_err());
+    }
     assert_eq!(check_paths(&["/srv".into(), "/srv".into()]), Err("path is already allowed"));
 }
 

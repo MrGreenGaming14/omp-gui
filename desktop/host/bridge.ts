@@ -1,11 +1,56 @@
 import type { IpcRenderer, IpcRendererEvent } from 'electron';
 import type { OmguiApi } from '../shared/api';
 import { DETACHED_GESTURE_ACTIONS } from '../shared/detachedGesture';
-import { features, type FeatureApi } from '../shared/features';
-import {isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL, type Request, type SessionChangesMessage} from '../shared/ipc';
+import {features} from '../shared/features';
+import {
+  bridgeRequests, isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL,
+  type AsyncApi, type SessionChangesMessage,
+} from '../shared/ipc';
 
-/** Peer and remote shell actions that share data, run remote commands, or leave the app. */
-const gesturePeerActions: Record<string, string> = {
+const operations = {...requests, ...features};
+type GestureReasons = Partial<Record<keyof AsyncApi, string>>;
+const workload = 'Controlling a workload requires a user gesture.';
+const surface = 'Opening or closing a surface requires a user gesture.';
+const tools = 'Changing tools requires a user gesture.';
+
+// These operations must see activation in the main document itself.
+const activationRequired: GestureReasons = {
+  voiceStart: 'Starting live voice requires a user gesture.',
+  terminalStart: 'Using the local shell requires a user gesture.',
+  terminalSubmit: 'Using the local shell requires a user gesture.',
+  accountsLoginOpenUrl: 'Opening a sign-in link in your browser requires a user gesture.',
+  accountsLoginCopyUrl: 'Copying a sign-in link requires a user gesture.',
+  accountsSignOut: 'Signing out requires a user gesture.',
+  harnessesChooseExecutable: 'Changing a harness program requires a user gesture.',
+  harnessesResetExecutable: 'Changing a harness program requires a user gesture.',
+  processManagerInterrupt: workload, processManagerPause: workload, processManagerResume: workload,
+  processManagerRequestStop: workload, processManagerConfirmStop: workload,
+  importSession: 'Importing a session requires a user gesture.',
+  exportSession: 'Exporting a session requires a user gesture.',
+  chooseProjectFolder: 'Choosing a project folder requires a user gesture.',
+  setProjectFolder: 'Changing a project folder requires a user gesture.',
+  deleteSession: 'Deleting a session requires a user gesture.',
+  copyFullOutput: 'Copying the full output requires a user gesture.',
+  setBackgroundMode: 'Changing background mode requires a user gesture.',
+  quitApp: 'Quitting requires a user gesture.',
+  readSessionImage: 'Opening a local image requires a user gesture.',
+  chooseNoteProject: 'Choosing a project folder requires a user gesture.',
+};
+
+// Main must additionally authorize borrowing a detached tile's input for this exact action.
+const gestureRequired: GestureReasons = {
+  processManagerRustTrust: 'Changing Rust sharing trust requires a user gesture.',
+  processManagerRustRevoke: 'Changing Rust sharing trust requires a user gesture.',
+  surfacesOpenUrl: surface, surfacesOpenFile: surface, surfacesConnect: surface, surfacesOpenAvailable: surface,
+  surfacesClose: surface, surfacesSetCapture: surface, surfacesOpenLink: surface,
+  toolsAddServer: tools, toolsImportSubmit: tools, toolsServerAction: tools, toolsSaveLimits: tools,
+  sandboxSave: tools, sandboxRunApply: tools, toolsPluginRun: tools, toolsOpenAgyMarketplace: tools,
+  toolsAnswerHostPrompt: tools,
+  profilesExport: 'Exporting a profile requires a user gesture.',
+  profilesImport: 'Importing a profile requires a user gesture.',
+  profilesOpenFolder: 'Opening the profile folder requires a user gesture.',
+  profilesDelete: 'Deleting a profile requires a user gesture.',
+  profilesPrepareButton: 'Running a profile button requires a user gesture.',
   peersChooseFolder: 'Choosing a folder to share requires a user gesture.',
   peersIssueGrant: 'Creating a grant requires a user gesture.',
   peersRenewGrant: 'Renewing a grant requires a user gesture.',
@@ -37,7 +82,7 @@ export function createFastRefreshBridge(ipc: Pick<IpcRenderer, 'invoke'>, enable
     enabled,
     async toggle(...args: unknown[]): Promise<void> {
       if (!hasUserActivation()) throw new Error('Switching Fast Refresh requires a user gesture.');
-      const request = requests.toggleFastRefresh;
+      const request = bridgeRequests.toggleFastRefresh;
       await ipc.invoke(request.channel, ...request.parse(args));
     },
   };
@@ -48,10 +93,6 @@ export function createOmguiBridge(
   hasUserActivation: () => boolean,
   detachedGesture: (action: string) => boolean = () => false,
 ): Omit<OmguiApi, 'watchSessionChanges' | 'onNotesCloseRequested'> {
-  async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
-    return ipc.invoke(request.channel, ...request.parse(args));
-  }
-
   // Detached tile portals run in this realm, so their genuine input never
   // activates this document. Borrow main's action-scoped gesture only for the
   // narrowed actions a detached tile may own; every other call keeps relying
@@ -66,141 +107,33 @@ export function createOmguiBridge(
     }
   }
 
-  return {
-    ...Object.fromEntries(Object.entries(features).map(([name, request]) => [name, async (...args: unknown[]) => {
+  const api = {} as AsyncApi;
+  for (const name of Object.keys(operations) as (keyof AsyncApi)[]) {
+    const request = operations[name];
+    const activation = activationRequired[name];
+    const gesture = gestureRequired[name];
+    api[name] = async (...args: unknown[]) => {
+      if (activation && !hasUserActivation()) throw new Error(activation);
+      if (gesture && !hasGesture(name)) throw new Error(gesture);
       if (name === 'jamLibrary' || name === 'jamAction') {
-        const parsed = request.parse(args);
-        const {kind} = parsed[1] as {kind: string};
+        const parsed = operations[name].parse(args);
+        const {kind} = parsed[1];
         if (kind === 'review' && !hasGesture('jamReview')) {
-          return Promise.reject(new Error('Reviewing a Jam program requires a user gesture.'));
+          throw new Error('Reviewing a Jam program requires a user gesture.');
         }
         if ((kind === 'run' || kind === 'save') && !hasGesture('jamLibrary')) {
-          return Promise.reject(new Error('Running or saving a Jam requires a user gesture.'));
+          throw new Error('Running or saving a Jam requires a user gesture.');
         }
         return ipc.invoke(request.channel, ...parsed);
       }
-      if (name === 'voiceStart' && !hasUserActivation()) {
-        return Promise.reject(new Error('Starting live voice requires a user gesture.'));
-      }
-      if ((name === 'terminalStart' || name === 'terminalSubmit') && !hasUserActivation()) {
-        return Promise.reject(new Error('Using the local shell requires a user gesture.'));
-      }
-      if (name === 'accountsLoginOpenUrl' && !hasUserActivation()) {
-        return Promise.reject(new Error('Opening a sign-in link in your browser requires a user gesture.'));
-      }
-      if (name === 'accountsLoginCopyUrl' && !hasUserActivation()) {
-        return Promise.reject(new Error('Copying a sign-in link requires a user gesture.'));
-      }
-      if ((name === 'harnessesChooseExecutable' || name === 'harnessesResetExecutable') && !hasUserActivation()) {
-        return Promise.reject(new Error('Changing a harness program requires a user gesture.'));
-      }
-      if (name === 'accountsSignOut' && !hasUserActivation()) {
-        return Promise.reject(new Error('Signing out requires a user gesture.'));
-      }
-      if ((name === 'processManagerRustTrust' || name === 'processManagerRustRevoke') && !hasGesture(name)) {
-        return Promise.reject(new Error('Changing Rust sharing trust requires a user gesture.'));
-      }
-      if ((name === 'processManagerInterrupt' || name === 'processManagerPause' ||
-          name === 'processManagerResume' || name === 'processManagerRequestStop' ||
-          name === 'processManagerConfirmStop') && !hasUserActivation()) {
-        return Promise.reject(new Error('Controlling a workload requires a user gesture.'));
-      }
-      if ((name === 'surfacesOpenUrl' || name === 'surfacesOpenFile' || name === 'surfacesConnect' ||
-          name === 'surfacesOpenAvailable' || name === 'surfacesClose' || name === 'surfacesSetCapture' ||
-          name === 'surfacesOpenLink') && !hasGesture(name)) {
-        return Promise.reject(new Error('Opening or closing a surface requires a user gesture.'));
-      }
-      if (Object.hasOwn(gesturePeerActions, name) && !hasGesture(name)) {
-        return Promise.reject(new Error(gesturePeerActions[name]));
-      }
-      if ((name === 'toolsAddServer' || name === 'toolsImportSubmit' || name === 'toolsServerAction' ||
-          name === 'toolsSaveLimits' || name === 'sandboxSave' || name === 'sandboxRunApply' || name === 'toolsPluginRun' ||
-          name === 'toolsOpenAgyMarketplace' || name === 'toolsAnswerHostPrompt') && !hasGesture(name)) {
-        return Promise.reject(new Error('Changing tools requires a user gesture.'));
-      }
-      if (name === 'importSession' && !hasUserActivation()) {
-        return Promise.reject(new Error('Importing a session requires a user gesture.'));
-      }
-      if (name === 'exportSession' && !hasUserActivation()) {
-        return Promise.reject(new Error('Exporting a session requires a user gesture.'));
-      }
-      if (name === 'chooseProjectFolder' && !hasUserActivation()) {
-        return Promise.reject(new Error('Choosing a project folder requires a user gesture.'));
-      }
-      if (name === 'setProjectFolder' && !hasUserActivation()) {
-        return Promise.reject(new Error('Changing a project folder requires a user gesture.'));
-      }
-      if (name === 'profilesExport' && !hasGesture(name)) {
-        return Promise.reject(new Error('Exporting a profile requires a user gesture.'));
-      }
-      if (name === 'profilesImport' && !hasGesture(name)) {
-        return Promise.reject(new Error('Importing a profile requires a user gesture.'));
-      }
-      if (name === 'profilesOpenFolder' && !hasGesture(name)) {
-        return Promise.reject(new Error('Opening the profile folder requires a user gesture.'));
-      }
-      if (name === 'profilesDelete' && !hasGesture(name)) {
-        return Promise.reject(new Error('Deleting a profile requires a user gesture.'));
-      }
-      if (name === 'profilesPrepareButton' && !hasGesture(name)) {
-        return Promise.reject(new Error('Running a profile button requires a user gesture.'));
-      }
-      return invoke(request, args);
-    }])) as unknown as FeatureApi,
-    listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
-    listSessionPins: (...args: unknown[]) => invoke(requests.listSessionPins, args),
-    setSessionPinned: (...args: unknown[]) => invoke(requests.setSessionPinned, args),
-    listProjectPins: (...args: unknown[]) => invoke(requests.listProjectPins, args),
-    setProjectPinned: (...args: unknown[]) => invoke(requests.setProjectPinned, args),
-    renameProject: (...args: unknown[]) => invoke(requests.renameProject, args),
-    deleteProject: (...args: unknown[]) => invoke(requests.deleteProject, args),
-    renameSession: (...args: unknown[]) => invoke(requests.renameSession, args),
-    moveSession: (...args: unknown[]) => invoke(requests.moveSession, args),
-    deleteSession: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.deleteSession, args)
-      : Promise.reject(new Error('Deleting a session requires a user gesture.')),
-    transcript: (...args: unknown[]) => invoke(requests.transcript, args),
-    renderMermaidPreview: (...args: unknown[]) => invoke(requests.renderMermaidPreview, args),
-    copyFullOutput: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.copyFullOutput, args)
-      : Promise.reject(new Error('Copying the full output requires a user gesture.')),
-    sentImage: (...args: unknown[]) => invoke(requests.sentImage, args),
-    harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
-    startSession: (...args: unknown[]) => invoke(requests.startSession, args),
-    reconnectSession: (...args: unknown[]) => invoke(requests.reconnectSession, args),
-    send: (...args: unknown[]) => invoke(requests.send, args),
-    awaitDelivery: (...args: unknown[]) => invoke(requests.awaitDelivery, args),
-    withdrawQueuedMessage: (...args: unknown[]) => invoke(requests.withdrawQueuedMessage, args),
-    interrupt: (...args: unknown[]) => invoke(requests.interrupt, args),
-    answer: (...args: unknown[]) => invoke(requests.answer, args),
-    backgroundMode: (...args: unknown[]) => invoke(requests.backgroundMode, args),
-    setBackgroundMode: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.setBackgroundMode, args)
-      : Promise.reject(new Error('Changing background mode requires a user gesture.')),
-    quitApp: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.quitApp, args)
-      : Promise.reject(new Error('Quitting requires a user gesture.')),
-    loadLayout: (...args: unknown[]) => invoke(requests.loadLayout, args),
-    saveLayout: (...args: unknown[]) => invoke(requests.saveLayout, args),
-    userTiles: (...args: unknown[]) => invoke(requests.userTiles, args),
-    userTilePreview: (...args: unknown[]) => invoke(requests.userTilePreview, args),
-    saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
-    grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
-    runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
-    probeSessionImage: (...args: unknown[]) => invoke(requests.probeSessionImage, args),
-    readSessionImage: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.readSessionImage, args)
-      : Promise.reject(new Error('Opening a local image requires a user gesture.')),
-    listNoteProjects: (...args: unknown[]) => invoke(requests.listNoteProjects, args),
-    chooseNoteProject: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.chooseNoteProject, args)
-      : Promise.reject(new Error('Choosing a project folder requires a user gesture.')),
-    loadProjectNote: (...args: unknown[]) => invoke(requests.loadProjectNote, args),
-    saveProjectNote: (...args: unknown[]) => invoke(requests.saveProjectNote, args),
-    answerNotesClose: (...args: unknown[]) => invoke(requests.answerNotesClose, args),
+      return ipc.invoke(request.channel, ...request.parse(args));
+    };
+  }
+  return {
+    ...api,
     authorizeTileWindow: (...args: unknown[]) => {
       if (!hasUserActivation()) return null;
-      const request = requests.authorizeTileWindow;
+      const request = bridgeRequests.authorizeTileWindow;
       return ipc.sendSync(request.channel, ...request.parse(args));
     },
   };
@@ -210,7 +143,7 @@ export function createNotesCloseBridge(ipc: Pick<IpcRenderer, 'on' | 'removeList
   let subscribed = false;
   return listener => {
     if (typeof listener !== 'function' || subscribed) throw new TypeError('Expected one notes close listener');
-    const request = requests.notesCloseReady;
+    const request = bridgeRequests.notesCloseReady;
     function dispatch(_event: IpcRendererEvent, id: unknown) {
       if (isNotesCloseId(id)) listener(id);
     }
@@ -264,7 +197,7 @@ export function createSessionChangesBridge(
     const key = Symbol();
     if (subscriptions.size === 0) ipc.on(SESSION_CHANGES_CHANNEL, dispatch);
     subscriptions.set(key, {listener});
-    void ipc.invoke(requests.sessionChangesSnapshot.channel).then((message: SessionChangesMessage) => {
+    void ipc.invoke(bridgeRequests.sessionChangesSnapshot.channel).then((message: SessionChangesMessage) => {
       const subscription = subscriptions.get(key);
       if (subscription) deliver(subscription, message);
     }, () => {

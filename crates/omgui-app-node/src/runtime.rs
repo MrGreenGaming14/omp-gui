@@ -111,15 +111,19 @@ impl Lease {
     }
 
     pub(crate) fn with_history<T>(&self, read: impl FnOnce(Option<&Application>) -> Result<T>) -> Result<T> {
+        read(self.history_app()?.as_ref())
+    }
+
+    /// The loaded workspace, else a history-only view of its sessions, or nothing when none were ever saved.
+    pub(crate) fn history_app(&self) -> Result<Option<Application>> {
         if let Some(app) = self.app() {
-            return read(Some(app));
+            return Ok(Some(app.clone()));
         }
         if !self.data_dir.join("sessions").try_exists().map_err(|error| operation_error("Inspect session store", error))? {
-            return read(None);
+            return Ok(None);
         }
         // Reading history must work without starting adapters or loading the user's identity.
-        let app = self.open_history()?;
-        read(Some(&app))
+        self.open_history().map(Some)
     }
 
     pub(crate) fn open_history(&self) -> Result<Application> {

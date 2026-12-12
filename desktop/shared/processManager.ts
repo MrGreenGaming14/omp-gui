@@ -1,4 +1,5 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
+import {type Decoded, flag, hexToken, int, oneOf, plainRecord, project} from './validation';
 
 export const PROCESS_MANAGER_REFRESH_MS = 2_000;
 const MAX_GROUP_ID = '18446744073709551615';
@@ -7,136 +8,22 @@ const MAX_MEMORY_SAMPLES = 32;
 const MAX_TRUSTED_WORKSPACES = 256;
 const MAX_TEXT_LENGTH = 4_096;
 
-export type WorkloadProtection =
-  | {
-      kind: 'active';
-      limits: {
-        tasks: number;
-        memoryHigh: number;
-        memoryMax: number;
-        cpuPercent: number;
-      };
-    }
-  | {
-      kind: 'unavailable';
-      reason: string;
-    };
-
-export type PressureState = 'normal' | 'watch' | 'hold';
-
-export type PressureReason =
-  | 'sustained_memory_stalls'
-  | 'low_memory_headroom'
-  | 'sustained_memory_pressure'
-  | 'sustained_workload_reclaim'
-  | 'oom_kill'
-  | 'recovered'
-  | 'scope_changed';
-
-export interface WorkloadPressure {
-  available: boolean;
-  state: PressureState;
-  enforce: boolean;
-  sampleSeq: number;
-  sampledAtUnixMs: number | null;
-  hostHeadroomPct: number | null;
-  cgroupHeadroomPct: number | null;
-  psiScope: 'omgui' | 'current_cgroup' | 'host' | null;
-  memorySomeAvg10Pct: number | null;
-  memoryFullAvg10Pct: number | null;
-  // Byte readings and events come from the managed workload cgroup, not the PSI fallback scope.
-  memoryCurrentBytes: number | null;
-  memoryHighBytes: number | null;
-  swapCurrentBytes: number | null;
-  swapMaxBytes: number | null;
-  memoryHighEvents: number | null;
-  memoryHighDelta: number | null;
-  oomKillCount: number | null;
-  lastReason: PressureReason | null;
-}
-
-export interface WorkloadUsage {
-  tasks: number;
-  /** Cgroup memory charge, including cache. */
-  memory: number;
-  /** Anonymous resident memory (memory.stat:anon), not total RSS. */
-  resident: number;
-  cpuUsec: number;
-  taskLimitHits: number;
-  memoryThrottles: number;
-  oomKills: number;
-}
-
 export type WorkloadOwner =
   | {kind: 'session'; sessionId: string; title: string | null}
   | {kind: 'terminal'; terminalId: string; label: string}
   | {kind: 'job'; label: string};
 
-export type WorkloadState = 'running' | 'working' | 'waiting' | 'idle' | 'paused' | 'exited';
+export type WorkloadUsage = Decoded<typeof usageFields>;
+export type WorkloadPressure = Decoded<typeof pressureFields>;
+export type WorkloadGroup = Decoded<typeof groupFields>;
+export type WorkloadMemorySample = Decoded<typeof memorySampleFields>;
+export type WorkloadSnapshot = Decoded<typeof snapshotFields> & {recentMemory?: WorkloadMemorySample[]};
+export type WorkloadStopTicket = Decoded<typeof ticketFields>;
 
-export interface WorkloadGroup {
-  id: string;
-  owner: WorkloadOwner;
-  label: string;
-  state: WorkloadState;
-  stateDetail: string;
-  paused: boolean;
-  canInterrupt: boolean;
-  canPause: boolean;
-  canResume: boolean;
-  canStop: boolean;
-  usage: WorkloadUsage;
-}
-
-interface LaunchAdmission {
-  delegates: number;
-  launchReviews: number;
-  jamAgents: number;
-  jamPrograms: number;
-  recovering: boolean;
-  shadowWouldDefer: number;
-}
-
-export interface WorkloadMemorySample {
-  groupId: string;
-  sampledAtUnixMs: number;
-  /** Concurrent process RSS by class at the group's highest observed sample. */
-  peakBytes: number;
-  analyzerBytes: number;
-  compilerBytes: number;
-  agentBytes: number;
-  otherBytes: number;
-  exited: boolean;
-}
-
-export interface WorkloadSnapshot {
-  sampledMs: number;
-  sampledAtUnixMs: number;
-  protection: WorkloadProtection;
-  pressure: WorkloadPressure;
-  admission: LaunchAdmission | null;
-  largestGroupId: string | null;
-  total: WorkloadUsage;
-  groups: WorkloadGroup[];
-  recentMemory?: WorkloadMemorySample[];
-}
-
-export interface WorkloadStopTicket {
-  ticket: string;
-  groupId: string;
-  label: string;
-}
-
-export interface RustSharingStatus {
-  state: 'off' | 'ready' | 'active' | 'unavailable';
-  reason: string;
-  executable: string | null;
-  workspaces: string[];
-  servers: number;
-  consumers: number;
+export type RustSharingStatus = Decoded<typeof rustSharingFields> & {
   /** Determined by the Electron host, not the renderer or a translated status message. */
   environmentOverride: boolean;
-}
+};
 
 export interface ProcessManagerApi {
   processManagerSnapshot(): Promise<WorkloadSnapshot>;
@@ -150,32 +37,15 @@ export interface ProcessManagerApi {
   processManagerConfirmStop(groupId: string, ticket: string): Promise<void>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof ProcessManagerApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
+const request = requestsFor<ProcessManagerApi>();
+
+function counter(value: unknown, label: string) {
+  return int(value, 0, Infinity, label);
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function isNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
-}
-
-function isOptionalPercent(value: unknown): value is number | null {
-  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100);
+function optionalPercent(value: unknown) {
+  if (value === null || (typeof value === 'number' && value >= 0 && value <= 100)) return value;
+  throw new TypeError('Invalid workload pressure');
 }
 
 function parseBoundedText(value: unknown, label: string): string {
@@ -200,20 +70,16 @@ export function parseWorkloadGroupId(value: unknown): string {
 }
 
 export function parseStopTicket(value: unknown): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
-    throw new TypeError('Invalid workload stop confirmation');
-  }
-  return value;
+  return hexToken(value, 'workload stop confirmation');
 }
 
 export const processManagerRequests = {
   processManagerSnapshot: request('processManagerSnapshot', 0, (): [] => []),
   processManagerRustStatus: request('processManagerRustStatus', 0, (): [] => []),
   processManagerRustTrust: request('processManagerRustTrust', 0, (): [] => []),
-  processManagerRustRevoke: request('processManagerRustRevoke', 1, ([index]): [number] => {
-    if (!isNonNegativeInt(index) || index >= MAX_TRUSTED_WORKSPACES) throw new TypeError('Invalid trusted workspace index');
-    return [index];
-  }),
+  processManagerRustRevoke: request('processManagerRustRevoke', 1, ([index]): [number] => [
+    int(index, 0, MAX_TRUSTED_WORKSPACES - 1, 'trusted workspace index'),
+  ]),
   processManagerInterrupt: request('processManagerInterrupt', 1, ([groupId]): [string] => [
     parseWorkloadGroupId(groupId),
   ]),
@@ -232,284 +98,197 @@ export const processManagerRequests = {
   ]),
 };
 
+const rustSharingFields = {
+  state: oneOf('off', 'ready', 'active', 'unavailable'),
+  reason: (value: unknown) => parseBoundedText(value, 'Rust sharing reason'),
+  executable: (value: unknown) => value === null ? null : parseBoundedText(value, 'Rust analyzer path'),
+  workspaces(value: unknown) {
+    if (!Array.isArray(value) || value.length > MAX_TRUSTED_WORKSPACES) throw new TypeError('Invalid Rust sharing status');
+    return value.map(path => parseBoundedText(path, 'trusted workspace'));
+  },
+  servers: counter,
+  consumers: counter,
+};
+
 export function parseRustSharingStatus(json: string, environmentOverride: boolean): RustSharingStatus {
-  const parsed: unknown = JSON.parse(json);
-  if (!isPlainRecord(parsed)) throw new TypeError('Invalid Rust sharing status');
-  const {state, reason, executable, workspaces, servers, consumers} = parsed;
-  if (
-    (state !== 'off' && state !== 'ready' && state !== 'active' && state !== 'unavailable') ||
-    !Array.isArray(workspaces) || workspaces.length > MAX_TRUSTED_WORKSPACES ||
-    !isNonNegativeInt(servers) || !isNonNegativeInt(consumers)
-  ) {
-    throw new TypeError('Invalid Rust sharing status');
-  }
-  return {
-    state,
-    reason: parseBoundedText(reason, 'Rust sharing reason'),
-    executable: executable === null ? null : parseBoundedText(executable, 'Rust analyzer path'),
-    workspaces: workspaces.map(path => parseBoundedText(path, 'trusted workspace')),
-    servers,
-    consumers,
-    environmentOverride,
-  };
+  return Object.assign(project(rustSharingFields, JSON.parse(json), 'Rust sharing status'), {environmentOverride});
 }
 
-function parseUsage(value: unknown, label: string): WorkloadUsage {
-  if (!isPlainRecord(value)) throw new TypeError(`Invalid ${label}`);
-  const {tasks, memory, resident, cpuUsec, taskLimitHits, memoryThrottles, oomKills} = value;
-  if (
-    !isNonNegativeInt(tasks) ||
-    !isNonNegativeInt(memory) ||
-    !isNonNegativeInt(resident) ||
-    !isNonNegativeInt(cpuUsec) ||
-    !isNonNegativeInt(taskLimitHits) ||
-    !isNonNegativeInt(memoryThrottles) ||
-    !isNonNegativeInt(oomKills)
-  ) {
-    throw new TypeError(`Invalid ${label}`);
-  }
-  return {tasks, memory, resident, cpuUsec, taskLimitHits, memoryThrottles, oomKills};
-}
+const usageFields = {
+  tasks: counter,
+  memory: counter,
+  resident: counter,
+  cpuUsec: counter,
+  taskLimitHits: counter,
+  memoryThrottles: counter,
+  oomKills: counter,
+};
+
+const limitFields = {
+  tasks: counter,
+  memoryHigh: counter,
+  memoryMax: counter,
+  cpuPercent: counter,
+};
+
+type WorkloadProtection =
+  | {kind: 'active'; limits: Decoded<typeof limitFields>}
+  | {kind: 'unavailable'; reason: string};
 
 function parseProtection(value: unknown): WorkloadProtection {
-  if (!isPlainRecord(value)) throw new TypeError('Invalid workload protection');
-  if (value.kind === 'active') {
-    if (!isPlainRecord(value.limits)) throw new TypeError('Invalid workload limits');
-    const {tasks, memoryHigh, memoryMax, cpuPercent} = value.limits;
-    if (
-      !isNonNegativeInt(tasks) ||
-      !isNonNegativeInt(memoryHigh) ||
-      !isNonNegativeInt(memoryMax) ||
-      !isNonNegativeInt(cpuPercent)
-    ) {
-      throw new TypeError('Invalid workload limits');
-    }
-    return {kind: 'active', limits: {tasks, memoryHigh, memoryMax, cpuPercent}};
+  const protection = plainRecord(value, 'workload protection');
+  if (protection.kind === 'active') {
+    return {kind: 'active', limits: project(limitFields, protection.limits, 'workload limits')};
   }
-  if (value.kind === 'unavailable') {
-    return {kind: 'unavailable', reason: parseBoundedText(value.reason, 'protection unavailable reason')};
+  if (protection.kind === 'unavailable') {
+    return {
+      kind: 'unavailable',
+      reason: parseBoundedText(protection.reason, 'protection unavailable reason'),
+    };
   }
   throw new TypeError('Invalid workload protection kind');
 }
 
-function isPressureState(value: unknown): value is PressureState {
-  return value === 'normal' || value === 'watch' || value === 'hold';
+function optionalCounter(value: unknown, label: string) {
+  return value === null ? null : counter(value, label);
 }
 
-function isPressureReason(value: unknown): value is PressureReason {
-  return (
-    value === 'sustained_memory_stalls' ||
-    value === 'low_memory_headroom' ||
-    value === 'sustained_memory_pressure' ||
-    value === 'sustained_workload_reclaim' ||
-    value === 'oom_kill' ||
-    value === 'recovered' ||
-    value === 'scope_changed'
-  );
-}
+const psiScope = oneOf('omgui', 'current_cgroup', 'host');
+const pressureFields = {
+  available: flag,
+  state: oneOf('normal', 'watch', 'hold'),
+  enforce: flag,
+  sampleSeq: counter,
+  sampledAtUnixMs: optionalCounter,
+  hostHeadroomPct: optionalPercent,
+  cgroupHeadroomPct: optionalPercent,
+  psiScope: (value: unknown, label: string) => value === null ? null : psiScope(value, label),
+  memorySomeAvg10Pct: optionalPercent,
+  memoryFullAvg10Pct: optionalPercent,
+  // Byte readings and events come from the managed workload cgroup, not the PSI fallback scope.
+  memoryCurrentBytes: optionalCounter,
+  memoryHighBytes: optionalCounter,
+  swapCurrentBytes: optionalCounter,
+  swapMaxBytes: optionalCounter,
+  memoryHighEvents: optionalCounter,
+  memoryHighDelta: optionalCounter,
+  oomKillCount: optionalCounter,
+  lastReason: (value: unknown, label: string) => value === null ? null : pressureReason(value, label),
+};
 
-function parseReading(value: unknown): number | null {
-  if (value === null || isNonNegativeInt(value)) return value;
-  throw new TypeError('Invalid workload pressure reading');
-}
-
-function parsePressure(value: unknown): WorkloadPressure {
-  if (!isPlainRecord(value)) throw new TypeError('Invalid workload pressure');
-  const {
-    available,
-    state,
-    enforce,
-    sampleSeq,
-    sampledAtUnixMs,
-    hostHeadroomPct,
-    cgroupHeadroomPct,
-    psiScope,
-    memorySomeAvg10Pct,
-    memoryFullAvg10Pct,
-    lastReason,
-  } = value;
-  if (
-    typeof available !== 'boolean' ||
-    !isPressureState(state) ||
-    typeof enforce !== 'boolean' ||
-    !isNonNegativeInt(sampleSeq) ||
-    (sampledAtUnixMs !== null && !isNonNegativeInt(sampledAtUnixMs)) ||
-    !isOptionalPercent(hostHeadroomPct) ||
-    !isOptionalPercent(cgroupHeadroomPct) ||
-    (psiScope !== null && psiScope !== 'omgui' && psiScope !== 'current_cgroup' && psiScope !== 'host') ||
-    !isOptionalPercent(memorySomeAvg10Pct) ||
-    !isOptionalPercent(memoryFullAvg10Pct) ||
-    (lastReason !== null && !isPressureReason(lastReason))
-  ) {
-    throw new TypeError('Invalid workload pressure');
-  }
-  return {
-    available,
-    state,
-    enforce,
-    sampleSeq,
-    sampledAtUnixMs,
-    hostHeadroomPct,
-    cgroupHeadroomPct,
-    psiScope,
-    memorySomeAvg10Pct,
-    memoryFullAvg10Pct,
-    memoryCurrentBytes: parseReading(value.memoryCurrentBytes),
-    memoryHighBytes: parseReading(value.memoryHighBytes),
-    swapCurrentBytes: parseReading(value.swapCurrentBytes),
-    swapMaxBytes: parseReading(value.swapMaxBytes),
-    memoryHighEvents: parseReading(value.memoryHighEvents),
-    memoryHighDelta: parseReading(value.memoryHighDelta),
-    oomKillCount: parseReading(value.oomKillCount),
-    lastReason,
-  };
-}
+const pressureReason = oneOf(
+  'sustained_memory_stalls',
+  'low_memory_headroom',
+  'sustained_memory_pressure',
+  'sustained_workload_reclaim',
+  'oom_kill',
+  'recovered',
+  'scope_changed',
+);
 
 function parseOwner(value: unknown): WorkloadOwner {
-  if (!isPlainRecord(value)) throw new TypeError('Invalid workload owner');
-  switch (value.kind) {
+  const owner = plainRecord(value, 'workload owner');
+  switch (owner.kind) {
     case 'session': {
-      const sessionId = parseBoundedText(value.sessionId, 'workload session ID');
+      const sessionId = parseBoundedText(owner.sessionId, 'workload session ID');
       if (!sessionId) throw new TypeError('Invalid workload session ID');
-      const title = value.title === null ? null : parseBoundedText(value.title, 'workload session title');
+      const title = owner.title === null ? null : parseBoundedText(owner.title, 'workload session title');
       return {kind: 'session', sessionId, title};
     }
-    case 'terminal': {
-      const terminalId = parseWorkloadGroupId(value.terminalId);
-      const label = parseBoundedText(value.label, 'workload terminal label');
-      return {kind: 'terminal', terminalId, label};
-    }
+    case 'terminal':
+      return {
+        kind: 'terminal',
+        terminalId: parseWorkloadGroupId(owner.terminalId),
+        label: parseBoundedText(owner.label, 'workload terminal label'),
+      };
     case 'job':
-      return {kind: 'job', label: parseBoundedText(value.label, 'workload job label')};
+      return {kind: 'job', label: parseBoundedText(owner.label, 'workload job label')};
     default:
       throw new TypeError('Invalid workload owner kind');
   }
 }
 
-function isWorkloadState(value: unknown): value is WorkloadState {
-  return (
-    value === 'running' ||
-    value === 'working' ||
-    value === 'waiting' ||
-    value === 'idle' ||
-    value === 'paused' ||
-    value === 'exited'
-  );
-}
+const groupFields = {
+  id: parseWorkloadGroupId,
+  owner: parseOwner,
+  label: (value: unknown) => parseBoundedText(value, 'workload group label'),
+  state: oneOf('running', 'working', 'waiting', 'idle', 'paused', 'exited'),
+  stateDetail: (value: unknown) => parseBoundedText(value, 'workload group state detail'),
+  paused: flag,
+  canInterrupt: flag,
+  canPause: flag,
+  canResume: flag,
+  canStop: flag,
+  usage: (value: unknown, label: string) => project(usageFields, value, label),
+};
 
-function parseGroup(value: unknown, index: number): WorkloadGroup {
-  if (!isPlainRecord(value)) throw new TypeError(`Invalid workload group at index ${index}`);
-  const {
-    id,
-    owner,
-    label,
-    state,
-    stateDetail,
-    paused,
-    canInterrupt,
-    canPause,
-    canResume,
-    canStop,
-    usage,
-  } = value;
-  if (
-    !isWorkloadState(state) ||
-    typeof paused !== 'boolean' ||
-    typeof canInterrupt !== 'boolean' ||
-    typeof canPause !== 'boolean' ||
-    typeof canResume !== 'boolean' ||
-    typeof canStop !== 'boolean'
-  ) {
-    throw new TypeError(`Invalid workload group at index ${index}`);
-  }
-  return {
-    id: parseWorkloadGroupId(id),
-    owner: parseOwner(owner),
-    label: parseBoundedText(label, 'workload group label'),
-    state,
-    stateDetail: parseBoundedText(stateDetail, 'workload group state detail'),
-    paused,
-    canInterrupt,
-    canPause,
-    canResume,
-    canStop,
-    usage: parseUsage(usage, `workload group usage at index ${index}`),
-  };
-}
+const admissionFields = {
+  delegates: counter,
+  launchReviews: counter,
+  jamAgents: counter,
+  jamPrograms: counter,
+  recovering: flag,
+  shadowWouldDefer: counter,
+};
 
-function parseAdmission(value: unknown): LaunchAdmission | null {
-  if (value === null) return null;
-  if (!isPlainRecord(value)) throw new TypeError('Invalid launch admission');
-  const {delegates, launchReviews, jamAgents, jamPrograms, recovering, shadowWouldDefer} = value;
-  if (
-    !isNonNegativeInt(delegates) ||
-    !isNonNegativeInt(launchReviews) ||
-    !isNonNegativeInt(jamAgents) ||
-    !isNonNegativeInt(jamPrograms) ||
-    typeof recovering !== 'boolean' ||
-    !isNonNegativeInt(shadowWouldDefer)
-  ) {
-    throw new TypeError('Invalid launch admission');
-  }
-  return {delegates, launchReviews, jamAgents, jamPrograms, recovering, shadowWouldDefer};
-}
+const snapshotFields = {
+  sampledMs: counter,
+  sampledAtUnixMs: counter,
+  protection: parseProtection,
+  pressure: (value: unknown) => project(pressureFields, value, 'workload pressure'),
+  admission: (value: unknown) => value === null ? null : project(admissionFields, value, 'launch admission'),
+  largestGroupId: (value: unknown) => value === null ? null : parseWorkloadGroupId(value),
+  total: (value: unknown) => project(usageFields, value, 'workload total usage'),
+  groups(value: unknown) {
+    if (!Array.isArray(value) || value.length > MAX_GROUPS) throw new TypeError('Invalid workload snapshot');
+    return value.map((group, index) => project(groupFields, group, `workload group at index ${index}`));
+  },
+};
+
+const ticketFields = {
+  ticket: parseStopTicket,
+  groupId: parseWorkloadGroupId,
+  label: (value: unknown) => parseBoundedText(value, 'workload stop label'),
+};
+
+const memorySampleFields = {
+  groupId: parseWorkloadGroupId,
+  sampledAtUnixMs: (value: unknown, label: string) => int(value, 0, 8_640_000_000_000_000, label),
+  /** Concurrent process RSS by class at the group's highest observed sample. */
+  peakBytes: (value: unknown, label: string) => int(value, 0, Number.MAX_SAFE_INTEGER, label),
+  analyzerBytes: counter,
+  compilerBytes: counter,
+  agentBytes: counter,
+  otherBytes: counter,
+  exited: flag,
+};
 
 function parseMemorySample(value: unknown): WorkloadMemorySample {
-  if (!isPlainRecord(value)) throw new TypeError('Invalid workload memory sample');
-  const {sampledAtUnixMs, peakBytes, analyzerBytes, compilerBytes, agentBytes, otherBytes, exited} = value;
-  if (
-    !isNonNegativeInt(sampledAtUnixMs) || sampledAtUnixMs > 8_640_000_000_000_000 ||
-    !isNonNegativeInt(peakBytes) || !Number.isSafeInteger(peakBytes) ||
-    !isNonNegativeInt(analyzerBytes) || !isNonNegativeInt(compilerBytes) ||
-    !isNonNegativeInt(agentBytes) || !isNonNegativeInt(otherBytes) ||
-    peakBytes !== analyzerBytes + compilerBytes + agentBytes + otherBytes ||
-    typeof exited !== 'boolean'
-  ) {
+  const sample = project(memorySampleFields, value, 'workload memory sample');
+  const {peakBytes, analyzerBytes, compilerBytes, agentBytes, otherBytes} = sample;
+  if (peakBytes !== analyzerBytes + compilerBytes + agentBytes + otherBytes) {
     throw new TypeError('Invalid workload memory sample');
   }
-  return {
-    groupId: parseWorkloadGroupId(value.groupId),
-    sampledAtUnixMs, peakBytes, analyzerBytes, compilerBytes, agentBytes, otherBytes, exited,
-  };
+  return sample;
 }
 
 export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
-  const parsed: unknown = JSON.parse(json);
-  if (!isPlainRecord(parsed)) throw new TypeError('Invalid workload snapshot');
-  const {sampledMs, sampledAtUnixMs, protection, pressure, total, groups, recentMemory} = parsed;
-  if (
-    !isNonNegativeInt(sampledMs) ||
-    !isNonNegativeInt(sampledAtUnixMs) ||
-    !Array.isArray(groups) ||
-    groups.length > MAX_GROUPS ||
-    (recentMemory !== undefined && (!Array.isArray(recentMemory) || recentMemory.length > MAX_MEMORY_SAMPLES))
-  ) {
-    throw new TypeError('Invalid workload snapshot');
+  const parsed = JSON.parse(json);
+  const snapshot: WorkloadSnapshot = project(snapshotFields, parsed, 'workload snapshot');
+  const recentMemory: unknown = parsed.recentMemory;
+  if (recentMemory !== undefined) {
+    if (!Array.isArray(recentMemory) || recentMemory.length > MAX_MEMORY_SAMPLES) {
+      throw new TypeError('Invalid workload snapshot');
+    }
+    snapshot.recentMemory = recentMemory.map(parseMemorySample);
   }
-  const parsedGroups = groups.map(parseGroup);
-  const largestGroupId = parsed.largestGroupId === null ? null : parseWorkloadGroupId(parsed.largestGroupId);
-  if (largestGroupId !== null && !parsedGroups.some(group => group.id === largestGroupId && group.usage.tasks > 0)) {
+  const {largestGroupId, groups} = snapshot;
+  if (largestGroupId !== null && !groups.some(group => group.id === largestGroupId && group.usage.tasks > 0)) {
     throw new TypeError('Invalid largest active workload');
   }
-  return {
-    sampledMs,
-    sampledAtUnixMs,
-    protection: parseProtection(protection),
-    pressure: parsePressure(pressure),
-    admission: parseAdmission(parsed.admission),
-    largestGroupId,
-    total: parseUsage(total, 'workload total usage'),
-    groups: parsedGroups,
-    ...(recentMemory !== undefined && {recentMemory: recentMemory.map(parseMemorySample)}),
-  };
+  return snapshot;
 }
 
 export function parseWorkloadStopTicket(json: string): WorkloadStopTicket {
-  const parsed: unknown = JSON.parse(json);
-  if (!isPlainRecord(parsed)) throw new TypeError('Invalid workload stop ticket');
-  return {
-    ticket: parseStopTicket(parsed.ticket),
-    groupId: parseWorkloadGroupId(parsed.groupId),
-    label: parseBoundedText(parsed.label, 'workload stop label'),
-  };
+  return project(ticketFields, JSON.parse(json), 'workload stop ticket');
 }

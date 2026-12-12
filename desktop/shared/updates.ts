@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export const updateProductNames = {
   app: 'Oh My GUI', omp: 'omp', claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode',
@@ -47,17 +47,7 @@ export interface UpdatesApi {
   updatesInstall(id: ManagedUpdateProduct, version: string): Promise<UpdatesOverview | null>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof UpdatesApi, arity: number, parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<UpdatesApi>();
 
 export function isManagedUpdateProduct(value: unknown): value is ManagedUpdateProduct {
   return value === 'app' || value === 'omp' || value === 'claude' || value === 'codex' || value === 'agy';

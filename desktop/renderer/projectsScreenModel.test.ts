@@ -6,7 +6,7 @@ import {
   canCreateProject,
   deleteProjectDescription,
   digestStatusText,
-  draftFromOverview,
+  projectEditor,
   filterProjects,
   formatProjectSessionMeta,
   formatProjectSummaryMeta,
@@ -95,17 +95,29 @@ test('digestStatusText and formatProjectSessionMeta cover excluded, fresh, stale
 test('project settings draft tracks dirtiness and pinned file additions/removals', () => {
   const overview: ProjectOverview = {
     name: 'Orchard',
+    revision: 'a'.repeat(64),
     cwd: '/work/orchard',
     instructions: 'Rule 1',
     pinned: [{path: 'README.md', note: 'Start'}],
     digestModel: '@smol',
     sessions: [],
   };
-  const draft = draftFromOverview(overview);
+  const {draft} = projectEditor(overview);
   assert.equal(isProjectSettingsDirty(overview, draft), false);
   assert.equal(isProjectSettingsDirty(overview, {...draft, instructions: 'Rule 1   '}), false);
   assert.equal(isProjectSettingsDirty(overview, {...draft, instructions: 'Rule 2'}), true);
   assert.equal(isProjectSettingsDirty(overview, {...draft, digestModel: '  '}), true);
+
+  const edited = {...draft, instructions: 'Unfinished'};
+  const renamed = {...overview, name: 'Garden', revision: 'b'.repeat(64), instructions: 'Updated on disk'};
+  const refreshed = projectEditor(renamed, {overview, draft: edited});
+  assert.equal(refreshed.overview.name, 'Garden');
+  assert.equal(refreshed.draft.instructions, 'Unfinished');
+  assert.equal(refreshed.draft.revision, overview.revision);
+  const matched = projectEditor({...renamed, instructions: edited.instructions}, refreshed);
+  assert.equal(matched.draft.revision, renamed.revision);
+  assert.equal(projectEditor(renamed, {overview, draft}).draft.instructions, 'Updated on disk');
+  assert.equal(projectEditor(renamed).draft.instructions, 'Updated on disk');
 
   const duplicate = addPinnedFile(draft.pinned, ' README.md ', 'dup');
   assert.equal(duplicate.added, false);

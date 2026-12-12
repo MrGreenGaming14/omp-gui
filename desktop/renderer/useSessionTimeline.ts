@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {compareActivityIds, type ActivityRow, type TimelineUpdate} from '../shared/sessionTimeline';
 import {errorMessage} from './sessionActivityModel';
+import {useSessionFeed} from './sessionChanges';
 
 /** Upsert only projected metadata; a patch never requires a transcript read. */
 export function applyTimelineUpdate(previous: readonly ActivityRow[] | undefined, update: TimelineUpdate): readonly ActivityRow[] {
@@ -33,6 +34,7 @@ const empty: TimelineView = {};
 const updateDelayMs = 80;
 
 export function useSessionTimeline(id: string | null, shown: boolean) {
+  const feed = useSessionFeed();
   const source = useMemo(() => ({id, shown}), [id, shown]);
   const [state, setState] = useState<{source: typeof source; view: TimelineView}>();
   const request = useRef<() => void>(undefined);
@@ -44,13 +46,10 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
     let active = true;
     let generation = 0;
     let revision: string | null = null;
-    let rows: readonly ActivityRow[] | undefined;
-    let live: boolean | undefined;
-    let harness: string | undefined;
+    let view = empty;
     let timer: number | undefined;
     let needsRead = false;
     let reading = false;
-    function publish(view: TimelineView) { setState({source, view}); }
 
     async function read() {
       needsRead = false;
@@ -59,19 +58,17 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
       try {
         const next = await window.omgui.sessionTimeline(sessionId, revision);
         if (!active || readingGeneration !== generation) return;
-        const updated = applyTimelineUpdate(rows, next);
-        if (rows !== updated || live !== next.live || harness !== next.harness) {
-          publish({rows: updated, live: next.live, harness: next.harness});
+        const updated = applyTimelineUpdate(view.rows, next);
+        if (view.rows !== updated || view.live !== next.live || view.harness !== next.harness) {
+          view = {rows: updated, live: next.live, harness: next.harness};
+          setState({source, view});
         }
         revision = next.revision;
-        rows = updated;
-        live = next.live;
-        harness = next.harness;
       } catch (error) {
         if (!active || readingGeneration !== generation) return;
         revision = null;
-        rows = undefined;
-        publish({error: errorMessage(error)});
+        view = {error: errorMessage(error)};
+        setState({source, view});
       } finally {
         reading = false;
         if (active && needsRead) schedule();
@@ -92,22 +89,17 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
       else void read();
     }
     request.current = readNow;
-    const unsubscribe = window.omgui.watchSessionChanges(change => {
-      if (!change) return; // A recovery resync arrives from the shared host feed.
+    const unsubscribe = feed.subscribe(change => {
       if (change.removed.includes(sessionId)) {
         generation++;
         revision = null;
-        rows = undefined;
+        view = {error: 'This session is no longer available.'};
         needsRead = false;
         window.clearTimeout(timer);
         timer = undefined;
-        publish({error: 'This session is no longer available.'});
-      } else if (change.resync || (change.changed.includes(sessionId)
-        && !change.deltas?.some(delta => delta.session === sessionId))) {
-        // The feed suppresses text deltas if a session also had a structural change.
-        schedule();
-      }
-    });
+        setState({source, view});
+      } else schedule();
+    }, sessionId);
     readNow();
     return () => {
       active = false;
@@ -115,7 +107,7 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
       unsubscribe();
       window.clearTimeout(timer);
     };
-  }, [source]);
+  }, [feed, source]);
 
   return {...(state?.source === source ? state.view : empty), refresh};
 }

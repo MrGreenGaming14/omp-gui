@@ -97,3 +97,18 @@ test('parses provider entries, credentials, and sign-out results', () => {
   assert.equal(creds[0].ticket, ticket);
   assert.deepEqual(parseAccountSignOutResult(JSON.stringify({remainingSource: null})), {remainingSource: null});
 });
+
+test('native sign-in projection keeps secrets out of prompts and rejects malformed capabilities', () => {
+  const state = {
+    sessionId, seq: 0, phase: 'starting', url: null, copyUrl: null, urlSeq: null, autoOpen: false,
+    instructions: null, progress: null, prompt: {message: 'Code', placeholder: null}, account: null, error: null,
+  };
+  assert.deepEqual(parseNativeLoginState(JSON.stringify({
+    ...state, secret: 'private', prompt: {...state.prompt, token: 'private'},
+  })), state);
+  for (const change of [
+    {url: 42}, {copyUrl: {}}, {urlSeq: -1}, {phase: 'other'}, {autoOpen: 'yes'}, {prompt: {message: 'Code'}},
+  ]) {
+    assert.throws(() => parseNativeLoginState(JSON.stringify({...state, ...change})), TypeError);
+  }
+});

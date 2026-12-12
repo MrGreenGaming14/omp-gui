@@ -5,27 +5,16 @@ import type {
   ProjectSettingsEdit,
   ProjectSummary,
 } from '../shared/projects';
-import {formatRelativeTime} from './sessionsScreenModel';
+import {formatRelativeTime, historyFilter} from './sessionsScreenModel';
 
 export function sessionCountLabel(count: number): string {
   return count === 1 ? '1 session' : `${count} sessions`;
 }
 
-export function filterProjects(
-  projects: readonly ProjectSummary[],
-  query: string,
-  pins: ReadonlySet<string> | null,
-): ProjectSummary[] {
-  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  const matching = terms.length === 0
-    ? projects.slice()
-    : projects.filter(project => {
-      const haystack = `${project.name} ${project.cwd ?? ''}`.toLocaleLowerCase();
-      return terms.every(term => haystack.includes(term));
-    });
-  if (!pins?.size) return matching;
-  return matching.sort((a, b) => Number(pins.has(b.name)) - Number(pins.has(a.name)));
-}
+export const filterProjects = historyFilter<ProjectSummary>(
+  project => project.name,
+  project => `${project.name} ${project.cwd ?? ''}`,
+);
 
 export function formatProjectSummaryMeta(project: ProjectSummary, nowMs: number): string {
   const parts = [
@@ -53,29 +42,32 @@ export function digestStatusText(session: ProjectSessionItem): {text: string; to
   }
 }
 
-export function formatProjectSessionMeta(session: ProjectSessionItem, nowMs: number): string {
+export function formatProjectSessionMeta(session: ProjectSessionItem, nowMs: number, status = digestStatusText(session)): string {
   const turns = session.turns === 1 ? '1 turn' : `${session.turns} turns`;
   const parts = [
     ...(session.harness ? [session.harness] : []),
     turns,
     formatRelativeTime(session.lastActive, nowMs),
-    digestStatusText(session).text,
+    status.text,
   ];
   return parts.join(' · ');
 }
 
 export function deleteProjectDescription(sessionCount: number | null): string {
-  if (!sessionCount) return 'Its instructions, notes and pins are removed.';
-  if (sessionCount === 1) return 'Its instructions, notes and pins are removed. Its session is kept, in no project.';
-  return `Its instructions, notes and pins are removed. Its ${sessionCount} sessions are kept, in no project.`;
+  const removed = 'Its instructions, notes and pins are removed.';
+  if (!sessionCount) return removed;
+  const kept = sessionCount === 1 ? 'session is' : `${sessionCount} sessions are`;
+  return `${removed} Its ${kept} kept, in no project.`;
 }
 
-export function draftFromOverview(overview: ProjectOverview): ProjectSettingsEdit {
-  return {
-    instructions: overview.instructions,
-    pinned: overview.pinned.map(pin => pin.note ? {path: pin.path, note: pin.note} : {path: pin.path}),
-    digestModel: overview.digestModel,
-  };
+export type ProjectEditor = {overview: ProjectOverview; draft: ProjectSettingsEdit};
+
+export function projectEditor(overview: ProjectOverview, current?: ProjectEditor): ProjectEditor {
+  const {revision, instructions, pinned, digestModel} = overview;
+  const draft = current && isProjectSettingsDirty(current.overview, current.draft) && isProjectSettingsDirty(overview, current.draft)
+    ? current.draft
+    : {revision, instructions, pinned, digestModel};
+  return {overview, draft};
 }
 
 function samePins(a: readonly PinnedProjectFile[], b: readonly PinnedProjectFile[]): boolean {

@@ -93,44 +93,13 @@ export function wheelDelta(event: {deltaX: number; deltaY: number; deltaMode: nu
   return {dx: limit(event.deltaX), dy: limit(event.deltaY)};
 }
 
-/**
- * The input for a key event: a printable key without a
- * shortcut modifier types its text, everything else is a key press or release.
- * `held` tracks the pressed keys, so a release is sent only for a key whose press was.
- */
-export function keyInput(
-  event: {key: string; code: string; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean},
-  pressed: boolean,
-  held: string[],
-): SurfaceInput | null {
-  const mods = modifiers(event);
-  if (!event.key || event.key === 'Unidentified' || event.key === 'Dead' || event.key === 'Process') return null;
-  if (pressed) {
-    const chord = mods.ctrl || mods.alt || mods.meta;
-    if (!chord && [...event.key].length === 1 && !/\p{Cc}/u.test(event.key)) return {kind: 'text', text: event.key};
-    if (!held.includes(event.code)) held.push(event.code);
-  } else {
-    const index = held.indexOf(event.code);
-    if (index < 0) return null;
-    held.splice(index, 1);
-  }
-  return {kind: 'key', key: event.key, code: event.code, pressed, modifiers: mods};
-}
+type KeyEvent = Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>;
 
 /** A press that keeps a key or a mouse button down on the surface until its release. */
-type Press = Extract<SurfaceInput, {kind: 'key'} | {kind: 'mouseButton'}>;
+type Press = Extract<SurfaceInput, {pressed: boolean}>;
 
-/** Which of a surface's held inputs a release lets go. */
-export type HeldKind = 'key' | 'button';
-
-function isPress(input: SurfaceInput): input is Press {
-  return (input.kind === 'key' || input.kind === 'mouseButton') && input.pressed;
-}
-
-function heldId(input: SurfaceInput): string | null {
-  if (input.kind === 'key') return `key:${input.code}`;
-  if (input.kind === 'mouseButton') return `button:${input.button}`;
-  return null;
+function heldId(input: Press): string {
+  return input.kind === 'key' ? `key:${input.code}` : `button:${input.button}`;
 }
 
 /**
@@ -144,8 +113,6 @@ export class InputQueue {
   private readonly pressed = new Map<string, Press>();
   /** Presses the sender took: a close releases them, and never the ones it dropped. */
   private readonly started = new Set<string>();
-  /** Presses already released for the surface, so a late matching event is not sent twice. */
-  private readonly released = new Set<string>();
   private point = {x: 0, y: 0};
   private modifiers: SurfaceModifiers = {shift: false, ctrl: false, alt: false, meta: false};
   private sending = false;
@@ -156,22 +123,39 @@ export class InputQueue {
     private readonly failed: (error: unknown) => void,
   ) {}
 
-  push(input: SurfaceInput): void {
-    if (this.closed) return;
-    this.remember(input);
-    const id = heldId(input);
-    if (id && isPress(input)) {
-      this.released.delete(id);
-      this.pressed.set(id, input);
-    } else if (id) {
-      this.pressed.delete(id);
-      if (this.released.delete(id)) return;
+  get dragging(): boolean {
+    for (const press of this.pressed.values()) if (press.kind === 'mouseButton') return true;
+    return false;
+  }
+
+  /** Printable keys without a shortcut modifier type text. Only consume a keyup for a held key. */
+  key(event: KeyEvent, pressed: boolean): boolean {
+    const {key, code} = event;
+    if (!key || key === 'Unidentified' || key === 'Dead' || key === 'Process') return false;
+    const mods = modifiers(event);
+    if (pressed && !mods.ctrl && !mods.alt && !mods.meta && [...key].length === 1 && !/\p{Cc}/u.test(key)) {
+      return this.push({kind: 'text', text: key});
     }
+    return this.push({kind: 'key', key, code, pressed, modifiers: mods});
+  }
+
+  push(input: SurfaceInput): boolean {
+    if (this.closed) return false;
+    if ('pressed' in input) {
+      const id = heldId(input);
+      if (input.pressed) this.pressed.set(id, input);
+      // A missing press also suppresses late physical releases after blur or capture loss.
+      else if (!this.pressed.delete(id)) return false;
+    }
+    // The newest pointer position and modifier state, for a release built without an event.
+    if ('x' in input) this.point = input;
+    if ('modifiers' in input) this.modifiers = input.modifiers;
     const last = this.pending.at(-1);
     if (input.kind === 'mouseMove' && last?.kind === 'mouseMove') this.pending[this.pending.length - 1] = input;
     else if (input.kind === 'resize' && last?.kind === 'resize') this.pending[this.pending.length - 1] = input;
     else this.pending.push(input);
     if (!this.sending) void this.drain();
+    return true;
   }
 
   get size(): number {
@@ -183,12 +167,18 @@ export class InputQueue {
    * click made with a shortcut down releases the button before the modifier. Only input
    * this queue accepted is released, and a second call sends nothing more.
    */
-  releaseHeld(kinds: readonly HeldKind[] = ['key', 'button']): void {
-    if (this.closed) return;
-    const releases = this.takeHeld(kinds);
-    if (!releases.length) return;
-    this.pending.push(...releases);
-    if (!this.sending) void this.drain();
+  releaseHeld(kind?: Press['kind']): void {
+    if (!this.pressed.size) return;
+    for (const [id, press] of [...this.pressed].reverse()) {
+      if (kind && press.kind !== kind) continue;
+      this.pressed.delete(id);
+      if (this.closed && !this.started.has(id)) continue;
+      const modifiers = this.modifiers;
+      this.pending.push(press.kind === 'key'
+        ? {kind: 'key', key: press.key, code: press.code, pressed: false, modifiers}
+        : {kind: 'mouseButton', x: this.point.x, y: this.point.y, button: press.button, pressed: false, modifiers});
+    }
+    if (!this.sending && this.pending.length) void this.drain();
   }
 
   /**
@@ -199,43 +189,19 @@ export class InputQueue {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.pending = this.pending.filter(input => {
-      const id = heldId(input);
-      return id !== null && !isPress(input) && this.started.has(id);
-    });
-    this.pending.push(...this.takeHeld(['key', 'button'], true));
-    this.pressed.clear();
-    if (!this.sending && this.pending.length) void this.drain();
-  }
-
-  private takeHeld(kinds: readonly HeldKind[], startedOnly = false): SurfaceInput[] {
-    const wanted = new Set(kinds);
-    const modifiers = {...this.modifiers};
-    const releases: SurfaceInput[] = [];
-    for (const [id, press] of [...this.pressed].reverse()) {
-      if (!wanted.has(press.kind === 'key' ? 'key' : 'button') || (startedOnly && !this.started.has(id))) continue;
-      this.pressed.delete(id);
-      this.released.add(id);
-      releases.push(press.kind === 'key'
-        ? {kind: 'key', key: press.key, code: press.code, pressed: false, modifiers}
-        : {kind: 'mouseButton', x: this.point.x, y: this.point.y, button: press.button, pressed: false, modifiers});
-    }
-    return releases;
-  }
-
-  /** The newest pointer position and modifier state, for a release built without an event. */
-  private remember(input: SurfaceInput): void {
-    if ('x' in input) this.point = {x: input.x, y: input.y};
-    if ('modifiers' in input) this.modifiers = input.modifiers;
+    // A queued up/down/up for the same code owes just the first release.
+    this.pending = this.pending.filter(input =>
+      'pressed' in input && !input.pressed && this.started.delete(heldId(input)));
+    this.releaseHeld();
   }
 
   private async drain(): Promise<void> {
     this.sending = true;
     try {
       for (let input = this.pending.shift(); input; input = this.pending.shift()) {
-        const id = heldId(input);
-        if (id) {
-          if (isPress(input)) this.started.add(id);
+        if ('pressed' in input) {
+          const id = heldId(input);
+          if (input.pressed) this.started.add(id);
           else this.started.delete(id);
         }
         try {

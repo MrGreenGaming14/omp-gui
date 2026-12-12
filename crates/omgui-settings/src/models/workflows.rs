@@ -46,8 +46,8 @@ pub enum Rules {
 pub struct WorkflowSnapshot { config: Snapshot, rules: Snapshot }
 
 impl WorkflowSnapshot {
-    pub fn contents(&self) -> [Option<&[u8]>; 2] {
-        [self.config.contents(), self.rules.contents()]
+    pub fn files(&self) -> [&Snapshot; 2] {
+        [&self.config, &self.rules]
     }
 }
 
@@ -307,14 +307,12 @@ impl WorkflowFiles {
     pub fn load(&self) -> Result<(Vec<Workflow>, WorkflowSnapshot)> {
         let rules = Snapshot::load(&self.rules).with_context(|| self.rules.display())?;
         let parsed = parse(rules.text()?)?;
-        let config_snapshot = Snapshot::load(&self.config).with_context(|| self.config.display())?;
-        let config = OmpConfig::load(&self.config)?;
-        config_snapshot.ensure_current()?;
-        let workflows = config.model_roles()?.into_iter().map(|assignment| {
+        let (roles, config) = OmpConfig::load_roles_snapshot(&self.config)?;
+        let workflows = roles.into_iter().map(|assignment| {
             let rules = parsed.blocks.iter().find(|b| b.role == assignment.role).map_or(Rules::None, |b| b.rules.clone());
             Workflow { role: assignment.role, models: assignment.candidates, rules }
         }).collect();
-        Ok((workflows, WorkflowSnapshot { config: config_snapshot, rules }))
+        Ok((workflows, WorkflowSnapshot { config, rules }))
     }
 
     fn check_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<()> {
@@ -329,7 +327,7 @@ impl WorkflowFiles {
         if workflow.role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
         let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| invalid("RULES.md", e.to_string()))?;
         let parsed = parse(text)?;
-        let mut config = OmpConfig::load(&self.config)?;
+        let mut config = OmpConfig::from_snapshot(&snapshot.config)?;
         self.check_snapshot(snapshot)?;
         let old = previous_role.map(|role| config.model_role(role)).transpose()?.flatten();
         if previous_role.is_some() && old.is_none() { return Err(invalid("role", "workflow role no longer exists")); }
@@ -408,7 +406,7 @@ impl WorkflowFiles {
         if role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
         let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| invalid("RULES.md", e.to_string()))?;
         let parsed = parse(text)?;
-        let mut config = OmpConfig::load(&self.config)?;
+        let mut config = OmpConfig::from_snapshot(&snapshot.config)?;
         self.check_snapshot(snapshot)?;
         if config.model_role(role)?.is_none() { return Err(invalid("role", "workflow role does not exist")); }
         config.clear_model_role(role)?;

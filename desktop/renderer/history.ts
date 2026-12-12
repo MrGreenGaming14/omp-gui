@@ -54,27 +54,6 @@ export function sessionSections(
   };
 }
 
-export function previousVisibleSession({pinned, projects, recent}: SessionSections, selection: string | null) {
-  let last: string | undefined;
-  function previousIn(rows: SessionRow[]) {
-    const index = rows.findIndex(row => row.id === selection);
-    const previous = index > 0 ? rows[index - 1].id : index === 0 ? last : undefined;
-    if (rows.length) last = rows[rows.length - 1].id;
-    return previous;
-  }
-
-  const beforePin = previousIn(pinned);
-  if (beforePin !== undefined) return beforePin;
-  for (const {open, rows} of projects) {
-    if (!open) continue;
-    const beforeProjectSession = previousIn(rows);
-    if (beforeProjectSession !== undefined) return beforeProjectSession;
-  }
-  const beforeRecent = previousIn(recent);
-  // Wrap from the first row or when the current session is hidden.
-  return beforeRecent ?? (last !== selection ? last : undefined);
-}
-
 export type HistoryState =
   | { status: 'loading' }
   | { status: 'ready'; rows: SessionRow[] }
@@ -131,6 +110,9 @@ export function createSessionHistoryLoader(
   }
 
   function invalidate() {
+    // The subscription handshakes with a resync or an unavailable status.
+    // Read immediately after that baseline instead of reading twice on boot.
+    if (!task && !rows && failure === undefined) return void refresh({background: true});
     if (timer !== undefined) return;
     timer = setTimeout(() => { void refresh({background: true}); }, historyCoalesceMs);
   }

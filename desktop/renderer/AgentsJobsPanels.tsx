@@ -31,13 +31,18 @@ import {
   toneClassName,
   usePanelNavigationGuard,
   useSessionActivity,
-  useSessionSnapshot,
 } from './sessionActivityModel';
 import {paintTerminalRange} from './terminalOutputText';
 import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
 import './sessionActivity.css';
 
-const loadActivity = (id: string) => window.omgui.sessionActivity(id);
+function toggleId(set: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>, nodeId: number) {
+  set(previous => {
+    const next = new Set(previous);
+    if (!next.delete(nodeId)) next.add(nodeId);
+    return next;
+  });
+}
 
 function Elapsed({elapsedMs, sampledAt, running}: {
   elapsedMs: number;
@@ -437,18 +442,6 @@ function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps)
     }
   }, [snapshot]);
 
-  const toggleId = (
-    setter: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>,
-    nodeId: number,
-  ) => {
-    setter(prev => {
-      const next = new Set(prev);
-      if (next.has(nodeId)) next.delete(nodeId);
-      else next.add(nodeId);
-      return next;
-    });
-  };
-
   const runNodeAction = async (nodeId: number, kind: 'detach' | 'stop', fn: () => Promise<void>) => {
     setActionError(undefined);
     setBusyByNode(prev => ({...prev, [nodeId]: kind}));
@@ -709,24 +702,11 @@ export function BackgroundJobsPanel(props: BackgroundJobsProps) {
 }
 
 function BackgroundJobsContent({sessionId, shown}: BackgroundJobsProps) {
-  const {current: {snapshot, error}, refresh} =
-    useSessionSnapshot(sessionId, shown, loadActivity, 'selected');
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, false);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [showAllIds, setShowAllIds] = useState<ReadonlySet<number>>(() => new Set());
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<number>>(() => new Set());
   const [actionError, setActionError] = useState<string>();
-
-  const toggleId = (
-    setter: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>,
-    nodeId: number,
-  ) => {
-    setter(prev => {
-      const next = new Set(prev);
-      if (next.has(nodeId)) next.delete(nodeId);
-      else next.add(nodeId);
-      return next;
-    });
-  };
 
   const stopJob = async (nodeId: number) => {
     if (!sessionId) return;

@@ -19,6 +19,18 @@ test('a host key answer names one live question and exactly trust or reject', ()
   assert.throws(() => answer.parse([7]), TypeError);
 });
 
+test('host limits reject invalid grants before a confirmation and count UTF-8 bytes', () => {
+  const save = (allowedPaths: unknown[]) => toolsRequests.toolsSaveLimits.parse(['build', {
+    readOnly: true, commands: false, autoApprove: false, allowedPaths,
+  }])[1];
+  const path = '/a' + 'é'.repeat(511);
+  assert.deepEqual(save(['/', path]).allowedPaths, ['/', path]);
+  for (const invalid of [['~/work'], ['relative'], ['/work/../other'], ['/work/..'], ['/srv', '/srv'],
+    [path + 'a'], ['/work '], ['/a\nb'], [42], Array.from({length: 65}, (_, i) => `/${i}`)]) {
+    assert.throws(() => save(invalid), TypeError);
+  }
+});
+
 test('an OpenCode update is bound to the selected configured row and replacement source', () => {
   const update = {harness: 'opencode', kind: 'update', scope: 'project', target: '@example/plugin@1.2.3', previous: 'opencode:edit:abcd'};
   const preview = (action: unknown) => toolsRequests.toolsPluginPreview.parse(['Orchard', action]);

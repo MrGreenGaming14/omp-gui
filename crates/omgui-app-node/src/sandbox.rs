@@ -24,6 +24,7 @@ use omgui_util::error::{Errc, Error as AppError, Result as AppResult, fail};
 use serde::{Deserialize, Serialize};
 
 use crate::operation_error;
+use crate::preferences;
 use crate::runtime::{Lease, blocking};
 use crate::tools::{ProviderRow, provider_row};
 
@@ -55,6 +56,7 @@ struct SettingsView<'a> {
 #[serde(rename_all = "camelCase")]
 struct Snapshot<'a> {
     settings: SettingsView<'a>,
+    revision: String,
     default_image: String,
     isolation_backend: &'static str,
     statuses: Vec<ProviderRow>,
@@ -85,18 +87,19 @@ fn guest_path(value: String) -> std::result::Result<Option<PathBuf>, &'static st
     Ok(Some(PathBuf::from(value)))
 }
 
-fn apply(mut settings: SandboxSettings, edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
+fn apply(edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
     let image = edit.docker_image.trim();
     if !image.is_empty() && !plain(image) { return Err("The image must be one name without spaces"); }
     if edit.ssh_hosts.len() > MAX_SSH_HOSTS || !edit.ssh_hosts.iter().all(|host| plain(host)) { return Err("Each SSH host must be one alias without spaces"); }
-    settings.docker_image = if image.is_empty() { SandboxSettings::default().docker_image } else { image.to_owned() };
-    settings.docker_network = edit.docker_network;
-    settings.ssh_hosts = edit.ssh_hosts;
-    settings.firecracker_kernel = guest_path(edit.firecracker_kernel)?;
-    settings.firecracker_rootfs = guest_path(edit.firecracker_rootfs)?;
-    settings.vm_disk = guest_path(edit.vm_disk)?;
-    settings.vm_kernel = guest_path(edit.vm_kernel)?;
-    Ok(settings)
+    Ok(SandboxSettings {
+        docker_image: if image.is_empty() { SandboxSettings::default().docker_image } else { image.to_owned() },
+        docker_network: edit.docker_network,
+        ssh_hosts: edit.ssh_hosts,
+        firecracker_kernel: guest_path(edit.firecracker_kernel)?,
+        firecracker_rootfs: guest_path(edit.firecracker_rootfs)?,
+        vm_disk: guest_path(edit.vm_disk)?,
+        vm_kernel: guest_path(edit.vm_kernel)?,
+    })
 }
 
 async fn probe(config: SandboxSettings) -> Vec<omgui_sandbox::ProviderStatus> {
@@ -584,6 +587,13 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
     Ok(())
 }
 
+// The reviewed unit is the entire combination of guest files, image and permissions.
+// Provider availability, run history and unrelated config edits don't invalidate it.
+fn revision(settings: &SandboxSettings) -> Result<String> {
+    let json = serde_json::to_string(settings).map_err(|e| operation_error("Serialize sandbox settings", e))?;
+    Ok(preferences::digest(&json))
+}
+
 fn snapshot(settings: &SandboxSettings, statuses: &[ProviderStatus], runs: &[RunRow]) -> Result<String> {
     let view = Snapshot {
         settings: SettingsView {
@@ -595,6 +605,7 @@ fn snapshot(settings: &SandboxSettings, statuses: &[ProviderStatus], runs: &[Run
             vm_kernel: settings.vm_kernel.as_deref().unwrap_or_else(|| Path::new("")),
             ssh_hosts: &settings.ssh_hosts,
         },
+        revision: revision(settings)?,
         default_image: SandboxSettings::default().docker_image,
         isolation_backend: omgui_sandbox::isolation::backend_name(),
         statuses: statuses.iter().map(provider_row).collect(),
@@ -624,25 +635,38 @@ pub(crate) async fn sandbox_snapshot(data_dir: String, recheck: bool) -> Result<
 }
 
 #[napi]
-pub(crate) async fn sandbox_save(data_dir: String, edit: String) -> Result<String> {
+pub(crate) async fn sandbox_save(data_dir: String, edit: String, expected: String) -> Result<()> {
     if edit.len() > 64 * 1024 { return Err(Error::new(Status::InvalidArg, "Sandbox settings are too large")); }
     let edit: Edit = serde_json::from_str(&edit).map_err(|e| Error::new(Status::InvalidArg, format!("Invalid sandbox settings: {e}")))?;
     let lease = Lease::acquire(data_dir).await?;
-    let runtime = lease.tools();
-    let data = lease.data_dir().to_path_buf();
-    let settings = blocking(move || {
-        let mut saved = None;
-        crate::preferences::edit_app_config(lease.data_dir(), |config| {
-            apply(config.sandbox.clone(), edit).map(|settings| {
-                config.sandbox = settings.clone();
-                saved = Some(settings);
-            })
-        })?.map_err(|message| Error::new(Status::InvalidArg, message))?;
-        Ok(saved.expect("saved settings"))
-    }).await?;
-    let statuses = visible(probe(settings.clone()).await);
-    runtime.set_sandbox_statuses(settings.clone(), statuses.clone());
-    snapshot(&settings, &statuses, &board(&data).rows())
+    blocking(move || preferences::with_config_edit(|| {
+        let store = preferences::store(lease.data_dir())?;
+        let mut snapshot = omgui_util::fs::Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+        let mut config = match snapshot.contents() {
+            Some(bytes) => ConfigStore::decode(bytes).map_err(|e| operation_error("Read app config", e))?,
+            None => Default::default(),
+        };
+        if revision(&config.sandbox)? != expected {
+            return Err(Error::from_reason("Sandbox settings changed. Discard changes and review the latest settings before saving."));
+        }
+        let proposed = apply(edit).map_err(|message| Error::new(Status::InvalidArg, message))?;
+        let old = std::mem::replace(&mut config.sandbox, proposed);
+        config.validate().map_err(|e| operation_error("Save app config", e))?;
+        let new = &config.sandbox;
+        if old == *new { return Ok(()); }
+        let mut fields = toml_edit::ser::to_document(new).map_err(|e| operation_error("Encode sandbox settings", e))?;
+        let changes: [(&[&str], bool); 7] = [
+            (&["sandbox", "docker_image"], old.docker_image != new.docker_image),
+            (&["sandbox", "docker_network"], old.docker_network != new.docker_network),
+            (&["sandbox", "firecracker_kernel"], old.firecracker_kernel != new.firecracker_kernel),
+            (&["sandbox", "firecracker_rootfs"], old.firecracker_rootfs != new.firecracker_rootfs),
+            (&["sandbox", "vm_disk"], old.vm_disk != new.vm_disk),
+            (&["sandbox", "vm_kernel"], old.vm_kernel != new.vm_kernel),
+            (&["sandbox", "ssh_hosts"], old.ssh_hosts != new.ssh_hosts),
+        ];
+        preferences::write_settings(&mut snapshot, changes.into_iter().filter(|(_, changed)| *changed)
+            .map(|(path, _)| (path, fields.remove(path[1]))))
+    })).await
 }
 
 /// The result of one run, read on demand so a snapshot never carries patches or transcripts.
@@ -696,26 +720,26 @@ mod tests {
         let disk = dir.path().join("guest disk.raw");
         let mut changes = edit("  ", &["build"]);
         changes.vm_disk = disk.to_str().unwrap().to_owned();
-        let saved = apply(SandboxSettings::default(), changes).unwrap();
+        let saved = apply(changes).unwrap();
         assert_eq!(saved.docker_image, SandboxSettings::default().docker_image);
         assert_eq!(saved.vm_disk.as_deref(), Some(disk.as_path()));
         let view: serde_json::Value = serde_json::from_str(&snapshot(&saved, &[], &[]).unwrap()).unwrap();
         assert_eq!(view["settings"]["vmDisk"].as_str(), disk.to_str());
         assert_eq!(view["settings"]["vmKernel"], "");
-        assert!(apply(saved.clone(), edit("", &[])).unwrap().vm_disk.is_none());
+        assert!(apply(edit("", &[])).unwrap().vm_disk.is_none());
         assert!(saved.docker_network);
         assert_eq!(saved.ssh_hosts, ["build"]);
     }
 
     #[test]
     fn options_and_spaces_are_refused() {
-        assert!(apply(SandboxSettings::default(), edit("--privileged", &[])).is_err());
-        assert!(apply(SandboxSettings::default(), edit("debian stable", &[])).is_err());
-        assert!(apply(SandboxSettings::default(), edit("debian", &["-oProxyCommand=x"])).is_err());
-        assert!(apply(SandboxSettings::default(), edit("debian", &[""])).is_err());
+        assert!(apply(edit("--privileged", &[])).is_err());
+        assert!(apply(edit("debian stable", &[])).is_err());
+        assert!(apply(edit("debian", &["-oProxyCommand=x"])).is_err());
+        assert!(apply(edit("debian", &[""])).is_err());
         let mut changes = edit("", &[]);
         changes.firecracker_rootfs = "relative/guest.img".into();
-        assert!(apply(SandboxSettings::default(), changes).is_err());
+        assert!(apply(changes).is_err());
     }
 
     #[test]
@@ -808,11 +832,51 @@ mod tests {
             let mut edit = view["settings"].clone();
             edit["dockerImage"] = "new-image".into();
             edit["vmDisk"] = "relative/disk".into();
-            let error = sandbox_save(dir.into(), edit.to_string()).await.unwrap_err();
+            let error = sandbox_save(dir.into(), edit.to_string(), view["revision"].as_str().unwrap().into()).await.unwrap_err();
             assert_eq!(error.status, Status::InvalidArg);
             assert!(error.reason.contains("absolute"));
             assert_eq!(view["settings"]["dockerImage"], load(&lease).unwrap().docker_image);
             BOARDS.locked().remove(lease.data_dir());
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn sandbox_review_covers_the_original_permissions_but_not_unrelated_config() {
+        with_workspace(async |dir| {
+            let file = Path::new(dir).join("config.toml");
+            let original = format!("version = {}\n[sandbox]\n# keep this\ndocker_image = 'local'\ndocker_network = false # permission\nfuture = 1\n",
+                omgui_settings::app::CURRENT_VERSION);
+            std::fs::write(&file, &original).unwrap();
+            let settings = ConfigStore::in_dir(Path::new(dir)).load().unwrap().sandbox;
+            let view: serde_json::Value = serde_json::from_str(&snapshot(&settings, &[], &[]).unwrap()).unwrap();
+            let base = || view["revision"].as_str().unwrap().to_owned();
+            let mut image = view["settings"].clone();
+            image["dockerImage"] = "alternative".into();
+            let mut access = view["settings"].clone();
+            access["dockerNetwork"] = true.into();
+
+            let external = format!("{original}[other]\nvalue = 'new'\n");
+            std::fs::write(&file, &external).unwrap();
+            sandbox_save(dir.into(), access.to_string(), base()).await.unwrap();
+            let saved = external.replace("false", "true");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+            let stale = sandbox_save(dir.into(), image.to_string(), base()).await.unwrap_err();
+            assert!(stale.reason.contains("Sandbox settings changed"));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+            let current = || ConfigStore::in_dir(Path::new(dir)).load().unwrap().sandbox;
+            let mut guest = access.clone();
+            guest["vmDisk"] = Path::new(dir).join("guest.raw").to_str().unwrap().into();
+            guest["sshHosts"] = serde_json::json!(["build"]);
+            sandbox_save(dir.into(), guest.to_string(), revision(&current()).unwrap()).await.unwrap();
+            assert!(current().vm_disk.is_some());
+            assert_eq!(current().ssh_hosts, ["build"]);
+            sandbox_save(dir.into(), access.to_string(), revision(&current()).unwrap()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+            std::fs::write(&file, "invalid = [").unwrap();
+            assert!(sandbox_save(dir.into(), image.to_string(), base()).await.is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid = [");
         }).await;
     }
 

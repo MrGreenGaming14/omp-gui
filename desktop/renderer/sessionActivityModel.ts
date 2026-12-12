@@ -11,9 +11,9 @@ import type {
   SessionActivitySnapshot,
   SessionTreeRow,
 } from '../shared/sessionActivity';
+import {sessionStateChanged, useSessionFeed} from './sessionChanges';
 
 export const AGENT_TAIL_LINES = 200;
-const FEED_FALLBACK_MS = 5_000;
 // Activity snapshots clone and project a live session; bound their refresh rate
 // even when the journal publishes several changes in one animation frame.
 const FEED_REFRESH_MS = 200;
@@ -34,6 +34,7 @@ export function useSessionSnapshot<T>(
   scope: ChangeScope<T>,
   pollInterval?: (snapshot: T | undefined) => number | undefined,
 ) {
+  const feed = useSessionFeed();
   const [current, setCurrent] = useState<SnapshotState<T>>({});
   const requestRef = useRef<(() => void) | undefined>(undefined);
   const updateVersion = useRef(0);
@@ -50,24 +51,18 @@ export function useSessionSnapshot<T>(
     let active = true;
     let running = false;
     let queued = false;
-    let disconnected = false;
     let snapshot: T | undefined;
     let timer: number | undefined;
-    let feedTimer: number | undefined;
+    let feedScheduled = false;
     let lastReadAt = -Infinity;
-    function clearTimer() {
+
+    function request() {
+      if (!active || queued) return;
       window.clearTimeout(timer);
       timer = undefined;
-    }
-
-    function schedulePoll() {
-      if (!active || running || queued || timer !== undefined) return;
-      const interval = pollInterval?.(snapshot) ?? (disconnected ? FEED_FALLBACK_MS : undefined);
-      if (interval === undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        request();
-      }, interval);
+      feedScheduled = false;
+      queued = true;
+      if (!running) queueMicrotask(run);
     }
 
     async function run() {
@@ -75,7 +70,6 @@ export function useSessionSnapshot<T>(
       queued = false;
       running = true;
       lastReadAt = performance.now();
-      clearTimer();
       const version = updateVersion.current;
       try {
         const next = await load(id);
@@ -90,65 +84,39 @@ export function useSessionSnapshot<T>(
       } finally {
         running = false;
         if (active && queued) queueMicrotask(run);
-        else schedulePoll();
-      }
-    }
-
-    function request() {
-      if (!active || queued) return;
-      queued = true;
-      if (!running) queueMicrotask(run);
-    }
-
-    function requestFromFeed() {
-      if (feedTimer !== undefined) return;
-      const delay = Math.max(0, lastReadAt + FEED_REFRESH_MS - performance.now());
-      if (!delay) {
-        request();
-      } else {
-        feedTimer = window.setTimeout(() => {
-          feedTimer = undefined;
-          request();
-        }, delay);
+        else if (active && timer === undefined) {
+          const interval = pollInterval?.(snapshot);
+          if (interval !== undefined) timer = window.setTimeout(request, interval);
+        }
       }
     }
 
     requestRef.current = request;
-    const unsubscribe = window.omgui.watchSessionChanges(changes => {
-      if (!active) return;
-      if (changes === null) {
-        disconnected = true;
-        schedulePoll();
-        return;
+    const unsubscribe = feed.subscribe(changes => {
+      if (typeof scope === 'function' && !sessionStateChanged(changes, id)
+        && !scope(running ? undefined : snapshot, changes.changed, changes.removed)) return;
+      if (queued || feedScheduled) return;
+      // A feed read supersedes the next presence/side-question poll, never
+      // postponing the deadline past the current snapshot's refresh interval.
+      const delay = lastReadAt + FEED_REFRESH_MS - performance.now();
+      if (delay <= 0) request();
+      else {
+        window.clearTimeout(timer);
+        feedScheduled = true;
+        timer = window.setTimeout(request, delay);
       }
-      const recovering = disconnected;
-      disconnected = false;
-      const {changed, removed, resync} = changes;
-      // Lineage and jobs cannot change in an append-only assistant text batch.
-      const selectedChanged = changed.includes(id)
-        && (scope !== 'selected' || !changes.deltas?.some(delta => delta.session === id));
-      if (recovering || resync || selectedChanged || removed.includes(id)
-          || (scope === 'all' && (changed.length > 0 || removed.length > 0))
-          || (typeof scope === 'function' && scope(running ? undefined : snapshot, changed, removed))) {
-        requestFromFeed();
-      }
-    });
-    window.addEventListener('focus', request);
+    }, scope === 'selected' ? id : undefined);
     request();
     return () => {
       active = false;
       requestRef.current = undefined;
       unsubscribe();
-      window.removeEventListener('focus', request);
-      clearTimer();
-      window.clearTimeout(feedTimer);
+      window.clearTimeout(timer);
     };
-  }, [sessionId, shown, load, scope, pollInterval]);
+  }, [feed, sessionId, shown, load, scope, pollInterval]);
 
   return {current, refresh, updateSnapshot};
 }
-
-const loadActivity = (id: string) => window.omgui.sessionActivity(id);
 
 function affectsAgents(
   snapshot: SessionActivitySnapshot | undefined,
@@ -166,8 +134,14 @@ function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): n
 }
 
 export function useSessionActivity(sessionId: string | null, shown: boolean, includeChildState = true) {
-  return useSessionSnapshot(sessionId, shown, loadActivity,
+  const feed = useSessionFeed();
+  const {current, refresh} = useSessionSnapshot(sessionId, shown, feed.activity,
     includeChildState ? affectsAgents : 'selected', includeChildState ? pollDelegatedPresence : undefined);
+  const refreshActivity = useCallback(() => {
+    if (sessionId) feed.invalidateActivity(sessionId);
+    refresh();
+  }, [feed, refresh, sessionId]);
+  return {current, refresh: refreshActivity};
 }
 
 // Async actions must not change the workbench selection after their panel has gone away.

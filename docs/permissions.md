@@ -61,7 +61,7 @@ The two-machine checks in [#635](https://github.com/MrGreenGaming14/omp-gui/issu
 
 Remote hosts (Terminal tab, `remote_bash`, `remote_file`) are configured in Settings with explicit limits:
 
-- `allowed_paths` — required for file operations; paths outside the listed ones are refused.
+- `allowed_paths` — required for file operations. Use absolute paths on the remote host, such as `/srv/app`, without `..` segments. `~` is not expanded. Paths outside the listed ones are refused.
 - `read_only` — default true; every mutating action (write, edit, command) is refused while read-only.
 - `commands` — default false; `remote_bash` shell commands are refused unless enabled.
 - `auto_approve` — default false; without it, commands and writes wait for an explicit approval prompt.

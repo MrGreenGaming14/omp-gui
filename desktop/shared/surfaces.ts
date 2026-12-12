@@ -1,4 +1,6 @@
-import {parseSessionId, request, type Request} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
+import {int, isPlainRecord, plainText} from './validation';
 
 /** How long the tile waits on the host for a change before asking again. */
 export const SURFACES_WAIT_MS = 25_000;
@@ -125,30 +127,8 @@ export interface SurfacesApi {
   surfacesOpenLink(sessionId: string | null, uri: string, version: number, page: number, link: number): Promise<void>;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function plainText(value: unknown, max: number, label: string): string {
-  if (typeof value !== 'string' || value.length > max || /[\p{Cc}]/u.test(value) || /[\uD800-\uDFFF]/u.test(value)) {
-    throw new TypeError(`Invalid ${label}`);
-  }
-  return value;
-}
-
 function nullableText(value: unknown, max: number, label: string): string | null {
   return value === null || value === undefined ? null : plainText(value, max, label);
-}
-
-function isInt(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
-}
-
-function int(value: unknown, min: number, max: number, label: string): number {
-  if (!isInt(value, min, max)) throw new TypeError(`Invalid ${label}`);
-  return value;
 }
 
 function finite(value: unknown, min: number, max: number, label: string): number {
@@ -267,12 +247,10 @@ export function parseSurfaceInput(value: unknown): SurfaceInput {
   }
 }
 
-function surfaceRequest<Args extends unknown[]>(
-  method: keyof SurfacesApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return request(method, arity, parse);
+const surfaceRequest = requestsFor<SurfacesApi>();
+
+function surfaceArgs([session, uri]: readonly unknown[]): [string | null, string] {
+  return [parseSurfaceSession(session), parseSurfaceUri(uri)];
 }
 
 export const surfacesRequests = {
@@ -283,20 +261,16 @@ export const surfacesRequests = {
   surfacesOpenFile: surfaceRequest('surfacesOpenFile', 1, ([session]): [string | null] => [parseSurfaceSession(session)]),
   surfacesConnect: surfaceRequest('surfacesConnect', 3, ([session, address, password]): [string | null, string, string] =>
     [parseSurfaceSession(session), parseSurfaceAddress(address), parsePassword(password)]),
-  surfacesOpenAvailable: surfaceRequest('surfacesOpenAvailable', 2, ([session, uri]): [string | null, string] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri)]),
-  surfacesClose: surfaceRequest('surfacesClose', 2, ([session, uri]): [string | null, string] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri)]),
+  surfacesOpenAvailable: surfaceRequest('surfacesOpenAvailable', 2, surfaceArgs),
+  surfacesClose: surfaceRequest('surfacesClose', 2, surfaceArgs),
   surfacesSetCapture: surfaceRequest('surfacesSetCapture', 1, ([capture]): [BrowserCapture] => [parseCapture(capture)]),
   surfacesFrame: surfaceRequest('surfacesFrame', 4, ([session, uri, generation, wait]): [string | null, string, number | null, number] =>
     [parseSurfaceSession(session), parseSurfaceUri(uri),
       generation === null ? null : int(generation, 0, Number.MAX_SAFE_INTEGER, 'frame generation'), parseWait(wait)]),
-  surfacesRelease: surfaceRequest('surfacesRelease', 2, ([session, uri]): [string | null, string] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri)]),
+  surfacesRelease: surfaceRequest('surfacesRelease', 2, surfaceArgs),
   surfacesInput: surfaceRequest('surfacesInput', 3, ([session, uri, input]): [string | null, string, SurfaceInput] =>
     [parseSurfaceSession(session), parseSurfaceUri(uri), parseSurfaceInput(input)]),
-  surfacesDocument: surfaceRequest('surfacesDocument', 2, ([session, uri]): [string | null, string] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri)]),
+  surfacesDocument: surfaceRequest('surfacesDocument', 2, surfaceArgs),
   surfacesPage: surfaceRequest('surfacesPage', 5, ([session, uri, version, page, scale]): [string | null, string, number, number, number] =>
     [parseSurfaceSession(session), parseSurfaceUri(uri), int(version, 0, 0xFFFF_FFFF, 'document version'),
       int(page, 0, MAX_PAGES - 1, 'page'), finite(scale, MIN_PAGE_SCALE, MAX_PAGE_SCALE, 'page scale')]),

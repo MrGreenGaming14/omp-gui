@@ -42,7 +42,7 @@ impl AgentDefinition {
         Ok(def)
     }
 
-    pub fn name(&self) -> &str { self.str_key("name").unwrap_or("") }
+    pub fn name(&self) -> &str { agent_name(&self.front) }
     pub fn description(&self) -> &str { self.str_key("description").unwrap_or("") }
     pub fn thinking_level(&self) -> Option<&str> { self.str_key("thinkingLevel") }
     pub fn tools(&self) -> Option<Vec<String>> { self.list_key("tools") }
@@ -119,9 +119,18 @@ pub fn split_front_matter(text: &str) -> Result<FrontMatter<'_>> {
     Ok(FrontMatter { open, close, crlf, front, body: &text[offset..] })
 }
 
+fn agent_name(front: &YamlDocument) -> &str {
+    front.get(&["name"]).and_then(Yaml::as_str).unwrap_or("")
+}
+
+fn parse_front(text: &str) -> Result<(FrontMatter<'_>, YamlDocument)> {
+    let parts = split_front_matter(text)?;
+    let front = YamlDocument::parse(&parts.front, "agent frontmatter")?;
+    Ok((parts, front))
+}
+
 pub fn parse(text: &str) -> Result<AgentDefinition> {
-    let FrontMatter { open, close, crlf, front, body } = split_front_matter(text)?;
-    let front = YamlDocument::parse(&front, "agent frontmatter")?;
+    let (FrontMatter { open, close, crlf, body, .. }, front) = parse_front(text)?;
     Ok(AgentDefinition { open: open.to_owned(), close: close.to_owned(), crlf, front, body: body.to_owned() })
 }
 
@@ -139,33 +148,151 @@ pub struct AgentFile {
     pub enabled: bool,
 }
 
-pub fn list(agent_dir: &Path, project: Option<&Path>) -> (Vec<AgentFile>, Vec<(PathBuf, Error)>) {
-    let (mut files, mut broken) = (Vec::new(), Vec::new());
+struct Candidate {
+    path: PathBuf,
+    source: AgentSource,
+    enabled: bool,
+}
+
+pub struct AgentSummary {
+    pub name: String,
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+type Listing<T> = (Vec<T>, Vec<(PathBuf, Error)>);
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| path.display())
+}
+
+fn ordered<T>((mut files, mut broken): Listing<T>, key: impl Fn(&T) -> (&str, &Path)) -> Listing<T> {
+    files.sort_by(|a, b| {
+        let (a, path_a) = key(a);
+        let (b, path_b) = key(b);
+        a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| path_a.cmp(path_b))
+    });
+    broken.sort_by(|a, b| a.0.cmp(&b.0));
+    (files, broken)
+}
+
+// A complete directory walk returns the paths whose metadata was deferred.
+// Full listings include every candidate, so their deferred vector stays empty.
+fn scan<T>(
+    agent_dir: &Path,
+    project: Option<&Path>,
+    listing: &mut Listing<T>,
+    mut select: Option<&mut dyn FnMut(&Path) -> bool>,
+    mut visit: impl FnMut(Candidate, std::fs::Metadata, &mut Listing<T>),
+) -> Option<Vec<PathBuf>> {
+    let mut deferred = Vec::new();
+    let mut complete = true;
     let dirs = [(agent_dir.join("agents"), AgentSource::User)].into_iter().chain(project.map(|p| (p.join(".omp").join("agents"), AgentSource::Project)));
     for (dir, source) in dirs {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                broken.push((dir.clone(), Error::from(e)));
+                listing.1.push((dir, Error::from(e)));
+                complete = false;
                 continue;
             }
         };
-        for path in entries.flatten().map(|e| e.path()) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        for entry in entries {
+            let Ok(entry) = entry else { complete = false; continue };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
             let enabled = name.ends_with(".md");
-            if !(enabled || name.ends_with(".md.disabled")) || !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-                continue;
+            if !(enabled || name.ends_with(".md.disabled")) { continue }
+            if let Some(matches) = &mut select {
+                // A directory or symlink cannot supply a draft. Check its metadata
+                // now: even a non-file can be in an unsearchable directory.
+                if entry.file_type().is_ok_and(|kind| !kind.is_file()) {
+                    if complete && path.symlink_metadata().is_err() { complete = false; }
+                    continue;
+                }
+                if !matches(&path) {
+                    if complete { deferred.push(path); }
+                    continue;
+                }
             }
-            match std::fs::read_to_string(&path).with_context(|| path.display()).and_then(|text| parse(&text)) {
-                Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
+            let Ok(meta) = path.symlink_metadata() else { complete = false; continue };
+            if meta.is_file() { visit(Candidate { path, source, enabled }, meta, listing); }
+        }
+    }
+    complete.then_some(deferred)
+}
+
+/// Resolve an opaque selection against the same roots and filenames as the editor.
+/// Only a failed read needs to check whether every sibling was inspectable.
+pub fn find_path(
+    agent_dir: &Path, project: Option<&Path>, mut matches: impl FnMut(&Path) -> bool,
+) -> Option<(PathBuf, impl FnOnce() -> bool)> {
+    let mut listing = Listing::<()>::default();
+    let mut selected = None;
+    let mut matched = false;
+    let deferred = scan(agent_dir, project, &mut listing, Some(&mut |path| {
+        if matched { return false }
+        matched = matches(path);
+        matched
+    }), |file, _, _| selected = Some(file.path));
+    let complete = move || deferred.is_some_and(|paths| paths.iter().all(|path| path.symlink_metadata().is_ok()));
+    Some((selected?, complete))
+}
+
+pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing<AgentFile> {
+    let mut listing = Listing::default();
+    let _ = scan(agent_dir, project, &mut listing, None, |candidate, _, (files, broken)| {
+        let Candidate { path, source, enabled } = candidate;
+        match read(&path).and_then(|text| parse(&text)) {
+            Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
+            Err(e) => broken.push((path, e)),
+        }
+    });
+    ordered(listing, |file| (file.definition.name(), &file.path))
+}
+
+/// A pre-read snapshot for callers that can skip loading unchanged definitions.
+pub struct Discovery {
+    entries: Vec<(Candidate, std::fs::Metadata)>,
+    listing: Listing<AgentSummary>,
+    complete: bool,
+}
+
+pub fn discover(agent_dir: &Path, project: Option<&Path>) -> Discovery {
+    let mut entries = Vec::new();
+    let mut listing = Listing::default();
+    let complete = scan(agent_dir, project, &mut listing, None, |file, meta, _| entries.push((file, meta))).is_some();
+    entries.sort_unstable_by(|a, b| a.0.path.cmp(&b.0.path));
+    Discovery { entries, listing, complete }
+}
+
+impl Discovery {
+    pub fn metadata(&self) -> Option<impl Iterator<Item = (&Path, &std::fs::Metadata)>> {
+        self.complete.then(|| self.entries.iter().map(|(file, meta)| (file.path.as_path(), meta)))
+    }
+
+    /// Validate the entire file as UTF-8, but retain only the routing fields and sort key.
+    pub fn load(self) -> Listing<AgentSummary> {
+        let (mut files, mut broken) = self.listing;
+        for (Candidate { path, enabled, .. }, _) in self.entries {
+            // Keep the regular-file check next to the read, even when discovery
+            // was earlier. A vanished or non-regular entry invalidates the hint.
+            let name = match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => read(&path).and_then(|text| {
+                    let (_, front) = parse_front(&text)?;
+                    Ok(agent_name(&front).to_owned())
+                }),
+                Ok(_) => Err(invalid("agent", "not a regular file")),
+                Err(e) => Err(Error::from(e)),
+            };
+            match name {
+                Ok(name) => files.push(AgentSummary { name, path, enabled }),
                 Err(e) => broken.push((path, e)),
             }
         }
+        ordered((files, broken), |file| (&file.name, &file.path))
     }
-    files.sort_by(|a: &AgentFile, b| a.definition.name().to_lowercase().cmp(&b.definition.name().to_lowercase()).then_with(|| a.path.cmp(&b.path)));
-    broken.sort_by(|a, b| a.0.cmp(&b.0));
-    (files, broken)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

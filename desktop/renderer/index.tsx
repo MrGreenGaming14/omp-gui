@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/fonts.css';
@@ -21,19 +21,20 @@ import {SideQuestionsPanel} from './BtwPanel';
 import {HarnessesPanel} from './HarnessesPanel';
 import {SessionTreePanel} from './SessionTreePanel';
 import {SessionActivityPanel} from './SessionActivityPanel';
-import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
-import {ConversationTile, ConversationTilesProvider, type ActivityChatJump, type QueuedAction} from './Conversation';
+import type {HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
+import {ConversationTile, ConversationTilesProvider, type ActivityChatJump} from './Conversation';
+import {createSessionOperations, explain, type SessionActionResult} from './sessionOperations';
 import {ComposerIcon} from './ComposerIcons';
 import type {BusySendMode} from '../shared/preferences';
 import type {ProjectWorkspace} from '../shared/projects';
-import {changeDraftText, emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {changeDraftText, emptyDraft, hasDraftContent, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
-import {outgoingMessage, type Outgoing} from './outgoing';
+import {outgoingMessage} from './outgoing';
 import {createTranscriptStore} from './transcriptModel';
-import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, showSession, type HistoryState} from './history';
+import {createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
-import {createSessionChangeFeed} from './sessionChanges';
-import {firstVisibleSession, nextVisibleSession, stepProjectSession} from './sessionNavigation';
+import {createSessionChangeFeed, SessionFeed} from './sessionChanges';
+import {sessionDestination} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
 import {AppearanceSettings, PreferencesPanel, useDesktopPreferences, type ChatRulesContext, type SettingsLeaveGuard} from './PreferencesPanel';
@@ -48,10 +49,10 @@ import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
 import {RemoteShellPanel} from './RemoteShellPanel';
-import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
+import {TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands} from './tiling/TileWorkbench';
 import {LayoutTemplates} from './tiling/LayoutTemplates';
 import type {PickerAction} from './tiling/CommandPicker';
-import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/model';
+import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/profileLayout';
 import type {ProfileButtonContext, ProfileLayout} from '../shared/profiles';
 import {ProfilesPanel} from './ProfilesPanel';
 import {ButtonsPanel} from './ButtonsPanel';
@@ -69,17 +70,6 @@ import './theme.css';
 import {activeThemeId, editTheme, refreshTheme} from './liveTheme';
 
 type SessionKey = string | null;
-type SendFeedback = {message: string; failed?: boolean};
-type QueuedSubmission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
-interface OperationState {
-  send?: boolean;
-  outgoing?: Outgoing[];
-  interrupt?: boolean;
-  reconnect?: boolean;
-  sendFeedback?: SendFeedback;
-  deliveryFailure?: SendFeedback;
-  revision?: number;
-}
 type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
 const tileRefreshMs = 1_000;
 const noRows: SessionRow[] = [];
@@ -113,10 +103,6 @@ function ProjectTool({tile, active, detached, projectsRevision}: {
   const Panel = projectPanels[tile];
   const revision = tile === 'terminal' ? '' : projectsRevision;
   return <Panel key={`${active.id}:${active.project}:${detached}:${revision}`} session={active.id} project={active.project} />;
-}
-
-function explain(message: string, error: unknown) {
-  return error instanceof Error && error.message ? `${message} ${error.message}` : message;
 }
 
 type WorkspacePage = {name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: ChatRulesContext; accounts?: boolean};
@@ -154,7 +140,7 @@ export function Workspace() {
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, invalidate: invalidateHistory, cancel, markSeen, remove}] = useState(() =>
     createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
-  const [sessionChanges] = useState(createSessionChangeFeed);
+  const [sessionChanges] = useState(() => createSessionChangeFeed(id => window.omgui.sessionActivity(id)));
   const [transcripts] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
   const [pins, setPins] = useState<Set<string> | null>(null);
   const [projectPins, setProjectPins] = useState<Set<string> | null>(null);
@@ -184,7 +170,7 @@ export function Workspace() {
     }
   }, []);
   useEffect(() => { void loadPins(); }, [loadPins]);
-  const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean) => {
+  const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean): Promise<SessionActionResult> => {
     try {
       if (kind === 'session') await window.omgui.setSessionPinned(name, pinned);
       else await window.omgui.setProjectPinned(name, pinned);
@@ -196,8 +182,11 @@ export function Workspace() {
         return next;
       });
       setPinError(null);
+      return true;
     } catch {
-      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the ${kind}.`);
+      const message = `Could not ${pinned ? 'pin' : 'unpin'} the ${kind}.`;
+      setPinError(message);
+      return message;
     }
   }, []);
   const [created, setCreated] = useState<SessionRow>();
@@ -223,10 +212,6 @@ export function Workspace() {
     }));
   }, [controlAccess]);
   const [drafts] = useState(createDraftStore);
-  const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
-  const [sendingSessions] = useState(() => new Set<string>());
-  const [queued, setQueued] = useState(() => new Map<string, Map<string, QueuedSubmission>>());
-  const pendingDeliveries = useRef(queued);
   const launching = useRef(false);
   const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
   const [preferredHarness, setHarness] = useState('');
@@ -310,6 +295,11 @@ export function Workspace() {
   const focusEditor = useCallback(() => {
     setFocusRequest(request => request + 1);
   }, []);
+  const [operations] = useState(() => createSessionOperations({
+    api: window.omgui, drafts, transcripts, navigation, focusEditor, invalidateHistory,
+  }));
+  const {send, invalidate, withdrawQueued, clearOutgoing, launch, control} = operations;
+  const operation = useSyncExternalStore(operations.subscribe, () => operations.get(id));
 
   const activateSession = useCallback((session: SessionKey, project?: string) => {
     didSelectInitial.current = true;
@@ -332,17 +322,7 @@ export function Workspace() {
   const closePicker = useCallback(() => setPicker(false), []);
 
   useEffect(() => {
-    let initialized = false;
-    const unsubscribe = sessionChanges.subscribe(() => {
-      if (initialized) {
-        invalidateHistory();
-      } else {
-        // The subscription handshakes with a resync or an unavailable
-        // status. Read after that baseline instead of reading twice on boot.
-        initialized = true;
-        refreshHistory();
-      }
-    });
+    const unsubscribe = sessionChanges.subscribe(invalidateHistory);
     const disconnect = sessionChanges.connect(listener => window.omgui.watchSessionChanges(listener));
     void loadProjects();
     const refreshSidebar = () => { sessionChanges.resync(); void loadProjects(); };
@@ -354,7 +334,7 @@ export function Workspace() {
       projectListRequest.current++;
       cancel();
     };
-  }, [refreshHistory, invalidateHistory, cancel, loadProjects, sessionChanges]);
+  }, [invalidateHistory, cancel, loadProjects, sessionChanges]);
 
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
@@ -460,17 +440,14 @@ export function Workspace() {
     workbench.current?.applyLayout(profileLayoutToElectronLayout(layout));
   }, []);
   const currentProfileLayout = useCallback(() => {
-    const layout = workbench.current?.getLayout();
+    const layout = workbench.current?.snapshot?.layout;
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
   // Save an edited outgoing layout before switching. Leave untouched layouts alone
   // so unsupported windows and unknown tabs survive.
   const switchProfile = useCallback(async (slug: string) => {
     if (profilesStore().getState().snapshot?.activeSlug === slug) return;
-    const outgoing = profileLayoutForSave(
-      workbench.current?.getLayout(),
-      workbench.current?.isLayoutDirty() ?? false,
-    );
+    const outgoing = profileLayoutForSave(workbench.current?.snapshot);
     if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
     const next = await window.omgui.profilesSwitch(slug);
     profilesStore().set(next);
@@ -478,41 +455,13 @@ export function Workspace() {
     if (next.active) applyProfileLayout(next.active.layout);
   }, [applyProfileLayout]);
 
-  const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId) => {
+  const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId, current = id) => {
     switch (command) {
       case 'composer.focus':
         changePage(null, () => {
           if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
         });
         break;
-      case 'session.new':
-        select(null);
-        break;
-      case 'session.next': {
-        const next = nextVisibleSession(sections, id);
-        if (next !== undefined) select(next);
-        break;
-      }
-      case 'session.previous': {
-        const previous = previousVisibleSession(sections, id);
-        if (previous !== undefined) select(previous);
-        break;
-      }
-      case 'session.first': {
-        const first = firstVisibleSession(sections, id);
-        if (first !== undefined) select(first);
-        break;
-      }
-      case 'project.next': {
-        const next = stepProjectSession(sections, id, true);
-        if (next !== undefined) select(next);
-        break;
-      }
-      case 'project.previous': {
-        const previous = stepProjectSession(sections, id, false);
-        if (previous !== undefined) select(previous);
-        break;
-      }
       case 'sidebar.search':
         if (compact) showPicker();
         else setRevealSidebarRequest(request => request + 1);
@@ -521,19 +470,27 @@ export function Workspace() {
       case 'keymap.show':
         setShortcutsOpen(true);
         break;
+      default: {
+        // A button can navigate again before React presents the previous destination.
+        const project = current === id || !command.startsWith('project.') ? undefined
+          : rows.find(row => row.id === current)?.project?.trim() ?? null;
+        const destination = sessionDestination(sections, current, command, project);
+        if (destination !== undefined) select(destination);
+        return destination;
+      }
     }
-  }, [changePage, compact, focusEditor, id, sections, select, showPicker]);
+  }, [changePage, compact, focusEditor, id, rows, sections, select, showPicker]);
 
-  const actionHost = useRef<Omit<RendererActionHost, 'notify' | 'runShell'>>(null!);
-  const [actionSession] = useState(createActionSession);
-  const getActionHost = useCallback(() => actionHost.current, []);
+  const actionHost = useRef(createActionHost);
+  actionHost.current = createActionHost;
+  const getActionHost = useCallback(() => actionHost.current(), []);
   const buttonContext = useCallback((): ProfileButtonContext => buildButtonContext({
     session: id,
     busy: Boolean(operations.get(id)?.send || operations.get(id)?.interrupt),
     project: selectedProject ?? null,
     profile: activeProfile?.slug ?? '',
     theme: activeThemeId(),
-    layout: workbench.current?.getLayout(),
+    layout: workbench.current?.snapshot?.layout,
     draft: drafts.getSnapshot(id).draft.text,
   }), [activeProfile, drafts, id, operations, selectedProject]);
   const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
@@ -561,144 +518,10 @@ export function Workspace() {
 
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
-  const operation = operations.get(id);
-
-  const patchOperation = useCallback((session: SessionKey, update: (current: OperationState) => OperationState) => {
-    setOperations(current => new Map(current).set(session, update(current.get(session) ?? {})));
-  }, []);
-
-  const updateQueue = useCallback((session: string, change?: (queue: Map<string, QueuedSubmission>) => void) => {
-    const current = pendingDeliveries.current;
-    if (!change && !current.has(session)) return;
-    const next = new Map(current);
-    if (change) {
-      const queue = new Map(current.get(session));
-      change(queue);
-      if (queue.size) next.set(session, queue);
-      else next.delete(session);
-    } else {
-      next.delete(session);
-    }
-    pendingDeliveries.current = next;
-    setQueued(next);
-  }, []);
-
-  const withdrawQueued = useCallback(async (session: string, rowId: string, action: QueuedAction) => {
-    const item = pendingDeliveries.current.get(session)?.get(rowId);
-    if (!item || item.withdrawal) return;
-    const withdrawing = {...item, withdrawal: {action, navigation: navigation.current}};
-    updateQueue(session, queue => queue.set(rowId, withdrawing));
-    drafts.setError(session, undefined);
-    try {
-      await window.omgui.withdrawQueuedMessage(session, item.receipt);
-    } catch (error) {
-      if (pendingDeliveries.current.get(session)?.get(rowId) === withdrawing) {
-        updateQueue(session, queue => queue.set(rowId, item));
-      }
-      drafts.setError(session, explain(`Could not ${action} the queued message.`, error));
-      patchOperation(session, current => ({
-        ...current, revision: (current.revision ?? 0) + 1,
-      }));
-    }
-  }, [drafts, patchOperation, updateQueue]);
-
   const updateDraft = useCallback((session: SessionKey, draft: Draft) => {
     didSelectInitial.current = true;
     drafts.setDraft(session, draft);
   }, [drafts]);
-
-  const invalidate = useCallback((session: string) => {
-    patchOperation(session, current => ({...current, revision: (current.revision ?? 0) + 1}));
-  }, [patchOperation]);
-
-  const interruptSession = useCallback(async (session: string) => {
-    drafts.setError(session, undefined);
-    patchOperation(session, current => ({...current, interrupt: true}));
-    try {
-      await window.omgui.interrupt(session);
-    } catch (error) {
-      drafts.setError(session, explain('Could not interrupt the session.', error));
-    } finally {
-      patchOperation(session, current => ({...current, interrupt: false, revision: (current.revision ?? 0) + 1}));
-      invalidateHistory();
-    }
-  }, [drafts, patchOperation, invalidateHistory]);
-
-  const reconnectSession = useCallback(async (session: string) => {
-    drafts.setError(session, undefined);
-    patchOperation(session, current => ({...current, reconnect: true, sendFeedback: undefined}));
-    try {
-      await window.omgui.reconnectSession(session);
-    } catch (error) {
-      drafts.setError(session, explain('Could not reconnect the session.', error));
-    } finally {
-      patchOperation(session, current => ({...current, reconnect: false, revision: (current.revision ?? 0) + 1}));
-      invalidateHistory();
-    }
-  }, [drafts, patchOperation, invalidateHistory]);
-
-  const clearOutgoing = useCallback((session: string, delivered: Outgoing[]) => {
-    patchOperation(session, current => current.outgoing === delivered ? {...current, outgoing: undefined} : current);
-  }, [patchOperation]);
-
-  const finishDelivery = useCallback((session: string, submitted: Draft, result: DeliveryOutcome, outgoing: Outgoing, wasQueued = false) => {
-    let feedback: SendFeedback | undefined;
-    switch (result.state) {
-      case 'rejected':
-        drafts.restore(session, submitted);
-        feedback = {failed: true, message: `Message not sent. ${result.message} Your draft was restored.`};
-        break;
-      case 'unconfirmed':
-        feedback = {failed: true, message: `Could not confirm delivery. ${result.message} Check the conversation before sending again.`};
-        break;
-      case 'accepted':
-      case 'withdrawn':
-        break;
-    }
-    patchOperation(session, current => ({
-      ...current, revision: (current.revision ?? 0) + 1,
-      outgoing: result.state === 'accepted'
-        ? current.outgoing?.map(item => item === outgoing ? {...item, accepted: true} : item)
-        : current.outgoing?.filter(item => item !== outgoing),
-      ...(wasQueued ? {deliveryFailure: feedback ?? current.deliveryFailure} : {send: false, sendFeedback: feedback}),
-    }));
-    invalidateHistory();
-  }, [drafts, patchOperation, invalidateHistory]);
-
-  const send = useCallback(async (session: string, submitted: Draft, mode?: BusySendMode, turn?: string) => {
-    if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
-    sendingSessions.add(session);
-    const snapshot = transcripts.getSnapshot();
-    const outgoing = outgoingMessage(submitted, snapshot.id === session ? snapshot.data?.messages : undefined);
-    patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined,
-      outgoing: [...current.outgoing ?? [], outgoing]}));
-    drafts.take(session, submitted);
-    const result = await deliverDraft(session, submitted, mode, turn);
-    const active = sendingSessions.delete(session);
-    if (result.state !== 'queued') {
-      if (active) finishDelivery(session, submitted, result, outgoing);
-      return;
-    }
-    const {receipt, rowId} = result;
-    const delivery = window.omgui.awaitDelivery(session, receipt).catch((error): DeliveryOutcome => ({
-      state: 'unconfirmed', message: explain('The delivery receipt was lost.', error),
-    }));
-    if (!active) return;
-    updateQueue(session, queue => queue.set(rowId, {receipt, draft: submitted}));
-    const waiting = {...outgoing, queueId: rowId};
-    patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1,
-      outgoing: current.outgoing?.map(item => item === outgoing ? waiting : item)}));
-    invalidateHistory();
-    const outcome = await delivery;
-    const item = pendingDeliveries.current.get(session)?.get(rowId);
-    if (!item) return;
-    updateQueue(session, queue => queue.delete(rowId));
-    if (outcome.state === 'withdrawn' && item.withdrawal?.action === 'edit') {
-      drafts.restore(session, item.draft);
-      if (navigation.current === item.withdrawal.navigation) focusEditor();
-    }
-    finishDelivery(session, item.draft, outcome, waiting, true);
-  }, [sendingSessions, transcripts, patchOperation, drafts, finishDelivery, updateQueue, invalidateHistory, focusEditor]);
 
   const start = useCallback(async (sendDraft: boolean) => {
     if (!harness || launching.current) return;
@@ -711,7 +534,7 @@ export function Workspace() {
     if (submitted) drafts.take(null, submitted);
     drafts.setError(null, undefined);
     const outgoing = submitted ? [outgoingMessage(submitted)] : undefined;
-    patchOperation(null, current => ({...current, outgoing, sendFeedback: undefined}));
+    launch({outgoing, sendFeedback: undefined});
     setStarting(true);
     try {
       const choices = sessionLaunchChoices(harness, newProject);
@@ -730,7 +553,7 @@ export function Workspace() {
           const message = result.status === 'project-repaired'
             ? 'Project folder updated. Review the new folder, then start or send again.'
             : submitted ? 'Session not started. Your message remains in the draft.' : 'Session not started.';
-          patchOperation(null, current => ({...current, sendFeedback: {message}}));
+          launch({sendFeedback: {message}});
           focusEditor();
         }
         return;
@@ -746,21 +569,21 @@ export function Workspace() {
     } catch (error) {
       if (submitted) {
         drafts.restore(null, submitted);
-        patchOperation(null, current => ({...current, sendFeedback: {failed: true,
-          message: explain('Session did not start. Your message was not sent.', error)}}));
+        launch({sendFeedback: {failed: true,
+          message: explain('Session did not start. Your message was not sent.', error)}});
       } else {
         drafts.setError(null, explain('Could not start the session.', error));
       }
       if (navigation.current === request) focusEditor();
     } finally {
       launching.current = false;
-      patchOperation(null, current => ({...current, outgoing: undefined}));
+      launch({outgoing: undefined});
       setStarting(false);
     }
-  }, [harness, drafts, patchOperation, newProject, focusEditor, select, invalidateHistory, loadProjects, send]);
+  }, [harness, drafts, launch, newProject, focusEditor, select, invalidateHistory, loadProjects, send]);
 
-  const pinSession = useCallback((session: string, pinned: boolean) => changePin('session', session, pinned), [changePin]);
-  const pinProject = useCallback((project: string, pinned: boolean) => changePin('project', project, pinned), [changePin]);
+  const pinSession = useCallback(async (session: string, pinned: boolean) => { await changePin('session', session, pinned); }, [changePin]);
+  const pinProject = useCallback(async (project: string, pinned: boolean) => { await changePin('project', project, pinned); }, [changePin]);
   const projectChanged = useCallback((project: string, renamedTo?: string) => {
     setExpanded(current => {
       const wasOpen = current.get(project);
@@ -779,13 +602,7 @@ export function Workspace() {
   }, [invalidateHistory, loadPins, loadProjects]);
 
   const clearSession = useCallback((session: string) => {
-    sendingSessions.delete(session);
-    updateQueue(session);
-    setOperations(current => {
-      const next = new Map(current);
-      next.delete(session);
-      return next;
-    });
+    operations.clear(session);
     setCreated(current => current?.id === session ? undefined : current);
     setPins(current => {
       if (!current?.has(session)) return current;
@@ -796,7 +613,7 @@ export function Workspace() {
     drafts.clear(session);
     if (selection.current === session) select(null);
     sessionChanges.publish({resync: false, changed: [], removed: [session]});
-  }, [sendingSessions, updateQueue, drafts, select, sessionChanges]);
+  }, [operations, drafts, select, sessionChanges]);
 
   const sessionForked = useCallback((session: string) => {
     select(session);
@@ -843,12 +660,9 @@ export function Workspace() {
   const sendCurrent = useCallback((mode?: BusySendMode, turn?: string) => {
     if (id) void send(id, drafts.getSnapshot(id).draft, mode, turn);
   }, [id, drafts, send]);
-  const sendBlocked = useCallback((reason?: string) => {
-    patchOperation(id, current => ({...current, deliveryFailure: undefined,
-      sendFeedback: reason ? {failed: true, message: `Message not sent. ${reason} Your draft is unchanged.`} : undefined}));
-  }, [id, patchOperation]);
-  const reconnect = useCallback(() => { if (id) void reconnectSession(id); }, [id, reconnectSession]);
-  const interrupt = useCallback(() => { if (id) void interruptSession(id); }, [id, interruptSession]);
+  const sendBlocked = useCallback((reason?: string) => operations.blocked(id, reason), [id, operations]);
+  const reconnect = useCallback(() => { if (id) void control(id, 'reconnect'); }, [id, control]);
+  const interrupt = useCallback(() => { if (id) void control(id, 'interrupt'); }, [id, control]);
   const answer = useCallback(async (decision: string, values: string[], reason: string) => {
     if (!id) return;
     await window.omgui.answer(id, decision, values, reason);
@@ -857,64 +671,53 @@ export function Workspace() {
   }, [id, invalidate, invalidateHistory]);
 
   // Profile buttons run through the same renderer actions as the workspace's own controls.
-  actionHost.current = {
-    beginButtonRun: actionSession.begin,
-    endButtonRun: actionSession.end,
-    openTile: tile => workbench.current?.openTile(tile),
-    closeTile: tile => workbench.current?.closeTile(tile),
-    focusTile: tile => { workbench.current?.focusTile(tile); },
-    closeActiveTile: () => workbench.current?.closeActiveTile(),
-    maximizeActivePane: () => workbench.current?.maximizeActivePane(),
-    resetLayout: () => workbench.current?.resetLayout(),
-    runLayoutCommand: command => workbench.current?.runLayoutCommand(command),
-    newSession: () => {
-      actionSession.move(null);
-      runWorkspaceCommand('session.new');
-    },
-    stepSession: direction => {
-      const current = actionSession.resolve(id);
-      const destination = direction === 'next' ? nextVisibleSession(sections, current) : previousVisibleSession(sections, current);
-      actionSession.move(destination);
-      if (destination !== undefined) select(destination);
-    },
-    stepProject: direction => {
-      const destination = stepProjectSession(sections, actionSession.resolve(id), direction === 'next');
-      actionSession.move(destination);
-      if (destination !== undefined) select(destination);
-    },
-    interruptSession: async () => {
-      const session = actionSession.resolve(id);
-      if (!session) throw new Error('No active session to interrupt.');
-      await interruptSession(session);
-    },
-    focusComposer: focusEditor,
-    focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
-    toggleSessionPin: async () => {
-      const session = actionSession.resolve(id);
-      if (!session) throw new Error('No active session to pin.');
-      await changePin('session', session, !pins?.has(session));
-    },
-    showKeymap: () => runWorkspaceCommand('keymap.show'),
-    openPage,
-    insertDraft: text => {
-      if (!text) return;
-      const session = actionSession.resolve(id);
-      const {draft} = drafts.getSnapshot(session);
-      updateDraft(session, changeDraftText(draft, draft.text + text));
-      focusEditor();
-    },
-    sendPrompt: async text => {
-      const session = await actionSession.promptTarget(id, () => {
-        if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
-        return start(false);
-      });
-      await send(session, {...emptyDraft, text});
-    },
-    selectTheme: theme => editTheme({kind: 'select', id: theme}),
-    setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
-    switchProfile,
-    copyText: text => navigator.clipboard.writeText(text),
-  };
+  function createActionHost(): Omit<RendererActionHost, 'notify' | 'runShell'> {
+    const target = createActionSession(id);
+    return {
+      openTile: tile => workbench.current?.openTile(tile),
+      closeTile: tile => workbench.current?.closeTile(tile),
+      focusTile: tile => { workbench.current?.focusTile(tile); },
+      closeActiveTile: () => workbench.current?.closeActiveTile(),
+      maximizeActivePane: () => workbench.current?.maximizeActivePane(),
+      resetLayout: () => workbench.current?.resetLayout(),
+      runLayoutCommand: command => workbench.current?.runLayoutCommand(command),
+      navigate: command => target.move(runWorkspaceCommand(command, command === 'session.new' ? null : target.resolve())),
+      interruptSession: async () => {
+        const session = target.resolve();
+        if (!session) return 'No active session to interrupt.';
+        return control(session, 'interrupt');
+      },
+      focusComposer: focusEditor,
+      focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
+      toggleSessionPin: async () => {
+        const session = target.resolve();
+        if (!session) return 'No active session to pin.';
+        // A prior step may already have changed the pin captured at the start of this run.
+        const pinned = (await window.omgui.listSessionPins()).includes(session);
+        return changePin('session', session, !pinned);
+      },
+      showKeymap: () => runWorkspaceCommand('keymap.show'),
+      openPage,
+      insertDraft: text => {
+        if (!text) return;
+        const session = target.resolve();
+        const {draft} = drafts.getSnapshot(session);
+        updateDraft(session, changeDraftText(draft, draft.text + text));
+        focusEditor();
+      },
+      sendPrompt: async text => {
+        const session = await target.promptTarget(() => {
+          if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
+          return start(false);
+        });
+        return send(session, {...emptyDraft, text});
+      },
+      selectTheme: theme => editTheme({kind: 'select', id: theme}),
+      setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
+      switchProfile: slug => profilesStore().edit(() => switchProfile(slug)),
+      copyText: text => navigator.clipboard.writeText(text),
+    };
+  }
 
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
@@ -957,7 +760,7 @@ export function Workspace() {
     },
     busyMessageMode,
     send: sendCurrent,
-    queued: id ? queued.get(id) : undefined,
+    queued: operation?.queued,
     withdrawQueued,
     sendBlocked, reconnect, interrupt, answer,
     commandSearch: <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
@@ -986,6 +789,101 @@ export function Workspace() {
     projectPins, revision: projectsRevision, onPinProject: pinProject,
     onSelectSession: select, onNewInProject: newInProject, onProjectChanged: projectChanged,
   };
+  const conversation = (tile: 'chat' | 'composer' | 'decisions') =>
+    ({visible, detached}: TileView) => <ConversationTile tile={tile} visible={visible} detached={detached} />;
+  const projectTool = (tile: keyof typeof projectPanels) =>
+    ({detached}: TileView) => <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />;
+  const jam = (tile: 'jam' | 'jam.board' | 'jam.graph') => () => <JamPanel tile={tile} sessionId={id} />;
+  // Visibility belongs to the workbench: see each tile's lifecycle in tiling/catalog.ts.
+  const tiles: TileRenderers = {
+    sidebar: () => <Sidebar {...sidebarProps} />,
+    chat: conversation('chat'),
+    composer: conversation('composer'),
+    decisions: conversation('decisions'),
+    notes: () => <NotesPanel project={active?.project ?? null} closeRequest={notesCloseRequest} />,
+    files: projectTool('files'),
+    // Hiding the terminal unmounts it, and its cleanup stops the shell.
+    terminal: view => view.shown && projectTool('terminal')(view),
+    diff: projectTool('diff'),
+    'process-manager': ({shown, detached}) => <ProcessManagerTile isVisible={shown} isDetached={detached} />,
+    surfaces: ({shown, detached}) => <SurfacesTile sessionId={id} isVisible={shown} isDetached={detached} />,
+    usage: () => <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>,
+    'screen.updates': () => <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>,
+    appearance: () => <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>,
+    'screen.models': ({detached}) => <ModelsScreen session={id} isDetached={detached} project={newProject}
+      harness={id ? active?.harness ?? null : harness}
+      onOpenAccounts={() => changePage({name: 'Settings', accounts: true})} />,
+    'screen.agents': () => <AgentDefinitionsScreen session={id} />,
+    'screen.workflows': () => <WorkflowsScreen session={id} project={newProject} harness={id ? active?.harness ?? null : harness} />,
+    'screen.sessions': () => (
+      <SessionsScreen
+        history={history}
+        rows={visibleRows}
+        hasDelegated={hasDelegated}
+        showDelegated={showDelegated}
+        onShowDelegated={setShowDelegated}
+        pins={pins}
+        activeSessionId={id}
+        onSelectSession={select}
+        onNewSession={newSession}
+        onPinSession={pinSession}
+        onSessionChanged={sessionChanged}
+        onRefresh={refreshHistory}
+      />
+    ),
+    'screen.projects': () => <ProjectsScreen {...projectsProps} />,
+    jam: jam('jam'),
+    'jam.board': jam('jam.board'),
+    'jam.graph': jam('jam.graph'),
+    agents: ({shown}) => <LiveAgentsPanel sessionId={id} shown={shown} onSelectSession={select} />,
+    jobs: ({shown}) => <BackgroundJobsPanel sessionId={id} shown={shown} />,
+    'session-activity': ({shown}) => (
+      <SessionActivityPanel sessionId={id} shown={shown} sessions={activitySessions}
+        onOpenTimeline={activateSession} onJumpToChat={jumpToActivitySource}
+        onOpenDecisions={() => workbench.current?.openTile('decisions')} />
+    ),
+    session: ({shown}) => (
+      <SessionTreePanel
+        sessionId={id}
+        shown={shown}
+        onSelectSession={select}
+        onForked={sessionForked}
+        onRewound={(rewoundSessionId, result) => {
+          if (result.draft) {
+            if (result.status === 'recovery') {
+              updateDraft(null, {...emptyDraft, text: result.draft});
+              select(null, active?.project ?? undefined);
+            } else {
+              updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
+              invalidate(rewoundSessionId);
+              focusEditor();
+            }
+          } else {
+            invalidate(rewoundSessionId);
+          }
+          invalidateHistory();
+        }}
+      />
+    ),
+    btw: ({shown}) => <SideQuestionsPanel sessionId={id} shown={shown} />,
+    harnesses: ({shown}) => <HarnessesPanel shown={shown} />,
+    profiles: () => (
+      <ProfilesPanel
+        switchProfile={switchProfile}
+        applyLayout={applyProfileLayout}
+        currentLayout={currentProfileLayout}
+        openTile={target => workbench.current?.openTile(target)}
+        openTemplates={name => { window.focus(); setTemplateName(name); }}
+        toggleLayoutLock={() => workbench.current?.runLayoutCommand('layout.lock.toggle')}
+      />
+    ),
+    buttons: () => <ButtonsPanel run={runButton} />,
+    peers: () => <PeersTile screen={false} onSessionForked={sessionForked} />,
+    'screen.peers': () => <PeersTile screen onSessionForked={sessionForked} />,
+    'remote-shell': () => <RemoteShellPanel />,
+    tools: ({detached}) => <section className="standalone-tools" aria-label="Tools"><ToolsPanel detached={detached} /></section>,
+    sandbox: ({detached}) => <section className="standalone-sandbox tools-panel" aria-label="Sandbox"><SandboxPanel detached={detached} /></section>,
+  };
   const workbenchView = (
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
@@ -995,111 +893,15 @@ export function Workspace() {
         sessionsPicker={projectsOpen || tileAuthor || shortcutsOpen ? undefined : sessionsPicker}
         composerActions={composerActions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
-        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
-          : tile === 'notes' ? <NotesPanel project={active?.project ?? null} closeRequest={notesCloseRequest} />
-          : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>
-          : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
-          : tile === 'surfaces' ? <SurfacesTile sessionId={id} isVisible={visible.has(tile)} isDetached={detached} />
-          : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
-          : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
-          : tile === 'screen.models' ? <ModelsScreen session={id} isDetached={detached} visible={visible.has(tile)}
-              project={newProject}
-              harness={id ? active?.harness ?? null : harness}
-              onOpenAccounts={() => changePage({name: 'Settings', accounts: true})} />
-          : tile === 'screen.agents' ? <AgentDefinitionsScreen session={id} visible={visible.has(tile)} />
-          : tile === 'screen.workflows' ? <WorkflowsScreen session={id} visible={visible.has(tile)}
-              project={newProject}
-              harness={id ? active?.harness ?? null : harness} />
-          : tile === 'screen.sessions' ? (
-            <SessionsScreen
-              history={history}
-              rows={visibleRows}
-              hasDelegated={hasDelegated}
-              showDelegated={showDelegated}
-              onShowDelegated={setShowDelegated}
-              pins={pins}
-              activeSessionId={id}
-              onSelectSession={select}
-              onNewSession={newSession}
-              onPinSession={pinSession}
-              onSessionChanged={sessionChanged}
-              onRefresh={refreshHistory}
-            />
-          )
-          : tile === 'screen.projects' ? <ProjectsScreen {...projectsProps} />
-          : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
-            ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
-          : tile === 'agents'
-            ? <LiveAgentsPanel sessionId={id} shown={visible.has(tile)} onSelectSession={select} />
-          : tile === 'jobs'
-            ? <BackgroundJobsPanel sessionId={id} shown={visible.has(tile)} />
-          : tile === 'session-activity'
-            ? visible.has(tile) && <SessionActivityPanel sessionId={id} shown={true} sessions={activitySessions}
-                onOpenTimeline={activateSession} onJumpToChat={jumpToActivitySource}
-                onOpenDecisions={() => workbench.current?.openTile('decisions')} />
-          : tile === 'session'
-            ? (
-              <SessionTreePanel
-                sessionId={id}
-                shown={visible.has(tile)}
-                onSelectSession={select}
-                onForked={sessionForked}
-                onRewound={(rewoundSessionId, result) => {
-                  if (result.draft) {
-                    if (result.status === 'recovery') {
-                      updateDraft(null, {...emptyDraft, text: result.draft});
-                      select(null, active?.project ?? undefined);
-                    } else {
-                      updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
-                      invalidate(rewoundSessionId);
-                      focusEditor();
-                    }
-                  } else {
-                    invalidate(rewoundSessionId);
-                  }
-                  invalidateHistory();
-                }}
-              />
-            )
-          : tile === 'btw'
-            ? <SideQuestionsPanel sessionId={id} shown={visible.has(tile)} />
-          : tile === 'harnesses'
-            ? <HarnessesPanel shown={visible.has(tile)} />
-          : tile === 'profiles'
-            ? (
-              <ProfilesPanel
-                shown={visible.has(tile)}
-                switchProfile={switchProfile}
-                applyLayout={applyProfileLayout}
-                currentLayout={currentProfileLayout}
-                openTile={target => workbench.current?.openTile(target)}
-                openTemplates={name => { window.focus(); setTemplateName(name); }}
-                toggleLayoutLock={() => workbench.current?.runLayoutCommand('layout.lock.toggle')}
-              />
-            )
-          : tile === 'buttons'
-            ? <ButtonsPanel shown={visible.has(tile)} run={runButton} />
-          : tile === 'peers'
-            ? <PeersTile screen={false} shown={visible.has(tile)} onSessionForked={sessionForked} />
-          : tile === 'screen.peers'
-            ? <PeersTile screen shown={visible.has(tile)} onSessionForked={sessionForked} />
-          : tile === 'remote-shell'
-            ? <RemoteShellPanel shown={visible.has(tile)} />
-          : tile === 'tools'
-            ? <section className="standalone-tools" aria-label="Tools"><ToolsPanel shown={visible.has(tile)} detached={detached} /></section>
-          : tile === 'sandbox'
-            ? <section className="standalone-sandbox tools-panel" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
-          : tile === 'files' || tile === 'terminal' || tile === 'diff'
-            ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />
-          : <ConversationTile tile={tile} visible={visible} detached={detached} />}
+        tiles={tiles}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
   );
   return (
     <div className="workspace">
-      <ConversationTilesProvider options={conversationOptions} changes={sessionChanges}>
-        {workbenchView}
-      </ConversationTilesProvider>
+      <SessionFeed value={sessionChanges}>
+        <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+      </SessionFeed>
       {page && (page.name === 'Settings' || page.name === 'Configs' ? (
         <Dialog ref={workspacePage} aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
           onOpenChange={open => { if (!open) changePage(null); }}>

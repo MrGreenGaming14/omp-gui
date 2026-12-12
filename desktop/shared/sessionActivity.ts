@@ -1,5 +1,8 @@
 import type {FullOutputRef, Transcript} from './api';
-import {parseFullOutputRef, parseSessionId, parseTranscript, type Request} from './ipc';
+import {parseFullOutputRef, parseTranscript, parseTranscriptMessages} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
+import {int, isInt, isPlainRecord, nonBlankInput, nullableString} from './validation';
 import {isTimelineRevision, type TimelineUpdate} from './sessionTimeline';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
@@ -194,31 +197,10 @@ export interface SessionActivityApi {
   harnessesResetExecutable(id: string): Promise<HarnessesOverview>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof SessionActivityApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
+const request = requestsFor<SessionActivityApi>();
 
 export function parseNodeId(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-    throw new TypeError('Invalid node ID');
-  }
-  return value;
+  return int(value, 1, Number.MAX_SAFE_INTEGER, 'node ID');
 }
 
 function parseHarnessId(value: unknown): string {
@@ -228,12 +210,12 @@ function parseHarnessId(value: unknown): string {
   return value;
 }
 
-function parseBtwQuestion(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > SESSION_ACTIVITY_MAX_QUESTION_LENGTH ||
-      value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) {
-    throw new TypeError('Invalid side question');
-  }
-  return value;
+function sessionNode([id, nodeId]: readonly unknown[]): [string, number] {
+  return [parseSessionId(id), parseNodeId(nodeId)];
+}
+
+function harnessArg([id]: readonly unknown[]): [string] {
+  return [parseHarnessId(id)];
 }
 
 function parseBtwRecordId(value: unknown): string | null {
@@ -245,42 +227,23 @@ function parseBtwRecordId(value: unknown): string | null {
   return value;
 }
 
-
 export const sessionActivityRequests = {
   sessionActivity: request('sessionActivity', 1, ([id]): [string] => [parseSessionId(id)]),
+  sessionAgentTranscript: request('sessionAgentTranscript', 2, sessionNode),
+  sessionAgentTranscriptPreview: request('sessionAgentTranscriptPreview', 2, sessionNode),
+  sessionAgentDetach: request('sessionAgentDetach', 2, sessionNode),
+  sessionJobStop: request('sessionJobStop', 2, sessionNode),
   sessionTimeline: request('sessionTimeline', 2, ([id, revision]): [string, string | null] => {
     if (revision !== null && !isTimelineRevision(revision)) throw new TypeError('Invalid Session Activity revision');
     return [parseSessionId(id), revision];
   }),
-  sessionAgentTranscript: request('sessionAgentTranscript', 2, ([id, nodeId]): [string, number] => [
-    parseSessionId(id),
-    parseNodeId(nodeId),
-  ]),
-  sessionAgentTranscriptPreview: request('sessionAgentTranscriptPreview', 2, ([id, nodeId]): [string, number] => [
-    parseSessionId(id),
-    parseNodeId(nodeId),
-  ]),
-  sessionAgentDetach: request('sessionAgentDetach', 2, ([id, nodeId]): [string, number] => [
-    parseSessionId(id),
-    parseNodeId(nodeId),
-  ]),
-  sessionJobStop: request('sessionJobStop', 2, ([id, nodeId]): [string, number] => [
-    parseSessionId(id),
-    parseNodeId(nodeId),
-  ]),
   sessionTree: request('sessionTree', 1, ([id]): [string] => [parseSessionId(id)]),
-  sessionTreeFork: request('sessionTreeFork', 2, ([id, nodeId]): [string, number] => [
-    parseSessionId(id),
-    parseNodeId(nodeId),
-  ]),
-  sessionTreeRewind: request('sessionTreeRewind', 2, ([id, nodeId]): [string, number] => [
-    parseSessionId(id),
-    parseNodeId(nodeId),
-  ]),
+  sessionTreeFork: request('sessionTreeFork', 2, sessionNode),
+  sessionTreeRewind: request('sessionTreeRewind', 2, sessionNode),
   sessionBtw: request('sessionBtw', 1, ([id]): [string] => [parseSessionId(id)]),
   sessionBtwAsk: request('sessionBtwAsk', 3, ([id, question, recordId]): [string, string, string | null] => [
     parseSessionId(id),
-    parseBtwQuestion(question),
+    nonBlankInput(question, SESSION_ACTIVITY_MAX_QUESTION_LENGTH, 'side question'),
     parseBtwRecordId(recordId),
   ]),
   sessionBtwCancel: request('sessionBtwCancel', 2, ([id, recordId]): [string, string | null] => [
@@ -288,17 +251,13 @@ export const sessionActivityRequests = {
     parseBtwRecordId(recordId),
   ]),
   harnessesOverview: request('harnessesOverview', 0, (): [] => []),
-  harnessesSetDefault: request('harnessesSetDefault', 1, ([id]): [string] => [parseHarnessId(id)]),
-  harnessesChooseExecutable: request('harnessesChooseExecutable', 1, ([id]): [string] => [parseHarnessId(id)]),
-  harnessesResetExecutable: request('harnessesResetExecutable', 1, ([id]): [string] => [parseHarnessId(id)]),
+  harnessesSetDefault: request('harnessesSetDefault', 1, harnessArg),
+  harnessesChooseExecutable: request('harnessesChooseExecutable', 1, harnessArg),
+  harnessesResetExecutable: request('harnessesResetExecutable', 1, harnessArg),
 };
 
 function optionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
-}
-
-function nullableString(value: unknown): value is string | null {
-  return value === null || typeof value === 'string';
 }
 
 function optionalInt(value: unknown): value is number | undefined {
@@ -454,6 +413,10 @@ export function parseAgentTranscriptPayload(json: string): AgentTranscriptPayloa
   };
 }
 
+export function parseAgentTranscriptPreview(json: string): Transcript['messages'] {
+  return parseTranscriptMessages(JSON.parse(json));
+}
+
 function isTreeRowKind(value: unknown): value is SessionTreeRowKind {
   return value === 'session' || value === 'forkPoint' || value === 'turn';
 }
@@ -467,12 +430,12 @@ export function parseSessionTreeSnapshot(json: string): SessionTreeSnapshot {
     currentId: parseSessionId(parsed.currentId),
     rows: parsed.rows.map((row, index) => {
       if (!isPlainRecord(row) || typeof row.rowId !== 'string' || !isTreeRowKind(row.kind) ||
-          typeof row.depth !== 'number' || !Number.isInteger(row.depth) || row.depth < 0 ||
+          !isInt(row.depth) ||
           typeof row.label !== 'string' || !optionalString(row.harness) ||
           typeof row.delegated !== 'boolean' || typeof row.isCurrent !== 'boolean' ||
           typeof row.onPath !== 'boolean' || typeof row.hasChildren !== 'boolean' ||
-          (row.turnNodeId !== undefined && (!Number.isSafeInteger(row.turnNodeId) || (row.turnNodeId as number) < 1)) ||
-          (row.seq !== undefined && (typeof row.seq !== 'number' || !Number.isSafeInteger(row.seq) || row.seq < 0))) {
+          (row.turnNodeId !== undefined && !isInt(row.turnNodeId, 1, Number.MAX_SAFE_INTEGER)) ||
+          (row.seq !== undefined && !isInt(row.seq, 0, Number.MAX_SAFE_INTEGER))) {
         throw new TypeError(`Invalid session tree row at index ${index}`);
       }
       return {
@@ -486,7 +449,7 @@ export function parseSessionTreeSnapshot(json: string): SessionTreeSnapshot {
         isCurrent: row.isCurrent,
         onPath: row.onPath,
         hasChildren: row.hasChildren,
-        ...(row.turnNodeId === undefined ? {} : {turnNodeId: row.turnNodeId as number}),
+        ...(row.turnNodeId === undefined ? {} : {turnNodeId: row.turnNodeId}),
         ...(row.seq === undefined ? {} : {seq: row.seq}),
       };
     }),

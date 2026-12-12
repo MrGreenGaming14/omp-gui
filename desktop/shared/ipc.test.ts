@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { SessionRow } from './api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionChanges, parseSessionRows, parseStoredLayout, parseTileNode,
-  parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
+  bridgeRequests, parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 import { MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES } from './promptFiles';
@@ -71,7 +71,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
     [requests.loadLayout, ['/tmp/layout.json']],
     [requests.saveLayout, [{}, '/tmp/layout.json']],
-    [requests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
+    [bridgeRequests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
     [requests.userTiles, [null, '/tmp/tile-store']],
     [requests.userTilePreview, ['fn view(s, c) { 0 }', true, '/tmp/tile-store']],
     [requests.saveUserTile, [{}, '/tmp/tile-store']],
@@ -136,7 +136,7 @@ test('opens only a granted tile window and consumes that grant once', () => {
   assert.equal(policy.take({ ...blankPopup, frameName }, 2), null);
   const expired = policy.authorize('chat', 'too-old', 3);
   assert.equal(policy.take({ ...blankPopup, frameName: expired }, 10_000), null);
-  assert.throws(() => requests.authorizeTileWindow.parse(['../sidebar']), /Invalid desktop tile/);
+  assert.throws(() => bridgeRequests.authorizeTileWindow.parse(['../sidebar']), /Invalid desktop tile/);
 });
 
 test('denies alternate popup targets, dangerous options and form or download windows even with a grant', () => {
@@ -557,7 +557,7 @@ test('a user tile instance survives storage and can use the existing one-time po
   };
   assert.deepEqual(requests.saveLayout.parse([withTile]), [withTile]);
   assert.deepEqual(parseStoredLayout(Buffer.from(JSON.stringify(withTile))), withTile);
-  const [tile] = requests.authorizeTileWindow.parse([instance]);
+  const [tile] = bridgeRequests.authorizeTileWindow.parse([instance]);
   const policy = tileWindowPolicy();
   const frameName = policy.authorize(tile, 'nonce', 0);
   assert.equal(policy.take({ ...blankPopup, frameName }, 1), instance);
@@ -571,7 +571,7 @@ test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', (
     `${instance}\n`, instance.replace('4000', 'ABCD'), 'user:counter:1', instance.replace('counter', 'other:counter'),
   ]) {
     assert.throws(() => requests.runUserTile.parse([id, null, null, tileRevision]), /Invalid user tile instance/);
-    if (id !== 'chat') assert.throws(() => requests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
+    if (id !== 'chat') assert.throws(() => bridgeRequests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
   }
   assert.throws(() => requests.runUserTile.parse([instance, '../other', null, tileRevision]), /Invalid session ID/);
   assert.throws(() => requests.runUserTile.parse([instance, null, null, '42']), /Invalid user tile revision/);
@@ -673,20 +673,20 @@ test('rejects malformed or unbounded tile views before forwarding them', () => {
 });
 
 test('detached gesture requests carry only an allowlisted tile action', () => {
-  assert.deepEqual(requests.detachedGesture.parse(['surfacesOpenFile']), ['surfacesOpenFile']);
-  assert.deepEqual(requests.detachedGesture.parse(['peersAnswerRemoteDecision']), ['peersAnswerRemoteDecision']);
+  assert.deepEqual(bridgeRequests.detachedGesture.parse(['surfacesOpenFile']), ['surfacesOpenFile']);
+  assert.deepEqual(bridgeRequests.detachedGesture.parse(['peersAnswerRemoteDecision']), ['peersAnswerRemoteDecision']);
   for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfaceOpenFile', '', null, 1]) {
-    assert.throws(() => requests.detachedGesture.parse([action]), /Invalid detached gesture action/);
+    assert.throws(() => bridgeRequests.detachedGesture.parse([action]), /Invalid detached gesture action/);
   }
-  assert.throws(() => requests.detachedGesture.parse(['surfacesOpenFile', 'extra']), /expects 1 arguments/);
+  assert.throws(() => bridgeRequests.detachedGesture.parse(['surfacesOpenFile', 'extra']), /expects 1 arguments/);
 });
 
 test('notes close IPC accepts only correlated decisions and explicit readiness', () => {
   assert.deepEqual(requests.answerNotesClose.parse([1, 'cancel']), [1, 'cancel']);
-  assert.deepEqual(requests.notesCloseReady.parse([false]), [false]);
+  assert.deepEqual(bridgeRequests.notesCloseReady.parse([false]), [false]);
   for (const id of [null, '1', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => requests.answerNotesClose.parse([id, 'allow']), /Invalid notes close answer/);
   }
   assert.throws(() => requests.answerNotesClose.parse([1, 'save']), /Invalid notes close answer/);
-  assert.throws(() => requests.notesCloseReady.parse([1]), /Invalid notes close readiness/);
+  assert.throws(() => bridgeRequests.notesCloseReady.parse([1]), /Invalid notes close readiness/);
 });

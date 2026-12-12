@@ -1,6 +1,14 @@
 import type {BrowserWindow} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {AsyncApi, SessionChangesMessage} from '../shared/ipc';
+import type {Request} from '../shared/request';
 
-/** Registers an operation behind the main renderer's sender and argument checks. */
-export type DesktopHandle = <Args extends unknown[]>(request: Request<Args>,
-  run: (window: BrowserWindow, ...args: Args) => Promise<unknown>) => void;
+type Invocations = AsyncApi & {
+  toggleFastRefresh(): Promise<void>;
+  sessionChangesSnapshot(): Promise<SessionChangesMessage>;
+};
+
+/** Infer the result from the request channel, never from the handler. */
+export type DesktopHandle = <Name extends keyof Invocations, Args extends unknown[]>(
+  request: Request<Args, Name>,
+  run: (window: BrowserWindow, ...args: Args) => ReturnType<Invocations[NoInfer<Name>]>,
+) => void;

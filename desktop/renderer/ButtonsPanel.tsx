@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useMemo, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -20,7 +20,7 @@ import {ProfileButtonBar} from './ProfileButtons';
 import {
   BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons,
 } from './profilesModel';
-import {profilesStore, useProfiles} from './profilesStore';
+import {profilesStore, useProfileEditor} from './profilesStore';
 import './profiles.css';
 
 type SourceKind = 'steps' | 'script' | 'file';
@@ -90,44 +90,36 @@ function draftError(draft: ButtonDraft): string | undefined {
 }
 
 interface ButtonsPanelProps {
-  shown: boolean;
   run: (button: ProfileButton) => void;
 }
 
 /** Runs the active profile's bars and edits its buttons and bars. */
-export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
-  const {snapshot, error: loadError, loading} = useProfiles();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
-  const [draft, setDraft] = useState<ButtonDraft>();
+export function ButtonsPanel({run}: ButtonsPanelProps) {
+  const {snapshot, error, loading, busy, notice, setError, mutate} = useProfileEditor();
+  const [drafts, setDrafts] = useState(() => new Map<string, ButtonDraft>());
   const [barId, setBarId] = useState('');
   const [barPlace, setBarPlace] = useState<ProfilePlace>('topbar');
 
-  useEffect(() => {
-    if (shown) void profilesStore().refresh();
-  }, [shown]);
-
   const active = snapshot?.active ?? null;
+  const draft = active && drafts.get(active.slug);
   const unassigned = useMemo(() => active ? unassignedButtons(active.bars, active.buttons) : [], [active]);
   const shortcutNotices = useMemo(
     () => active ? buttonShortcuts(active.buttons, navigator.platform, active.origin).notices : [],
     [active],
   );
 
-  const mutate = async (work: () => Promise<string>) => {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      setNotice(await work());
-    } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
+  function setDraft(next: ButtonDraft | undefined | ((current: ButtonDraft) => ButtonDraft)) {
+    if (!active) return;
+    setDrafts(previous => {
+      const current = previous.get(active.slug);
+      const value = typeof next === 'function' ? current && next(current) : next;
+      if (current === value) return previous;
+      const updated = new Map(previous);
+      if (value) updated.set(active.slug, value);
+      else updated.delete(active.slug);
+      return updated;
+    });
+  }
 
   const saveDraft = () => {
     if (!draft) return;
@@ -185,11 +177,11 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
 
   const removeBar = (id: string) => void mutate(async () => {
     profilesStore().set(await window.omgui.profilesSaveBar({kind: 'remove', id}));
-    setDraft(current => current && {...current, bars: current.bars.filter(bar => bar !== id)});
+    setDraft(current => ({...current, bars: current.bars.filter(bar => bar !== id)}));
     return `Removed bar “${id}”.`;
   });
 
-  const edit = (change: Partial<ButtonDraft>) => setDraft(current => current && {...current, ...change});
+  const edit = (change: Partial<ButtonDraft>) => setDraft(current => ({...current, ...change}));
   const addStep = () => {
     const step = draft?.stepInput.trim();
     if (draft && step) edit({steps: [...draft.steps, step], stepInput: ''});
@@ -216,8 +208,8 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
         </HStack>
       </HStack>
 
-      {(error || loadError) && <Banner status="error" container="section" role="alert" collapsible={false}
-        title="Button error" description={error ?? loadError} />}
+      {error && <Banner status="error" container="section" role="alert" collapsible={false}
+        title="Button error" description={error} />}
       {notice && <Banner status="info" container="section" role="status" collapsible={false} title={notice} />}
       {shortcutNotices.length > 0 && <Banner status="warning" container="section" role="status" collapsible={false}
         title="Some button shortcuts are inactive" description={shortcutNotices.join('; ')} />}
@@ -317,13 +309,13 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
                     {draft.steps.length > 0 && (
                       <List aria-label="Button steps" edge="flush" density="compact" hasDividers>
                         {draft.steps.map((step, index) => {
-                          const result = mapButtonStep(step);
+                          const result = mapButtonStep(step, index, active.origin);
                           return (
                             <ListItem key={`${index}:${step}`}
                               label={<Text type="code" className="buttons-step-code">{step}</Text>}
-                              description={result.mappable
-                                ? result.action.kind === 'shell' ? 'Runs after confirmation in the host shell.' : undefined
-                                : `Can't run here: ${result.reason}`}
+                              description={'reason' in result
+                                ? `Can't run here: ${result.reason}`
+                                : result.shell ? 'Runs after confirmation in the host shell.' : undefined}
                               endContent={<HStack gap={1} vAlign="center">
                                 <Button label="Up" size="sm" variant="ghost" isDisabled={busy || index === 0}
                                   onClick={() => moveStep(index, index - 1)} />

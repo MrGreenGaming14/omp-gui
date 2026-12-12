@@ -36,7 +36,7 @@ export function SideQuestionsPanel(props: SideQuestionsProps) {
 
 function SideQuestionsContent({sessionId, shown}: SideQuestionsProps) {
   const {current, refresh, updateSnapshot} =
-    useSessionSnapshot(sessionId, shown, loadBtw, 'all', pollBtw);
+    useSessionSnapshot(sessionId, shown, loadBtw, 'selected', pollBtw);
   const [question, setQuestion] = useState('');
   const [followUps, setFollowUps] = useState<Readonly<Record<string, string>>>({});
   const [askingTarget, setAskingTarget] = useState<string>();

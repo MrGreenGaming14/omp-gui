@@ -75,3 +75,82 @@ fn files_on_disk() {
     }
     assert!(!tmp.path().join("agent/x.md").exists());
 }
+
+#[test]
+fn routing_matches_editor_order_and_parse_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("agents");
+    std::fs::create_dir(&dir).unwrap();
+    for (file, text) in [
+        ("a.md.disabled", "---\r\nname: scout\r\n---\r\nhidden"),
+        ("b.md", "---\nname: Scout\n---\nvisible"),
+        ("c.md", "---\nname: alpha\n---\nfirst"),
+        ("d.md", "---\nname: scout\n---\nvisible"),
+        ("bad.md", "---\nname: [invalid\n---\n"),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let (files, errors) = list(tmp.path(), None);
+    let (rows, broken) = discover(tmp.path(), None).load();
+    let names: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.enabled)).collect();
+    assert_eq!(names, [("alpha", true), ("scout", false), ("Scout", true), ("scout", true)]);
+    assert!(rows.iter().map(|row| &row.path).eq(files.iter().map(|file| &file.path)));
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].0, dir.join("bad.md"));
+    assert_eq!(broken[0].1.to_string(), errors[0].1.to_string());
+}
+
+#[test]
+fn draft_selection_only_matches_regular_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ignored = tmp.path().join("agents/ignored.md");
+    let project = tmp.path().join("project");
+    let local = project.join(".omp/agents");
+    std::fs::create_dir_all(&ignored).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    let draft = local.join("scout.md.disabled");
+    std::fs::write(&draft, SCOUT).unwrap();
+
+    // Select the first candidate, not the first Markdown-shaped entry.
+    let (selected, complete) = find_path(tmp.path(), Some(&project), |_| true).unwrap();
+    assert_eq!(selected, draft);
+    std::fs::remove_dir(ignored).unwrap();
+    assert!(complete());
+}
+
+#[test]
+fn discovery_does_not_relist_after_a_concurrent_disable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let user = root.join("agents");
+    std::fs::create_dir(&user).unwrap();
+    let path = write(&user, &parse(SCOUT).unwrap(), Overwrite::No).unwrap();
+    let before = discover(root, None);
+    let disabled = set_enabled(&path, false).unwrap();
+    assert_eq!(before.metadata().unwrap().next().unwrap().0, path);
+    let (files, broken) = before.load();
+    assert!(files.is_empty());
+    assert_eq!(broken[0].0, path);
+    let (files, broken) = discover(root, None).load();
+    assert!(broken.is_empty());
+    assert_eq!(files[0].path, disabled);
+    assert!(!files[0].enabled);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_discovered_agent_with_a_symlink_cannot_supply_its_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().join("agents");
+    std::fs::create_dir(&user).unwrap();
+    let path = write(&user, &parse(SCOUT).unwrap(), Overwrite::No).unwrap();
+    let before = discover(tmp.path(), None);
+    let target = tmp.path().join("other.md");
+    std::fs::write(&target, PLAN).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(target, &path).unwrap();
+    let (files, broken) = before.load();
+    assert!(files.is_empty());
+    assert_eq!(broken[0].0, path);
+    assert!(list(tmp.path(), None).0.is_empty());
+}

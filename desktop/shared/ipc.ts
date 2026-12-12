@@ -1,18 +1,21 @@
 import type {BusySendMode} from './preferences';
+import {requestsFor, type Request} from './request';
+import type {FeatureApi} from './features';
 import {
-  isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES,
+  type ComposerCommand, type FullOutputRef, type HarnessChoice, type OmguiApi, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type TranscriptDelta, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
-import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
+import {isTile, isUserTileDefinitionId, parseLayout, parseUserTileInstance, type LayoutState, type Tile} from './layout';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 import {
   hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName,
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
+import {parseSessionId} from './sessionId';
 import {DETACHED_GESTURE_ACTIONS} from './detachedGesture';
-import {isNoteRevision, parseNoteProject, type NotesCloseAnswer} from './notes';
+import {isNoteRevision, parseNoteProject} from './notes';
 import {localImagePath} from './localImage';
 import {isMermaidPreviewSource} from './mermaid';
 
@@ -42,34 +45,6 @@ export function isNotesCloseId(id: unknown): id is number {
 export interface SessionChangesMessage {
   revision: number;
   changes: SessionChanges | null;
-}
-
-export interface Request<Args extends unknown[]> {
-  channel: string;
-  parse(args: readonly unknown[]): Args;
-}
-
-export function request<Args extends unknown[]>(
-  name: string,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${name}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
-
-export function parseSessionId(value: unknown): string {
-  // Match the local journal store's filename-safe session IDs.
-  if (typeof value !== 'string' || value.length === 0 || value.length > 128 ||
-      value.startsWith('.') || /[^A-Za-z0-9_.-]/.test(value)) {
-    throw new TypeError('Invalid session ID');
-  }
-  return value;
 }
 
 function parseSentImageKey(value: unknown): string {
@@ -332,44 +307,48 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
   return [parseSessionId(id), receipt];
 }
 
+// Sync calls and event handshakes are never exposed by the async method binder.
+type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady' | 'authorizeTileWindow';
+export type AsyncApi = Omit<OmguiApi, 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
+type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
+const request = requestsFor<CoreApi & Record<BridgeChannels, unknown>>();
+
 export const requests = {
-  toggleFastRefresh: request<[]>('toggleFastRefresh', 0, () => []),
-  listSessions: request<[]>('listSessions', 0, () => []),
-  sessionChangesSnapshot: request<[]>('sessionChangesSnapshot', 0, () => []),
-  listSessionPins: request<[]>('listSessionPins', 0, () => []),
-  setSessionPinned: request<[string, boolean]>('setSessionPinned', 2, ([id, pinned]) => {
+  listSessions: request('listSessions', 0, () => []),
+  listSessionPins: request('listSessionPins', 0, () => []),
+  setSessionPinned: request('setSessionPinned', 2, ([id, pinned]) => {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
     return [parseSessionId(id), pinned];
   }),
-  listProjectPins: request<[]>('listProjectPins', 0, () => []),
-  setProjectPinned: request<[string, boolean]>('setProjectPinned', 2, ([project, pinned]) => {
+  listProjectPins: request('listProjectPins', 0, () => []),
+  setProjectPinned: request('setProjectPinned', 2, ([project, pinned]) => {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid project pin state');
     return [parseNoteProject(project), pinned];
   }),
-  renameProject: request<[string, string]>('renameProject', 2, ([from, to]) => [parseNoteProject(from), parseNoteProject(to)]),
-  deleteProject: request<[string]>('deleteProject', 1, ([project]) => [parseNoteProject(project)]),
-  renameSession: request<[string, string]>('renameSession', 2, ([id, value]) => {
+  renameProject: request('renameProject', 2, ([from, to]) => [parseNoteProject(from), parseNoteProject(to)]),
+  deleteProject: request('deleteProject', 1, ([project]) => [parseNoteProject(project)]),
+  renameSession: request('renameSession', 2, ([id, value]) => {
     const title = typeof value === 'string' ? value.trim() : '';
     if (!title || /[\p{Cc}\uD800-\uDFFF]/u.test(title) || !fitsUtf8(title, 4096)) {
       throw new TypeError('Invalid session title');
     }
     return [parseSessionId(id), title];
   }),
-  moveSession: request<[string, string | null]>('moveSession', 2, ([id, project]) =>
+  moveSession: request('moveSession', 2, ([id, project]) =>
     [parseSessionId(id), project === null ? null : parseNoteProject(project)]),
-  deleteSession: request<[string]>('deleteSession', 1, ([id]) => [parseSessionId(id)]),
-  transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
-  renderMermaidPreview: request<[string]>('renderMermaidPreview', 1, ([source]) => {
+  deleteSession: request('deleteSession', 1, ([id]) => [parseSessionId(id)]),
+  transcript: request('transcript', 1, ([id]) => [parseSessionId(id)]),
+  renderMermaidPreview: request('renderMermaidPreview', 1, ([source]) => {
     if (typeof source !== 'string' || !isMermaidPreviewSource(source)) throw new TypeError('Invalid Mermaid preview source');
     return [source];
   }),
-  copyFullOutput: request<[string, string]>('copyFullOutput', 2, ([id, value]) => {
+  copyFullOutput: request('copyFullOutput', 2, ([id, value]) => {
     const [scope, callId] = parseFullOutputId(value);
     if (scope !== parseSessionId(id)) throw new TypeError('Full output reference belongs to a different session');
     return [scope, callId];
   }),
-  sentImage: request<[string, string]>('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
-  harnesses: request<[]>('harnesses', 0, () => []),
+  sentImage: request('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
+  harnesses: request('harnesses', 0, () => []),
   startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
     if (args.length < 1 || args.length > 3) throw new TypeError('startSession expects a harness, optional launch choices and optional project');
     const harness = parseHarnessId(args[0]);
@@ -377,52 +356,57 @@ export const requests = {
     if (args[2] !== undefined) return [harness, choices, parseNoteProject(args[2])];
     return choices === undefined ? [harness] : [harness, choices];
   }},
-  reconnectSession: request<[string]>('reconnectSession', 1, ([id]) => [parseSessionId(id)]),
+  reconnectSession: request('reconnectSession', 1, ([id]) => [parseSessionId(id)]),
   send: { channel: 'omgui:send', parse: parseSend },
   awaitDelivery: request('awaitDelivery', 2, parseDeliveryReceipt),
   withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
-  interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
+  interrupt: request('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),
-  backgroundMode: request<[]>('backgroundMode', 0, () => []),
-  setBackgroundMode: request<[boolean]>('setBackgroundMode', 1, ([enabled]) => {
+  backgroundMode: request('backgroundMode', 0, () => []),
+  setBackgroundMode: request('setBackgroundMode', 1, ([enabled]) => {
     if (typeof enabled !== 'boolean') throw new TypeError('Invalid background mode');
     return [enabled];
   }),
-  quitApp: request<[]>('quitApp', 0, () => []),
-  loadLayout: request<[]>('loadLayout', 0, () => []),
-  saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
-  authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
-  detachedGesture: request<[string]>('detachedGesture', 1, ([action]) => {
-    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
-      throw new TypeError('Invalid detached gesture action');
-    }
-    return [action];
-  }),
-  userTiles: request<[string | null]>('userTiles', 1, ([revision]) => {
+  quitApp: request('quitApp', 0, () => []),
+  loadLayout: request('loadLayout', 0, () => []),
+  saveLayout: request('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
+  userTiles: request('userTiles', 1, ([revision]) => {
     if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
     return [revision];
   }),
   userTilePreview: request('userTilePreview', 2, parseUserTilePreview),
-  saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
+  saveUserTile: request('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
   runUserTile: request('runUserTile', 4, parseRunUserTile),
   probeSessionImage: request('probeSessionImage', 2, parseSessionImage),
   readSessionImage: request('readSessionImage', 2, parseSessionImage),
-  listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
-  chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
-  loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
+  listNoteProjects: request('listNoteProjects', 0, () => []),
+  chooseNoteProject: request('chooseNoteProject', 0, () => []),
+  loadProjectNote: request('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
   saveProjectNote: request('saveProjectNote', 4, parseSaveProjectNote),
-  notesCloseReady: request<[boolean]>('notesCloseReady', 1, ([ready]) => {
-    if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
-    return [ready];
-  }),
-  answerNotesClose: request<[number, NotesCloseAnswer]>('answerNotesClose', 2, ([id, answer]) => {
+  answerNotesClose: request('answerNotesClose', 2, ([id, answer]) => {
     if (!isNotesCloseId(id) || (answer !== 'prompt' && answer !== 'allow' && answer !== 'cancel')) {
       throw new TypeError('Invalid notes close answer');
     }
     return [id, answer];
   }),
-};
+} satisfies {[K in keyof CoreApi]: Request<Parameters<CoreApi[K]>, K>};
+
+export const bridgeRequests = {
+  toggleFastRefresh: request('toggleFastRefresh', 0, () => []),
+  sessionChangesSnapshot: request('sessionChangesSnapshot', 0, () => []),
+  authorizeTileWindow: request('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
+  detachedGesture: request('detachedGesture', 1, ([action]) => {
+    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
+      throw new TypeError('Invalid detached gesture action');
+    }
+    return [action];
+  }),
+  notesCloseReady: request('notesCloseReady', 1, ([ready]) => {
+    if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
+    return [ready];
+  }),
+} satisfies {[K in BridgeChannels]: Request<unknown[], K>};
 
 export function assertRendererSender(
   senderIsMainFrame: boolean,
@@ -730,6 +714,24 @@ function parseComposerCommands(value: unknown): readonly ComposerCommand[] {
   });
 }
 
+export function parseTranscriptMessages(messages: unknown): Transcript['messages'] {
+  if (!Array.isArray(messages)) throw new TypeError('Invalid transcript messages');
+  return messages.map((message: unknown, index) => {
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+      throw new TypeError(`Invalid transcript message at index ${index}`);
+    }
+    const { id, role, text, images, files, activity } = message as Record<string, unknown>;
+    if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
+      throw new TypeError(`Invalid transcript message at index ${index}`);
+    }
+    const projected: Transcript['messages'][number] = {id, role, text};
+    if (images !== undefined) projected.images = parseSentImages(images);
+    if (files !== undefined) projected.files = parseSentFiles(files);
+    if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
+    return projected;
+  });
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
@@ -761,20 +763,7 @@ export function parseTranscript(json: string): Transcript {
     ...(typeof cwd === 'string' && cwd ? {cwd} : {}),
     ...(typeof mode === 'string' && mode ? {mode} : {}),
     ...(typeof model === 'string' && model ? {model} : {}),
-    messages: messages.map((message: unknown, index) => {
-      if (typeof message !== 'object' || message === null || Array.isArray(message)) {
-        throw new TypeError(`Invalid transcript message at index ${index}`);
-      }
-      const { id, role, text, images, files, activity } = message as Record<string, unknown>;
-      if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
-        throw new TypeError(`Invalid transcript message at index ${index}`);
-      }
-      const projected: Transcript['messages'][number] = {id, role, text};
-      if (images !== undefined) projected.images = parseSentImages(images);
-      if (files !== undefined) projected.files = parseSentFiles(files);
-      if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
-      return projected;
-    }),
+    messages: parseTranscriptMessages(messages),
     status,
     working,
     ...(activeTurn !== undefined && {activeTurn}),
