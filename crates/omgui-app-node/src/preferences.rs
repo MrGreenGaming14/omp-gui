@@ -830,6 +830,7 @@ pub(crate) async fn preferences_model_roles(data_dir: String) -> Result<String> 
     let (_, config) = omp_config(&omp_launch(&lease)?).await?;
     let assigned = config.model_roles().map_err(|e| operation_error("Read model roles", e))?;
     let mut remaining: BTreeSet<&str> = BUILTIN_ROLES.into_iter().collect();
+    remaining.extend(config.fallback_roles());
     let mut roles = Vec::new();
     for assignment in &assigned {
         remaining.remove(assignment.role.as_str());

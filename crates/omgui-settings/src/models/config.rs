@@ -117,6 +117,15 @@ impl OmpConfig {
         self.put(&["modelRoles", role], None)
     }
 
+    /// Retry policy can outlive a primary model assignment.
+    pub fn fallback_roles(&self) -> impl Iterator<Item = &str> {
+        self.doc.get(&["retry", "fallbackChains"]).and_then(Yaml::as_hash)
+            .into_iter().flatten().filter_map(|(key, value)| match value {
+                Yaml::Array(_) | Yaml::String(_) => key.as_str(),
+                _ => None,
+            })
+    }
+
     pub fn fallback_chain(&self, role: &str) -> Result<Option<Vec<Selector>>> {
         match self.doc.get(&["retry", "fallbackChains", role]) {
             Some(Yaml::Array(items)) => items.iter().filter_map(Yaml::as_str).map(Selector::parse).collect::<Result<_>>().map(Some),

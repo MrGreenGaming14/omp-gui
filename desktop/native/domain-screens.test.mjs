@@ -172,6 +172,37 @@ test('Preferences edits roles and fallbacks even when Models discovery is unavai
   assert.deepEqual(await read(), {role: 'default', ...after});
 });
 
+test('Preferences retains the editable fallback after clearing a primary or deleting its workflow', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const config = join(agentDir, 'config.yml');
+  const role = 'RESEARCH';
+  const assigned = {candidates: ['test/small'], fallbacks: ['test/other']};
+  const retryOnly = {...assigned, candidates: []};
+  const read = async () => JSON.parse(await native.preferencesModelRoles(data)).filter(row => row.role === role);
+  const edit = (before, after) => native.preferencesEditModelRole(data, JSON.stringify({role, before, after}));
+  const accept = overrides => writeFile(join(dir, 'accepted.json'), JSON.stringify({
+    modelRoles: {value: {default: 'test/small', ...overrides}},
+  }));
+  await writeFile(config, await readFile(config, 'utf8') + 'retry:\n  fallbackChains:\n    RESEARCH: [test/other]\n');
+  await accept({});
+  await edit(assigned, retryOnly);
+  assert.deepEqual(await read(), [{role, ...retryOnly}]);
+  await accept({RESEARCH: 'test/small'});
+  await edit(retryOnly, assigned);
+  assert.deepEqual(await read(), [{role, ...assigned}]);
+
+  const {revision} = JSON.parse(await native.workflowDefinitions(data, null));
+  await accept({});
+  await native.workflowEdit(data, revision, JSON.stringify({kind: 'delete', role}));
+  const {workflows} = JSON.parse(await native.workflowDefinitions(data, null));
+  assert.deepEqual(workflows.map(row => row.role), ['default']);
+  assert.deepEqual(await read(), [{role, ...retryOnly}]);
+  const changed = (await readFile(config, 'utf8')).replace('test/other', 'test/new');
+  await writeFile(config, changed);
+  await assert.rejects(edit(retryOnly, assigned), /model role changed on disk/);
+  assert.equal(await readFile(config, 'utf8'), changed);
+});
+
 test('editing a disabled project agent preserves its unknown front matter and rejects stale edits', unsupported, async t => {
   const {data, dir} = await fixture(t);
   const project = join(dir, 'project');
